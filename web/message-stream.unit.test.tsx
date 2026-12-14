@@ -140,6 +140,26 @@ test("the viewer shows an image or a video large, with Download and Open, and cl
   assert.equal(viewer.querySelector(".att-viewer-body video")?.getAttribute("src"), "/api/ui/files/mp4");
 });
 
+test("the viewer sits outside the message row, and a long press in it does not open the row's toolbar", async () => {
+  const host = await mount(<Msg m={message({ attachments: [file("mp4", "G1.mp4", "video/mp4")] })} replies={0} status={null}
+    onReact={() => undefined} />);
+  const row = host.querySelector("article.msg")!;
+  const longPress = async (target: Element) => {
+    await act(async () => {
+      target.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }) as unknown as Event);
+      await new Promise(resolve => setTimeout(resolve, 500));
+    });
+  };
+  await click([...host.querySelectorAll("button.att-action")].find(b => b.textContent === "View")!);
+  const viewer = document.querySelector(".att-viewer")!;
+  assert.equal(viewer.closest("article"), null, "rendered on the body, not inside the message");
+  await longPress(viewer.querySelector("video")!);
+  assert.doesNotMatch(row.className, /tools-open/);
+  await click(viewer.querySelector('button[aria-label="Close viewer"]'));
+  await longPress(row.querySelector(".msg-b, p, div")!);
+  assert.match(row.className, /tools-open/, "a long press on the message itself still opens it");
+});
+
 test("a text file opens in the viewer with its first megabyte", async (t) => {
   const { api } = await import("./api.ts");
   const reads: Array<[string, number]> = [];

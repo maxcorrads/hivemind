@@ -15,8 +15,12 @@ test("one bytes range is read within the file; anything else sends the whole fil
 });
 
 test("a range that starts at or past the end is unsatisfiable", () => {
-  for (const [header, size] of [["bytes=10-", 10], ["bytes=10-12", 10], ["bytes=0-", 0], ["bytes=-0", 10], ["bytes=-5", 0],
+  for (const [header, size] of [["bytes=10-", 10], ["bytes=10-12", 10], ["bytes=-0", 10],
     ["bytes=99999999999999999999-", 10]] as const) {
     assert.equal(parseByteRange(header, size), "unsatisfiable", `${header} of ${size}`);
   }
+});
+
+test("an empty file is always sent whole, never a 416", () => {
+  for (const header of ["bytes=0-", "bytes=0-1048575", "bytes=-5"]) assert.equal(parseByteRange(header, 0), null, header);
 });

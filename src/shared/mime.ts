@@ -51,6 +51,22 @@ const BY_EXT: Record<string, string> = {
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
 };
 
+/** Other names browsers and phones give the media types above (Chrome and Safari send `audio/x-m4a` for .m4a). */
+const ALIASES: Record<string, string> = {
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/vnd.wave": "audio/wav",
+  "audio/mp3": "audio/mpeg",
+  "video/x-m4v": "video/mp4",
+};
+
+/** The type a preview list knows for `mime`: an alias becomes its usual name. */
+export function canonicalMime(mime: string): string {
+  return ALIASES[mime] ?? mime;
+}
+
 const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/;
 
 /** A bare `type/subtype`, lowercase and without parameters: the only form stored and echoed in headers. */
@@ -59,19 +75,19 @@ export function isValidMime(mime: string): boolean {
 }
 
 export function isInlineMime(mime: string): boolean {
-  return (INLINE_MIMES as readonly string[]).includes(mime);
+  return (INLINE_MIMES as readonly string[]).includes(canonicalMime(mime));
 }
 
 export function isInlineImageMime(mime: string): boolean {
-  return (INLINE_IMAGE_MIMES as readonly string[]).includes(mime);
+  return (INLINE_IMAGE_MIMES as readonly string[]).includes(canonicalMime(mime));
 }
 
 export function isInlineVideoMime(mime: string): boolean {
-  return (INLINE_VIDEO_MIMES as readonly string[]).includes(mime);
+  return (INLINE_VIDEO_MIMES as readonly string[]).includes(canonicalMime(mime));
 }
 
 export function isInlineAudioMime(mime: string): boolean {
-  return (INLINE_AUDIO_MIMES as readonly string[]).includes(mime);
+  return (INLINE_AUDIO_MIMES as readonly string[]).includes(canonicalMime(mime));
 }
 
 export function guessMime(name: string): string {
@@ -82,6 +98,6 @@ export function guessMime(name: string): string {
 /** The sender's declared type when it is a real one, else a guess from the name; any type is accepted. */
 export function resolveUploadMime(mime: string | undefined | null, name: string): string {
   const essence = (mime ?? "").split(";")[0]!.trim().toLowerCase();
-  if (isValidMime(essence) && essence !== "application/octet-stream") return essence;
+  if (isValidMime(essence) && essence !== "application/octet-stream") return canonicalMime(essence);
   return guessMime(name || "paste.png");
 }

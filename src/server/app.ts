@@ -7,7 +7,7 @@ import { Hono, type Context, type ErrorHandler } from "hono";
 import { requestJson, validateRequest } from "./api-input.ts";
 import { integerArgument, threadResponseSchema, uploadLength } from "../shared/api-contract.ts";
 import { DEFAULT_WAIT_MS, HiveError, type Agent } from "../shared/types.ts";
-import { isInlineMime, resolveUploadMime } from "../shared/mime.ts";
+import { canonicalMime, isInlineMime, resolveUploadMime } from "../shared/mime.ts";
 import { standingOrders } from "../shared/standing-orders.ts";
 import { Hive, describeAgent } from "./hive.ts";
 import { safeFileName } from "./files.ts";
@@ -40,7 +40,7 @@ function fileDownload(hive: Hive, actor: Agent, id: string, rangeHeader?: string
   const { meta } = hive.files.getAttachment(actor, id);
   const { mime, bytes } = meta, inline = isInlineMime(mime);
   const headers: Record<string, string> = {
-    "content-type": inline ? mime : "application/octet-stream", "accept-ranges": "bytes",
+    "content-type": inline ? canonicalMime(mime) : "application/octet-stream", "accept-ranges": "bytes",
     "content-disposition": `${inline ? "inline" : "attachment"}; filename="${safeFileName(meta.name)}"`,
     "x-content-type-options": "nosniff", "x-file-mime": mime,
     // Not on inline types: Chromium's PDF viewer does not render a sandboxed document.

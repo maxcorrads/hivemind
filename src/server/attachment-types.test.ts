@@ -138,6 +138,10 @@ test("video and audio preview inline, and every file answers byte ranges so WebK
     assert.equal(res.headers.get("accept-ranges"), "bytes");
     assert.equal(res.headers.get("content-security-policy"), null);
   }
+  // Chrome and Safari call an .m4a audio/x-m4a: it is stored and served as audio/mp4, and previews.
+  const m4a = await f.upload("voice.m4a", "audio/x-m4a", "0123456789");
+  assert.equal(m4a.mime, "audio/mp4");
+  assert.equal((await f.download(m4a.id)).headers.get("content-type"), "audio/mp4");
   const video = await f.upload("clip.mp4", "video/mp4", "0123456789");
   const ranged = (range: string, token?: string) => f.app.request(token ? `/api/agent/files/${video.id}` : `/api/ui/files/${video.id}`,
     { headers: { range, ...(token ? { authorization: `Bearer ${token}` } : {}) } });

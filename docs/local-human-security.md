@@ -60,7 +60,11 @@ file read, `GET`/`HEAD /api/ui/files/<id>` with the Human session and neither
 Origin nor any `Sec-Fetch-Site`: WebKit (Safari, the macOS and iOS apps) sends
 that when it turns a link into a download. A file read changes nothing, another
 origin cannot read the response, and a browser with Fetch Metadata marks another
-port's request `same-site`, which stays refused.
+port's request `same-site`, which stays refused. What remains: a page on another
+loopback port, in a browser without Fetch Metadata or through a WebKit download,
+can make the server send a file whose id it already knows (start a download, or
+learn from an image's load whether that id exists). It still cannot read the
+bytes, and attachment ids are random UUIDs that only Human and agent views reveal.
 
 ### Native launch approval
 

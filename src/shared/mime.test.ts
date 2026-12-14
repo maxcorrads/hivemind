@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { imagePreview } from "../server/files.ts";
-import { guessMime, INLINE_IMAGE_MIMES, isInlineImageMime, isInlineMime, isValidMime, resolveUploadMime } from "./mime.ts";
+import { canonicalMime, guessMime, INLINE_IMAGE_MIMES, isInlineAudioMime, isInlineImageMime, isInlineMime, isInlineVideoMime, isValidMime, resolveUploadMime } from "./mime.ts";
 
 test("guessMime maps known extensions and leaves the rest opaque", () => {
   assert.equal(guessMime("shot.png"), "image/png");
@@ -48,4 +48,17 @@ test("imagePreview never returns a payload over the model cap", async (t) => {
   writeFileSync(file, Buffer.alloc(2_000_000, 1));
   const preview = await imagePreview(file, "image/png");
   assert.equal(preview, null);
+});
+
+test("browsers' other names for media resolve to the type the preview list knows", () => {
+  for (const [alias, canonical] of [["audio/x-m4a", "audio/mp4"], ["audio/m4a", "audio/mp4"], ["audio/x-wav", "audio/wav"],
+    ["audio/wave", "audio/wav"], ["audio/vnd.wave", "audio/wav"], ["audio/mp3", "audio/mpeg"], ["video/x-m4v", "video/mp4"]]) {
+    assert.equal(canonicalMime(alias!), canonical);
+    assert.equal(resolveUploadMime(alias, "voice"), canonical, `${alias} is stored as ${canonical}`);
+    assert.ok(isInlineMime(alias!), `an attachment stored as ${alias} before still previews`);
+  }
+  assert.ok(isInlineAudioMime("audio/x-m4a"));
+  assert.ok(isInlineVideoMime("video/x-m4v"));
+  assert.equal(canonicalMime("text/html"), "text/html");
+  assert.equal(isInlineMime("audio/x-unknown"), false);
 });

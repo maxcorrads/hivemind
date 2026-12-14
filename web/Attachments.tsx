@@ -1,5 +1,6 @@
 import { Download, ExternalLink, FileDown, FileText, Paperclip, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type SyntheticEvent } from "react";
+import { createPortal } from "react-dom";
 import { isInlineAudioMime, isInlineImageMime, isInlineMime, isInlineVideoMime } from "../src/shared/mime.ts";
 import type { AttachmentMeta } from "../src/shared/types.ts";
 import { api } from "./api.ts";
@@ -11,6 +12,8 @@ export const TEXT_PREVIEW_BYTES = 1024 ** 2;
 export function fileSize(bytes: number): string {
   return bytes < 1024 ** 2 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
+
+const stop = (event: SyntheticEvent) => event.stopPropagation();
 
 type Kind = "image" | "video" | "audio" | "text" | "document" | "file";
 
@@ -34,7 +37,15 @@ export function Attachments({ items }: { items: readonly AttachmentMeta[] }) {
   return (
     <div className="atts">
       {items.map((a) => <Attachment key={a.id} a={a} onView={() => setViewing(a.id)} />)}
-      {shown && <AttachmentViewer a={shown} onClose={() => setViewing(null)} />}
+      {shown && createPortal(
+        // On document.body, out of the message row: none of its hover, focus or opacity styles. React still
+        // bubbles a portal's events to the row, whose long press would open its toolbar: they stop here.
+        <div className="att-viewer-layer" onPointerDown={stop} onPointerUp={stop} onPointerCancel={stop}
+          onContextMenu={stop} onClick={stop}>
+          <AttachmentViewer a={shown} onClose={() => setViewing(null)} />
+        </div>,
+        document.body,
+      )}
     </div>
   );
 }
