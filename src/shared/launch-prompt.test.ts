@@ -504,3 +504,15 @@ test("ultra effort reaches Codex and is refused for other CLIs", () => {
   assert.equal(buildModelFlags("agent", "gpt-5.5-high", "ultra"), "--model gpt-5.5-high");
   assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("ultra").success, true);
 });
+
+test("persistent effort reaches Codex and is refused for other CLIs", () => {
+  assert.equal(
+    buildModelFlags("codex-tw", "gpt-6.3-astra", "persistent"),
+    "-m gpt-6.3-astra -c model_reasoning_effort=persistent",
+  );
+  assert.throws(() => buildModelFlags("claude", "opus", "persistent"), /Effort persistent is only for Codex/);
+  assert.throws(() => buildModelFlags("opencode", "opencode/muse-spark-1.3-contributor-free", "persistent"), /only for Codex/);
+  assert.equal(buildModelFlags("agent", "gpt-5.5-high", "persistent"), "--model gpt-5.5-high");
+  assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("persistent").success, true);
+  assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("forever").success, false);
+});

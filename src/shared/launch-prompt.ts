@@ -132,9 +132,10 @@ export function sanitizeWorkspacePath(raw: string | null | undefined): string {
   return tree;
 }
 
-// `ultra` exists only in Codex (some models); buildModelFlags refuses it for any other CLI.
-export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
+// `ultra` and `persistent` exist only in Codex (some models); buildModelFlags refuses them for any other CLI.
+export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type Effort = (typeof EFFORTS)[number];
+const CODEX_ONLY_EFFORTS: ReadonlySet<string> = new Set(["ultra", "persistent"]);
 
 export function sanitizeModel(raw: string): string {
   const model = raw.trim();
@@ -152,7 +153,7 @@ export function sanitizeEffort(raw: string): string {
   const effort = raw.trim().toLowerCase();
   if (!effort) return "";
   if (!(EFFORTS as readonly string[]).includes(effort)) {
-    throw new Error("Effort must be none, minimal, low, medium, high, xhigh, max, or ultra");
+    throw new Error("Effort must be none, minimal, low, medium, high, xhigh, max, ultra, or persistent");
   }
   return effort;
 }
@@ -179,7 +180,7 @@ export function buildModelFlags(software: string, model?: string | null, effort?
   const family = softwareFamily(software);
   const m = sanitizeModel(model ?? "");
   const e = family === "cursor" ? "" : sanitizeEffort(effort ?? "");
-  if (e === "ultra" && family !== "codex") throw new Error("Effort ultra is only for Codex");
+  if (CODEX_ONLY_EFFORTS.has(e) && family !== "codex") throw new Error(`Effort ${e} is only for Codex`);
   const parts: string[] = [];
   if (m) {
     if (family === "codex" || family === "opencode") parts.push(`-m ${m}`);
