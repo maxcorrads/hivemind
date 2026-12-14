@@ -55,7 +55,12 @@ they need same-origin Fetch Metadata, a user-initiated `none` GET/HEAD context, 
 the non-simple `X-Hivemind-UI: 1` request header used by the web client. A native
 Human client can explicitly supply its current capability in `X-Hivemind-Human`.
 Agent bearer tokens are never accepted as Human sessions. Browsers lacking Fetch
-Metadata can use normal web API calls, but not context-free inline file requests.
+Metadata can use normal web API calls. The one context-free request admitted is a
+file read, `GET`/`HEAD /api/ui/files/<id>` with the Human session and neither
+Origin nor any `Sec-Fetch-Site`: WebKit (Safari, the macOS and iOS apps) sends
+that when it turns a link into a download. A file read changes nothing, another
+origin cannot read the response, and a browser with Fetch Metadata marks another
+port's request `same-site`, which stays refused.
 
 ### Native launch approval
 

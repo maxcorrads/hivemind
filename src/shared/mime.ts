@@ -1,10 +1,17 @@
 /** Raster images a browser draws without running anything; SVG is not one of them (it can carry script). */
 export const INLINE_IMAGE_MIMES = ["image/png", "image/jpeg", "image/webp", "image/gif"] as const;
+/** Video a `<video>` element plays; Safari and WebKit also play QuickTime. */
+export const INLINE_VIDEO_MIMES = ["video/mp4", "video/webm", "video/quicktime"] as const;
+/** Audio an `<audio>` element plays. */
+export const INLINE_AUDIO_MIMES = ["audio/mpeg", "audio/mp4", "audio/wav", "audio/ogg", "audio/webm"] as const;
 /**
  * The only types served inline from the Human UI's origin. Any other type downloads as
  * application/octet-stream, so an HTML or SVG attachment never runs with the Human's powers.
+ * Media runs no script, like raster images.
  */
-export const INLINE_MIMES = [...INLINE_IMAGE_MIMES, "application/pdf", "text/plain"] as const;
+export const INLINE_MIMES = [
+  ...INLINE_IMAGE_MIMES, ...INLINE_VIDEO_MIMES, ...INLINE_AUDIO_MIMES, "application/pdf", "text/plain",
+] as const;
 
 const BY_EXT: Record<string, string> = {
   ".png": "image/png",
@@ -34,7 +41,11 @@ const BY_EXT: Record<string, string> = {
   ".mp3": "audio/mpeg",
   ".wav": "audio/wav",
   ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
   ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
   ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -53,6 +64,14 @@ export function isInlineMime(mime: string): boolean {
 
 export function isInlineImageMime(mime: string): boolean {
   return (INLINE_IMAGE_MIMES as readonly string[]).includes(mime);
+}
+
+export function isInlineVideoMime(mime: string): boolean {
+  return (INLINE_VIDEO_MIMES as readonly string[]).includes(mime);
+}
+
+export function isInlineAudioMime(mime: string): boolean {
+  return (INLINE_AUDIO_MIMES as readonly string[]).includes(mime);
 }
 
 export function guessMime(name: string): string {

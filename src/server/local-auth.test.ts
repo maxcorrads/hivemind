@@ -163,6 +163,18 @@ test("missing Origin needs explicit browser context, and same-site is not same-o
   for (const site of ["same-origin", "none"]) {
     assert.equal((await send(f.base, "/api/ui/files/id", { cookie, "sec-fetch-site": site })).status, 200);
   }
+  // WebKit's downloads ("Download Linked File", the download attribute) carry the cookie but no Origin or Fetch Metadata.
+  assert.equal((await send(f.base, "/api/ui/files/id", { cookie })).status, 200);
+  assert.equal((await send(f.base, "/api/ui/files/id", { cookie }, "HEAD")).status, 200);
+  assert.equal((await send(f.base, "/api/ui/files/id", {})).status, 401, "still only with the Human session");
+  for (const site of ["same-site", "cross-site", ""]) {
+    assert.equal((await send(f.base, "/api/ui/files/id", { cookie, "sec-fetch-site": site })).status, 403, `files from ${site || "empty"}`);
+  }
+  for (const target of ["/api/ui/files", "/api/ui/files/id/more", "/api/ui/channels"]) {
+    assert.equal((await send(f.base, target, { cookie })).status, 403, `${target} still needs browser context`);
+  }
+  assert.equal((await send(f.base, "/api/ui/files", { cookie, "content-type": "image/png" }, "POST", "binary")).status, 403,
+    "an upload is not a read");
   for (const site of ["cross-site", "same-site", "invalid", ""]) {
     const res = await send(f.base, "/api/ui/snapshot", { cookie, "sec-fetch-site": site, "x-hivemind-ui": "1" });
     assert.equal(res.status, 403);

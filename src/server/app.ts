@@ -20,6 +20,7 @@ import { installInstanceProof } from "./instance-proof.ts";
 import { installLauncherChannel } from "./launcher-channel.ts";
 import { lastConversations } from "./cli-conversations.ts";
 import { sendAgentMessage } from './agent-send.ts';
+import { parseByteRange } from "./byte-range.ts";
 
 export type AppHooks = {
   /** Trusted listener origin for local bot processes and MCP clients, never proxy/request headers. */
@@ -35,15 +36,27 @@ export type AppHooks = {
  * and SVG included, is an opaque sandboxed download, so a browser or WebView saves it and never runs it
  * on the Human UI's origin. `X-File-Mime` carries the sender's type for agents (fetch_file).
  */
-function fileDownload(hive: Hive, actor: Agent, id: string) {
-  const opened = hive.files.openAttachment(actor, id);
-  const { mime } = opened.meta, inline = isInlineMime(mime);
+function fileDownload(hive: Hive, actor: Agent, id: string, rangeHeader?: string) {
+  const { meta } = hive.files.getAttachment(actor, id);
+  const { mime, bytes } = meta, inline = isInlineMime(mime);
+  const headers: Record<string, string> = {
+    "content-type": inline ? mime : "application/octet-stream", "accept-ranges": "bytes",
+    "content-disposition": `${inline ? "inline" : "attachment"}; filename="${safeFileName(meta.name)}"`,
+    "x-content-type-options": "nosniff", "x-file-mime": mime,
+    // Not on inline types: Chromium's PDF viewer does not render a sandboxed document.
+    ...(inline ? {} : { "content-security-policy": "sandbox; frame-ancestors 'none'" }),
+  };
+  // A video plays in Safari and WebKit only when its file answers byte ranges.
+  const range = parseByteRange(rangeHeader, bytes);
+  if (range === "unsatisfiable") {
+    return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${bytes}` } });
+  }
+  const opened = hive.files.openAttachment(actor, id, range ?? undefined);
   return new Response(Readable.toWeb(opened.stream) as ReadableStream, {
-    headers: { "content-type": inline ? mime : "application/octet-stream", "content-length": String(opened.meta.bytes),
-      "content-disposition": `${inline ? "inline" : "attachment"}; filename="${safeFileName(opened.meta.name)}"`,
-      "x-content-type-options": "nosniff", "x-file-mime": mime,
-      // Not on inline types: Chromium's PDF viewer does not render a sandboxed document.
-      ...(inline ? {} : { "content-security-policy": "sandbox; frame-ancestors 'none'" }) },
+    status: range ? 206 : 200,
+    headers: range
+      ? { ...headers, "content-length": String(range.end - range.start + 1), "content-range": `bytes ${range.start}-${range.end}/${bytes}` }
+      : { ...headers, "content-length": String(bytes) },
   });
 }
 /** Thread roots a message page shows: its messages and the open thread; aggregates are scoped to them. */
@@ -471,7 +484,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       body: c.req.raw.body, signal: c.req.raw.signal, declaredBytes: uploadLength(c.req.header('content-length') ?? null) });
     return c.json({ file });
   });
-  ui.get('/files/:id', c => fileDownload(hive, hive.identity.getAgent('human'), c.req.param('id')));
+  ui.get('/files/:id', c => fileDownload(hive, hive.identity.getAgent('human'), c.req.param('id'), c.req.header('range')));
   ui.post('/messages/:seq/reactions', async c => {
     const body = await requestJson(c.req.raw);
     return c.json(hive.messages.setReaction(hive.identity.getAgent('human'), Number(c.req.param('seq')), String(body.emoji ?? ''), body.present));
@@ -652,7 +665,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       declaredBytes: uploadLength(c.req.header('content-length') ?? null) });
     return c.json({ file });
   });
-  agent.get('/files/:id', c => fileDownload(hive, c.get('me'), c.req.param('id')));
+  agent.get('/files/:id', c => fileDownload(hive, c.get('me'), c.req.param('id'), c.req.header('range')));
   agent.post('/messages/:seq/reactions', async c => {
     const body = await requestJson(c.req.raw);
     const result = hive.messages.setReaction(c.get('me'), Number(c.req.param('seq')), String(body.emoji ?? ''), body.present);

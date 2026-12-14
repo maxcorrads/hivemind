@@ -323,6 +323,16 @@ export const api = {
       body: JSON.stringify({ emoji, present }),
     }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
+  /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
+  fileText: async (id: string, maxBytes: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {
+    const res = await humanSession.request(`/api/ui/files/${encodeURIComponent(id)}`, { headers: { range: `bytes=0-${maxBytes - 1}` }, signal });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({})) as { error?: string };
+      throw new ApiError(res.status, data.error || `HTTP ${res.status}`);
+    }
+    const total = Number(/\/(\d+)$/.exec(res.headers.get("content-range") ?? "")?.[1] ?? 0);
+    return { text: await res.text(), truncated: res.status === 206 && total > maxBytes };
+  },
   createChannel: (name: string, type: "public" | "private", topic?: string, memberNames?: string[], project?: string) =>
     req<{ channel: Channel }>("/api/ui/channels", {
       method: "POST",

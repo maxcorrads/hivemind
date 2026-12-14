@@ -89,26 +89,67 @@ test("markdown renders lists, quotes, emphasis, links and mentions, and never ra
   assert.match(renderMarkdown('[Task abc](#/c/channel-1/t/abc)'), /href="#\/c\/channel-1\/t\/abc" target="_self"/);
 });
 
-test("raster images preview, PDF and text open, and every other type is a chip with name, size and Download", async () => {
-  const file = (id: string, name: string, mime: string, bytes = 2048) => ({ id, name, mime, bytes });
+const file = (id: string, name: string, mime: string, bytes = 2048) => ({ id, name, mime, bytes });
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+const click = (element: Element | null) => act(async () => { (element as HTMLElement).click(); });
+
+test("images, video and audio preview in place, PDF opens, and every attachment has a Download", async () => {
   const host = await mount(<Msg m={message({ attachments: [
-    file("png", "shot.png", "image/png"), file("svg", "logo.svg", "image/svg+xml"),
-    file("pdf", "report.pdf", "application/pdf"), file("html", "page.html", "text/html", 3 * 1024 * 1024),
+    file("png", "shot.png", "image/png"), file("mp4", "G1.mp4", "video/mp4", 2.3 * 1024 ** 2), file("mp3", "voice.mp3", "audio/mpeg"),
+    file("pdf", "report.pdf", "application/pdf"), file("txt", "notes.txt", "text/plain"),
+    file("svg", "logo.svg", "image/svg+xml"), file("html", "page.html", "text/html", 3 * 1024 * 1024),
   ] })} replies={0} status={null} />);
-  const links = [...host.querySelectorAll<HTMLAnchorElement>(".atts > a")];
-  assert.deepEqual(links.map(a => a.getAttribute("href")), ["png", "svg", "pdf", "html"].map(id => `/api/ui/files/${id}`));
-  // Only the raster image renders inline; SVG, which can carry script, never does.
-  assert.deepEqual([...host.querySelectorAll("img.att-img")].map(img => img.getAttribute("alt")), ["shot.png"]);
-  const [, svg, pdf, html] = links;
-  assert.equal(pdf!.getAttribute("target"), "_blank");
-  assert.equal(pdf!.hasAttribute("download"), false);
-  assert.equal(pdf!.textContent, "report.pdf2 KB");
-  for (const [chip, name, size] of [[svg!, "logo.svg", "2 KB"], [html!, "page.html", "3.0 MB"]] as const) {
+  const url = (id: string) => `/api/ui/files/${id}`;
+  // Only the raster image renders as an image; SVG, which can carry script, never does.
+  assert.deepEqual([...host.querySelectorAll("img.att-img")].map(img => img.getAttribute("src")), [url("png")]);
+  const video = host.querySelector<HTMLVideoElement>("video.att-video")!;
+  assert.equal(video.getAttribute("src"), `${url("mp4")}#t=0.1`, "WebKit draws the first frame");
+  assert.ok(video.hasAttribute("controls"));
+  assert.equal(video.getAttribute("preload"), "metadata", "only the first frame and duration load with the message");
+  assert.equal(host.querySelector("audio.att-audio")?.getAttribute("src"), url("mp3"));
+  const downloads = [...host.querySelectorAll<HTMLAnchorElement>(".atts a[download]")];
+  assert.deepEqual(downloads.map(a => [a.getAttribute("href"), a.getAttribute("download")]),
+    [["png", "shot.png"], ["mp4", "G1.mp4"], ["mp3", "voice.mp3"], ["pdf", "report.pdf"], ["txt", "notes.txt"], ["svg", "logo.svg"],
+      ["html", "page.html"]].map(([id, name]) => [url(id!), name]));
+  const pdf = host.querySelector<HTMLAnchorElement>("a.att-open")!;
+  assert.equal(pdf.getAttribute("href"), url("pdf"));
+  assert.equal(pdf.getAttribute("target"), "_blank");
+  assert.equal(video.closest("figure")?.textContent, "G1.mp42.3 MBViewDownload");
+  for (const [id, name, size] of [["svg", "logo.svg", "2 KB"], ["html", "page.html", "3.0 MB"]] as const) {
+    const chip = host.querySelector<HTMLAnchorElement>(`a.att-chip[href="${url(id)}"]`)!;
     assert.equal(chip.className, "att-chip att-download");
-    assert.equal(chip.getAttribute("download"), name);
     assert.equal(chip.hasAttribute("target"), false);
     assert.equal(chip.textContent, `${name}${size}Download`);
   }
+});
+
+test("the viewer shows an image or a video large, with Download and Open, and closes", async () => {
+  const host = await mount(<Msg m={message({ attachments: [file("png", "shot.png", "image/png"), file("mp4", "G1.mp4", "video/mp4")] })}
+    replies={0} status={null} />);
+  await click(host.querySelector('button.att-thumb[aria-label="View shot.png"]'));
+  let viewer = document.querySelector<HTMLElement>('.att-viewer[role="dialog"]')!;
+  assert.equal(viewer.getAttribute("aria-label"), "shot.png");
+  assert.equal(viewer.querySelector(".att-viewer-body img")?.getAttribute("src"), "/api/ui/files/png");
+  const [download, open] = [...viewer.querySelectorAll<HTMLAnchorElement>(".att-viewer-actions a")];
+  assert.equal(download!.getAttribute("download"), "shot.png");
+  assert.equal(open!.getAttribute("target"), "_blank");
+  await click(viewer.querySelector('button[aria-label="Close viewer"]'));
+  assert.equal(document.querySelector(".att-viewer"), null);
+  await click([...host.querySelectorAll("button.att-action")].find(b => b.textContent === "View")!);
+  viewer = document.querySelector<HTMLElement>(".att-viewer")!;
+  assert.equal(viewer.querySelector(".att-viewer-body video")?.getAttribute("src"), "/api/ui/files/mp4");
+});
+
+test("a text file opens in the viewer with its first megabyte", async (t) => {
+  const { api } = await import("./api.ts");
+  const reads: Array<[string, number]> = [];
+  t.mock.method(api, "fileText", async (id: string, maxBytes: number) => { reads.push([id, maxBytes]); return { text: "line 1\nline 2", truncated: true }; });
+  const host = await mount(<Msg m={message({ attachments: [file("txt", "build.log", "text/plain", 3 * 1024 ** 2)] })} replies={0} status={null} />);
+  await click(host.querySelector("button.att-open"));
+  await settle();
+  assert.deepEqual(reads, [["txt", 1024 ** 2]]);
+  assert.equal(document.querySelector(".att-viewer pre.att-text")?.textContent, "line 1\nline 2");
+  assert.match(document.querySelector(".att-viewer [role=status]")?.textContent ?? "", /first 1 MB of 3\.0 MB/);
 });
 
 test("system messages render as a centered line without the Human's name or avatar", () => {
