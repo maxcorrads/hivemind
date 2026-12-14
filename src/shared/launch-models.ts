@@ -3,6 +3,7 @@ import { softwareFamily } from "./launch-prompt.ts";
 export type ModelGroup = { label: string; models: string[] };
 
 const CODEX = [
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6.1-terra",
@@ -290,6 +291,7 @@ const PICK_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
 /** Codex models that also take the `ultra` effort, as the Codex CLI's model catalog lists it. */
 const CODEX_ULTRA = new Set([
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
   "gpt-6.2-astra",
   "gpt-6.1-terra",
@@ -300,8 +302,15 @@ const CODEX_ULTRA = new Set([
   "gpt-5.6-terra",
 ]);
 
+/** Codex models that also take the `persistent` effort (keep working on long-running tasks). */
+const CODEX_PERSISTENT = new Set(["gpt-6.3-astra"]);
+
 function pickEfforts(family: Family, model: string): readonly string[] {
-  return family === "codex" && CODEX_ULTRA.has(model) ? [...PICK_EFFORTS, "ultra"] : PICK_EFFORTS;
+  if (family !== "codex") return PICK_EFFORTS;
+  const efforts: string[] = [...PICK_EFFORTS];
+  if (CODEX_ULTRA.has(model)) efforts.push("ultra");
+  if (CODEX_PERSISTENT.has(model)) efforts.push("persistent");
+  return efforts;
 }
 
 export type ModelChoice = {

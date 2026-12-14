@@ -121,3 +121,19 @@ test("the newest Codex and Claude models are offered, and ultra only where Codex
   assert.ok(claude.some(choice => choice.id === "claude:claude-fable-5-2::xhigh"));
   assert.equal(claude.some(choice => choice.effort === "ultra"), false);
 });
+
+test("GPT-6.3 Astra is offered first, with ultra and persistent; persistent nowhere else", () => {
+  const codex = modelChoiceGroups("codex")[0]?.choices ?? [];
+  assert.equal(codex[0]?.model, "gpt-6.3-astra");
+  for (const effort of ["", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]) {
+    const id = selectedChoiceId("codex", "gpt-6.3-astra", effort);
+    assert.ok(codex.some(choice => choice.id === id), effort);
+    assert.deepEqual(parseChoiceId(id), { model: "gpt-6.3-astra", effort });
+  }
+  assert.deepEqual(
+    codex.filter(choice => choice.effort === "persistent").map(choice => choice.model),
+    ["gpt-6.3-astra"],
+  );
+  const claude = modelChoiceGroups("claude")[0]?.choices ?? [];
+  assert.equal(claude.some(choice => choice.effort === "persistent"), false);
+});
