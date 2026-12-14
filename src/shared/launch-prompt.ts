@@ -135,7 +135,7 @@ export function sanitizeWorkspacePath(raw: string | null | undefined): string {
 // `ultra` and `persistent` exist only in Codex (some models); buildModelFlags refuses them for any other CLI.
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"] as const;
 export type Effort = (typeof EFFORTS)[number];
-const CODEX_ONLY_EFFORTS: ReadonlySet<string> = new Set(["ultra", "persistent"]);
+export const CODEX_ONLY_EFFORTS: ReadonlySet<string> = new Set(["ultra", "persistent"]);
 
 export function sanitizeModel(raw: string): string {
   const model = raw.trim();
