@@ -161,3 +161,32 @@
   .composer-hint { display: none; }
   .composer .send { margin-left: auto; }
 }
+
+/* Attachment previews: an image, video or audio in place, its name, size, View and Download below. */
+.att-media { display: flex; flex-direction: column; gap: 4px; margin: 0; max-width: 100%; }
+.att-thumb { display: block; padding: 0; border: 0; background: none; border-radius: 8px; cursor: zoom-in; }
+.att-video { display: block; width: min(360px, 100%); max-height: 240px; border-radius: 8px; background: #000; box-shadow: 0 0 0 1px var(--line); }
+.att-audio { display: block; width: min(320px, 100%); }
+.att-caption { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--ink); }
+.att-caption .att-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.att-caption small { color: var(--mute); font-size: 11.5px; }
+.att-chip .att-open { padding: 0; border: 0; background: none; color: inherit; font: inherit; cursor: pointer; }
+.att-chip .att-open:hover { text-decoration: underline; }
+button.att-action, a.att-action { padding: 0; border: 0; background: none; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--accent); cursor: pointer; }
+.att-caption .att-action, .att-chip a.att-action { margin-left: 2px; }
+
+/* The attachment viewer: one image, video, audio or text file, large, with Download and Open. */
+.modal:has(> .att-viewer) { padding: 12px; }
+.att-viewer { display: flex; flex-direction: column; width: min(1100px, 100%); max-height: calc(var(--visual-height, 100dvh) - 24px);
+  overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); box-shadow: var(--shadow); }
+.att-viewer-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); }
+.att-viewer-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.att-viewer-head small { flex: none; color: var(--mute); font-size: 12px; }
+.att-viewer-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.att-viewer-body { display: grid; flex: 1 1 auto; min-height: 0; place-items: center; overflow: auto; padding: 12px; background: var(--sunk); }
+.att-viewer-body img, .att-viewer-body video { display: block; max-width: 100%; max-height: calc(var(--visual-height, 100dvh) - 110px); object-fit: contain; }
+.att-viewer-body video { width: 100%; background: #000; border-radius: 8px; }
+.att-viewer-actions a { text-decoration: none; }
+.att-viewer-body audio { width: min(480px, 100%); }
+.att-text-wrap { align-self: stretch; justify-self: stretch; min-width: 0; }
+.att-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12.5px; line-height: 1.55; color: var(--ink); }

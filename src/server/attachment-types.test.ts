@@ -44,6 +44,10 @@ function setup(t: TestContext, uploadLimits = {}) {
 
 function assertSandboxedDownload(res: Response, mime: string, name: string) {
   assert.equal(res.status, 200);
+  assertSandboxedDownloadHeaders(res, mime, name);
+}
+
+function assertSandboxedDownloadHeaders(res: Response, mime: string, name: string) {
   assert.equal(res.headers.get("content-type"), "application/octet-stream", `${mime} is never served under its own type`);
   assert.equal(res.headers.get("content-disposition"), `attachment; filename="${name}"`);
   assert.equal(res.headers.get("x-content-type-options"), "nosniff");
@@ -120,6 +124,47 @@ test("compatibility: the safe types upload and preview inline exactly as before,
   // A paste with no name or type is still a PNG.
   const paste = await f.app.request("/api/ui/files", { method: "POST", body: "x" });
   assert.equal((await paste.json() as { file: AttachmentMeta }).file.mime, "image/png");
+});
+
+test("video and audio preview inline, and every file answers byte ranges so WebKit can play it", async (t) => {
+  const f = setup(t);
+  for (const file of [{ name: "clip.mp4", mime: "video/mp4" }, { name: "clip.mov", mime: "video/quicktime" },
+    { name: "clip.webm", mime: "video/webm" }, { name: "voice.mp3", mime: "audio/mpeg" }, { name: "voice.m4a", mime: "audio/mp4" }]) {
+    const meta = await f.upload(file.name, "", "0123456789");
+    assert.equal(meta.mime, file.mime, `${file.name} resolves from its name`);
+    const res = await f.download(meta.id);
+    assert.equal(res.headers.get("content-type"), file.mime);
+    assert.equal(res.headers.get("content-disposition"), `inline; filename="${file.name}"`);
+    assert.equal(res.headers.get("accept-ranges"), "bytes");
+    assert.equal(res.headers.get("content-security-policy"), null);
+  }
+  // Chrome and Safari call an .m4a audio/x-m4a: it is stored and served as audio/mp4, and previews.
+  const m4a = await f.upload("voice.m4a", "audio/x-m4a", "0123456789");
+  assert.equal(m4a.mime, "audio/mp4");
+  assert.equal((await f.download(m4a.id)).headers.get("content-type"), "audio/mp4");
+  const video = await f.upload("clip.mp4", "video/mp4", "0123456789");
+  const ranged = (range: string, token?: string) => f.app.request(token ? `/api/agent/files/${video.id}` : `/api/ui/files/${video.id}`,
+    { headers: { range, ...(token ? { authorization: `Bearer ${token}` } : {}) } });
+  for (const [range, body, contentRange] of [["bytes=0-1", "01", "bytes 0-1/10"], ["bytes=7-", "789", "bytes 7-9/10"],
+    ["bytes=-2", "89", "bytes 8-9/10"], ["bytes=3-50", "3456789", "bytes 3-9/10"]] as const) {
+    const res = await ranged(range);
+    assert.equal(res.status, 206, range);
+    assert.equal(res.headers.get("content-range"), contentRange);
+    assert.equal(res.headers.get("content-length"), String(body.length));
+    assert.equal(await res.text(), body);
+  }
+  const past = await ranged("bytes=10-");
+  assert.equal(past.status, 416);
+  assert.equal(past.headers.get("content-range"), "bytes */10");
+  const several = await ranged("bytes=0-1,3-4");
+  assert.equal(several.status, 200, "several ranges get the whole file");
+  assert.equal(await several.text(), "0123456789");
+  // A download that is not previewed keeps its sandbox when only part of it is read.
+  const page = await f.upload("page.html", "text/html", "<p>hello</p>");
+  const part = await f.app.request(`/api/ui/files/${page.id}`, { headers: { range: "bytes=0-2" } });
+  assert.equal(part.status, 206);
+  assertSandboxedDownloadHeaders(part, "text/html", "page.html");
+  assert.equal(await part.text(), "<p>");
 });
 
 test("any type keeps the per-message count, the per-file size and the quota limits", async (t) => {

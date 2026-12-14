@@ -468,8 +468,14 @@ SVG file would run its script with the Human's powers.
 - **Upload.** Any type is accepted, with the current limits (512 MB per file, the
   8 GiB quota, at most 4 per message) and `attach`'s refusal of sensitive files
   (keys, `.env*`, `~/.ssh`, …).
-- **Preview.** Only a safe list renders inline: raster images (not SVG), PDF and
-  plain text. Everything else shows as a file with its name, size and Download.
+- **Preview.** Only a safe list renders inline: raster images (not SVG), video
+  (MP4, WebM, QuickTime), audio (MP3, M4A, WAV, Ogg, WebM), PDF and plain text.
+  Images, video and audio preview in the message; View opens a viewer with the
+  image, the video or the first megabyte of a text file, large. PDF opens in its own
+  window (the server's frame rules keep it out of the viewer). Every attachment has
+  Download; a type outside the list shows only its name, size and Download.
+- **Byte ranges.** A file answers one `Range: bytes=…` with `206` (`416` past its
+  end), so Safari and the apps' WebKit can play and seek a video.
 - **Download.** A type outside the safe list is served as
   `application/octet-stream` with `Content-Disposition: attachment`,
   `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so a

@@ -3,6 +3,7 @@ import { assertValidMime, commitUpload, openBlob, removeOrphanBlobs, removeUploa
 import type { UploadBudget } from "../upload-budget.ts";
 import type { ChannelAccess, Core, MessageReader } from "./ports.ts";
 import { now } from "./rows.ts";
+import type { ByteRange } from "../byte-range.ts";
 
 export type FileServiceDeps = Core & {
   /** The hive directory; blobs live under it. */
@@ -103,9 +104,10 @@ export class FileService {
     return { meta: { id: row.id, name: row.name, mime: row.mime, bytes: row.bytes }, sha256: row.sha256, channelId: null };
   }
 
-  openAttachment(actor: Agent, id: string) {
+  /** `range` is checked by the caller against the attachment's size (byte-range.ts). */
+  openAttachment(actor: Agent, id: string, range?: ByteRange) {
     const att = this.getAttachment(actor, id);
-    return { ...att, ...openBlob(att.sha256, this.deps.home) };
+    return { ...att, ...openBlob(att.sha256, this.deps.home, range) };
   }
 
   /** Drops an agent's never-sent uploads (their blobs go on the next sweep). */

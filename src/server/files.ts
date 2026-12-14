@@ -8,6 +8,7 @@ import { streamToTemporaryFile } from "../shared/stream-file.ts";
 import { isValidMime } from "../shared/mime.ts";
 import { FILE_MAX_BYTES, HiveError } from "../shared/types.ts";
 import { hiveHome } from "./paths.ts";
+import type { ByteRange } from "./byte-range.ts";
 
 export { imageDimensions, imagePreview } from "./image-preview.ts";
 
@@ -90,7 +91,7 @@ export function commitUpload(tmp: string, sha256: string, home = hiveHome()): st
   return dest;
 }
 
-export function openBlob(sha256: string, home = hiveHome()) {
+export function openBlob(sha256: string, home = hiveHome(), range?: ByteRange) {
   const dest = filePathForHash(sha256, home);
   ensureFilesDir(home);
   let fd: number;
@@ -101,7 +102,7 @@ export function openBlob(sha256: string, home = hiveHome()) {
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile()) throw new HiveError(409, "Blob must be a regular file");
-    return { stream: createReadStream(dest, { fd, autoClose: true }), bytes: stat.size };
+    return { stream: createReadStream(dest, { fd, autoClose: true, ...range }), bytes: stat.size };
   } catch (error) { closeSync(fd); throw error; }
 }
 
