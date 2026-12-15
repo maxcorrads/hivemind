@@ -22,7 +22,7 @@ when the preview builds and the environment variables are valid; the server's re
 | `slug` | 1–32 lowercase letters, digits and `-`, starting with a letter or digit; unique in the project |
 | `label` | 1–80 characters, shown to Human and brains |
 | `description` | 1–500 characters: when a brain should use this worker |
-| `software` | The agent command, as in the Launch sheet (`codex`, `codex2`, `claude`…): one command, no shell metacharacters |
+| `software` | The agent command, as in the Launch sheet (`codex`, `codex2`, `claude`…): one command, no shell metacharacters. OpenCode is refused: it is no longer supported |
 | `model`, `effort` | As in the Launch sheet; empty for the CLI's default. `effort` is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` (`ultra` and `persistent` only for Codex, on the models that take them) |
 | `extraFlags` | CLI flags, at most 1,000 characters, no shell metacharacters |
 | `environment` | Non-secret environment variables, with the [launch environment](terminal-broker.md#launch-environment) rules |
@@ -34,6 +34,8 @@ when the preview builds and the environment variables are valid; the server's re
 | `hostId` | Optional: the [remote host](remote-hosts.md#launch) its workers run on, a host id from Hivemind Server.app's catalog. Missing or `null` is this Mac, as before hosts. A new pick must be in the catalog (`hostId: the host does not exist`); a template keeps the host it has when that host is gone, and its launches then wait for it |
 
 A template is checked with the same launch builder the Launch sheet uses, so any template that saves can be launched.
+A template saved for OpenCode, which Hivemind no longer supports, is kept but turned off by the upgrade: the list says
+why, and it saves and can be turned on again once another Software is chosen.
 Every edit bumps its `revision`; edits and deletions must name the revision they started from. A project has at most
 32 templates. Deleting a project deletes its templates.
 
@@ -110,8 +112,10 @@ result; reusing it with another payload fails. Without a slug the name derives f
 creates its own worktree and branch before working. For an existing cancelled task, or one whose previous worker is no
 longer available, pass `taskId` and `expectedRevision` together. Only its assigning brain can replace the worker.
 
-A template at its `maxConcurrent` limit refuses the request. Launch outcomes appear in the task history. See
-[Terminal broker](terminal-broker.md) for the signed queue and crash recovery.
+A template at its `maxConcurrent` limit refuses the request. The queue holds to the same limit when it starts a
+launch: one that was queued within a higher limit, before Human lowered it, stays queued until a worker of the
+template leaves, or expires with its reservation, without holding up the launches behind it. Launch outcomes appear
+in the task history. See [Terminal broker](terminal-broker.md) for the signed queue and crash recovery.
 
 Task acceptance and Human cancellation automatically close and archive task-bound workers.
 See [Jobs and task control](task-orchestration.md) for grouping, pause and resume.

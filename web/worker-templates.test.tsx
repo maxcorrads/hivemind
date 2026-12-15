@@ -7,6 +7,7 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
+import { insertRow } from "../src/server/test-fixtures.ts";
 import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { emptyTemplateSpec, environmentText, secretNamesFrom, templateCommandPreview, WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 
@@ -33,11 +34,12 @@ test("the command preview uses the launch builder and reports what it refuses", 
   assert.equal(refused.ok, false);
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) => void) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-templates-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
   const project = hive.projects.listProjects()[0]!;
+  seed?.(hive, project.id);
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     return app.request(url, init);
@@ -115,6 +117,28 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.click("Delete Codex senior (copy)");
   await f.click("Delete");
   assert.deepEqual(f.hive.workerTemplates.list(f.project.id).map(item => item.slug), ["codex-senior"]);
+});
+
+test("a template left with OpenCode says why it is off, and saves again with another Software", async t => {
+  // As the upgrade leaves a template that ran OpenCode: every setting kept, turned off.
+  const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-opencode", project_id: projectId,
+    slug: "opencode-senior", revision: 2, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(),
+      label: "OpenCode senior", description: "Backend work.", software: "opencode", enabled: false }) }));
+  assert.match(f.host.textContent!, /Disabled · opencode/);
+  assert.match(f.host.textContent!, /OpenCode is no longer supported: choose another Software\. Brains cannot use this template until it is edited\./);
+
+  await f.click("Edit OpenCode senior");
+  assert.match(f.host.querySelector(".launch-preview .err")!.textContent!, /OpenCode is no longer supported/);
+  assert.equal(f.button("Save template")!.disabled, true);
+  await f.type("Software", "codex");
+  const enabled = f.host.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement;
+  await act(async () => enabled.click());
+  assert.equal(f.button("Save template")!.disabled, false);
+  await f.submit();
+  const saved = f.hive.workerTemplates.get("t-opencode");
+  assert.deepEqual({ software: saved.spec.software, enabled: saved.spec.enabled, revision: saved.revision },
+    { software: "codex", enabled: true, revision: 3 });
+  assert.doesNotMatch(f.host.textContent!, /no longer supported/);
 });
 
 test("the server's reason is shown and nothing is saved", async t => {

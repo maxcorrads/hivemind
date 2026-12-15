@@ -134,13 +134,14 @@ export class IdentityService implements AgentDirectory {
     return this.db.prepare("SELECT * FROM agents WHERE lower(name)=lower(?)").get(name) as AgentRow | undefined;
   }
 
-  /** Allocation-only check: a name stays reserved after its agent is removed or archived. */
-  isNameReserved(name: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM agents WHERE lower(name)=lower(?)").get(name));
-  }
-
+  /**
+   * The names new agents may not get: a name stays reserved after its agent is removed or archived. So does a name an
+   * agent had before a rename (`retired_agent_names`; agents are no longer renamed): the terminal session started under
+   * it may still run, so no other agent may get it. A retired name addresses and resumes nobody.
+   */
   private reservedNames(): Set<string> {
-    return new Set((this.db.prepare("SELECT lower(name) AS name FROM agents").all() as { name: string }[]).map(row => row.name));
+    return new Set((this.db.prepare(`SELECT lower(name) AS name FROM agents
+      UNION SELECT lower(name) AS name FROM retired_agent_names`).all() as { name: string }[]).map(row => row.name));
   }
 
   /** Human edits one active identity's focus and seniority; stored fields, not stale join arguments, remain authoritative. */
@@ -323,6 +324,10 @@ export class IdentityService implements AgentDirectory {
     // and supersedes the previous one, whose key stops working.
     if (input.resumeName) {
       const row = this.resumeRow(input.resumeName);
+      // A retired name leads to no agent. Its old session is told so, not sent off to join as somebody new.
+      if (!row && this.db.prepare("SELECT 1 FROM retired_agent_names WHERE name=?").get(input.resumeName)) {
+        throw new HiveError(404, `No brain or worker named ${input.resumeName}: it is a former name and no longer resumes its agent. Resume by the agent's current name`);
+      }
       if (!row) throw new HiveError(404, `No brain or worker named ${input.resumeName}; join without resume to get a new name`);
       if (row.role !== 'brain' && row.role !== 'worker') throw new HiveError(404, `No brain or worker named ${input.resumeName}`);
       if (row.removed_at != null) {
@@ -447,9 +452,18 @@ export class IdentityService implements AgentDirectory {
 
   /** A template's workers that count against its limit: reserved or joined, and archived ones whose session is not confirmed closed. */
   templateWorkerCount(templateId: string): number {
+    return this.templateWorkers(templateId, "'approved','launching','launched'");
+  }
+
+  /** The same without the workers whose launch is still queued: the slots already taken when the queue starts another. */
+  templateWorkersStarted(templateId: string): number {
+    return this.templateWorkers(templateId, "'launching','launched'");
+  }
+
+  private templateWorkers(templateId: string, states: string): number {
     return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM agents a WHERE a.template_id = ? AND a.removed_at IS NULL
       AND ((a.archived_at IS NULL AND (NOT EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id)
-        OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.state IN ('approved','launching','launched'))))
+        OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.state IN (${states}))))
         OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.session IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM launcher_commands k WHERE k.request_id=r.id AND k.kind='kill' AND k.state='done')))`)
       .get(templateId) as { n: number }).n);

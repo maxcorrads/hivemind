@@ -44,7 +44,6 @@ test('Human identity edit changes focus and seniority, keeps the assigned name a
   assert.equal(edited.status, 200, JSON.stringify(edited.json));
   assert.equal(edited.json.agent.name, name);
   assert.equal(edited.json.identityRevision, 2);
-  assert.equal(f.hive.identity.isNameReserved(name.toUpperCase()), true);
   assert.throws(() => f.hive.identity.editIdentity(f.human, id, { expectedRevision: 1, focus: 'stale' }), status(409));
   assert.throws(() => f.hive.identity.editIdentity(f.brain.agent, id, { expectedRevision: 2, focus: 'forbidden' }), status(403));
   const overview = await f.call('GET', `/api/ui/agents/${id}/overview`);

@@ -30,7 +30,8 @@ A worker launched from a [worker template](worker-templates.md) exists before it
   dashes, at most 24 characters; a numeric suffix when taken). A Human reservation joins the project's public channels;
   a brain-requested worker sees only its task channel until claim. Its inbox starts at reservation. The answer holds the worker and a **launch ticket**
   (`hmc_` and 48 hex characters), shown once and stored as its SHA-256; it is not cached (`Cache-Control: no-store`).
-  A template at its `maxConcurrent` limit refuses the reservation. Archived workers with uncertain
+  A template at its `maxConcurrent` limit refuses the reservation, and the launcher queue starts a reserved worker
+  only while its template has a free slot. Archived workers with uncertain
   native cleanup still consume capacity until closure is acknowledged; disabled templates refuse new launches.
 - **Waiting.** The worker is listed with `pending: {until}` and shows as *starting…* in the roster. It has no session:
   nothing can authenticate as it, and `resume` by its name is refused.
@@ -53,7 +54,9 @@ Earlier releases stored per-agent tokens under `identities-v2/` and offered cred
 
 Human can edit an active brain or worker's focus, and a worker's seniority, by id with an expected identity revision.
 The name stays as assigned for the life of the identity, and a removed or archived agent's name stays reserved. Role
-and project do not change either.
+and project do not change either. Agents could be renamed in earlier releases: a name an agent had before a rename
+is retired (`retired_agent_names`). It resumes and addresses nobody, and no new agent is given it, because the
+terminal session started under that name may still be running for the agent that had it.
 
 Focus and worker seniority belong to the stored identity. A later resume, ticket claim or template change must retain
 Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. A stale
@@ -72,6 +75,6 @@ failed requested Stop remains visible and requires an explicit choice before con
 
 Migration 38 adds identity revisions, Human override markers, capability editor attribution and an append-only
 lifecycle log. It also added reserved name aliases for a rename that has since been removed: a later migration
-(`drop_launch_approval_and_name_aliases`) drops them. Lifecycle retention follows the operational-log retention setting; messages and task
+(`drop_launch_approval_and_name_aliases`) drops them and keeps only the names, retired. Lifecycle retention follows the operational-log retention setting; messages and task
 history remain. Server observations are distinguished from Human UI stop reports; heartbeat loss alone never proves
 that a native process ended.

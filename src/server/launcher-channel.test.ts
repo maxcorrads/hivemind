@@ -202,6 +202,38 @@ test("an expired reservation is never launched and frees its template slot", asy
   assert.equal(f.hive.launcherQueue.get(running.id).state, "approved");
 });
 
+test("a queued launch waits for a free slot after Human lowers its template's limit, without holding up other templates", async t => {
+  const f = fixture(t, 2), requests = [f.request(), f.request()];
+  const next = async () => (await (await f.signed("GET", "/api/launcher/next?timeoutMs=0")).json() as
+    { command: { id: string; kind: string; requestId: string; session: string } | null }).command;
+  const limit = (maxConcurrent: number) => f.hive.workerTemplates.update(f.human, f.template.id,
+    { expectedRevision: f.hive.workerTemplates.get(f.template.id).revision, spec: { ...spec(), maxConcurrent } });
+  // Both requests were made within the limit of two; then Human allows one.
+  limit(1);
+  const started = (await next())!;
+  const waiting = requests.find(request => request.id !== started.requestId)!;
+  assert.equal(requests.some(request => request.id === started.requestId), true);
+  assert.equal((await f.signed("POST", `/api/launcher/${started.id}/result`, { status: "launched", session: started.session })).status, 200);
+  assert.equal(await next(), null, "the one slot is taken");
+  assert.equal(f.hive.launcherQueue.get(waiting.id).state, "approved");
+  assert.equal(readValue(f.hive, "launcher_commands", "state", { request_id: waiting.id }), "queued");
+
+  // A launch from another template behind it in the queue goes out meanwhile.
+  const other = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "other", spec: spec(1) });
+  const reserved = f.hive.identity.reserve(f.human, other, "elsewhere"), otherId = randomUUID();
+  f.hive.launcherQueue.create({ requestId: otherId, brain: f.brain, template: other, agent: reserved.agent, ticket: reserved.ticket });
+  const elsewhere = (await next())!;
+  assert.equal(elsewhere.requestId, otherId);
+  assert.equal((await f.signed("POST", `/api/launcher/${elsewhere.id}/result`, { status: "launched", session: elsewhere.session })).status, 200);
+  assert.equal(await next(), null);
+
+  // With room again, the waiting launch starts with its own claim.
+  limit(2);
+  const resumed = (await next())!;
+  assert.equal(resumed.requestId, waiting.id);
+  assert.equal(f.hive.launcherQueue.get(waiting.id).state, "launching");
+});
+
 test("the reservation sweep expires a queued request whose worker never started", async t => {
   const f = fixture(t), pending = f.request();
   updateRows(f.hive, "agents", { pending_until: 0 }, { id: pending.agent.id });

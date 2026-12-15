@@ -88,6 +88,12 @@ export function sanitizeSoftware(raw: string): string {
   if (software.split("/").some((part) => part === "." || part === "..")) {
     throw new Error("Software must be one command (letters, digits, . _ + - /)");
   }
+  // OpenCode was a supported CLI with its own flags and prompt form. As any other command it would start without
+  // joining, so a launch saved for it (a worker template, the sheet's last Software) is refused and says why. The
+  // rule is the one its flags followed: a command named for OpenCode, unless it is a Claude or Codex alias.
+  if (/opencode/i.test(software) && !/claude|codex/i.test(software)) {
+    throw new Error("OpenCode is no longer supported: choose another Software");
+  }
   return software;
 }
 

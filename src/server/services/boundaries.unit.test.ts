@@ -44,7 +44,7 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
   // services layer (services/*) and its stores; everything else goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
-    tables: ["projects", "agents", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
+    tables: ["projects", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
       "message_reads", "ui_read_revision", "attachments", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
   },
@@ -76,7 +76,8 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "worker_capabilities",
       // Project bots (drop_project_bots, migration 49).
       "bot_events", "bot_credentials", "bot_access",
-      // The former names of the removed agent rename (drop_launch_approval_and_name_aliases, migration 50).
+      // The resume aliases of the removed agent rename (drop_launch_approval_and_name_aliases, migration 50); their names
+      // stay reserved in retired_agent_names.
       "agent_name_aliases"],
   },
 };

@@ -137,6 +137,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                   </button>
                 </div>
                 <p className="help-p">{template.spec.description}</p>
+                <LaunchProblem spec={template.spec} project={project} />
                 {template.spec.secretNames.length > 0 && (
                   <p className="help-p">Secrets: {template.spec.secretNames.join(", ")}</p>
                 )}
@@ -171,6 +172,12 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       )}
     </Modal>
   );
+}
+
+/** Why a saved template can no longer launch: a rule changed after it was saved (its Software is no longer supported). */
+function LaunchProblem({ spec, project }: { spec: WorkerTemplateSpec; project: Project }) {
+  const launch = templateCommandPreview(spec, project);
+  return launch.ok ? null : <p className="err">{launch.error}. Brains cannot use this template until it is edited.</p>;
 }
 
 /** What the page says when the app cannot keep template secrets, from the hub's error. */

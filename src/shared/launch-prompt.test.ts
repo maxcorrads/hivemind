@@ -336,6 +336,16 @@ test("a CLI Hivemind does not know takes --model, --effort and the prompt as its
   assert.throws(() => sanitizeModel("../evil"), /one token/);
 });
 
+test("OpenCode is refused by name rather than started as an unknown CLI, and other aliases are untouched", () => {
+  // Its own flags and `--prompt` are gone: the unknown-CLI form above would start it without the join prompt.
+  for (const software of ["opencode", "OpenCode", "tools/opencode", "opencode-work"]) {
+    assert.throws(() => sanitizeSoftware(software), /OpenCode is no longer supported: choose another Software/);
+    assert.throws(() => buildLaunchBlock({ ...base, software }), /OpenCode is no longer supported/);
+  }
+  // A Claude or Codex alias never used OpenCode's flags, whatever else its name holds.
+  for (const software of ["claude-opencode-router", "codex-opencode"]) assert.equal(sanitizeSoftware(software), software);
+});
+
 test("cursor family skips effort flags", () => {
   const block = buildLaunchBlock({
     ...base,

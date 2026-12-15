@@ -385,6 +385,12 @@
  },
  {
   "type": "table",
+  "name": "retired_agent_names",
+  "tbl": "retired_agent_names",
+  "sql": "CREATE TABLE retired_agent_names (name TEXT PRIMARY KEY COLLATE NOCASE)"
+ },
+ {
+  "type": "table",
   "name": "send_requests",
   "tbl": "send_requests",
   "sql": "CREATE TABLE send_requests ( actor_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, PRIMARY KEY(actor_id, project_id, request_id))"
