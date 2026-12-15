@@ -117,13 +117,6 @@ export class IdentityService implements AgentDirectory {
     return agent && agent.removedAt === undefined && agent.archivedAt === undefined ? agent : null;
   }
 
-  /** Ids of a project's workers (removed ones excluded). */
-  projectWorkerIds(projectId: string): string[] {
-    return (this.db.prepare("SELECT id FROM agents WHERE project_id = ? AND role = 'worker' AND removed_at IS NULL AND archived_at IS NULL")
-      .all(projectId) as { id: string }[])
-      .map((row) => row.id);
-  }
-
   /** An agent that can still be addressed by name; removed agents are not found. */
   getAgentByName(name: string): Agent | null {
     const agent = this.findAgentByName(name);
@@ -273,7 +266,6 @@ export class IdentityService implements AgentDirectory {
         this.db.prepare("UPDATE agents SET archived_at=?, online=0, token_hash=?, claim_hash=NULL, pending_until=NULL WHERE id=?")
           .run(now(), hashToken(newToken()), agentId);
         this.db.prepare("DELETE FROM channel_members WHERE agent_id=?").run(agentId);
-        this.db.prepare("DELETE FROM notification_subscriptions WHERE agent_id=?").run(agentId);
         this.deps.storage.afterCommit(() => this.deps.waiters.supersede(agentId));
         this.deps.lifecycleLog?.record({ agentId, projectId: agent.projectId, actorId: null,
           kind: 'archived', summary: 'Task-bound worker archived after its task ended.', source: 'server' });

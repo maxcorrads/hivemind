@@ -1,14 +1,12 @@
 import type { Agent, Channel, ControlAction, Message, Project } from "../../shared/types.ts";
 import type { HiveBus } from "../hive-events.ts";
 import type { Storage } from "../storage.ts";
-import type { RoomStore } from "../rooms.ts";
+import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { TaskStore } from "../tasks.ts";
-import type { NotificationStore } from "../notifications.ts";
 import type { ChannelService } from "./channels.ts";
 import type { IdentityService } from "./identity.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
-import type { BotService } from "./bots.ts";
 import type { LauncherQueue } from "../launcher-queue.ts";
 import type { WorkerOrchestration } from "./worker-orchestration.ts";
 
@@ -85,7 +83,7 @@ export interface WaiterRegistry {
 }
 
 /*
- * Dependencies of the coordination sub-stores (tasks, rooms, timeline, …).
+ * Dependencies of the coordination sub-stores (tasks, channel archives, timeline, …).
  * Hive hands each store the same service registry it gives the services; each store
  * sees only the slice it declares here, so it cannot grow a dependency on the rest.
  */
@@ -96,15 +94,13 @@ type Messages<K extends keyof MessageReader = keyof MessageReader> = { readonly 
 type Poster<K extends keyof MessagePoster> = { readonly messages: Pick<MessagePoster, K> };
 
 /** Channel id sets that coordination queries filter their own tables by. */
-type ChannelScopes<K extends "channelIdsIn" | "memberChannelIds" = "channelIdsIn"> = {
-  readonly channels: Pick<ChannelService, K>;
-};
+type ChannelScopes = { readonly channels: Pick<ChannelService, "channelIdsIn"> };
 
-export type TaskCoordinationDeps = Core & Channels & ChannelScopes;
+export type TaskCoordinationDeps = Core & Channels;
 /** Coordination records insert their own message (and thread root) inside their transaction. */
 type CoordinationWriter<K extends "insertCoordinationMessage" | "ensureThread"> = { readonly messages: Pick<MessageService, K> };
 
-export type TaskStoreDeps = TaskCoordinationDeps & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
+export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
   Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage" | "ensureThread"> & {
     readonly messages: Pick<MessageService, "moveTaskThread">;
     readonly launcherQueue: Pick<LauncherQueue, "createResume">;
@@ -112,30 +108,14 @@ export type TaskStoreDeps = TaskCoordinationDeps & Agents & Messages<"getMessage
     readonly jobs?: { syncForTask(taskId: string): void };
     readonly channels: { openDm(actor: Agent, otherName: string): Channel };
     readonly messageQueries: Pick<MessageQueries, "hasNewerInThread">;
-    readonly rooms: RoomStore;
+    readonly archives: Pick<ChannelArchiveStore, "archived">;
   };
-export type RoomStoreDeps = Core & Channels & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
-  Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage"> & {
-    readonly tasks: Pick<TaskStore, "get" | "control">;
-    readonly bots: Pick<BotService, "access">;
-  };
-export type NotificationDeps = Core & Channels<"getChannel" | "canSeeChannel"> & {
-  readonly messageQueries: Pick<MessageQueries, "messageRef">;
-  readonly rooms: Pick<RoomStore, "peek">;
+export type ChannelArchiveDeps = Core & Channels<"getChannel" | "canSeeChannel"> & {
+  readonly tasks: Pick<TaskStore, "control">;
 };
-export type RoutingDeps = Core & Channels & ChannelScopes<"channelIdsIn" | "memberChannelIds"> & Agents<"getAgent"> &
-  Poster<"postMessage"> & {
-    readonly channels: Pick<ChannelService, 'openDm'>;
-    readonly identity: Pick<IdentityService, "projectWorkerIds">;
-    readonly tasks: Pick<TaskStore, "get">;
-    readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
-      kind: 'capability_edited'; summary: string; source: 'server' }): unknown };
-  };
 export type TimelineDeps = Core & Channels<"getChannel" | "canSeeChannel"> & Messages<"getMessageById"> & {
   readonly messageQueries: Pick<MessageQueries, "messageRef" | "wakeHeader" | "traceMessages" | "postedByBot" | "seqsOf">;
   readonly identity: Pick<IdentityService, "findAgent">;
-  readonly notifications: Pick<NotificationStore, "subscribedEventTypes">;
-  readonly rooms: Pick<RoomStore, "peek">;
   readonly tasks: Pick<TaskStore, "get" | "unfinished">;
 };
 

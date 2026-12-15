@@ -1001,9 +1001,9 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   const dm: Channel = { id: "dm1", name: "Atlas", type: "dm", topic: null, createdBy: "human", createdAt: 0, memberIds: ["human", "a1"],
     projectId: "p1", project: "acme" };
   const ref = <T,>(current: T) => ({ current });
-  const render = () => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} roomAgents={[human, atlas]}
+  const render = () => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} projectAgents={[human, atlas]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
-    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} roomTick={0}
+    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
     onInvite={() => {}}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={() => {}} onBack={() => {}} />;
   const tabs = (host: HTMLElement) => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);

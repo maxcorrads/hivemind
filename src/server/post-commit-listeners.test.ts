@@ -47,10 +47,10 @@ test("outside a transaction, a throwing listener is logged and every later liste
   t.after(() => { hive.close(); rmSync(dir, { recursive: true, force: true }); });
   t.mock.method(console, "error", () => undefined);
   const ran: string[] = [];
-  hive.bus.on("room", () => { throw new Error("first fails"); });
-  hive.bus.once("room", () => { ran.push("once"); });
-  hive.bus.on("room", ({ channelId }) => { ran.push(channelId); });
-  assert.equal(hive.bus.emit("room", { channelId: "c1", archived: false }), true);
-  hive.bus.emit("room", { channelId: "c2", archived: false });
+  hive.bus.on("channel-archive", () => { throw new Error("first fails"); });
+  hive.bus.once("channel-archive", () => { ran.push("once"); });
+  hive.bus.on("channel-archive", ({ channelId }) => { ran.push(channelId); });
+  assert.equal(hive.bus.emit("channel-archive", { channelId: "c1", archived: false }), true);
+  hive.bus.emit("channel-archive", { channelId: "c2", archived: false });
   assert.deepEqual(ran, ["once", "c1", "c2"]);
 });

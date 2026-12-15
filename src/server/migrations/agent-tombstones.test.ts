@@ -58,7 +58,7 @@ test("agent_tombstones migrates an online backup of a populated previous-release
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   const human = hive.identity.getAgent("human");
   const brain = hive.identity.listAgents().find(agent => agent.role === "brain")!;
-  const history = ["messages", "task_records", "routing_outcomes", "reactions"];
+  const history = ["messages", "task_records", "task_events", "reactions"];
   const count = () => Object.fromEntries(history.map(table => [table, countRows(hive, table)]));
   const kept = count();
   assert.ok(countRows(hive, "messages", { author_id: brain.id }) > 0);

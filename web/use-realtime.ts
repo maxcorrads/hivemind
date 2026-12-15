@@ -17,7 +17,7 @@ import type { ThreadPane } from "./use-thread-pane.ts";
 
 /** Roster/queue updates are applied at most once per this window. */
 const SNAP_BATCH_MS = 50;
-/** Refetch ticks (room panel, channel tasks) run at most once per this window. */
+/** Refetch ticks (channel tasks, accounts) run at most once per this window. */
 const TICK_MS = 250;
 
 /**
@@ -46,7 +46,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
   const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage } = thread;
   const [live, setLive] = useState(false);
-  const [roomTick, setRoomTick] = useState(0);
+  const [channelTick, setChannelTick] = useState(0);
   const [accountsTick, setAccountsTick] = useState(0);
   const tap = useRef(onLiveEvent);
   tap.current = onLiveEvent;
@@ -66,7 +66,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   useEffect(() => {
     refreshSnap().catch((e) => { if (e?.name !== "AbortError") setErr(String(e.message || e)); });
     const snapUpdates = createUpdateBatch<Snapshot | null>(setSnap, SNAP_BATCH_MS);
-    const roomTicks = createThrottle(() => setRoomTick(t => t + 1), TICK_MS);
+    const channelTicks = createThrottle(() => setChannelTick(t => t + 1), TICK_MS);
     const accountTicks = createThrottle(() => setAccountsTick(t => t + 1), TICK_MS);
     const off = connectWs((ev) => {
       tap.current?.(ev);
@@ -74,7 +74,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         // The fresh snapshot supersedes queued roster updates from before the reconnect.
         snapUpdates.cancel();
         resetReadConnection();
-        roomTicks.request();
+        channelTicks.request();
         // An open Accounts sheet may have missed `accounts` events while disconnected.
         accountTicks.request();
         return;
@@ -154,21 +154,21 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === 'task') {
         const task = ev.payload as TaskSnapshot;
-        if (selRef.current.kind === 'channel' && selRef.current.id === task.channelId) roomTicks.request();
+        if (selRef.current.kind === 'channel' && selRef.current.id === task.channelId) channelTicks.request();
         if (viewingThread(task.channelId, task.id)) {
           setThreadView(view => receiveThreadTask(selectThread(view, task.channelId, task.id), task));
           loadThread(task.channelId, task.id).catch(() => undefined);
         }
         return;
       }
-      if (ev.type === 'room') {
+      if (ev.type === 'channel-archive') {
         const payload = ev.payload as { channelId: string; archived?: boolean };
-        // Archive/reopen also changes navigation for rooms that are not currently selected.
+        // Archive/unarchive also changes navigation for channels that are not currently selected.
         // The event carries the new state; refetch only without it (or before the first snapshot).
         if (typeof payload.archived !== "boolean" || !setArchivedChannel(payload.channelId, payload.archived))
           refreshArchivedChannels().catch(error => { if (error?.name !== "AbortError") setErr(String(error.message || error)); });
         if (selRef.current.kind === 'channel' && selRef.current.id === payload.channelId) {
-          roomTicks.request();
+          channelTicks.request();
           if (threadIdRef.current) loadThread(payload.channelId, threadIdRef.current).catch(() => undefined);
         }
         return;
@@ -184,7 +184,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     return () => {
       off();
       snapUpdates.cancel();
-      roomTicks.cancel();
+      channelTicks.cancel();
       accountTicks.cancel();
       channelLoad.current.cancel();
       channelJournal.current = null;
@@ -196,5 +196,5 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     };
   }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, viewingThread, loadThread, setThreadPane]);
 
-  return { live, roomTick, setRoomTick, accountsTick };
+  return { live, channelTick, accountsTick };
 }

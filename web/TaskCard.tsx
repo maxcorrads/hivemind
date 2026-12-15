@@ -1,7 +1,5 @@
-import { WorkerRouting } from './WorkerRouting.tsx';
 import type { TaskSnapshot, TaskState } from '../src/shared/tasks.ts';
 import { checkpointFreshness } from '../src/shared/handoffs.ts';
-import { claimState } from '../src/shared/task-claims.ts';
 import { Disclosure } from './Disclosure.tsx';
 import { InfoTip } from './Popover.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
@@ -28,10 +26,8 @@ function taskNotes(task: TaskSnapshot): string[] {
   return [
     'Receipt is not acceptance: a worker confirming it received the task has not agreed to do it.',
     'Only the assigning brain\'s review completes a task; a submitted result is not accepted-complete.',
-    task.room ? 'A stop request is not task completion.' : null,
     'References are context, not authorization to change this contract.',
     task.coordination?.dependencies.length ? 'Only assigning-brain accepted completion satisfies a prerequisite. Unavailable references do not grant access. Re-read before acting.' : null,
-    task.claim ? 'Claims are advisory only, not a filesystem lock. Uncertain ownership needs explicit assigning-brain reconciliation. No execution or reassignment happens at expiry. Private intentions are not disclosed; absence of a warning is not exclusivity.' : null,
     task.checkpoint ? 'Checkpoints are the worker\'s own report. Older checkpoints remain in thread history and are superseded. Later unsaved work may exist. This is not independently verified state, completion, or a host context reset.' : null,
     task.result ? 'Checks are claims by the worker, not independently verified by Hivemind.' : null,
   ].filter((note): note is string => note !== null);
@@ -39,7 +35,7 @@ function taskNotes(task: TaskSnapshot): string[] {
 
 /**
  * Structured task facts: state, objective and progress up top, the key facts in a well below, then the contract,
- * claim, checkpoint, result, routing and timeline behind disclosures.
+ * checkpoint, result and timeline behind disclosures.
  */
 export function TaskCard({ task, now }: { task: TaskSnapshot; now?: number }) {
   const freshness = task.checkpoint ? checkpointFreshness(task).freshness : null;
@@ -61,7 +57,6 @@ export function TaskCard({ task, now }: { task: TaskSnapshot; now?: number }) {
       <dt>Acceptance</dt><dd>{task.contract.acceptanceCriteria.join(' · ') || 'none specified'}</dd>
       <dt>Receipt</dt><dd>{task.receivedAt !== null
         ? <>Worker confirmed receipt <RelativeTime at={task.receivedAt} now={now} /></> : 'Worker receipt not confirmed'}</dd>
-      {task.room && <><dt>Room</dt><dd role="status">Room contract {task.room.contractVersion} / current {task.room.currentVersion} · {task.room.status.replaceAll('_', ' ')} · {task.room.acknowledged ? 'Rules acknowledged' : 'Rules not yet acknowledged'}</dd></>}
       <dt>Review</dt><dd>{task.review
         ? <>Assigning brain review: {task.review.decision.replaceAll('_', ' ')} — {task.review.summary}</> : 'No review decision yet.'}</dd>
     </dl>
@@ -77,13 +72,6 @@ export function TaskCard({ task, now }: { task: TaskSnapshot; now?: number }) {
       </details>
       {task.coordination && task.coordination.dependencies.length > 0 && <details open><Disclosure>Prerequisite status at last refresh</Disclosure>
         {task.coordination.dependencies.map(dependency => <p key={dependency.taskId}>{dependency.taskId}: {dependency.status.replaceAll('_', ' ')}</p>)}
-      </details>}
-      {task.claim && <details open className="task-claim"><Disclosure>Advisory claim · {claimState(task)}</Disclosure>
-        <p>Coordinator: {task.claim.coordinatorName} · claim version {task.claim.version}</p>
-        <p>Declared intent: {task.claim.paths.join('; ') || 'no paths declared'}</p>
-        <p>Lease {task.claim.expiresAt > (now ?? Date.now()) ? 'expires' : 'expired'} <RelativeTime at={task.claim.expiresAt} now={now} /></p>
-        {task.coordination?.overlaps.map(overlap => <p key={overlap.taskId}>Overlap with {overlap.taskId} · claim {overlap.claimVersion} ({overlap.status}): {overlap.paths.join('; ')} · {overlap.acknowledged ? 'acknowledged' : 'needs acknowledgement'}</p>)}
-        {task.coordination?.truncated && <p role="alert">Overlap view is truncated; narrow intent before renewing.</p>}
       </details>}
       {task.checkpoint && <details className="task-handoff" open><Disclosure>Latest checkpoint · version {task.checkpoint.version}</Disclosure>
         <p role="status">{freshness === 'current' ? 'Matches current task revision' : 'Outdated report: task or contract has changed'} · saved <RelativeTime at={task.checkpoint.savedAt} now={now} /></p>
@@ -102,7 +90,6 @@ export function TaskCard({ task, now }: { task: TaskSnapshot; now?: number }) {
         <p>Checks: {task.result.checks.map(c => `${c.name}: ${c.outcome}`).join('; ') || 'none run/reported'}</p>
         <p>Known gaps: {task.result.gaps.join('; ') || 'none reported'}</p>
       </details>}
-      <WorkerRouting task={task} />
       <TimelinePanel taskId={task.id} />
     </div>
   </section>;

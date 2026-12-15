@@ -57,9 +57,8 @@ reserved for that identity's resume/history use; new mentions and new work addre
 one's own former name is allowed. Role and project do not change.
 
 Focus and worker seniority belong to the stored identity. A later resume, ticket claim or template change must retain
-Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. Human can
-also edit a worker capability card with its expected revision; the card records its last editor. A stale editor must
-reload before another save.
+Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. A stale
+editor must reload before another save.
 
 DM channel ids and memberships stay stable while their visible labels change. Task projections use the current name;
 historical message bodies retain what was actually written. Existing native terminal labels keep their old name until

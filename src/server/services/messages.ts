@@ -12,7 +12,7 @@ import {
   type Thread,
   type ThreadStatus,
 } from "../../shared/types.ts";
-import type { RoomStore } from "../rooms.ts";
+import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { SendRequests } from "../send-requests.ts";
 import type { TaskStore } from "../tasks.ts";
 import type { TimelineStore } from "../timeline.ts";
@@ -31,7 +31,7 @@ export type MessageServiceDeps = Core & {
   readonly delivery: Pick<DeliveryService, "wakeMembers">;
   /** Idempotent send receipts (requestId). */
   readonly sendRequests: SendRequests;
-  readonly rooms: Pick<RoomStore, "archived">;
+  readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly timeline: Pick<TimelineStore, "prepare" | "recordMessage">;
   readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
@@ -63,7 +63,7 @@ export class MessageService implements MessagePoster {
     if (!this.deps.channels.canSeeChannel(actor, ch) || !this.deps.channels.canPost(actor, ch)) {
       throw new HiveError(403, `You cannot post to ${channelLabel(ch)}`);
     }
-    if (actor.role !== 'human' && this.deps.rooms.archived(ch.id) &&
+    if (actor.role !== 'human' && this.deps.archives.archived(ch.id) &&
       (!input.threadId || !this.deps.tasks.has(input.threadId)))
       throw new HiveError(409, 'Archived channel: no new work or root messages; use an existing task thread for closure');
     if (recipientNames.length > 32 || recipientNames.some(name => typeof name !== 'string')) throw new HiveError(400, 'Provide 1–32 recipient names');
@@ -155,7 +155,7 @@ export class MessageService implements MessagePoster {
   }
 
   /**
-   * Inserts the message of a coordination record (task or room event) inside the caller's
+   * Inserts the message of a coordination record (a task event) inside the caller's
    * transaction and returns its seq; the caller publishes it after commit.
    */
   insertCoordinationMessage(input: {

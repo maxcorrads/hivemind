@@ -17,8 +17,7 @@ import type { ToolName } from './tool-text.ts';
 const BRAIN_ONLY = [
   'bot_tools', 'call_bot_tool',
   'assign_task', 'job_event', 'worker_templates', 'request_worker', 'release_worker',
-  'worker_match_suggest', 'worker_match_outcome', 'worker_match_override',
-  'preview_task_claim', 'create_channel', 'invite', 'clear_context',
+  'create_channel', 'invite', 'clear_context',
 ].sort();
 
 const names = async (client: Client) => (await client.listTools()).tools.map(tool => tool.name).sort();
@@ -28,10 +27,10 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (38 215, 36 910 and
- * 26 095), so a new tool or a longer definition raises it on purpose, not unnoticed.
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (25 087, 25 087 and
+ * 16 730), so a new tool or a longer definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 39_500, brain: 38_000, worker: 27_000 } as const;
+const BUDGET = { 'no role': 25_900, brain: 25_900, worker: 17_250 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);
@@ -65,23 +64,18 @@ test('real SDK tools/list is static per role; unknown credentials keep server au
   const fallback = await open();
   const full = await names(fallback);
   assert.ok(BRAIN_ONLY.every(name => full.includes(name)));
-  assert.ok(['join', 'room_event', 'task_event', 'get_worker_capabilities', 'set_capabilities']
-    .every(name => full.includes(name)));
+  assert.ok(['join', 'task_event', 'get_task', 'get_handoffs'].every(name => full.includes(name)));
 
+  // No tool is a worker's alone: a brain sees the whole list.
   const brain = await open('brain');
   const brainVisible = await names(brain);
-  assert.deepEqual(without(full, brainVisible), ['set_capabilities']);
-  assert.deepEqual(without(brainVisible, full), []);
-  const hiddenWorkerTool = await brain.callTool({ name: 'set_capabilities', arguments: {} });
-  assert.equal(hiddenWorkerTool.isError, true);
-  assert.match(JSON.stringify(hiddenWorkerTool.content), /disabled/);
+  assert.deepEqual(brainVisible, full);
 
   const worker = await open('worker');
   const workerVisible = await names(worker);
   assert.deepEqual(without(full, workerVisible), BRAIN_ONLY);
   assert.deepEqual(without(workerVisible, full), []);
-  assert.ok(['join', 'room_event', 'task_event', 'get_worker_capabilities', 'set_capabilities']
-    .every(name => workerVisible.includes(name)));
+  assert.ok(['join', 'task_event', 'get_task', 'get_handoffs'].every(name => workerVisible.includes(name)));
   const hiddenBrainTool = await worker.callTool({ name: 'worker_templates', arguments: {} });
   assert.equal(hiddenBrainTool.isError, true);
   assert.match(JSON.stringify(hiddenBrainTool.content), /disabled/);

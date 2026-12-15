@@ -54,11 +54,6 @@ export class TimelineStore {
     if (recipients.includes(actor.id)) return 'targeted';
     if (mentions.includes(actor.id)) return 'mention';
     if (row.task) return 'task';
-    const root = String(row.root_id), event = String(row.event_type ?? 'message');
-    const subscribed = this.deps.notifications.subscribedEventTypes(actor.id, String(row.channel_id), root);
-    if (subscribed?.includes(event)) return 'subscription:' + event;
-    const room = row.author_role === 'bot' && actor.role === 'brain' ? this.deps.rooms.peek(String(row.channel_id)) : null;
-    if (room?.state === 'active' && room.coordinatorId === actor.id) return 'room_coordinator';
     if (!recipients.length && !row.task && ['dm','private','brains'].includes(String(row.type))) return 'channel_default';
     return 'routed';
   }

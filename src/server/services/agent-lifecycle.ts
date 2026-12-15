@@ -96,9 +96,9 @@ export class AgentLifecycle {
     }
   }
 
-  /** Stops everything that reaches the agent: memberships (hence mail), subscriptions, drafts and its wait. */
+  /** Stops everything that reaches the agent: memberships (hence mail), drafts and its wait. */
   private detach(agentId: string): void {
-    for (const table of ["channel_members", "reads", "notification_subscriptions"]) {
+    for (const table of ["channel_members", "reads"]) {
       this.db.prepare(`DELETE FROM ${table} WHERE agent_id = ?`).run(agentId);
     }
     this.db.prepare("DELETE FROM upload_reservations WHERE actor_id = ?").run(agentId);

@@ -3,7 +3,6 @@ import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixt
 
 import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
-import type { RoomView } from "../../src/shared/rooms.ts";
 
 const human: Agent = { id: "human", name: "Human", role: "human", seniority: null, focus: null, online: true, lastSeenAt: 1,
   createdAt: 1, projectId: null, project: null };
@@ -49,9 +48,6 @@ async function install(page: Page, fixture: Partial<Fixture> = {}): Promise<Fixt
     await json(route, { readInstance: "a11y-fixture", readRevision: 0, readSeq: 3, items: [], hasMore: false })
       .catch(() => undefined);
   });
-  const room: RoomView = { room: null, archived: false, tasks: [], activeTaskCount: 0, tasksHasMore: false, nextTaskCursor: null, links: [],
-    unmanagedBots: [] };
-  await page.route("**/api/ui/channels/*/room", route => json(route, room));
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
   await page.route("**/api/ui/channels/*/messages*", async route => {
     const id = decodeURIComponent(new URL(route.request().url()).pathname.split("/").at(-2) ?? "");

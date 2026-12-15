@@ -1,4 +1,4 @@
-import type { TaskEnvelope } from './tasks.ts';
+import type { StoredTaskEnvelope } from './tasks.ts';
 import type { AgentActivity } from './agent-activity.ts';
 
 export const PROTOCOL_VERSION = 3;
@@ -167,7 +167,7 @@ export type SearchHit = {
 export type Message = {
   /** Intended identity IDs; not an access grant. Omitted means normal routing. */
   recipientIds?: string[];
-  taskEvent?: TaskEnvelope;
+  taskEvent?: StoredTaskEnvelope;
   id: string;
   seq: number;
   channelId: string;
@@ -217,7 +217,7 @@ export type WaitControlItem = {
 
 export type WaitMailItem = {
   recipientIds?: string[];
-  taskEvent?: TaskEnvelope;
+  taskEvent?: StoredTaskEnvelope;
   messageId: string;
   rootId: string;
   seq: number;

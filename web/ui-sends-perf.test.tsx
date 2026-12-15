@@ -238,8 +238,8 @@ test('typing re-renders only the composer; a live update re-renders only the cha
     update = setPane;
     const channelPane = { pane, setPane, channelStream: useRef(null), channelJournal: useRef(null),
       loadChannel: async () => {} } as unknown as ChannelPane;
-    return <ChannelDesk channelId={channel.id} activeChannel={channel} agents={[]} roomAgents={[]} channel={channelPane}
-      threadPaneId={null} stickBottom={useRef(true)} threadOpenAnchor={useRef(null)} go={go} roomTick={0}
+    return <ChannelDesk channelId={channel.id} activeChannel={channel} agents={[]} projectAgents={[]} channel={channelPane}
+      threadPaneId={null} stickBottom={useRef(true)} threadOpenAnchor={useRef(null)} go={go} channelTick={0}
       onInvite={go} onBack={go} compose={compose} setErr={go} onMarkUnread={async () => {}} />;
   }
   await f.render(<Desk />);

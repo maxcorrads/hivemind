@@ -173,10 +173,30 @@ Use the versioned thread history as evidence; manually annotate free-form baseli
 messages rather than guessing intent from keywords. No such live-agent productivity
 measurement has been performed here, and no improvement is claimed from fixtures.
 
-## Advisory claims and dependencies
+## Dependencies and their gate
 
-Optional `claim`, `renew_claim`, `release_claim` and `reconcile_claim` task events
-record bounded intentions without launching work or locking files. Declared
-prerequisites must be accepted-complete before acceptance/result/review. See
-[advisory claims](docs/advisory-claims.md) for authority, uncertainty, overlap
-acknowledgements and compatibility limits.
+A contract's `dependencies` lists the task IDs it waits for. Assignment and revision
+validate up to 256 referenced ancestors in the same project and reject self and
+transitive cycles before anything changes. Direct references require channel
+visibility. Hidden transitive ancestors are used only for a generic bounded graph
+check; their metadata is not exposed. A large or broken legacy graph fails visibly;
+removing bad edges through a revision is the repair path.
+
+The gate: `accept`, `result` and an accepted `review` require every **immediate**
+prerequisite to be `accepted_complete`, not merely delivered or result-submitted.
+The server rechecks this during each mutation. Reopening a direct prerequisite
+blocks these operations again; `block`, `reject` and `checkpoint` stay possible.
+There is no cascading cancellation or automatic invalidation of already completed
+downstream reviews: brains explicitly review or revise affected downstream contracts
+when semantics change.
+
+`task.coordination.dependencies` says `accepted_complete`, `not_complete` or
+`unavailable` for each prerequisite without revealing private state, and the Human
+task card displays these statuses. This is a view at the last fetch or render, not a
+live subscription to every prerequisite. Re-read `get_task` before acting; the
+mutation guards remain authoritative even when a UI snapshot is stale.
+
+Advisory task claims (`claim`, `renew_claim`, `release_claim`, `reconcile_claim` and
+`preview_task_claim`) were removed. Claim events already in a task thread stay
+readable as history; the server no longer accepts new ones, and migration 48 drops
+the lease a task snapshot carried.

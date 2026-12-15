@@ -83,7 +83,7 @@ These checks require the installed native apps and real hosts; unit/browser fixt
 - Open an agent panel: confirm inbox/receipts, activity age, checkpoint, byte counters, template settings source and
   lifecycle history. Rename a fixed agent; its old name resumes the same identity, new mentions use the new name and
   historical messages retain their original text. Change focus/seniority and verify stale launch settings do not reset
-  them. Edit a capability card and confirm stale revisions are rejected.
+  them.
 - Resume a fixed agent with explicit host settings; Stop only a broker-verified session. Review Remove's task impact,
   including jobs losing a reviewer, and test optional Stop failure separately from removal. Native labels may retain a
   former name until recreated.

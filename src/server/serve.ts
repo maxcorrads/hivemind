@@ -23,7 +23,7 @@ import { takeInstanceSecret } from "./instance-proof.ts";
 /** Hive events forwarded verbatim to every web UI socket. */
 const FORWARDED_EVENTS = [
   "message", "activity", "agent", "channel", "thread", "reaction", "queued", "project",
-  "task", "job", "agent-work", "room", "worker-templates", "accounts", "launch-requests",
+  "task", "job", "agent-work", "channel-archive", "worker-templates", "accounts", "launch-requests",
 ] as const satisfies ReadonlyArray<keyof HiveEvents>;
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 
@@ -124,7 +124,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     const outgoing = type === "agent" ? { ...(payload as import("../shared/types.ts").Agent),
       activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) } : payload;
     emit(type, outgoing);
-    if (type === "task" || type === "room" || type === "project")
+    if (type === "task" || type === "channel-archive" || type === "project")
       hive.bus.emit("agent-work", { agentWork: hive.tasks.workStatus() });
     // The Human's For you feed follows each committed message: `activity` goes out on the bus.
     if (type === "message") hive.reads.publishActivity(payload as Message);

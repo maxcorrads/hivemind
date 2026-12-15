@@ -14,18 +14,17 @@ import { TaskViews } from './services/task-views.ts';
 import { JobStore } from './services/jobs.ts';
 import { WorkerOrchestration } from "./services/worker-orchestration.ts";
 import { AgentTraffic } from "./agent-traffic.ts";
+import { ChannelArchiveStore } from "./channel-archives.ts";
 import { HiveBus } from "./hive-events.ts";
 import { InboxDeliveryStore } from "./inbox-delivery.ts";
 import { InboxReader } from "./inbox-reader.ts";
 import { removeLegacyIdentityDirs } from "./legacy-identities.ts";
 import { InstanceLockError, acquireInstanceLock, type InstanceLock } from "./instance-lock.ts";
 import { applyMigrations, assertSupportedVersion, hasPendingMigrations, LATEST_VERSION } from "./migrations/index.ts";
-import { NotificationStore } from "./notifications.ts";
+import { NotificationRouter } from "./notifications.ts";
 import { hiveHome } from "./paths.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
 import { ReadState } from "./read-state.ts";
-import { RoomStore } from "./rooms.ts";
-import { RoutingStore } from "./routing.ts";
 import { SendRequests } from "./send-requests.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
@@ -71,7 +70,6 @@ type ServiceRegistry = Core & {
   activity: AgentActivityService;
   lifecycleLog: AgentLifecycleLog;
   management: AgentManagement;
-  routing: RoutingStore;
   files: FileService;
   projects: ProjectService;
   identity: IdentityService;
@@ -86,8 +84,7 @@ type ServiceRegistry = Core & {
   inbox: InboxDeliveryStore;
   inboxReader: InboxReader;
   tasks: TaskStore;
-  rooms: RoomStore;
-  notifications: NotificationStore;
+  archives: ChannelArchiveStore;
   timeline: TimelineStore;
 };
 
@@ -134,7 +131,6 @@ export class Hive {
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
   readonly tasks!: TaskStore;
-  readonly routing!: RoutingStore;
   readonly workerTemplates!: WorkerTemplateStore;
   readonly accounts!: AccountStore;
   readonly accountUsage!: AccountUsageStore;
@@ -145,8 +141,9 @@ export class Hive {
   readonly activity!: AgentActivityService;
   readonly lifecycleLog!: AgentLifecycleLog;
   readonly management!: AgentManagement;
-  readonly rooms!: RoomStore;
-  readonly notifications!: NotificationStore;
+  readonly archives!: ChannelArchiveStore;
+  /** Which mail wakes an agent: the default delivery routing. */
+  readonly notifications = new NotificationRouter();
   readonly timeline!: TimelineStore;
 
   /**
@@ -205,9 +202,7 @@ export class Hive {
       this.workerOrchestration = services.workerOrchestration = new WorkerOrchestration(services);
       this.jobs = services.jobs = new JobStore(services);
       this.taskViews = services.taskViews = new TaskViews(services);
-      this.rooms = services.rooms = new RoomStore(services);
-      this.notifications = services.notifications = new NotificationStore(services);
-      this.routing = services.routing = new RoutingStore(services);
+      this.archives = services.archives = new ChannelArchiveStore(services);
       this.timeline = services.timeline = new TimelineStore(services);
       this.inbox = services.inbox = new InboxDeliveryStore(this.db);
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);

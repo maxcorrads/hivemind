@@ -1,6 +1,4 @@
 import { z } from "zod";
-import { roomTaskSchema, type RoomTask } from './rooms.ts';
-import { claimActions, isClaimAction, type TaskClaim, type TaskCoordinationView } from './task-claims.ts';
 
 const text = z.string().trim().min(1).max(700)
   .describe('Concise text, 1-700 characters.');
@@ -60,7 +58,6 @@ export type TaskCheckpoint = {
   data: TaskCheckpointInput;
 };
 export const taskActionSchema = z.discriminatedUnion('type', [
-  ...claimActions,
   z.object({ type: z.literal('checkpoint'), checkpoint: taskCheckpointInputSchema }).strict(),
   z.object({ type: z.literal('accept') }).strict(),
   z.object({ type: z.literal('reject'), reason: text }).strict(),
@@ -76,7 +73,6 @@ export const assignTaskSchema = z.object({
   worker: z.string().min(1).max(100).describe('Exact worker name in this project.'),
   channel: z.string().min(1).max(200).optional().describe('Existing channel UUID or name; omit for the default task DM.'),
   contract: taskContractSchema.describe('Contract object, never a string.'),
-  room: roomTaskSchema.optional().describe('Only in a channel with a room contract: current contractVersion from get_room and a stable actionKey.'),
 }).strict();
 export const taskEventSchema = z.object({
   requestId: requestId.describe('Idempotency key: reuse the same key and payload on retry.'),
@@ -97,7 +93,6 @@ export type TaskEnvelope = {
   actorId: string; actorRole: 'brain' | 'worker' | 'human'; assignerId: string; workerId: string;
   previousWorkerId?: string;
   checkpointVersion?: number;
-  claimVersion?: number;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
     { type: 'pause'; mode: 'soft' | 'hard'; reason?: string } |
@@ -105,10 +100,22 @@ export type TaskEnvelope = {
     { type: 'cancel'; reason: string } |
     { type: 'hard_stop_requested' } | { type: 'hard_stopped' };
 };
+/**
+ * Task events of the removed advisory claims stay in a thread's history. Nothing writes them any more; a reader
+ * shows them by their type.
+ */
+export const LEGACY_CLAIM_ACTIONS = ['claim', 'renew_claim', 'release_claim', 'reconcile_claim'] as const;
+export type LegacyClaimAction = { type: (typeof LEGACY_CLAIM_ACTIONS)[number] };
+/** A task event as stored and read back: a current envelope, or one of an action that was since removed. */
+export type StoredTaskEnvelope = TaskEnvelope | (Omit<TaskEnvelope, 'action'> & { action: LegacyClaimAction });
+/** A task validates at most this many prerequisites, direct and transitive. */
+export const DEPENDENCY_GRAPH_LIMIT = 256;
+/** Each immediate prerequisite of a task, as its reader may see it. */
+export type TaskCoordinationView = {
+  dependencies: Array<{ taskId: string; status: 'accepted_complete' | 'not_complete' | 'unavailable' }>;
+};
 export type TaskSnapshot = {
-  room?: RoomTask;
   checkpoint?: TaskCheckpoint;
-  claim?: TaskClaim;
   coordination?: TaskCoordinationView;
   /** Why the task was cancelled; cleared when it is revised. */
   cancellation?: { reason: string; at: number };
@@ -154,12 +161,6 @@ export function taskBody(envelope: TaskEnvelope): string {
       `Acceptance: ${c.acceptanceCriteria.join('; ')}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
       `Worktree: ${c.worktree ?? 'not specified'}; branch: ${c.branch ?? 'not specified'}`,
       `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`].filter(Boolean).join('\n');
-  }
-  if (isClaimAction(a.type)) {
-    return [header, `Advisory claim version ${envelope.claimVersion}`,
-      'reason' in a ? `Reason: ${a.reason}` : '',
-      'paths' in a ? `Declared intent: ${a.paths.join('; ') || 'no paths declared'}` : '',
-      'leaseSeconds' in a ? `Lease requested: ${a.leaseSeconds} seconds` : ''].filter(Boolean).join('\n');
   }
   if (a.type === 'checkpoint') {
     const c = a.checkpoint;

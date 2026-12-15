@@ -38,20 +38,10 @@ function help() {
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
-  hivemind capabilities get --worker UUID | set --input FILE.json
-  hivemind task suggest|routing-outcome|routing-override --id TASK_ID --input FILE.json
-  hivemind task claim-preview --id TASK_ID --input FILE.json
   hivemind task handoffs [--before TASK_ID]
   hivemind task handoff --id TASK_ID
   hivemind task get --id TASK_ID
   hivemind task event --id TASK_ID --input FILE.json
-  hivemind room get --channel NAME
-  hivemind room history --channel NAME [--before REVISION]
-  hivemind room event --channel NAME --input FILE.json
-  hivemind subscriptions list
-  hivemind subscriptions set --channel NAME [--thread ROOT_ID] --events progress,blocker
-  hivemind subscriptions set --channel NAME [--thread ROOT_ID] --mute
-  hivemind subscriptions reset --channel NAME [--thread ROOT_ID]
   hivemind search --q TEXT [--channel NAME] [--before N]
   hivemind agents
   hivemind channels
@@ -291,13 +281,6 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  if (cmd === 'capabilities') {
-    const file = arg(argv, '--input'), worker = arg(argv, '--worker');
-    if (argv[1] === 'get' && worker) console.log(JSON.stringify(await agentRequest('GET', `/api/agent/workers/${encodeURIComponent(worker)}/capabilities`, undefined, token), null, 2));
-    else if (argv[1] === 'set' && file) console.log(JSON.stringify(await agentRequest('POST', '/api/agent/capabilities', JSON.parse(readFileSync(file, 'utf8')), token), null, 2));
-    else throw new Error('capabilities get --worker UUID | capabilities set --input FILE.json');
-    return;
-  }
   if (cmd === 'task') {
     const operation = argv[1];
     const id = arg(argv, '--id');
@@ -315,37 +298,12 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     const file = arg(argv, '--input');
-    if (!file || !['assign', 'event', 'claim-preview', 'suggest', 'routing-outcome', 'routing-override'].includes(operation) || (operation !== 'assign' && !id))
-      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json | task claim-preview --id ID --input FILE.json');
+    if (!file || !['assign', 'event'].includes(operation) || (operation !== 'assign' && !id))
+      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json');
     const input = JSON.parse(readFileSync(file, 'utf8'));
     console.log(JSON.stringify(await agentRequest('POST', operation === 'assign' ? '/api/agent/tasks' :
-      `/api/agent/tasks/${encodeURIComponent(id!)}/${operation === 'claim-preview' ? 'claim-preview' : operation === 'suggest' ? 'routing' : operation.startsWith('routing-') ? operation : 'events'}`, input, token), null, 2));
+      `/api/agent/tasks/${encodeURIComponent(id!)}/events`, input, token), null, 2));
     return;
-  }
-
-  if (cmd === 'room') {
-    const operation = argv[1], channel = arg(argv, '--channel');
-    if (!channel || !['get', 'history', 'event'].includes(operation ?? '')) throw new Error('room get|history|event --channel NAME [--input FILE.json]');
-    const endpoint = `/api/agent/channels/${encodeURIComponent(channel)}/room`;
-    const file = arg(argv, '--input');
-    if (operation === 'event' && !file) throw new Error('room event requires --input FILE.json');
-    console.log(JSON.stringify(await agentRequest(operation === 'event' ? 'POST' : 'GET',
-      endpoint + (operation === 'history' ? `/history?before=${encodeURIComponent(arg(argv, '--before') ?? String(Number.MAX_SAFE_INTEGER))}` : ''),
-      operation === 'event' ? JSON.parse(readFileSync(file!, 'utf8')) : undefined, token), null, 2)); return;
-  }
-  if (cmd === 'subscriptions') {
-    const operation = argv[1];
-    if (operation === 'list') {
-      console.log(JSON.stringify(await agentRequest('GET', '/api/agent/subscriptions', undefined, token), null, 2)); return;
-    }
-    if (operation !== 'set' && operation !== 'reset') throw new Error('subscriptions list|set|reset');
-    const channel = arg(argv, '--channel'), threadId = arg(argv, '--thread');
-    if (!channel) throw new Error('subscriptions requires --channel');
-    const events = arg(argv, '--events');
-    if (operation === 'set' && (!events && !argv.includes('--mute') || events && argv.includes('--mute')))
-      throw new Error('Choose --events TYPE,TYPE or --mute');
-    console.log(JSON.stringify(await agentRequest('POST', operation === 'set' ? '/api/agent/subscriptions' : '/api/agent/subscriptions/reset',
-      { channel, threadId, ...(operation === 'set' ? { eventTypes: events ? events.split(',') : [] } : {}) }, token), null, 2)); return;
   }
 
   if (cmd === "send") {
@@ -433,8 +391,8 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     for (const hit of result.hits) {
-      const room = hit.channelType === "dm" ? hit.channelName : `#${hit.channelName}`;
-      console.log(`${hit.seq} ${room} ${hit.authorName}: ${hit.body}`);
+      const where = hit.channelType === "dm" ? hit.channelName : `#${hit.channelName}`;
+      console.log(`${hit.seq} ${where} ${hit.authorName}: ${hit.body}`);
     }
     if (result.hasMore) console.log("more: search --q … --before " + result.hits[result.hits.length - 1]!.seq);
     return;

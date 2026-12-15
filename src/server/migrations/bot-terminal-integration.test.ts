@@ -24,11 +24,13 @@ function rowsOf(db: DatabaseSync): Record<string, unknown[]> {
     [String(name), db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
 }
 
-// drop_jev and drop_telegram remove these tables later in the chain, with their rows.
+// drop_jev, drop_telegram and drop_unused_coordination remove these tables later in the chain, with their rows.
 const DROPPED_LATER = new Set(["jev_calls", "adaptive_topology_executions", "adaptive_topology_events",
   "adaptive_evidence_runs", "adaptive_evidence_attempts", "telegram_state", "telegram_bot_state", "telegram_bot_identities",
   "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
-  "telegram_delivery_parts", "telegram_failures", "telegram_update_failures"]);
+  "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
+  "rooms", "room_acks", "room_events", "room_tasks", "source_links", "task_request_aliases", "notification_subscriptions",
+  "routing_outcomes", "worker_capabilities"]);
 
 function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, unknown[]>): void {
   const after = rowsOf(db);

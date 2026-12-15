@@ -6,7 +6,6 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import type { TaskSnapshot } from '../shared/tasks.ts';
-import type { RoomView } from '../shared/rooms.ts';
 import type { Message } from '../shared/types.ts';
 import { Hive } from './hive.ts';
 import { startServer } from './serve.ts';
@@ -52,22 +51,14 @@ async function fixture(t: TestContext) {
       body: body === undefined ? undefined : JSON.stringify(body) });
     return { status: response.status, body: await response.json() as T };
   };
-  const contract = { instructions: 'Review a shared fixture. Only fixture work; no external writes.',
-    coordinator: brain.agent.name, participants: [worker.agent.name] };
   const taskContract = { objective: 'Inspect the shared fixture', scope: ['Fixture only'], nonGoals: [],
     acceptanceCriteria: ['Return a reviewed result'], dependencies: [], evidenceSeqs: [] };
-  return { hive, brain, worker, channel, contract, taskContract, frame, request };
+  return { hive, brain, worker, channel, taskContract, frame, request };
 }
 
-test('HTTP and Human WebSocket expose the same typed task/room contract through review and exact retry', { timeout: 15000 }, async t => {
-  const f = await fixture(t), roomUrl = `/api/ui/channels/${f.channel.id}/room`;
-  const configured = await f.request(roomUrl, undefined, { requestId: 'wire-config', expectedRevision: 0,
-    action: { type: 'configure', reason: 'Human fixture', contract: f.contract } });
-  assert.equal(configured.status, 200);
-  assert.deepEqual(await f.frame<{ channelId: string; archived: boolean }>('room', room => room.channelId === f.channel.id),
-    { channelId: f.channel.id, archived: false });
-  const input = { requestId: 'wire-assign', channel: f.channel.id, worker: f.worker.agent.name,
-    room: { contractVersion: 1, actionKey: 'wire-work' }, contract: f.taskContract };
+test('HTTP and Human WebSocket expose the same typed task contract through review and exact retry', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  const input = { requestId: 'wire-assign', channel: f.channel.id, worker: f.worker.agent.name, contract: f.taskContract };
   const assigned = await f.request<TaskReply>('/api/agent/tasks', f.brain.token, input);
   assert.equal(assigned.status, 200);
   const initial = assigned.body.task as TaskSnapshot;
@@ -77,9 +68,6 @@ test('HTTP and Human WebSocket expose the same typed task/room contract through 
   assert.equal(message.taskEvent!.action.type, 'assign');
   assert.equal(message.taskEvent!.actorRole, 'brain');
   assert.equal(message.threadId, null);
-  const ack = await f.request(`/api/agent/channels/${f.channel.id}/room`, f.worker.token,
-    { requestId: 'wire-rules-ack', expectedRevision: 1, action: { type: 'acknowledge', contractVersion: 1 } });
-  assert.equal(ack.status, 200);
   const post = async (requestId: string, expectedRevision: number, action: unknown, token = f.worker.token) => {
     const response = await f.request<TaskReply>(`/api/agent/tasks/${initial.id}/events`, token, { requestId, expectedRevision, action });
     assert.equal(response.status, 200, JSON.stringify(response.body));
@@ -93,15 +81,19 @@ test('HTTP and Human WebSocket expose the same typed task/room contract through 
     checks: [{ name: 'fixture', outcome: 'passed', evidenceSeqs: [] }], gaps: [], evidenceSeqs: [] } })).state, 'result_submitted');
   const completed = await post('wire-review', 3, { type: 'review', decision: 'accepted', summary: 'Independently reviewed', evidenceSeqs: [] }, f.brain.token);
   assert.equal(completed.state, 'accepted_complete');
-  const room = (await f.request(roomUrl)).body as RoomView;
-  assert.equal(room.activeTaskCount, 0); assert.equal(room.tasks[0]!.state, 'accepted_complete');
-  assert.equal(room.room!.state, 'active', 'finishing a task must not independently archive its room');
   let published = 0;
   const listener = () => { published++; }; f.hive.bus.on('task', listener); t.after(() => f.hive.bus.off('task', listener));
   const retry = await f.request<TaskReply>('/api/agent/tasks', f.brain.token, input);
   assert.equal(retry.status, 200); assert.equal(retry.body.duplicate, true);
   assert.deepEqual(retry.body.task, completed); assert.deepEqual(retry.body.message, assigned.body.message);
   assert.equal(published, 0, 'an exact retry must not republish a completed operation');
+  // The removed room field is refused, not ignored: an old client learns its assignment did not go through.
+  const stale = await f.request('/api/agent/tasks', f.brain.token, { ...input, requestId: 'wire-room', room: { contractVersion: 1, actionKey: 'k' } });
+  assert.equal(stale.status, 400);
+  const archived = await f.request<{ archived: boolean }>(`/api/ui/channels/${f.channel.id}/archive`, undefined, {});
+  assert.deepEqual(archived, { status: 200, body: { archived: true } });
+  assert.deepEqual(await f.frame<{ channelId: string; archived: boolean }>('channel-archive', event => event.channelId === f.channel.id),
+    { channelId: f.channel.id, archived: true });
 });
 
 test('HTTP rejects missing credentials, cross-project reads and forged coordination authority without partial state', { timeout: 15000 }, async t => {
@@ -112,11 +104,11 @@ test('HTTP rejects missing credentials, cross-project reads and forged coordinat
     channel: f.channel.id, contract: f.taskContract });
   const url = `/api/agent/tasks/${assigned.task.id}`;
   assert.equal((await f.request(url)).status, 401);
-  for (const target of [url, `/api/agent/channels/${f.channel.id}/room`]) {
+  for (const target of [url, `/api/agent/channels/${f.channel.id}/messages`]) {
     const rejected = await f.request(target, outsider.token);
     assert.ok([403, 404].includes(rejected.status));
     assert.equal(Object.hasOwn(rejected.body, 'task'), false);
-    assert.equal(Object.hasOwn(rejected.body, 'room'), false);
+    assert.equal(Object.hasOwn(rejected.body, 'messages'), false);
     assert.ok(!JSON.stringify(rejected.body).includes(f.taskContract.objective));
   }
   const wrongRole = await f.request(`${url}/events`, f.worker.token,
@@ -127,7 +119,6 @@ test('HTTP rejects missing credentials, cross-project reads and forged coordinat
   assert.equal(forgedActor.status, 400);
   assert.deepEqual(f.hive.tasks.get(f.worker.agent, assigned.task.id), assigned.task);
   assert.equal(countRows(f.hive, 'task_events', { task_id: assigned.task.id }), 1);
-  assert.equal(f.hive.rooms.peek(f.channel.id), null);
 });
 
 test('plain message bodies retain embedded NUL through HTTP, WebSocket and history on Node 22.13', { timeout: 15000 }, async t => {
@@ -142,7 +133,7 @@ test('plain message bodies retain embedded NUL through HTTP, WebSocket and histo
   assert.equal(f.hive.tasks.has(message.id), false, 'ordinary messaging remains unstructured');
 });
 
-test('Human UI creation and explicit invitation remain separate from declaring room participants', { timeout: 15000 }, async t => {
+test('Human UI creation and explicit invitation remain separate from assigning work in a channel', { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const created = await f.request<{ channel: { id: string; memberIds: string[] } }>('/api/ui/channels', undefined,
     { name: 'explicit-invitations', type: 'private', memberNames: [f.brain.agent.name], project: f.channel.project });
@@ -150,28 +141,23 @@ test('Human UI creation and explicit invitation remain separate from declaring r
   const channel = created.body.channel;
   assert.ok(channel.memberIds.includes('human'));
   assert.ok(!channel.memberIds.includes(f.worker.agent.id));
-  const url = `/api/ui/channels/${channel.id}/room`;
-  const configure = { requestId: 'invitation-contract', expectedRevision: 0,
-    action: { type: 'configure', reason: 'Human invitation fixture', contract: f.contract } };
-  const rejected = await f.request(url, undefined, configure);
-  assert.equal(rejected.status, 400, 'a contract cannot grant a worker channel membership');
-  assert.match(String(rejected.body.error), /invited worker/);
-  assert.equal(f.hive.rooms.peek(channel.id), null);
+  const assign = { requestId: 'invitation-task', channel: channel.id, worker: f.worker.agent.name, contract: f.taskContract };
+  const rejected = await f.request('/api/agent/tasks', f.brain.token, assign);
+  assert.equal(rejected.status, 403, 'a task cannot grant a worker channel membership');
+  assert.match(String(rejected.body.error), /already have access/);
+  assert.equal(countRows(f.hive, 'task_records', { channel_id: channel.id }), 0);
   const invited = await f.request<{ channel: { memberIds: string[] } }>(`/api/ui/channels/${channel.id}/invite`, undefined,
     { names: [f.worker.agent.name] });
   assert.equal(invited.status, 200);
   assert.ok(invited.body.channel.memberIds.includes(f.worker.agent.id));
-  const configured = await f.request<RoomView>(url, undefined, configure);
-  assert.equal(configured.status, 200);
-  assert.equal(configured.body.room!.revision, 1, 'a definitively rejected request has not consumed its ID');
-  const workerView = await f.request<RoomView>(`/api/agent/channels/${channel.id}/room`, f.worker.token);
+  const assigned = await f.request<TaskReply>('/api/agent/tasks', f.brain.token, assign);
+  assert.equal(assigned.status, 200);
+  assert.equal(assigned.body.duplicate, false, 'a definitively rejected request has not consumed its ID');
+  const workerView = await f.request<{ task: TaskSnapshot }>(`/api/agent/tasks/${assigned.body.task.id}`, f.worker.token);
   assert.equal(workerView.status, 200);
-  assert.deepEqual(workerView.body.room, configured.body.room);
-  const humanHistory = await f.request<{ history: unknown[] }>(`${url}/history`);
-  assert.equal(humanHistory.status, 200);
-  assert.deepEqual(humanHistory.body.history, f.hive.rooms.history(f.hive.identity.getAgent('human'), channel.id));
+  assert.equal(workerView.body.task.channelId, channel.id);
   const outsider = f.hive.identity.join({ role: 'worker', seniority: 'mid' });
-  assert.equal((await f.request(`/api/agent/channels/${channel.id}/room`, outsider.token)).status, 403);
+  assert.equal((await f.request(`/api/agent/tasks/${assigned.body.task.id}`, outsider.token)).status, 403);
 });
 
 test('Human thread snapshots expose structured state but generic thread edits cannot bypass brain review', { timeout: 15000 }, async t => {

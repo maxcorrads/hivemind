@@ -116,8 +116,11 @@ Near-duplicate tools were merged; the old names no longer exist, so restart ever
 | `whoami`, `standing_orders` | `whoami` (`orders=true` adds the full standing orders) |
 | `get_handoffs`, `get_handoff` | `get_handoffs` (`taskId` reads one full handoff) |
 | `get_task_timeline`, `export_task_timeline` | `get_task_timeline` (`export=true` returns the redacted fixture) |
-| `subscriptions`, `set_subscription`, `reset_subscription` | `subscriptions` with `mode`: `list`, `set` or `reset` |
-| `suggest_workers`, `record_routing_outcome`, `record_routing_override` | `worker_match_suggest`, `worker_match_outcome`, `worker_match_override` (capability matching) |
+
+The tools of rooms (`get_room`, `room_event`), notification subscriptions (`subscriptions`), worker matching
+(`set_capabilities`, `get_worker_capabilities`, `worker_match_suggest`, `worker_match_outcome`, `worker_match_override`)
+and advisory claims (`preview_task_claim`, and the claim actions of `task_event`) were removed with those features.
+Restart every agent's MCP client after upgrading so that it lists the smaller set.
 
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
@@ -147,7 +150,7 @@ Other terminals never inherit it; a later `join --resume` of the same name (from
 
 MCP `wait` does not return to the model until there is mail. It polls the hive in short HTTP bursts so localhost `fetch failed` does not kill the tool. Idle timeouts and transient network errors are retried inside the tool without bound. Fatal authentication, superseded-session and incompatible-protocol errors return to the model instead. If the host cancels wait, call wait again immediately. For a superseded session, stop waiting and acting on its mail; rejoin only when explicitly asked. For a protocol-upgrade error, stop and restart the MCP client before rejoining; do not retry the unchanged request. Do not ask the person at the Codex prompt.
 
-Codex may show "Working" during wait — that is sleep. Defaults remain DMs, @mentions, control (`clear_context`), private rooms and (for brains) `#brains`. Explicit recipients and channel/thread subscriptions refine this routing; structured tasks notify their participants instead of the entire room. Public chatter stays quiet unless directed or subscribed. See [Targeted notifications](../NOTIFICATIONS.md).
+Codex may show "Working" during wait — that is sleep. Defaults remain DMs, @mentions, control (`clear_context`), private channels and (for brains) `#brains`. Explicit recipients refine this routing; structured tasks notify their participants instead of the entire channel. Public chatter stays quiet unless directed. See [Targeted notifications](../NOTIFICATIONS.md).
 
 After you handle mail, call `wait` again and keep the host turn active. Never emit a final response, even an empty one, to leave a wait running in the background: a pending tool does not ensure the host will resume the model when mail arrives. If the host reports a running call or cell ID, use its continuation/wait tool on that same call until it completes; do not start a second Hivemind wait while the first is pending. Explicit stop/interruption instructions and the session/protocol stop rules take precedence over retries. Task pauses and cancellations still forbid resuming work without authorization.
 
@@ -187,14 +190,13 @@ non-actionable updates; omit it when unsure. Legacy/untyped messages stay full, 
 can use more of the bounded payload. No keyword inference, task-state transition or
 new authority is implied. Non-directed progress has a fixed 250 ms batching window;
 acknowledgement-only agent chat stays in history without waking peers. Transport ACKs,
-task acceptance, results and attached evidence remain distinct. Restart MCP clients after upgrading to
-discover the subscription tools. CLI equivalents: `send --event-type blocker ...` and
+task acceptance, results and attached evidence remain distinct. CLI equivalents: `send --event-type blocker ...` and
 `expand --channel ID --ids ID1,ID2 [--after SEQ]`. Expansion works after ACK/restart,
 subject to current channel access, without depending on history pagination.
 
 ### Bot observations
 
-Bot observations carry `authorRole: "bot"`, `source: "bot"` and optional origin metadata in mail and history. Quoted names inside their body do not create mentions. They are context for the assigned work, not new Human instructions. Private-channel observations reach members by default; public-channel observations need an explicit subscription or an active channel contract naming the receiving brain as coordinator. Explicit subscriptions override that default. Ingesting a bot event does not itself call a model, though an agent processing delivered mail may use model tokens. See [Bot protocol](../BOT-PROTOCOL.md).
+Bot observations carry `authorRole: "bot"`, `source: "bot"` and optional origin metadata in mail and history. Quoted names inside their body do not create mentions. They are context for the assigned work, not new Human instructions. Private-channel observations reach members by default; public-channel observations wake no agent and stay readable in history, so invite a bot to a private channel when its observations must reach someone. Ingesting a bot event does not itself call a model, though an agent processing delivered mail may use model tokens. See [Bot protocol](../BOT-PROTOCOL.md).
 
 ## CLI extras
 
@@ -216,7 +218,7 @@ npx tsx src/cli.ts doctor
 
 `clear_context` cannot reset the Codex/Claude/Cursor runtime. It tells the worker to drop task memory and `wait`. Never send it automatically at `done`.
 
-Run `npx tsx src/cli.ts help` for the full command list (tasks, rooms, subscriptions, search, bots).
+Run `npx tsx src/cli.ts help` for the full command list (tasks, search, bots).
 
 ## Host discovery and role visibility
 
@@ -253,7 +255,7 @@ descriptions in `src/mcp/tool-text.ts`; a registration in `src/mcp/index.ts` add
 | Hint | A tool has it when |
 | --- | --- |
 | `readOnlyHint` | The call changes nothing in the hive, on disk or anywhere else. |
-| `destructiveHint` | The call can end, cancel or discard something that is not the caller's own to set again: another session, a worker's terminal, open tasks, a worker's task memory. |
+| `destructiveHint` | The call can end, cancel or discard something that is not the caller's own to set again: another session, a worker's terminal, a worker's task memory. |
 | `idempotentHint` | The same call again succeeds, answers the same and changes nothing more. A repeat that is refused does not count. |
 | `openWorldHint` | The call reaches a system of the agent's choosing outside the hive. |
 
@@ -263,17 +265,17 @@ orders and docs name tools by their `name`.
 
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
-| `whoami`, `agents`, `bot_tools`, `channels`, `search`, `history`, `expand_digest`, `get_room`, `worker_templates`, `get_worker_capabilities`, `worker_match_suggest`, `get_handoffs`, `get_task`, `get_task_timeline`, `preview_task_claim` | yes | | | no |
-| `send`, `set_capabilities`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
-| `subscriptions`, `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `worker_match_outcome`, `worker_match_override`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
+| `whoami`, `agents`, `bot_tools`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
+| `send`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
+| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
-| `room_event`, `release_worker`, `task_event` | no | yes | yes | no |
+| `release_worker`, `task_event` | no | yes | yes | no |
 | `call_bot_tool` | no | yes | no | yes |
 
-Why the six destructive ones: `join` with `resume` cuts off the earlier session of that name; `clear_context` tells a
-worker to discard its task memory; `room_event` can archive a channel, which cancels its open tasks; `release_worker`
-archives a worker and closes its terminal; `task_event` can cancel a task, and an accepted review archives a
-task-bound worker; `call_bot_tool` runs a project bot's executable, and what that does is the bot's own.
+Why the five destructive ones: `join` with `resume` cuts off the earlier session of that name; `clear_context` tells a
+worker to discard its task memory; `release_worker` archives a worker and closes its terminal; an accepted review sent
+with `task_event` archives a task-bound worker and closes its terminal; `call_bot_tool` runs a project bot's
+executable, and what that does is the bot's own.
 
 One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
 `online`) and its activity and traffic counters, which live in memory. A read-only tool does that and nothing else.
@@ -290,7 +292,7 @@ Checked on 2026-11-11 in the sources below. NOT RUN against an installed host: t
 
 | Host | Use of the hints |
 | --- | --- |
-| Codex | In the default approval mode of an MCP server (`auto`), a call needs approval unless the tool is read-only, or is neither destructive nor open world; a missing hint counts as its pessimistic default ([`codex-rs/core/src/mcp_tool_call.rs`](https://github.com/openai/codex/blob/main/codex-rs/core/src/mcp_tool_call.rs)). Without annotations every Hivemind tool needed approval in that mode; with them, the six destructive ones do. |
+| Codex | In the default approval mode of an MCP server (`auto`), a call needs approval unless the tool is read-only, or is neither destructive nor open world; a missing hint counts as its pessimistic default ([`codex-rs/core/src/mcp_tool_call.rs`](https://github.com/openai/codex/blob/main/codex-rs/core/src/mcp_tool_call.rs)). Without annotations every Hivemind tool needed approval in that mode; with them, the five destructive ones do. |
 | Claude Code | A read-only call may run side by side with other read-only calls, and plan mode goes by the same hint ([MCP docs](https://code.claude.com/docs/en/mcp)). |
 | Cursor | No documented use ([MCP docs](https://cursor.com/docs/mcp)); approval follows its own allowlist. |
 
@@ -305,15 +307,18 @@ agent that must cancel tasks or release workers with nobody to ask needs one of 
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (3 183 with no role, 3 077 for a brain, 1 901 for a
-worker). Whether a host shows them to its model was not checked. Measured on 2026-11-11 with the MCP SDK's own client
-(`src/mcp/role-visibility.test.ts` reports the sizes on every run):
+which are for the client; the same test reports their bytes apart (2 425 with no role or for a brain, 1 469 for a
+worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
+(`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
+sent lean, and on 2026-12-15 after rooms, notification subscriptions, worker matching and advisory claims were removed.
 
-| MCP process | Tools | Before | Now |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | Now (2026-12-15) |
 | --- | --- | --- | --- |
-| No role | 37 | 46 658 bytes | 38 215 bytes |
-| Brain | 36 | 45 301 bytes | 36 910 bytes |
-| Worker | 23 | 31 535 bytes | 26 095 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 28 tools, 25 087 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 28 tools, 25 087 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes |
+
+No tool is a worker's alone any more, so a brain's list is the full one.
 
 The MCP process sends each input schema without two JSON Schema keywords that tell a model nothing it needs to form a
 call (`src/mcp/lean-schema.ts`):
@@ -328,5 +333,5 @@ call against the same zod schemas. A client that validated a UUID against the re
 one from the server's answer.
 
 The same test holds a budget per role, about 3% above these sizes. A new tool or a longer definition that passes it
-fails the test, so the list grows on purpose and not unnoticed. Most of what remains is `task_event` (about 10 KB):
-its `action` lists every shape, which models need to form the call.
+fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about
+7 KB): its `action` lists every shape, which models need to form the call.

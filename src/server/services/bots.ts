@@ -1,6 +1,6 @@
 import { botMessageSchema, botCredentialSchema, createBotSchema } from "../../shared/bot-message.ts";
 import { HiveError, type Agent, type BotCredentialView, type BotEvent, type Message } from "../../shared/types.ts";
-import type { RoomStore } from "../rooms.ts";
+import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { TimelineStore } from "../timeline.ts";
 import type { DeliveryService } from "./delivery.ts";
 import type { FileService } from "./files.ts";
@@ -16,7 +16,7 @@ export type BotServiceDeps = Core & {
   readonly messageQueries: Pick<MessageReader, "getMessageById">;
   readonly files: Pick<FileService, "validateAttachments" | "bindAttachments">;
   readonly delivery: Pick<DeliveryService, "wakeMembers">;
-  readonly rooms: Pick<RoomStore, "archived">;
+  readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly timeline: Pick<TimelineStore, "recordMessage">;
 };
 
@@ -159,7 +159,7 @@ export class BotService {
         if (previous.payload_hash !== payloadHash) throw new HiveError(409, "Event ID already used with different content; use a new revision/event ID");
         return { messageId: previous.message_id, duplicate: true };
       }
-      if (this.deps.rooms.archived(ch.id)) throw new HiveError(409, 'Channel is archived; suspend this source link. Do not discard undelivered source events.');
+      if (this.deps.archives.archived(ch.id)) throw new HiveError(409, 'Channel is archived; stop posting here. Do not discard undelivered source events.');
       this.deps.files.validateAttachments(actor, input.attachmentIds);
       const messageId = crypto.randomUUID();
       this.db.prepare(`INSERT INTO messages (id, channel_id, thread_id, author_id, body, kind, mentions, created_at, event_type)

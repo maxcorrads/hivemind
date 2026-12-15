@@ -7,12 +7,9 @@ import { test, type TestContext } from 'node:test';
 import { Hive } from './hive.ts';
 import { createApp } from './app.ts';
 import { HiveError } from '../shared/types.ts';
-import type { CapabilityCard } from '../shared/routing.ts';
 import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
 
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
-const card: CapabilityCard = { enabled: true, capabilities: ['typescript'], modes: ['implementation'], model: null,
-  host: null, availableContext: null, availability: 'available', maxInProgress: 1 };
 const spec = (seniority: 'junior' | 'mid' | 'senior', focus: string): WorkerTemplateSpec => ({
   label: `${seniority} Codex`, description: 'Task worker', software: 'codex2', model: '', effort: '', extraFlags: '',
   environment: {}, secretNames: [], seniority, focus, maxConcurrent: 2, enabled: true,
@@ -108,24 +105,6 @@ test('Human edits a pending worker survive retarget and stale launch claim field
   assert.equal(claimed.agent.focus, 'human focus');
 });
 
-test('Human and worker capability edits preserve revision ownership and notify the worker', async t => {
-  const f = fixture(t), id = f.worker.agent.id;
-  const denied = await f.call('PUT', `/api/ui/agents/${f.brain.agent.id}/capability`, { expectedRevision: 0, card });
-  assert.notEqual(denied.status, 200);
-  const first = await f.call('PUT', `/api/ui/agents/${id}/capability`, { expectedRevision: 0, card });
-  assert.equal(first.status, 200, JSON.stringify(first.json));
-  assert.equal(first.json.capability.revision, 1);
-  assert.equal(first.json.capability.lastEditorId, f.human.id);
-  const dm = f.hive.channels.openDm(f.human, f.worker.agent.name);
-  const controls = f.hive.messageQueries.listMessages(f.human, dm.id, { limit: 20 }).messages;
-  assert.ok(controls.some(message => message.kind === 'control' && /get_worker_capabilities/.test(message.body)));
-  const conflict = await f.call('PUT', `/api/ui/agents/${id}/capability`, { expectedRevision: 0, card });
-  assert.equal(conflict.status, 409);
-  const second = f.hive.routing.set(f.worker.agent, { expectedRevision: 1, card: { ...card, availability: 'busy' } });
-  assert.equal(second.lastEditorId, id, 'worker card authoring remains available');
-  assert.equal(f.hive.management.overview(f.human, id).capability?.revision, 2);
-});
-
 test('remove impact changes with a launch and closes task-bound work, job and native session', t => {
   const f = fixture(t);
   const template = f.hive.workerTemplates.create(f.human, f.project.id, { slug: 'codex', spec: spec('mid', 'task') });
@@ -175,7 +154,6 @@ test('management HTTP routes reject agent Bearer tokens and validate Human obser
   for (const [method, path, body] of [
     ['GET', `/api/ui/agents/${id}/overview`],
     ['PATCH', `/api/ui/agents/${id}/identity`, { expectedRevision: 1, focus: 'no' }],
-    ['PUT', `/api/ui/agents/${id}/capability`, { expectedRevision: 0, card }],
     ['GET', `/api/ui/agents/${id}/remove-impact`],
     ['GET', `/api/ui/agents/${id}/lifecycle`],
     ['POST', `/api/ui/agents/${id}/runtime-event`, { kind: 'stop_observed', session: 'hm-panel-old-alias' }],

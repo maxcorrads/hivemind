@@ -10,7 +10,7 @@ import type { ToolName } from "./tool-text.ts";
  * - Read-only: the call changes nothing in the hive, on disk or anywhere else. The caller's own presence and activity,
  *   which every request records, do not count. src/mcp/tool-annotations.test.ts holds every read-only tool to this.
  * - Destructive: the call can end, cancel or discard something that is not the caller's own to set again: another
- *   session, a worker's terminal, open tasks, a worker's task memory.
+ *   session, a worker's terminal, a worker's task memory.
  * - Repeatable: the same call again succeeds, answers the same and changes nothing more.
  * - Outside: the call reaches a system of the agent's choosing outside the hive.
  */
@@ -32,28 +32,15 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   expand_digest: READS,
   // Without requestId every call posts another message.
   send: writes(),
-  // The caller's own rule: set and reset replace it, and the caller can set it again.
-  subscriptions: writes({ repeatable: true }),
-  get_room: READS,
-  // archive cancels every open task of the channel, which closes the terminals of their task-bound workers.
-  room_event: writes({ destructive: true, repeatable: true }),
   assign_task: writes({ repeatable: true }),
   job_event: writes({ repeatable: true }),
   worker_templates: READS,
   request_worker: writes({ repeatable: true }),
   // Archives the worker and closes its terminal.
   release_worker: writes({ destructive: true, repeatable: true }),
-  get_worker_capabilities: READS,
-  // The same expectedRevision is refused the second time.
-  set_capabilities: writes(),
-  worker_match_suggest: READS,
-  worker_match_outcome: writes({ repeatable: true }),
-  // Its requestId is remembered for 24 hours.
-  worker_match_override: writes({ repeatable: true }),
   get_handoffs: READS,
   get_task: READS,
   get_task_timeline: READS,
-  preview_task_claim: READS,
   // An accepted review archives a task-bound worker and closes its terminal.
   task_event: writes({ destructive: true, repeatable: true }),
   // Offers mail: it records the delivery and moves the inbox on.

@@ -249,16 +249,12 @@ test("channel pages scope thread aggregates to their window and read them throug
   assert.doesNotMatch(plan(hive, counts), /SCAN messages/);
 });
 
-test("the UI snapshot estimates each agent's inbox once, and room history uses its index", async (t) => {
-  const { hive, human, project } = setup(t);
+test("the UI snapshot estimates each agent's inbox once", async (t) => {
+  const { hive, project } = setup(t);
   hive.identity.join({ role: "brain", project: project.slug });
   const agents = hive.identity.listAgents().filter(agent => agent.role === "brain" || agent.role === "worker").length;
   const estimate = t.mock.method(InboxReader.prototype, "estimate");
   const snapshot = await (await createApp(hive).request("/api/ui/snapshot")).json() as { queued: Record<string, number>; inbox: Record<string, unknown> };
   assert.equal(estimate.mock.callCount(), agents);
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
-  const observed = record(t, hive);
-  hive.rooms.history(human, "general");
-  const history = observed.calls.find(call => /FROM room_events/.test(call.sql))!; observed.restore();
-  assert.match(plan(hive, history), /SEARCH room_events USING INDEX idx_room_events_channel_revision \(channel_id=\? AND revision<\?\)/);
 });
