@@ -42,13 +42,13 @@ enum Dialogs {
   }
 
   /// The raw text typed, or nil on Cancel; the caller validates it.
-  static func askPort(title: String = "Server Port", current: ServerPort, defaultPort: ServerPort = .default, info: String) -> String? {
+  static func askPort(current: ServerPort, info: String) -> String? {
     activate()
     let alert = NSAlert()
-    alert.messageText = title
+    alert.messageText = "Server Port"
     alert.informativeText = info
     let field = NSTextField(string: current.description)
-    field.placeholderString = defaultPort.description
+    field.placeholderString = ServerPort.default.description
     field.frame = NSRect(x: 0, y: 0, width: 120, height: 24)
     alert.accessoryView = field
     alert.addButton(withTitle: "Save")
@@ -57,7 +57,7 @@ enum Dialogs {
     alert.window.initialFirstResponder = field
     switch alert.runModal() {
     case .alertFirstButtonReturn: return field.stringValue
-    case .alertThirdButtonReturn: return defaultPort.description
+    case .alertThirdButtonReturn: return ServerPort.default.description
     default: return nil
     }
   }

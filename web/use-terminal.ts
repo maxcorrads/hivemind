@@ -5,10 +5,10 @@ import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
-  TERMINAL_EVENT, brokerUnavailableHint, decodeTerminalData, encodeTerminalInput, inNativeApp, onMacDesktop, onNativePlatform,
-  launchAccountProblem, parseTerminalEvent, postNative, reportedNativePlatform, serverUnverifiedHint, terminalDataLength, terminalLaunchItems,
-  templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize, tmuxInstallHint,
-  TERMINAL_BROKER_LIMITS, type ConversationAgent, type NativePlatform, type TerminalEvent,
+  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, decodeTerminalData, encodeTerminalInput, inNativeApp,
+  launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
+  templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
+  TERMINAL_BROKER_LIMITS, type ConversationAgent, type TerminalEvent,
   type TerminalKillFailure, type TerminalMessage, type TerminalSessionInfo, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
 
@@ -27,11 +27,6 @@ export type AccountPreparation = { ok: boolean; loggedIn: boolean; error?: strin
 export type TerminalState = {
   /** False in a browser: no terminal UI at all. */
   native: boolean;
-  /**
-   * Which app hosts the page: null in a browser. "macos" until the app says otherwise, as Hivemind.app on the Mac,
-   * which predates the field, never does; the iOS app says "ios" in its answer to ready and in every terminal-status.
-   */
-  platform: NativePlatform | null;
   /** Null until the app reports them. */
   tmux: Status["tmux"] | null;
   broker: Status["broker"] | null;
@@ -112,7 +107,7 @@ type StreamEntry = {
 /** How much input typed before the stream is attached is kept for it (64 KiB); older keys beyond are dropped. */
 export const HELD_INPUT_BYTES = 64 * 1024;
 
-const BROWSER_STATE: TerminalState = { native: false, platform: null, tmux: null, broker: null, sessions: null,
+const BROWSER_STATE: TerminalState = { native: false, tmux: null, broker: null, sessions: null,
   lastKnownSessions: null, lastError: null };
 const NO_ANSWER = "Hivemind did not answer. Is Hivemind Server running?";
 /** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's transcripts. */
@@ -134,7 +129,7 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
   const attachTimeout = timeouts.attach ?? 10_000;
   const linger = timeouts.linger ?? 1_000;
   let state: TerminalState = {
-    native: true, platform: reportedNativePlatform() ?? "macos", tmux: null, broker: null, sessions: null,
+    native: true, tmux: null, broker: null, sessions: null,
     lastKnownSessions: null, lastError: null,
   };
   const listeners = new Set<() => void>();
@@ -198,12 +193,11 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
    * attaches still waiting are lost, not ended: their viewers attach again once the broker is back.
    */
   const brokerLost = () => {
-    const hint = brokerUnavailableHint(state.platform);
     for (const entry of streams.values()) loseStream(entry);
     for (const [id, request] of pending) {
       pending.delete(id);
       if (request.kind === "attach") loseStream(request.stream);
-      else { win.clearTimeout(request.timer); request.reject(new TerminalRequestError("no-answer", hint)); }
+      else { win.clearTimeout(request.timer); request.reject(new TerminalRequestError("no-answer", BROKER_UNAVAILABLE_HINT)); }
     }
   };
 
@@ -213,7 +207,7 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     switch (detail.type) {
       case "terminal-status": {
         const lost = state.broker === "connected" && detail.broker !== "connected";
-        setState({ platform: detail.platform, tmux: detail.tmux, broker: detail.broker,
+        setState({ tmux: detail.tmux, broker: detail.broker,
           ...(detail.broker === "connected" ? {} : { sessions: null }),
           ...(detail.broker === "unverified" ? { lastKnownSessions: null } : {}) });
         if (lost) brokerLost();
@@ -331,7 +325,6 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     }
   };
   win.addEventListener(TERMINAL_EVENT, onEvent);
-  const offPlatform = onNativePlatform(platform => { if (platform !== state.platform) setState({ platform }); });
 
   const retain = () => {
     if (releaseTimer !== null) { win.clearTimeout(releaseTimer); releaseTimer = null; }
@@ -371,20 +364,20 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     },
     /**
      * Starts (or reuses) one session per launch; resolves with the session names, rejects when refused or unanswered.
-     * `openInTerminal` asks for Terminal.app windows, which only the Mac has: off it, the launch goes without them.
+     * `openInTerminal` asks for Terminal.app windows.
      */
     launch(launches: readonly TerminalSessionLaunch[], openInTerminal: boolean): Promise<TerminalLaunched> {
       const problem = terminalSessionLaunchProblem(launches);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
       const id = newId();
       return request<TerminalLaunched>("launch", {
-        type: "terminal-launch", id, openInTerminal: openInTerminal && onMacDesktop(state.platform),
+        type: "terminal-launch", id, openInTerminal,
         launches: terminalLaunchItems(launches),
       });
     },
-    /** Opens Terminal.app attached to a running session; false when the page could not ask, or off the Mac. */
+    /** Opens Terminal.app attached to a running session; false when the page could not ask. */
     open(session: string) {
-      return onMacDesktop(state.platform) && terminalSessionName(session) !== null && post({ type: "terminal-open", session });
+      return terminalSessionName(session) !== null && post({ type: "terminal-open", session });
     },
     kill(session: string): Promise<void> {
       if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
@@ -485,7 +478,6 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     },
     dispose() {
       win.removeEventListener(TERMINAL_EVENT, onEvent);
-      offPlatform();
       if (releaseTimer !== null) win.clearTimeout(releaseTimer);
       for (const request of pending.values()) {
         if (request.kind !== "attach") win.clearTimeout(request.timer);
@@ -553,22 +545,19 @@ export function agentLiveSession(state: TerminalState, agent: SessionAgent | und
   return label ? liveSession(state, label) : recordedSession(state, agent, agents);
 }
 
+/** `server` offers Start Hivemind Server. */
 export type TerminalBlocker = {
   kind: "server" | "unverified" | "tmux" | "connecting";
   message: string;
-  /** Offer Start Hivemind Server: only Hivemind.app on the Mac can start it; a device cannot. */
-  canStart?: boolean;
 };
 
 /** Why terminals cannot be used right now, or null when they can. */
 export function terminalBlocker(state: TerminalState): TerminalBlocker | null {
   if (!state.native) return null;
-  if (state.broker === "unverified") return { kind: "unverified", message: serverUnverifiedHint(state.platform) };
-  if (state.broker === "unavailable") {
-    return { kind: "server", message: brokerUnavailableHint(state.platform), canStart: onMacDesktop(state.platform) };
-  }
+  if (state.broker === "unverified") return { kind: "unverified", message: SERVER_UNVERIFIED_HINT };
+  if (state.broker === "unavailable") return { kind: "server", message: BROKER_UNAVAILABLE_HINT };
   if (state.broker !== "connected") return { kind: "connecting", message: "Connecting to Hivemind Server…" };
-  if (state.tmux === "missing") return { kind: "tmux", message: tmuxInstallHint(state.platform) };
+  if (state.tmux === "missing") return { kind: "tmux", message: TMUX_INSTALL_HINT };
   if (state.tmux !== "available") return { kind: "connecting", message: "Looking for tmux…" };
   return null;
 }

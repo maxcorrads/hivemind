@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { MessageSource } from './types.ts';
 
 export const traceMetadataSchema = z.object({
   traceId: z.string().uuid().optional(),
@@ -20,7 +21,7 @@ export type TimelineMessageEvent = {
   authorId: string;
   authorName: string;
   authorRole: string;
-  source: 'hive' | 'telegram' | 'bot';
+  source: MessageSource;
   eventType: string | null;
   taskAction: string | null;
   relation: TimelineRelation | null;

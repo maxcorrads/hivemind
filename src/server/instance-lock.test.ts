@@ -29,17 +29,17 @@ test("a second server on the same HIVEMIND_HOME fails fast; the home is free aga
   const dir = home(t);
   const hive = new Hive(path.join(dir, "hive.db"));
   t.after(() => hive.close());
-  const first = startServer({ port: 0, hive, telegram: false });
+  const first = startServer({ port: 0, hive });
   await first.ready;
   const lock = JSON.parse(readFileSync(path.join(dir, INSTANCE_LOCK_FILE), "utf8")) as { pid: number };
   assert.equal(lock.pid, process.pid);
 
-  assert.throws(() => startServer({ port: 0, hive, telegram: false }), (error: unknown) =>
+  assert.throws(() => startServer({ port: 0, hive }), (error: unknown) =>
     error instanceof InstanceLockError && error.message.includes(`pid ${process.pid}`) && error.message.includes(dir));
   const previous = process.env.HIVEMIND_HOME;
   process.env.HIVEMIND_HOME = dir;
   try {
-    assert.throws(() => startServer({ port: 0, telegram: false }), InstanceLockError, "an owned Hive on the same home is refused too");
+    assert.throws(() => startServer({ port: 0 }), InstanceLockError, "an owned Hive on the same home is refused too");
   } finally {
     if (previous === undefined) delete process.env.HIVEMIND_HOME;
     else process.env.HIVEMIND_HOME = previous;
@@ -47,7 +47,7 @@ test("a second server on the same HIVEMIND_HOME fails fast; the home is free aga
 
   await first.shutdown();
   assert.equal(existsSync(path.join(dir, INSTANCE_LOCK_FILE)), false);
-  const second = startServer({ port: 0, hive, telegram: false });
+  const second = startServer({ port: 0, hive });
   await second.ready;
   await second.shutdown();
 });
@@ -55,7 +55,7 @@ test("a second server on the same HIVEMIND_HOME fails fast; the home is free aga
 test("servers on different homes run side by side", async t => {
   const hives = [home(t), home(t)].map(dir => new Hive(path.join(dir, "hive.db")));
   t.after(() => { for (const hive of hives) hive.close(); });
-  const servers = hives.map(hive => startServer({ port: 0, hive, telegram: false }));
+  const servers = hives.map(hive => startServer({ port: 0, hive }));
   await Promise.all(servers.map(server => server.ready));
   await Promise.all(servers.map(server => server.shutdown()));
 });
@@ -65,7 +65,7 @@ test("a lock left by a crashed server is reclaimed", async t => {
   writeLock(dir, deadPid());
   const hive = new Hive(path.join(dir, "hive.db"));
   t.after(() => hive.close());
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   await started.ready;
   const lock = JSON.parse(readFileSync(path.join(dir, INSTANCE_LOCK_FILE), "utf8")) as { pid: number; token: string };
   assert.equal(lock.pid, process.pid);

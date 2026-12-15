@@ -64,7 +64,6 @@ export type PostMessageInput = {
   kind?: Message["kind"];
   eventType?: Message["eventType"];
   control?: ControlAction | null;
-  source?: "hive" | "telegram";
   traceId?: string;
   causeMessageId?: string;
   attachmentIds?: string[];

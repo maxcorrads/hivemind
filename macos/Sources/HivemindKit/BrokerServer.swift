@@ -96,8 +96,8 @@ public final class TerminalBroker {
   public let configPath: String
   /// Called after anything the menu shows changed.
   public var onChange: (@MainActor () -> Void)?
-  /// Server.app signs a Human's native approval after the verified page or
-  /// paired device sends it through this broker. Nil in tests/other hosts.
+  /// Server.app signs a Human's native approval after the verified page
+  /// sends it through this broker. Nil in tests/other hosts.
   public var launcherDecision: (@MainActor (String, TemplateID?, Bool) async -> Result<Void, BrokerProtocolError>)?
 
   public private(set) var isRunning = false

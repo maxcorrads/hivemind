@@ -310,8 +310,6 @@ public enum CodexAppServerScript {
   }
 }
 
-// Foundation.Process does not exist on iOS, which never probes.
-#if os(macOS)
 /// `codex app-server` as a session finds it: the login shell the sessions run (TmuxCommand.shell `-lic`, so ~/.zshrc's
 /// PATH applies) sets the account's variables and unsets the other names after its startup files, as a launch's script
 /// does, then execs codex in the home folder. Stdin carries CodexUsage.probeRequests and stays open until the replies to
@@ -421,4 +419,3 @@ public struct CodexAppServerProbe: CodexProbeRunning {
     return lines
   }
 }
-#endif

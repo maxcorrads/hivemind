@@ -18,7 +18,7 @@ test('fresh real stdio and CLI sessions recover bounded handoffs without token d
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-handoff-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const clients: Client[] = [];
   t.after(async () => {
     try { for (const client of clients) await client.close(); }

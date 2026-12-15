@@ -28,7 +28,6 @@ const messages: Record<string, Message[]> = {
 const snapshot = (): Snapshot => ({
   readInstance: "a11y-fixture", readRevision: 0, readSeq: 3, mentionCounts: {}, you: human, projects: [alpha],
   agents: [human, brain], channels: [general, quiet, dm], unread: {}, mentions: [], mentionsHasMore: false, queued: {},
-  telegram: { running: false, configured: false },
 });
 
 const json = (route: Route, body: unknown, status = 200) =>

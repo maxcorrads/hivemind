@@ -66,7 +66,7 @@ test("UI and agent HTTP accept a 20,000-unit body, even fully \\u-escaped, and r
     assert.equal(rejected.status, 400);
     assert.deepEqual(await rejected.json(), { error: "Invalid request field: body" });
   }
-  // Direct service callers (Telegram inbound, internal writers) keep the explicit length error.
+  // Direct service callers (internal writers) keep the explicit length error.
   assert.throws(() => f.hive.messages.postMessage(f.human, { channel: "general", body: OVER }),
     /Message too long \(20001 > 20000\)/);
 });

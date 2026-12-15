@@ -37,7 +37,7 @@ const status = (expected: number) => (error: unknown) => error instanceof HiveEr
 
 test('two real HTTP claim requests have one winner, stable retries, and no duplicate notification', { timeout: 15000 }, async t => {
   const f = fixture(t), task = f.assign();
-  const server = startServer({ hive: f.hive, port: 0, telegram: false });
+  const server = startServer({ hive: f.hive, port: 0 });
   const port = await server.ready;
   let events = 0; f.hive.bus.on('task', () => events++);
   const inputs = [f.brain, f.other].map((actor, i) => ({ actor, body: { requestId: `race-${i}`, expectedRevision: 1, action: claim(['src/parser']) } }));

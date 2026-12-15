@@ -63,8 +63,7 @@ reload before another save.
 
 DM channel ids and memberships stay stable while their visible labels change. Task projections use the current name;
 historical message bodies retain what was actually written. Existing native terminal labels keep their old name until
-the next launch. Telegram routes remain bound to channel ids; existing remote topic titles may retain the old label.
-A pending launch already dispatched to a native host may also retain its original display label, while its claim ticket
+the next launch. A pending launch already dispatched to a native host may also retain its original display label, while its claim ticket
 still resolves to the current stored identity.
 
 The panel combines identity, current template settings when available, current work/checkpoint, inbox, API response bytes,

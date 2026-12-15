@@ -51,8 +51,7 @@ export const replies = [
 ];
 export const threads = [{ id: id(107), channelId: shipping.id, status: 'open', updatedAt: now - 300000 }];
 const snapshot = { readInstance: 'readme-demo', readRevision: 1, readSeq: 120, mentionCounts: {},
-  you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {},
-  telegram: { running: false, configured: false } };
+  you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {} };
 const templates = [
   ['implementation', 'Implementation', 'codex', 'gpt-6-sol', 'xhigh', 'senior', 2, 'Build scoped features and fix bugs. Work on an isolated branch, verify the changed paths, and report a reviewable result.'],
   ['review', 'Independent review', 'claude', 'claude-opus-5-5', 'xhigh', 'senior', 1, 'Review a completed change independently. Report concrete correctness and regression risks with evidence.'],

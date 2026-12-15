@@ -29,7 +29,6 @@
     "src/server/http.test.ts": 780.035583,
     "src/server/routing.test.ts": 695.761334,
     "src/server/dependency-vite.test.ts": 659.559958,
-    "src/server/telegram-inbound-reliability.test.ts": 638.633333,
     "src/mcp/routing.test.ts": 635.637916,
     "src/mcp/task-claims.test.ts": 573.55175,
     "src/mcp/schema-contract.test.ts": 566.010291,

@@ -14,7 +14,7 @@ import { childEnv } from "../test-support/child-process.ts";
 test("real concurrent/repeated MCP joins reuse the active identity without exposing its token or resetting delivery", { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-join-session-"));
-  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0, telegram: false });
+  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0 });
   const client = new Client({ name: "join-fixture", version: "0" });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["--import", path.join(root,"node_modules/tsx/dist/loader.mjs"), path.join(root,"src/cli.ts"), "mcp"], cwd: dir,
     env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: path.join(dir,"identity"), HIVEMIND_URL: `http://127.0.0.1:${await service.ready}`, HIVEMIND_TOKEN: "" }), stderr: "pipe" });
@@ -55,7 +55,7 @@ test("real concurrent/repeated MCP joins reuse the active identity without expos
 test("an MCP client launched in a Hivemind tmux session reports it on join; the server keeps it as a label", { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-join-terminal-"));
-  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0, telegram: false });
+  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0 });
   const client = new Client({ name: "join-terminal-fixture", version: "0" });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["--import", path.join(root,"node_modules/tsx/dist/loader.mjs"), path.join(root,"src/cli.ts"), "mcp"], cwd: dir,
     env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: path.join(dir,"identity"), HIVEMIND_URL: `http://127.0.0.1:${await service.ready}`, HIVEMIND_TOKEN: "",

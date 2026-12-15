@@ -162,7 +162,7 @@ export class LocalHumanAuth {
       const read = method === "GET" || method === "HEAD";
       const explicit = single(req.headers["x-hivemind-ui"]) === "1" ||
         this.hasSession({ "x-hivemind-human": req.headers["x-hivemind-human"] }, req.socket.localPort);
-      // WebKit (Safari, the macOS and iOS apps) sends neither Origin nor Fetch Metadata when it turns a link
+      // WebKit (Safari, the macOS app) sends neither Origin nor Fetch Metadata when it turns a link
       // into a download (`download` attribute, "Download Linked File"). A file read changes nothing, and a
       // browser that has Fetch Metadata marks another port's request same-site, refused above.
       const contextFreeFileRead = read && site === undefined && req.headers["sec-fetch-site"] === undefined &&

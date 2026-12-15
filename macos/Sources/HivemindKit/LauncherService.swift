@@ -269,7 +269,7 @@ public struct LauncherApproval: Decodable, Equatable, Sendable {
   }
 
   /// Approve/reject comes only from the verified native bridge via the
-  /// broker, including the iOS gateway. A browser has no signed endpoint.
+  /// broker. A browser has no signed endpoint.
   public func decide(requestId: String, templateId: TemplateID?, approve: Bool) async -> Result<Void, BrokerProtocolError> {
     guard UUID(uuidString: requestId) != nil, let current = server(), await verify(current) else {
       return .failure(.init(.unauthorized, "Hivemind Server is unavailable or unverified"))

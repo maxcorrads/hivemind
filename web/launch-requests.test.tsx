@@ -14,7 +14,7 @@ const { createRoot } = await import("react-dom/client");
 const { api } = await import("./api.ts");
 const { LaunchRequests, useLaunchRequests } = await import("./LaunchRequests.tsx");
 const { decideLaunch } = await import("./launch-approval.ts");
-const { TERMINAL_EVENT, resetNativePlatform, runNativeCommand } = await import("./native-bridge.ts");
+const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 after(() => window.happyDOM.close());
 
 const project = { id: "project-1", slug: "acme", name: "Acme" } as Project;
@@ -32,11 +32,7 @@ const request = (patch: Partial<LaunchRequestView> = {}): LaunchRequestView => (
   requestedAt: Date.UTC(2026, 8, 27), decidedBy: null, decidedAt: null, session: null, error: null, capBlocked: false, hostId: null, hostWaiting: false, ...patch,
 });
 
-async function fixture(t: TestContext, native: boolean, initial: LaunchRequestView[] = [request()], platform: "macos" | "ios" = "macos") {
-  resetNativePlatform();
-  if (native && platform === "ios") runNativeCommand({ command: "ready", platform: "ios" }, {
-    jump() {}, forYou() {}, newChannel() {}, settings() {}, toggleTheme() {}, navigate() {},
-  });
+async function fixture(t: TestContext, native: boolean, initial: LaunchRequestView[] = [request()]) {
   let rows = initial;
   let readError: Error | null = null;
   let templateError: Error | null = null;
@@ -63,7 +59,7 @@ async function fixture(t: TestContext, native: boolean, initial: LaunchRequestVi
   const root = createRoot(host);
   let emit: (event: { type: string; payload: unknown }) => void = () => {};
   function Harness({ available = true }: { available?: boolean }) {
-    const queue = useLaunchRequests([project], [brain, worker]);
+    const queue = useLaunchRequests();
     emit = queue.onLiveEvent;
     return <LaunchRequests requests={queue.requests} projects={[project]} agents={[brain, worker]}
       launcherAvailable={available} error={queue.error} loading={queue.loading} onRetry={() => void queue.refresh()}
@@ -73,7 +69,7 @@ async function fixture(t: TestContext, native: boolean, initial: LaunchRequestVi
   const render = async (available = true) => { await act(async () => root.render(<Harness available={available} />)); await settle(); };
   const button = (label: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent?.trim() === label);
   const click = async (label: string) => { const target = button(label); assert.ok(target, label); await act(async () => target.click()); await settle(); };
-  t.after(async () => { await act(async () => root.unmount()); host.remove(); delete win.webkit; resetNativePlatform(); });
+  t.after(async () => { await act(async () => root.unmount()); host.remove(); delete win.webkit; });
   return { host, posted, render, settle, click, button, emit: (event: { type: string; payload: unknown }) => emit(event),
     setRows: (next: LaunchRequestView[]) => { rows = next; }, setReadError: (next: Error | null) => { readError = next; },
     setTemplateError: (next: Error | null) => { templateError = next; } };
@@ -169,19 +165,6 @@ test("Refresh retries a failed template list before allowing approval", async t 
   assert.doesNotMatch(f.host.textContent!, /Template list unavailable/);
   assert.equal(f.host.querySelectorAll("select option").length, 2);
   assert.equal(f.button("Approve")?.disabled, false);
-});
-
-test("a new live request notifies the iOS app once and refreshes its cards", async t => {
-  const f = await fixture(t, true, [], "ios");
-  await f.render();
-  f.setRows([request()]);
-  await act(async () => f.emit({ type: "launch-requests", payload: { request: request() } }));
-  await f.settle();
-  assert.match(f.host.textContent!, /Build the API/);
-  assert.deepEqual(f.posted.filter(message => message.type === "notify").map(message =>
-    ({ tag: message.tag, target: message.target })), [{ tag: "launch-request-1", target: "#/inbox/acme" }]);
-  await act(async () => f.emit({ type: "launch-requests", payload: { request: request() } }));
-  assert.equal(f.posted.filter(message => message.type === "notify").length, 1);
 });
 
 test("Mac approval notification belongs to Server.app and the page emits no duplicate", async t => {

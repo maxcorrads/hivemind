@@ -11,7 +11,7 @@ import "./styles/overlays.css";
 import "./styles/terminal.css";
 import "./styles/task-views.css";
 
-// Modals follow the on-screen keyboard (iOS shrinks only the visual viewport).
+// Modals follow the on-screen keyboard (a touch keyboard shrinks only the visual viewport).
 trackVisualViewport();
 
 createRoot(document.getElementById("root")!).render(

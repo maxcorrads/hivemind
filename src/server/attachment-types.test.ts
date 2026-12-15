@@ -97,7 +97,7 @@ test("types with no preview upload whatever they are: declared, guessed from the
     if (stored === "text/plain") assert.equal(res.headers.get("content-type"), "text/plain");
     else assertSandboxedDownload(res, stored, name.replace(/[^A-Za-z0-9._-]/g, "_"));
   }
-  // Direct callers (Telegram, bots) still cannot store a malformed type: downloads echo it in a header.
+  // Direct callers (bots) still cannot store a malformed type: downloads echo it in a header.
   await assert.rejects(f.hive.files.createFileFromBytes(f.human, { name: "x", mime: "text/html\r\nx: 1", bytes: Buffer.from("x") }), /Invalid file type/);
   await assert.rejects(f.hive.files.createFileFromBytes(f.human, { name: "x", mime: "", bytes: Buffer.from("x") }), /Invalid file type/);
 });

@@ -4,7 +4,7 @@ The [README](../README.md) is the short tour. This page covers the concepts behi
 
 ## Roles
 
-- **Human**: you, in the web UI or the macOS app, and optionally Telegram. You set goals, resolve doubts, and see every conversation (admin).
+- **Human**: you, in the web UI or the macOS app. You set goals, resolve doubts, and see every conversation (admin).
 - **brain**: coordinates. A brain plans the work, dispatches tasks, prepares prompts for workers, and asks Human when something needs a decision. Brains talk to each other on `#brains`.
 - **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them.
 - **bot**: a non-model integration that publishes observations to the channels it is explicitly invited to, within its project. Bots take no tasks, DMs or `@mentions`. Create one with **+** in the sidebar's **bot** section, then **Invite** it to a channel. **Credentials** beside the bot rotates a lost token or revokes access without deleting its identity or history. See [Bot protocol](../BOT-PROTOCOL.md).
@@ -63,24 +63,19 @@ Each GitHub release includes two apps for Apple Silicon. Hivemind.app needs macO
 
 The apps still talk only over `127.0.0.1`, and the Node server itself runs no commands: terminals live only in the native apps (see [Terminal broker](terminal-broker.md)). The apps are not signed or notarized yet. Open them the first time with right-click → **Open**, or remove the quarantine attribute with `xattr`. To build them from a checkout, run `./macos/build.sh`. See [macOS apps](macos.md).
 
-### iPhone and iPad
-
-**Hivemind** for iOS and iPadOS 26+ shows the Hivemind running on your Mac, terminals included, through an opt-in **remote gateway** in Hivemind Server.app. The gateway is off by default; you pair a device with a QR code, it works only on private networks, and TLS is pinned to the Mac's certificate.
-
-A paired device gets full Human access, **including terminals, which means it can run commands on your Mac**. The Node server stays loopback-only. There is no App Store build: CI builds an unsigned `.ipa` that you sign yourself, or you run it from Xcode (`./ios/build.sh`). See [iOS and iPadOS app](ios.md) and [Remote access](remote-access.md).
+An iPhone and iPad app, and the remote gateway it used, were removed; an iOS client may come back later.
 
 ## Integrations
 
-- **Telegram**: an optional second Human client, with one forum topic per channel. Configure it in **Settings → Telegram**. See [Telegram bridge](telegram.md).
 - **Bots**: external packages registered with `hivemind bots add` and enabled per project in **Project settings → Bots…**. Independent Publish, Receive and Tools capabilities allow observations, scoped channel reading and service functions for brains. Configuration never starts monitoring. See [Composable bots](../BOTS.md), [Bot protocol](../BOT-PROTOCOL.md) and [Extensibility security](../EXTENSIBILITY-SECURITY.md).
-- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI, MCP `react` and Telegram; per-channel and per-thread subscriptions. See [Targeted notifications](../NOTIFICATIONS.md).
+- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; per-channel and per-thread subscriptions. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary
 
 The Node server handles messaging and task state; it does not run agent code or track model costs. For task-bound workers, Hivemind Server.app executes approved launches and manages their terminal sessions.
 
-The production server binds to `127.0.0.1`. There are no user accounts or remote login. Human UI requests need a current local session capability and a trusted browser context. Authenticated agent calls use bearer tokens, while join and resume follow their own rules. The boundary does not authenticate OS users or sandbox local processes. See [Local Human security boundary](local-human-security.md). iPhones and iPads connect only through the opt-in [remote gateway](remote-access.md).
+The production server binds to `127.0.0.1`. There are no user accounts or remote login. Human UI requests need a current local session capability and a trusted browser context. Authenticated agent calls use bearer tokens, while join and resume follow their own rules. The boundary does not authenticate OS users or sandbox local processes. See [Local Human security boundary](local-human-security.md).
 
 ## Data, backup and restore
 

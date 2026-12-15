@@ -103,7 +103,7 @@ test("in a browser, Reserve and copy reserves a worker named after the task and 
   assert.match(f.copied(), new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
   assert.match(f.copied(), /claim=hmc_[0-9a-f]{48}/);
   assert.doesNotMatch(f.copied(), /claim=hmc_0{48}/);
-  assert.match(f.host.textContent!, /Its secrets are passed only when it is started from Hivemind\.app or the iPhone app/);
+  assert.match(f.host.textContent!, /Its secrets are passed only when it is started from Hivemind\.app\./);
 });
 
 test("in the apps, Start launches the reserved worker in tmux with its template, so the broker adds the secrets", async t => {

@@ -305,42 +305,40 @@ struct ServerAppControllerTests {
     #expect(sut.status.canStart && sut.status.canStop)
   }
 
-  // MARK: The remote gateway
+  // MARK: State changes
 
-  /// Each state change reaches the gateway as it happens, and the gateway is
-  /// offered a server only while it is `.running`.
-  @Test func announcesEveryStateChangeAndOffersTheGatewayOnlyARunningServer() throws {
+  /// Each state change is announced as it happens, with `instanceSecret`
+  /// already current: the launcher channel, usage probe and hosts react there.
+  @Test func announcesEveryStateChangeWithTheChildsSecret() throws {
     let sut = controller()
-    var seen: [(state: SupervisorState, upstream: GatewayUpstreamServer?)] = []
-    sut.onStateChange = { seen.append(($0, sut.gatewayUpstream)) }
+    var seen: [(state: SupervisorState, secret: InstanceSecret?)] = []
+    sut.onStateChange = { seen.append(($0, sut.instanceSecret)) }
     sut.launch()
     #expect(seen.map(\.state) == [.starting(pid: 100)])
-    #expect(seen.last?.upstream == nil, "not while it starts")
+    let first = try #require(seen.last?.secret, "the child's secret while it starts")
+    #expect(first.hex == launcher.specs.last?.environment[InstanceProof.environmentKey])
     ready()
-    let running = try #require(sut.gatewayUpstream)
-    #expect(seen.last?.upstream == running)
-    #expect(running.port == 7420)
-    #expect(running.secret?.hex == launcher.specs.last?.environment[InstanceProof.environmentKey])
+    guard case .running = seen.last?.state else { Issue.record("no ready announced"); return }
+    #expect(seen.last?.secret == first)
 
     // A crash is announced the moment the supervisor sees the exit.
     launcher.current?.crash()
     guard case .waitingToRestart = seen.last?.state else { Issue.record("no crash announced"); return }
-    #expect(seen.last?.upstream == nil)
+    #expect(seen.last?.secret == nil)
     #expect(sut.instanceSecret == nil)
 
     // The restart is a new server: another secret.
     scheduler.advance(1)
     ready()
-    let restarted = try #require(sut.gatewayUpstream)
-    #expect(restarted.secret != running.secret)
+    let restarted = try #require(sut.instanceSecret)
+    #expect(restarted != first)
 
-    // Stopping (the child still alive) is already no server for the gateway.
     launcher.current?.exitsOnTerminate = false
     sut.stop()
     #expect(seen.last?.state == .stopping(pid: 101))
-    #expect(seen.last?.upstream == nil)
     launcher.current?.crash(status: 0)
     #expect(seen.last?.state == .stopped)
+    #expect(seen.last?.secret == nil)
   }
 
   // MARK: Open Hivemind

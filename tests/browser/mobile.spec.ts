@@ -37,7 +37,7 @@ async function installHive(page: Page) {
   const snap: Snapshot = { readInstance: "mobile-fixture", readRevision: 0, readSeq: 3, mentionCounts: { alpha: 2 },
     you: human, projects: [alpha], agents: [human, { ...human, id: "brain", name: "Beacon", role: "worker", projectId: alpha.id,
       project: alpha.slug }], channels: [general, build, dm], unread: { "dm-beacon": 1 }, mentions: [],
-    mentionsHasMore: false, queued: {}, telegram: { running: false, configured: false } };
+    mentionsHasMore: false, queued: {} };
   await page.route("**/api/**", route => {
     unexpected.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
     return route.fulfill({ status: 501, contentType: "application/json", body: "{}" });

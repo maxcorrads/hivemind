@@ -293,7 +293,7 @@ test("historical request retains template snapshot after delete; project deletio
 test("real HTTP launcher channel bypasses Human cookie, and client disconnect releases long-poll waiter", async t => {
   const f = fixture(t);
   process.env.HIVEMIND_INSTANCE_SECRET = SECRET.toString("hex");
-  const server = startServer({ port: 0, hive: f.hive, telegram: false });
+  const server = startServer({ port: 0, hive: f.hive });
   try {
     const port = await server.ready, base = `http://127.0.0.1:${port}`;
     const target = "/api/launcher/next?timeoutMs=30000";
@@ -318,7 +318,7 @@ test("real HTTP launcher channel bypasses Human cookie, and client disconnect re
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { command: null });
   } finally { await server.shutdown(); }
-  const noSecret = startServer({ port: 0, hive: f.hive, telegram: false });
+  const noSecret = startServer({ port: 0, hive: f.hive });
   try {
     const port = await noSecret.ready;
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/launcher/next?timeoutMs=0`)).status, 404);

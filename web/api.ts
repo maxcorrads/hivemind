@@ -1,6 +1,5 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import type { RoutingRequest, RoutingSuggestions } from '../src/shared/routing.ts';
-import type { TelegramHealth } from "./telegram-health.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
@@ -50,7 +49,6 @@ export type Snapshot = ReadSnapshot & {
   agentWork?: Record<string, AgentWork>;
   /** Bytes the agent API returned per brain/worker since the server started. */
   agentTraffic?: Record<string, AgentTrafficView>;
-  telegram?: { running: boolean; configured: boolean } & TelegramHealth;
   /** A verified Hivemind Server.app can receive launcher commands. */
   launcherAvailable?: boolean;
 };
@@ -89,16 +87,6 @@ export type ProjectBotsView = {
 export type NavStatus = {
   /** Open work per agent id; agents without any are omitted. */
   agentWork: Record<string, AgentWork>;
-};
-
-export type TelegramSettings = TelegramHealth & {
-  running: boolean;
-  configured: boolean;
-  tokenSet: boolean;
-  tokenHint: string | null;
-  allowUserIds: number[];
-  projects: Record<string, number>;
-  diagnosticsPruned?: number; failures?: number;
 };
 
 export type UnreadTarget = { channelId: string; threadId: string | null; seq: number };
@@ -270,16 +258,6 @@ export const api = {
   setAgentLaunchMode: (name: string, mode: "approval" | "auto") =>
     req<{ agent: Agent }>(`/api/ui/agents/${encodeURIComponent(name)}/launch-mode`, {
       method: "PATCH", body: JSON.stringify({ mode }),
-    }),
-  telegram: () => req<TelegramSettings>("/api/ui/telegram"),
-  saveTelegram: (body: {
-    botToken?: string;
-    allowUserIds: Array<number | string>;
-    projects: Record<string, { groupChatId: number | string }>;
-  }) =>
-    req<TelegramSettings>("/api/ui/telegram", {
-      method: "PUT",
-      body: JSON.stringify(body),
     }),
   search: (q: string, project: string, beforeSeq?: number, limit?: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, project });

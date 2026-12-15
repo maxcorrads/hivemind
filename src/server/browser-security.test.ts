@@ -129,7 +129,7 @@ process.stdin.on('end', () => {
   registerBotDefinition(home, manifest);
   const db = path.join(home, "hive.db");
   let hive = new Hive(db);
-  let server = startServer({ port: 0, hive, telegram: false });
+  let server = startServer({ port: 0, hive });
   t.after(async () => { await server.shutdown(); hive.db.close(); rmSync(home, { recursive: true, force: true }); });
   const port = await server.ready;
   const base = `http://127.0.0.1:${port}`;
@@ -162,7 +162,7 @@ process.stdin.on('end', () => {
       await server.shutdown();
       hive.db.close();
       hive = new Hive(db);
-      server = startServer({ port, hive, telegram: false });
+      server = startServer({ port, hive });
       assert.equal(await server.ready, port);
     },
   };

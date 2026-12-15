@@ -18,7 +18,7 @@ test('real MCP and CLI configure the same scoped subscriptions and deliver targe
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-notification-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ port: 0, hive, telegram: false }); const port = await server.ready;
+  const server = startServer({ port: 0, hive }); const port = await server.ready;
   const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const general = hive.channels.getChannel('general', brain.agent.projectId);
   markInboxRead(hive);

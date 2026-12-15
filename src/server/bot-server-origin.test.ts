@@ -12,7 +12,7 @@ for (const proxied of [false, true]) {
   test(`bot lifecycle uses the listening origin (${proxied ? 'preserved-Host proxy' : 'direct HTTP'})`, async () => {
     const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-bot-origin-'));
     const hive = new Hive(path.join(dir, 'hive', 'hive.db'));
-    const started = startServer({ port: 0, hive, telegram: false });
+    const started = startServer({ port: 0, hive });
     let proxy: ReturnType<typeof createServer> | undefined;
     try {
       const port = await started.ready, backend = `http://127.0.0.1:${port}`;

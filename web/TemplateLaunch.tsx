@@ -9,9 +9,8 @@ import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
-import { inNativeApp, onMacDesktop, terminalSessionLaunchProblem } from "./native-bridge.ts";
+import { inNativeApp, terminalSessionLaunchProblem } from "./native-bridge.ts";
 import { relativeTime } from "./RelativeTime.tsx";
-import { SessionsSheet } from "./SessionsSheet.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { terminalBlocker, terminalHub, useTerminalState } from "./use-terminal.ts";
 
@@ -69,7 +68,6 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
 }) {
   const [native] = useState(() => inNativeApp());
   const terminals = useTerminalState();
-  const terminalApp = native && onMacDesktop(terminals.platform);
   const [projectSlug, setProjectSlug] = useState(defaultProject);
   const project = projects.find(item => item.slug === projectSlug) ?? projects[0];
   const [templates, setTemplates] = useState<WorkerTemplate[] | null>(null);
@@ -80,7 +78,6 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [started, setStarted] = useState<string | null | undefined>(undefined);
   const [catalog, setCatalog] = useState<AgentAccount[]>([]);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
 
@@ -164,7 +161,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       if (openInTerminal === null) {
         await navigator.clipboard.writeText(launchBlockText(launch, environment));
         setNotice(`${agent.name} is reserved; paste the copied command in a terminal within 30 minutes.` +
-          (template.spec.secretNames.length ? " Its secrets are passed only when it is started from Hivemind.app or the iPhone app." : ""));
+          (template.spec.secretNames.length ? " Its secrets are passed only when it is started from Hivemind.app." : ""));
         return;
       }
       const hub = terminalHub();
@@ -175,16 +172,13 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       if (!hub || problem) throw new Error(problem ?? "Terminals are available only in Hivemind.app");
       const result = await hub.launch([item], openInTerminal);
       if (result.errors.length) throw new Error(result.errors.map(item => item.message).join("\n"));
-      if (terminalApp) setNotice([`Started ${agent.name}.`, account.text].filter(Boolean).join(" "));
-      else setStarted(result.names[0] ?? null);
+      setNotice([`Started ${agent.name}.`, account.text].filter(Boolean).join(" "));
     } catch (failure) {
       setError(`${String((failure as Error).message || failure)}${reserving ? " A worker already reserved gives up after 30 minutes." : ""}`);
     } finally {
       setBusy(false);
     }
   };
-
-  if (started !== undefined) return <SessionsSheet agents={agents} projects={projects} onClose={onClose} initialSession={started} />;
 
   return (
     <Modal onClose={() => { if (!busy) onClose(); }}>
@@ -256,12 +250,12 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
             <Copy size={14} aria-hidden="true" /> Reserve and copy
           </button>
           {native && (
-            <button type="button" className={terminalApp ? "btn" : "primary"} disabled={!canStart || Boolean(accountConflict)}
+            <button type="button" className="btn" disabled={!canStart || Boolean(accountConflict)}
               onClick={() => void go(false)}>
-              <Play size={14} aria-hidden="true" /> {busy ? "Launching…" : terminalApp ? "Start in background" : "Start on Mac"}
+              <Play size={14} aria-hidden="true" /> {busy ? "Launching…" : "Start in background"}
             </button>
           )}
-          {terminalApp && (
+          {native && (
             <button type="button" className="primary" disabled={!canStart || Boolean(accountConflict)} onClick={() => void go(true)}>
               <SquareTerminal size={14} aria-hidden="true" /> Open in Terminal
             </button>

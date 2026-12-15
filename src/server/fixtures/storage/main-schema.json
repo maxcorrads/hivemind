@@ -163,30 +163,6 @@
  },
  {
   "type": "index",
-  "name": "idx_telegram_failures_open",
-  "tbl": "telegram_failures",
-  "sql": "CREATE INDEX idx_telegram_failures_open ON telegram_failures(resolved_at, created_at)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_out_seq",
-  "tbl": "telegram_out",
-  "sql": "CREATE INDEX idx_telegram_out_seq ON telegram_out(seq)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_parts_seq",
-  "tbl": "telegram_delivery_parts",
-  "sql": "CREATE INDEX idx_telegram_parts_seq ON telegram_delivery_parts(seq)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_update_retry",
-  "tbl": "telegram_update_failures",
-  "sql": "CREATE INDEX idx_telegram_update_retry ON telegram_update_failures(bot_key, state, retry_at)"
- },
- {
-  "type": "index",
   "name": "idx_threads_channel",
   "tbl": "threads",
   "sql": "CREATE INDEX idx_threads_channel ON threads(channel_id)"
@@ -532,60 +508,6 @@
   "name": "task_request_aliases",
   "tbl": "task_request_aliases",
   "sql": "CREATE TABLE task_request_aliases (actor_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE, PRIMARY KEY(actor_id, request_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_delivery_parts",
-  "tbl": "telegram_delivery_parts",
-  "sql": "CREATE TABLE telegram_delivery_parts ( seq INTEGER NOT NULL, part_key TEXT NOT NULL, bot_key TEXT NOT NULL, telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY (seq, part_key, bot_key, telegram_chat_id) )"
- },
- {
-  "type": "table",
-  "name": "telegram_failures",
-  "tbl": "telegram_failures",
-  "sql": "CREATE TABLE telegram_failures ( id TEXT PRIMARY KEY, seq INTEGER NOT NULL, kind TEXT NOT NULL, telegram_chat_id INTEGER, reason TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, resolved_at INTEGER, resolution TEXT , bot_key TEXT, destination_invalidated INTEGER NOT NULL DEFAULT 0)"
- },
- {
-  "type": "table",
-  "name": "telegram_hold",
-  "tbl": "telegram_hold",
-  "sql": "CREATE TABLE \"telegram_hold\" (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, telegram_thread_id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (telegram_chat_id, telegram_message_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_in",
-  "tbl": "telegram_in",
-  "sql": "CREATE TABLE telegram_in ( update_id INTEGER PRIMARY KEY )"
- },
- {
-  "type": "table",
-  "name": "telegram_out",
-  "tbl": "telegram_out",
-  "sql": "CREATE TABLE \"telegram_out\" (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, seq INTEGER NOT NULL, channel_id TEXT NOT NULL, thread_id TEXT, PRIMARY KEY (telegram_chat_id, telegram_message_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_pending",
-  "tbl": "telegram_pending",
-  "sql": "CREATE TABLE telegram_pending ( seq INTEGER NOT NULL, kind TEXT NOT NULL, bot_key TEXT, telegram_chat_id INTEGER, attempts INTEGER NOT NULL DEFAULT 0, first_attempt_at INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seq, kind) )"
- },
- {
-  "type": "table",
-  "name": "telegram_state",
-  "tbl": "telegram_state",
-  "sql": "CREATE TABLE telegram_state ( key TEXT PRIMARY KEY, value TEXT NOT NULL )"
- },
- {
-  "type": "table",
-  "name": "telegram_topics",
-  "tbl": "telegram_topics",
-  "sql": "CREATE TABLE \"telegram_topics\" (channel_id TEXT PRIMARY KEY, telegram_thread_id INTEGER NOT NULL, telegram_chat_id INTEGER)"
- },
- {
-  "type": "table",
-  "name": "telegram_update_failures",
-  "tbl": "telegram_update_failures",
-  "sql": "CREATE TABLE telegram_update_failures ( id TEXT PRIMARY KEY, bot_key TEXT NOT NULL, update_id INTEGER NOT NULL, telegram_chat_id INTEGER, project_id TEXT, payload TEXT, attempts INTEGER NOT NULL, last_error TEXT NOT NULL, state TEXT NOT NULL, retry_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0, UNIQUE(bot_key, update_id) )"
  },
  {
   "type": "table",

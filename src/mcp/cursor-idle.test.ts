@@ -86,7 +86,7 @@ test("a Cursor session with the stop hook ends its turn when idle and gets its m
   mkdirSync(path.join(home, ".cursor"), { recursive: true });
   writeFileSync(path.join(home, ".cursor", "hooks.json"), hooks(`tsx ${path.join(root, "src/cli.ts")} cursor-stop-hook`));
   const hive = new Hive(path.join(dir, "data", "hive.db"));
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const tmuxSession = session();
   const clients: Array<{ client: Client; transport: StdioClientTransport }> = [];

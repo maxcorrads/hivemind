@@ -33,7 +33,7 @@ export type MessageServiceDeps = Core & {
   readonly sendRequests: SendRequests;
   readonly rooms: Pick<RoomStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
-  readonly timeline: Pick<TimelineStore, "prepare" | "recordMessage" | "source">;
+  readonly timeline: Pick<TimelineStore, "prepare" | "recordMessage">;
   readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
     kind: 'context_cleared'; summary: string; source: 'server' }): unknown };
 };
@@ -44,8 +44,6 @@ export type MessageServiceDeps = Core & {
  * thread status, clear_context control messages and reactions.
  */
 export class MessageService implements MessagePoster {
-  /** Messages committed from Telegram in this process (provenance is also stored durably). */
-  private readonly telegramOrigin = new Set<string>();
 
   constructor(private readonly deps: MessageServiceDeps) {}
 
@@ -115,7 +113,7 @@ export class MessageService implements MessagePoster {
     // below then owns every remaining database write caused by the send.
     return this.deps.storage.transaction(() => {
       if (input.requestId !== undefined) return this.deps.sendRequests.run(actor.id, ch.projectId, input.requestId,
-        [ch.id, body, input.threadId ?? null, kind, input.control ?? null, input.source ?? "hive",
+        [ch.id, body, input.threadId ?? null, kind, input.control ?? null, "hive",
           input.eventType ?? null, attachmentIds, [...recipients].sort(), trace.traceId, trace.causeMessageId],
         () => this.postMessage(actor, { ...input, requestId: undefined }, persistReceipt), id => this.deps.messageQueries.getMessageById(id));
       if (attachmentIds.length) this.deps.files.validateAttachments(actor, attachmentIds);
@@ -128,7 +126,7 @@ export class MessageService implements MessagePoster {
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, ch.id, input.threadId ?? null, actor.id, body, kind,
         input.control ?? null, JSON.stringify(mentions), t, input.eventType ?? null, JSON.stringify(recipients));
-      this.deps.timeline.recordMessage(id, { source: input.source ?? 'hive', traceId: trace.traceId, causeMessageId: trace.causeMessageId });
+      this.deps.timeline.recordMessage(id, { traceId: trace.traceId, causeMessageId: trace.causeMessageId });
       if (input.threadId) {
         this.db.prepare(
           `INSERT OR IGNORE INTO threads (id, channel_id, status) VALUES (?, ?, 'open')`,
@@ -139,9 +137,7 @@ export class MessageService implements MessagePoster {
       persistReceipt?.(this.deps.messageQueries.getMessageById(id));
       this.deps.identity.touch(actor.id, true);
       const msg = this.deps.messageQueries.getMessageById(id);
-      this.deps.bus.outbox("message", { seq: msg.seq, id: msg.id, kind: msg.kind });
       this.deps.storage.afterCommit(() => {
-        if (input.source === "telegram") this.telegramOrigin.add(msg.id);
         this.deps.bus.emit("message", msg);
         this.deps.delivery.wakeMembers(ch, msg);
       });
@@ -158,10 +154,6 @@ export class MessageService implements MessagePoster {
     return Boolean(row?.found);
   }
 
-  fromTelegram(messageId: string): boolean {
-    return this.telegramOrigin.has(messageId) || this.deps.timeline.source(messageId) === 'telegram';
-  }
-
   /**
    * Inserts the message of a coordination record (task or room event) inside the caller's
    * transaction and returns its seq; the caller publishes it after commit.
@@ -173,9 +165,7 @@ export class MessageService implements MessagePoster {
     this.db.prepare(`INSERT INTO messages(id, channel_id, thread_id, author_id, body, kind, event_type, mentions, created_at, recipients)
       VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?)`)
       .run(input.id, input.channelId, input.threadId, input.authorId, input.body, input.eventType, input.mentions, input.createdAt, input.recipients);
-    const seq = Number((this.db.prepare("SELECT seq FROM messages WHERE id = ?").get(input.id) as { seq: number }).seq);
-    this.deps.bus.outbox("message", { seq, id: input.id, kind: "chat" });
-    return seq;
+    return Number((this.db.prepare("SELECT seq FROM messages WHERE id = ?").get(input.id) as { seq: number }).seq);
   }
 
   /** Registers a thread root (without a status) if it has none yet. */
@@ -263,7 +253,6 @@ export class MessageService implements MessagePoster {
       if (had !== wanted) {
         if (wanted) this.db.prepare('INSERT INTO reactions(message_id,agent_id,emoji,created_at) VALUES(?,?,?,?)').run(msg.id, actor.id, emoji, now());
         else this.db.prepare('DELETE FROM reactions WHERE message_id=? AND agent_id=? AND emoji=?').run(msg.id, actor.id, emoji);
-        this.deps.bus.outbox("reaction", { seq: msg.seq });
         const forUi = this.deps.messageQueries.decorate([msg], HUMAN_ID)[0]!;
         this.deps.storage.afterCommit(() => this.deps.bus.emit("reaction", { seq: msg.seq, message: forUi }));
       }

@@ -82,12 +82,12 @@ export function projectInitials(name: string) {
 
 /** One line under an agent's name: its current task and state, what it waits on, or idle/offline. */
 export function agentStatusLine(agent: Agent, work?: AgentWork): string | null {
-  return agentRuntime(agent, null, { native: false, platform: null, tmux: null, broker: null, sessions: null,
+  return agentRuntime(agent, null, { native: false, tmux: null, broker: null, sessions: null,
     lastError: null }, work).statusLine;
 }
 
 /** The quick switcher's shortcut as this platform writes it. */
-export const SWITCHER_SHORTCUT = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘K" : "Ctrl+K";
+export const SWITCHER_SHORTCUT = typeof navigator !== "undefined" && /Mac/.test(navigator.platform) ? "⌘K" : "Ctrl+K";
 
 export type SwitchItem =
   | { key: string; kind: "project"; label: string; hint: string; project: Project }

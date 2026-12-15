@@ -28,8 +28,6 @@ import { RoutingStore } from "./routing.ts";
 import { SendRequests } from "./send-requests.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
-import { pruneTelegramUpdates } from "./telegram-inbox.ts";
-import { pruneTelegramFailures } from "./telegram-outbox.ts";
 import { TimelineStore } from "./timeline.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
@@ -43,7 +41,6 @@ import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
 import { ReadService } from "./services/reads.ts";
-import { TelegramAdminService } from "./services/telegram-admin.ts";
 import { Waiters } from "./services/waiters.ts";
 
 export { hiveHome } from "./paths.ts";
@@ -74,7 +71,6 @@ type ServiceRegistry = Core & {
   lifecycleLog: AgentLifecycleLog;
   management: AgentManagement;
   routing: RoutingStore;
-  telegramAdmin: TelegramAdminService;
   files: FileService;
   projects: ProjectService;
   identity: IdentityService;
@@ -112,7 +108,6 @@ export class Hive {
   readonly hosts = new HostCatalog();
   readonly home: string;
 
-  readonly telegramAdmin!: TelegramAdminService;
   readonly files!: FileService;
   readonly projects!: ProjectService;
   readonly identity!: IdentityService;
@@ -161,7 +156,6 @@ export class Hive {
       applyMigrations(this.db);
       // Constructing a domain service has no side effects.
       this.uploads = services.uploads = new UploadBudget({ db: this.db, transaction: work => this.storage.transaction(work) }, options.uploadLimits);
-      this.telegramAdmin = services.telegramAdmin = new TelegramAdminService(services);
       this.files = services.files = new FileService(services);
       this.workerTemplates = services.workerTemplates = new WorkerTemplateStore(services);
       this.accountUsage = services.accountUsage = new AccountUsageStore(services);
@@ -180,7 +174,6 @@ export class Hive {
       this.reads = new ReadService(services);
       this.bots = services.bots = new BotService(services);
       this.storage.transaction(() => this.bootstrap());
-      this.storage.transaction(() => { pruneTelegramUpdates(this.db); pruneTelegramFailures(this.db); });
       services.readState = new ReadState(this.db);
       services.sendRequests = new SendRequests(this.db);
       // The coordination stores take the same registry, each typed down to its slice (services/ports.ts).
@@ -215,7 +208,7 @@ export class Hive {
     this.channels.addHumanToAllChannels();
   }
 
-  /** Closes the database. Stop the runtimes that use it (HTTP, Telegram) first. */
+  /** Closes the database. Stop the runtimes that use it (HTTP) first. */
   close() {
     this.db.close();
   }

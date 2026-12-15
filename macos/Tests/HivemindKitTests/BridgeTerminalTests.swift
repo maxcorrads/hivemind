@@ -246,14 +246,9 @@ struct BridgeTerminalMessageTests {
     #expect(recorder.delivered.count == 1, "an answer nobody asked for is dropped")
   }
 
-  @Test func anAccountPrepareFromAnUnverifiedPageIsRefusedAndTheIOSAppForwardsItAsIs() {
+  @Test func anAccountPrepareFromAnUnverifiedPageIsRefused() {
     #expect(TerminalTrustGate.refusal(.accountPrepare(id: "p1", account: codexPersonal))
       == .answer(.error(id: "p1", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
-    // On a device the broker, through the gateway, expands the account's ~/: no home is needed for it.
-    for home in ["/Users/me", nil] {
-      #expect(RemoteTerminalPolicy.decide(.accountPrepare(id: "p1", account: codexPersonal), home: home)
-        == .forward(.accountPrepare(id: "p1", account: codexPersonal)))
-    }
   }
 
   @Test func dropsBadStreamMessages() {

@@ -3,11 +3,8 @@
 ## Threat model and supported access
 
 Hivemind remains local-first: no accounts, passwords, remote login, or external
-identity provider. The production listener remains bound to `127.0.0.1`. The
-only way in from another machine is the opt-in
-[remote gateway](#remote-gateway) of Hivemind Server.app, which is off by
-default and leaves this boundary unchanged. The
-supported browser authorities are canonical `127.0.0.1`, `localhost`, and bracketed
+identity provider. The production listener remains bound to `127.0.0.1`, and
+nothing lets another machine in. The supported browser authorities are canonical `127.0.0.1`, `localhost`, and bracketed
 `[::1]` when used by a loopback proxy. Authority parsing and socket-port handling
 are also exercised against a real IPv6 test listener; this does not change the
 production listener into a dual-stack/LAN listener.
@@ -57,7 +54,7 @@ Human client can explicitly supply its current capability in `X-Hivemind-Human`.
 Agent bearer tokens are never accepted as Human sessions. Browsers lacking Fetch
 Metadata can use normal web API calls. The one context-free request admitted is a
 file read, `GET`/`HEAD /api/ui/files/<id>` with the Human session and neither
-Origin nor any `Sec-Fetch-Site`: WebKit (Safari, the macOS and iOS apps) sends
+Origin nor any `Sec-Fetch-Site`: WebKit (Safari, the macOS app) sends
 that when it turns a link into a download. A file read changes nothing, another
 origin cannot read the response, and a browser with Fetch Metadata marks another
 port's request `same-site`, which stays refused. What remains: a page on another
@@ -71,8 +68,8 @@ bytes, and attachment ids are random UUIDs that only Human and agent views revea
 The Human capability authorizes reading the launch-request list, including
 from a browser. It does not authorize approving or rejecting a worker launch.
 Those actions travel through the app's verified native bridge, the broker,
-and the separately authenticated launcher channel. The Mac and paired iOS
-apps use the same broker operation; a plain page cannot sign it. HMAC
+and the separately authenticated launcher channel. A plain page cannot sign
+it. HMAC
 requests have a ±60-second clock window and a nonce replay cache that covers
 the complete window. The launcher verifies the Node instance proof before
 trusting a returned command. See the precise [launcher protocol](terminal-broker.md#launcher-channel).
@@ -118,57 +115,6 @@ use the same-origin Vite proxy. Changing a backend port creates a different
 cookie name; old cookies are harmless but may remain until the browser clears
 session state. Do not configure a proxy that rewrites an untrusted Origin into a
 trusted one.
-
-## Remote gateway
-
-Hivemind Server.app has an optional remote gateway for paired iPhones and iPads
-([Remote access](remote-access.md)). It is **off by default**; while it is off,
-nothing on this page changes in any way. When it is on:
-
-- **The Node server stays loopback-only and unchanged.** It still binds
-  `127.0.0.1`, accepts only the authorities above, and has no new route,
-  header, exception or configuration for remote use. Nothing in it knows the
-  gateway exists.
-- **The gateway is a native local client, not a reverse proxy the server
-  trusts.** To the Node server it is one more local process on
-  `http://127.0.0.1:<port>`, the case the threat model above already covers.
-  It bootstraps its own Human capability with `POST /api/ui/session` from
-  the loopback origin, and sends it on every forwarded request in
-  `X-Hivemind-Human`, the header this policy already allows native Human
-  clients. It uses no `Forwarded`/`X-Forwarded-*` header and removes any a
-  device sends.
-- **Origin is replaced only after the gateway checked it.** A forwarded request
-  carries `Origin: http://127.0.0.1:<port>` and `Host: 127.0.0.1:<port>` only
-  when the device's own `Origin` (if any) was exactly the gateway's https
-  origin and its `Host` named the gateway. That is not the "proxy that rewrites
-  an untrusted Origin into a trusted one" warned against above: an untrusted
-  Origin is refused at the gateway, never rewritten. `/ws` requires it.
-- **The device never holds the Human capability.** Every `Cookie` from a
-  device is dropped, every `Set-Cookie` from the server is removed, and a
-  device's own `X-Hivemind-Human` is replaced. The capability stays in the
-  gateway's memory, as it stays in the server's.
-- **The boundary moves to device authentication.** For requests that arrive
-  through the gateway, "can reach `127.0.0.1`" is replaced by what the gateway
-  checks: TLS 1.3 pinned to the gateway's self-signed certificate, a
-  device token issued once through a single-use QR pairing code, and a
-  short-lived `__Host-`, `Secure`, `HttpOnly`, `SameSite=Strict` device-session
-  cookie made from it, on private network addresses only. A paired device is
-  therefore trusted exactly as the Human at the Mac is, **terminals included**,
-  which is remote command execution on the Mac by design.
-- **It forwards only to the server Hivemind Server.app started.** Before its
-  Human bootstrap, whenever the server restarted or a loopback connection to
-  it failed, and on every WebSocket upgrade, the gateway sends the server the
-  instance challenge Hivemind.app uses (`GET /api/health/instance`,
-  [macOS apps](macos.md#verifying-the-server)), with the secret it launched
-  that server with. A process that took the port answers devices nothing but
-  `503 server-unverified`, gets no request and no capability, and no terminal
-  is bridged beside it ([Verified server](remote-access.md#verified-server)).
-- **It adds nothing for local processes.** The gateway refuses loopback
-  connections, so a local process gains no path it did not already have.
-  Its device records hold only token hashes (`0600`).
-
-The gateway's own checks, limits and threat model are in
-[Remote access](remote-access.md#threat-model).
 
 ## Recovery and mutation safety
 
@@ -224,7 +170,7 @@ agent requests pass the same `LocalHumanAuth` checks as above.
   an ambiguous committed response.
 - `browser-security.test.ts`: normal-security Chrome through Vite and the real web
   client, including bot execution, bot lifecycle and concurrent restart recovery.
-- Existing HTTP/Telegram UI and thread HTTP/WS tests acquire a Human session while
+- Existing HTTP UI and thread HTTP/WS tests acquire a Human session while
   preserving their behavior and isolation assertions. CLI/MCP, package smoke,
   coverage, release, license and repository protection policies are not weakened.
 

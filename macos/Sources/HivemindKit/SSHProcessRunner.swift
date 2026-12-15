@@ -1,7 +1,5 @@
 import Foundation
 
-// Foundation.Process does not exist on iOS, which has no hosts.
-#if os(macOS)
 /// SSHRunning with Foundation.Process, off the main thread: argv only, no local shell. With an input command, that one
 /// runs too and a pipe joins its stdout to the command's stdin (`tar … | ssh …`). A run that has not ended after its
 /// timeout is terminated, the input with it.
@@ -144,4 +142,3 @@ public struct SSHProcessRunner: SSHRunning {
     var value: Bool { lock.withLock { expired } }
   }
 }
-#endif

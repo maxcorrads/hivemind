@@ -15,7 +15,7 @@ import { childEnv } from '../test-support/child-process.ts';
 test('real MCP and CLI room lifecycle shares durable rules, task fences, source state and ACKs', { timeout: 30000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-room-clients-'));
-  const hive = new Hive(path.join(dir, 'hive.db')), server = startServer({ port: 0, hive, telegram: false });
+  const hive = new Hive(path.join(dir, 'hive.db')), server = startServer({ port: 0, hive });
   const port = await server.ready, clients: Client[] = [];
   const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const channel = hive.channels.createChannel(brain.agent, { name: 'generic-events', type: 'private', memberNames: [worker.agent.name] });

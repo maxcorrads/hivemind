@@ -50,7 +50,7 @@ function parseBody(body: string): ReactNode[] {
   return parts;
 }
 
-// Message bodies are untrusted (agents, bots, Telegram): raw HTML is escaped, never parsed, and
+// Message bodies are untrusted (agents, bots): raw HTML is escaped, never parsed, and
 // images are off so a message can never make the UI fetch from a third-party host.
 const md = new MarkdownIt({ html: false, linkify: true, breaks: true, typographer: false });
 md.disable(["image"]);

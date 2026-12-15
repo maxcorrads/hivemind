@@ -72,8 +72,8 @@ in the project's `.claude/settings.json` or `.claude/settings.local.json`
 
 ## Secrets
 
-The server stores only secret **names**. Their values are entered in the template editor, in Hivemind.app on the Mac or
-in the iPhone/iPad app, once the template is saved: each declared name shows whether a value is kept, with a
+The server stores only secret **names**. Their values are entered in the template editor, in Hivemind.app on the Mac,
+once the template is saved: each declared name shows whether a value is kept, with a
 write-only field to set or replace it and **Remove**. The value goes from the page to the app and on to Hivemind
 Server.app's terminal broker (`secrets.set`, see [Template secrets](terminal-broker.md#template-secrets)), which keeps it
 in the login Keychain as a generic password: service `<Hivemind Server bundle id>.template-secrets`, account
@@ -109,7 +109,7 @@ result; reusing it with another payload fails. Without a slug the name derives f
 creates its own worktree and branch before working. For an existing cancelled task, or one whose previous worker is no
 longer available, pass `taskId` and `expectedRevision` together. Only its assigning brain can replace the worker.
 
-Human reviews pending requests in For you in the Mac or iOS app, where the template can be changed before approval.
+Human reviews pending requests in For you in the Mac app, where the template can be changed before approval.
 The native approval transport is required; a browser shows the request but cannot approve it. Capacity is checked again
 at approval. Launch outcomes appear in the task history. See [Terminal broker](terminal-broker.md) for the signed queue,
 crash recovery and notification limits.

@@ -16,7 +16,7 @@ async function fixture(t: TestContext) {
   const home = mkdtempSync(path.join(os.tmpdir(), "hive-local-security-"));
   const db = path.join(home, "hive.db");
   let hive = new Hive(db);
-  let started = startServer({ port: 0, hive, telegram: false });
+  let started = startServer({ port: 0, hive });
   t.after(async () => {
     await started.shutdown();
     hive.db.close();
@@ -31,7 +31,7 @@ async function fixture(t: TestContext) {
       await started.shutdown();
       hive.db.close();
       hive = new Hive(db);
-      started = startServer({ port, hive, telegram: false });
+      started = startServer({ port, hive });
       assert.equal(await started.ready, port);
     },
   };

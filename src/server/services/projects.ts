@@ -4,7 +4,6 @@ import type { Core } from "./ports.ts";
 import { now, type ProjectRow } from "./rows.ts";
 
 export type ProjectServiceDeps = Core & {
-  readonly telegramAdmin: { purgeProject(projectId: string, channelIds: string[], extraChatId?: number | null): void };
   readonly lifecycle: { purgeProjectAgents(agentIds: string[]): void; sweepBlobs(): void };
   readonly workerTemplates: { purgeProject(projectId: string): void };
   readonly launcherQueue: { purgeProject(projectId: string): void };
@@ -139,10 +138,10 @@ export class ProjectService {
   }
 
   /** Deletes a project and everything scoped to it, refusing while any of its agents is online or waiting. */
-  deleteProject(actor: Agent, slug: string, opts: { telegramChatId?: number | null } = {}): void {
+  deleteProject(actor: Agent, slug: string): void {
     if (actor.role !== "human") throw new HiveError(403, "Only Human can delete projects");
     const project = this.getProjectBySlug(slug);
-    const { storage, telegramAdmin: telegram, lifecycle, identity: agents } = this.deps;
+    const { storage, lifecycle, identity: agents } = this.deps;
 
     storage.transaction(() => {
       const busy = agents.busyAgents(project.id);
@@ -158,7 +157,6 @@ export class ProjectService {
         project.id,
         HUMAN_ID,
       ) as { id: string }[];
-      telegram.purgeProject(project.id, channelIds, opts.telegramChatId);
 
       if (channelIds.length > 0) {
         const ph = channelIds.map(() => "?").join(",");

@@ -31,7 +31,7 @@ test('MCP reference helpers normalize display channels and resolve visible worke
 test('real CLI and MCP share opt-in cards and advisory choices without changing task authority', { timeout: 20000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'routing-clients-')), hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ hive, port: 0, telegram: false }), client = new Client({ name: 'routing-fixture', version: '1' });
+  const server = startServer({ hive, port: 0 }), client = new Client({ name: 'routing-fixture', version: '1' });
   let transport: StdioClientTransport | undefined;
   try {
     const port = await server.ready, brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });

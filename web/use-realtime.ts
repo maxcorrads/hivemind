@@ -9,14 +9,13 @@ import { createThrottle, createUpdateBatch } from "./coalesce.ts";
 import { upsertById } from "./labels.ts";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { parseHash, type Sel } from "./selection.ts";
-import { newerTelegramHealth, type TelegramHealth } from "./telegram-health.ts";
 import { selectThread, receiveThreadStatus, receiveThreadTask } from './thread-state.ts';
 import type { ChannelPane } from "./use-channel-pane.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
 import type { Selection } from "./use-selection.ts";
 import type { ThreadPane } from "./use-thread-pane.ts";
 
-/** Roster/queue/health updates are applied at most once per this window. */
+/** Roster/queue updates are applied at most once per this window. */
 const SNAP_BATCH_MS = 50;
 /** Refetch ticks (room panel, channel tasks) run at most once per this window. */
 const TICK_MS = 250;
@@ -42,7 +41,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   setErr: (error: string) => void;
 }) {
   const { selRef, threadIdRef, viewingThread } = selection;
-  const { setSnap, latestTelegramHealth, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
+  const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
     setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork } = hive;
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
   const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage } = thread;
@@ -78,12 +77,6 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         roomTicks.request();
         // An open Accounts sheet may have missed `accounts` events while disconnected.
         accountTicks.request();
-        return;
-      }
-      if (ev.type === "telegram-health") {
-        const health = newerTelegramHealth(latestTelegramHealth.current, ev.payload as TelegramHealth);
-        latestTelegramHealth.current = health;
-        snapUpdates.push((current) => current ? { ...current, telegram: { running: false, configured: false, ...current.telegram, ...health } } : current);
         return;
       }
       if (ev.type === "accounts") {

@@ -11,7 +11,6 @@ import { canonicalMime, isInlineMime, resolveUploadMime } from "../shared/mime.t
 import { standingOrders } from "../shared/standing-orders.ts";
 import { Hive, describeAgent } from "./hive.ts";
 import { safeFileName } from "./files.ts";
-import { telegramDestinationForSeq, loadTelegramConfig, telegramConfigKey, publicTelegramView, readTelegramFile, removeTelegramProjectSlug, writeTelegramFile, type TelegramFileInput } from "./telegram.ts";
 import { parseProjectSlug } from "../shared/project.ts";
 import { launchContext, projectBotConfigurations, saveProjectBotConfiguration, setProjectBotAvailability, botErrorMessage, callProjectBot, connectProjectBot } from "./bot-definitions.ts";
 import { BotIngressBudget, readLimitedJson, assertLocalHumanRequest, BOT_JSON_BYTES, BOT_CONFIGURATION_REQUEST_BYTES, CREDENTIAL_JSON_BYTES } from "./ingress.ts";
@@ -25,9 +24,6 @@ import { parseByteRange } from "./byte-range.ts";
 export type AppHooks = {
   /** Trusted listener origin for local bot processes and MCP clients, never proxy/request headers. */
   serverOrigin?: () => string;
-  telegramRunning?: () => boolean;
-  reloadTelegram?: () => boolean | Promise<boolean>;
-  configureTelegram?: (input: TelegramFileInput) => Promise<boolean>;
   /** Hivemind Server.app's per-start secret (instance-proof.ts); null or absent answers the challenge with 404. */
   instanceSecret?: Buffer | null;
 };
@@ -238,7 +234,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.rooms.archivedChannelIds(channels), autoArchiveTaskChannels: hive.rooms.autoArchiveTaskChannels(),
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(),
-      telegram: { running: Boolean(hooks.telegramRunning?.()), configured: publicTelegramView(hive.home).configured, ...hive.telegramAdmin.health() },
       launcherAvailable: Boolean(hooks.instanceSecret) });
   });
   // Public Human-session projection; launch commands and claim tickets stay in the signed native channel.
@@ -254,57 +249,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));
   ui.get("/read-state", c => c.json(hive.reads.readSnapshot(hive.identity.getAgent("human"))));
-  ui.get("/telegram", c => {
-    hive.identity.getAgent("human");
-    return c.json({ ...publicTelegramView(hive.home, Boolean(hooks.telegramRunning?.())), ...hive.telegramAdmin.health() });
-  });
-  ui.get("/telegram/failures", c => {
-    hive.identity.getAgent("human");
-    return c.json({ failures: hive.telegramAdmin.failures(Number(c.req.query("limit") ?? 50)) });
-  });
-  ui.post("/telegram/failures/:id/retry", c => {
-    hive.identity.getAgent("human");
-    hive.telegramAdmin.retryFailure(c.req.param("id"), seq => telegramDestinationForSeq(hive, seq));
-    return c.json({ ok: true, failures: hive.telegramAdmin.failureCount() });
-  });
-  ui.post("/telegram/failures/:id/discard", c => {
-    hive.identity.getAgent("human"); hive.telegramAdmin.discardFailure(c.req.param("id"));
-    return c.json({ ok: true, failures: hive.telegramAdmin.failureCount() });
-  });
-  ui.get('/telegram/quarantine', c => {
-    hive.identity.getAgent('human'); return c.json({ updates: hive.telegramAdmin.quarantine(Number(c.req.query('limit') ?? 50)) });
-  });
-  ui.post('/telegram/quarantine/:id/retry', c => {
-    hive.identity.getAgent('human');
-    const cfg = loadTelegramConfig(hive.home);
-    hive.telegramAdmin.retryUpdate(c.req.param('id'), scope => {
-      const project = hive.projects.listProjects().find(project => project.id === scope.projectId);
-      return Boolean(cfg && project && scope.botKey === telegramConfigKey(cfg) && cfg.groups[project.slug] === scope.chatId);
-    });
-    return c.json({ ok: true });
-  });
-  ui.post('/telegram/quarantine/:id/discard', c => {
-    hive.identity.getAgent('human'); hive.telegramAdmin.discardUpdate(c.req.param('id')); return c.json({ ok: true });
-  });
-  ui.put("/telegram", async c => {
-    hive.identity.getAgent("human");
-    const body = await requestJson(c.req.raw);
-    const known = new Set(hive.projects.listProjects().map(p => p.slug));
-    const projects: Record<string, { groupChatId: number }> = {};
-    for (const [rawSlug, raw] of Object.entries(body.projects ?? {})) {
-      const slug = parseProjectSlug(rawSlug);
-      if (!known.has(slug)) throw new HiveError(404, `No project named ${slug}`);
-      const value = raw && typeof raw === 'object' ? (raw as { groupChatId?: unknown }).groupChatId : raw;
-      const id = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
-      if (!Number.isSafeInteger(id) || id === 0) throw new HiveError(400, `Invalid Telegram group id for ${slug}`);
-      projects[slug] = { groupChatId: id };
-    }
-    const input: TelegramFileInput = { botToken: body.botToken,
-      allowUserIds: Array.isArray(body.allowUserIds) ? body.allowUserIds : String(body.allowUserIds ?? '').split(/[,\s]+/).filter(Boolean), projects };
-    if (hooks.telegramRunning?.() && !hooks.configureTelegram) throw new HiveError(503, 'Telegram configuration lifecycle unavailable');
-    const running = hooks.configureTelegram ? await hooks.configureTelegram(input) : (writeTelegramFile(input, hive.home), false);
-    return c.json({ ...publicTelegramView(hive.home, running), ...hive.telegramAdmin.health() });
-  });
   ui.post("/projects", async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ project: hive.projects.createProject(hive.identity.getAgent('human'), { name: String(body.name ?? ''), slug: body.slug, worktree: body.worktree ?? null }) });
@@ -348,13 +292,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const body = await requestJson(c.req.raw);
     return c.json({ agent: hive.identity.setLaunchMode(hive.identity.getAgent("human"), decodeURIComponent(c.req.param("name")), body.mode) });
   });
-  ui.delete("/projects/:slug", async c => {
-    const human = hive.identity.getAgent('human'), slug = parseProjectSlug(c.req.param('slug'));
-    const chatId = readTelegramFile(hive.home)?.projects[slug];
-    hive.projects.deleteProject(human, slug, { telegramChatId: chatId });
-    try { removeTelegramProjectSlug(slug, hive.home); } catch { /* Hive row already removed. */ }
-    try { await hooks.reloadTelegram?.(); } catch { /* Next serve rereads configuration. */ }
-    if (chatId != null) hive.telegramAdmin.forgetChat(chatId);
+  ui.delete("/projects/:slug", c => {
+    hive.projects.deleteProject(hive.identity.getAgent('human'), parseProjectSlug(c.req.param('slug')));
     return c.json({ ok: true });
   });
   ui.get("/mentions", c => {

@@ -14,7 +14,7 @@ Object.assign(globalThis, { window, document: window.document, localStorage: win
   HTMLElement: window.HTMLElement, MutationObserver: window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0), cancelAnimationFrame: (id: number) => clearTimeout(id) });
 const { createRoot } = await import("react-dom/client");
-const { TERMINAL_EVENT, resetNativePlatform } = await import("./native-bridge.ts");
+const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { agentLiveSession, recordedSession, resetTerminalHub } = await import("./use-terminal.ts");
 const { AgentList } = await import("./AgentList.tsx");
 const { ChannelDesk } = await import("./ChannelDesk.tsx");
@@ -27,7 +27,7 @@ const agent = (name: string, patch: Partial<Agent> = {}): Agent =>
   ({ id: name.toLowerCase(), name, role: "worker", seniority: "mid", focus: null, online: true, lastSeenAt: 0, createdAt: 0,
     projectId: "p1", project: "acme", ...patch });
 const state = (sessions: TerminalSessionInfo[] | null): TerminalState =>
-  ({ native: true, platform: "macos", tmux: "available", broker: "connected", sessions, lastError: null });
+  ({ native: true, tmux: "available", broker: "connected", sessions, lastError: null });
 
 test("the reported label wins over the recorded name", () => {
   const listed = state([session("hm-acme-atlas", { agent: "Atlas" }), session("hm-acme-new-1", { agent: "Atlas" })]);
@@ -91,7 +91,6 @@ let unmounts: Array<() => void> = [];
 beforeEach(() => {
   delete win.webkit;
   resetTerminalHub();
-  resetNativePlatform();
 });
 afterEach(() => {
   for (const unmount of unmounts.reverse()) unmount();

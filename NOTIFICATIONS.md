@@ -17,9 +17,8 @@ wake eligible agents; public chatter does not. Authors never receive their own m
   cannot target Human. Other room peers do not wake unless mentioned or explicitly
   subscribed. These are notification recipients, not private visibility: everyone
   with channel access can still read the message in history/UI.
-  A brain targeting `Human` also reaches **For you** (live and after reload) and
-  the existing Telegram notification policy, including attachment-only messages.
-  Telegram mute and non-chat exclusions still apply; a recipient and a textual
+  A brain targeting `Human` also reaches **For you** (live and after reload),
+  including attachment-only messages; a recipient and a textual
   mention of the same person produce one inbox entry, not two.
   For you holds DMs with Human, messages mentioning or targeting Human, replies in
   threads Human took part in, and task events addressed to Human. Its **Unread** tab is

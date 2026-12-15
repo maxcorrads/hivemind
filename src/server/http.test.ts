@@ -39,7 +39,7 @@ async function json(
 test("HTTP protocol: join, isolate, wait, Human admin", async () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-http-"));
   const hive = new Hive(path.join(dir, "hive.db"));
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
   try {
@@ -208,55 +208,18 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
   }
 });
 
-test("Human Telegram UI saves settings and never returns the bot token", async t => {
-  const originalFetch = globalThis.fetch;
-  t.mock.method(globalThis, "fetch", (url: string | URL | Request, init?: RequestInit) => {
-    if (String(url).startsWith("https://api.telegram.org/")) return Promise.resolve(Response.json({ ok: true, result: { id: 42, is_bot: true } }));
-    return originalFetch(url, init);
-  });
-  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-http-tg-"));
+test("Human deletes an idle project over HTTP; one with an online agent or a bad slug is refused", async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-http-project-"));
   const hive = new Hive(path.join(dir, "hive.db"));
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
-  const token = "123456:SECRET-telegram-token-ui";
   try {
-    const put = await json(base, "PUT", "/api/ui/telegram", {
-      botToken: token,
-      allowUserIds: [42],
-      projects: { acme: { groupChatId: -1001 } },
-    });
-    assert.equal(put.status, 200);
-    assert.equal(put.data.tokenSet, true);
-    assert.equal(put.data.configured, true);
-    assert.equal(put.data.projects.acme, -1001);
-    assert.ok(!JSON.stringify(put.data).includes(token));
-    const got = await json(base, "GET", "/api/ui/telegram");
-    assert.equal(got.data.tokenHint, "…n-ui");
-    assert.ok(!JSON.stringify(got.data).includes(token));
-    const keep = await json(base, "PUT", "/api/ui/telegram", {
-      allowUserIds: [42],
-      projects: { acme: { groupChatId: -1002 } },
-    });
-    assert.equal(keep.data.projects.acme, -1002);
-    assert.ok(!JSON.stringify(keep.data).includes(token));
-    const bad = await json(base, "PUT", "/api/ui/telegram", {
-      allowUserIds: [42],
-      projects: { missing: { groupChatId: -9 } },
-    });
-    assert.equal(bad.status, 404);
     const other = await json(base, "POST", "/api/ui/projects", { name: "Altro", slug: "altro" });
     assert.equal(other.status, 200);
-    const mapped = await json(base, "PUT", "/api/ui/telegram", {
-      allowUserIds: [42],
-      projects: { acme: { groupChatId: -1002 }, altro: { groupChatId: -1003 } },
-    });
-    assert.equal(mapped.data.projects.altro, -1003);
     const live = await json(base, "POST", "/api/agent/join", { role: "brain", project: "altro" });
     const blocked = await json(base, "DELETE", "/api/ui/projects/altro");
     assert.equal(blocked.status, 409);
-    const stillMapped = await json(base, "GET", "/api/ui/telegram");
-    assert.equal(stillMapped.data.projects.altro, -1003);
     const badSlug = await json(base, "DELETE", "/api/ui/projects/NOPE!");
     assert.equal(badSlug.status, 400);
     hive.identity.setOffline(live.data.agent.id);
@@ -264,9 +227,6 @@ test("Human Telegram UI saves settings and never returns the bot token", async t
     assert.equal(gone.status, 200);
     const snap = await json(base, "GET", "/api/ui/snapshot");
     assert.equal(snap.data.projects.some((p: { slug: string }) => p.slug === "altro"), false);
-    const tg = await json(base, "GET", "/api/ui/telegram");
-    assert.equal(tg.data.projects.altro, undefined);
-    assert.equal(tg.data.projects.acme, -1002);
   } finally {
     await started.shutdown();
     hive.db.close();
