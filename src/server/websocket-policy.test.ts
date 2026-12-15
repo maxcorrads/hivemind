@@ -23,6 +23,10 @@ function fakeClient(bufferedAmount = 0) {
   };
 }
 
+test("the production outbound buffer cap stays at 1 MiB", () => {
+  assert.equal(WS_MAX_BUFFERED_BYTES, 1_048_576);
+});
+
 test("outbound budget includes next UTF-8 frame and fails closed on invalid accounting", () => {
   assert.equal(websocketOverloaded(WS_MAX_BUFFERED_BYTES), false);
   assert.equal(websocketOverloaded(WS_MAX_BUFFERED_BYTES, 1), true);
