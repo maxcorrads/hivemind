@@ -3,10 +3,12 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { childEnv } from "../test-support/child-process.ts";
 import { Hive } from "./hive.ts";
 import { INSTANCE_LOCK_FILE, InstanceLockError, acquireInstanceLock } from "./instance-lock.ts";
+import { applyMigrations, LATEST_VERSION } from "./migrations/index.ts";
 import { startServer } from "./serve.ts";
 
 function home(t: TestContext) {
@@ -95,4 +97,40 @@ test("a corrupt lock file is treated as stale; release never removes another own
   writeLock(dir, process.pid); // replaced behind our back
   lock.release();
   assert.equal(existsSync(path.join(dir, INSTANCE_LOCK_FILE)), true);
+});
+
+/** The schema and version of a database file, read without migrating it. */
+function storedSchema(file: string) {
+  const db = new DatabaseSync(file);
+  try {
+    return {
+      version: (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version,
+      objects: db.prepare("SELECT type, name, sql FROM sqlite_master ORDER BY type, name").all().map(row => ({ ...row })),
+    };
+  } finally { db.close(); }
+}
+
+test("a standalone open (a CLI command) never migrates a home an older server is running on", t => {
+  const dir = home(t);
+  const file = path.join(dir, "hive.db");
+  // The older server's schema: one migration behind this build, served while a newly installed CLI runs.
+  const older = new DatabaseSync(file);
+  try { applyMigrations(older, { target: LATEST_VERSION - 1, validate: false }); } finally { older.close(); }
+  const before = storedSchema(file);
+  const server = acquireInstanceLock(dir);
+  assert.throws(() => new Hive(file, { standalone: true }), (error: unknown) =>
+    error instanceof InstanceLockError && error.message.includes(`from schema ${LATEST_VERSION - 1} to ${LATEST_VERSION}`) &&
+      error.message.includes(`pid ${process.pid}`));
+  assert.deepEqual(storedSchema(file), before, "the running server's tables and version are untouched");
+
+  // Stopped, the server no longer holds the home: the same open upgrades it, then releases the home.
+  server.release();
+  new Hive(file, { standalone: true }).close();
+  assert.equal(storedSchema(file).version, LATEST_VERSION);
+  assert.equal(existsSync(path.join(dir, INSTANCE_LOCK_FILE)), false);
+
+  // With nothing to migrate it never takes the lock, so it still runs beside a current server.
+  const current = acquireInstanceLock(dir);
+  t.after(() => current.release());
+  new Hive(file, { standalone: true }).close();
 });

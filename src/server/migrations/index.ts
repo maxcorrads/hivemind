@@ -118,6 +118,11 @@ function isPending(current: number, migration: Migration): boolean {
   return LEGACY_VERSIONS.includes(current) || migration.version > current;
 }
 
+/** Whether a database at `version` still has migrations to apply. */
+export function hasPendingMigrations(version: number): boolean {
+  return MIGRATIONS.some(migration => isPending(version, migration));
+}
+
 /** Rejects a database this code cannot migrate, before anything writes to it. */
 export function assertSupportedVersion(db: DatabaseSync): number {
   const version = schemaVersion(db);

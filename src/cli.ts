@@ -406,7 +406,8 @@ export async function runCli(argv: string[]): Promise<void> {
 
   if (cmd === "gc") {
     const { Hive } = await import("./server/hive.ts");
-    const hive = new Hive();
+    // Standalone: it upgrades the schema only while no (older) server is using the hive.
+    const hive = new Hive(undefined, { standalone: true });
     const result = hive.files.gcFiles();
     hive.close();
     console.log(`gc attachments=${result.attachments} blobs=${result.blobs}`);

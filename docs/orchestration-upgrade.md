@@ -43,6 +43,8 @@ with upstream 38 or an older fork build. Keep the complete stopped-home backup f
 
 The migration runner applies pending versions when the new server opens the database. Do not open a migrated home with
 an older build; restore its matching backup instead. See [Storage and backup](storage-and-backup.md).
+A CLI command that opens the database itself, such as `hivemind gc`, applies pending versions only while
+no server holds the home: with an older server still running, it stops with an error and leaves the database unmodified.
 
 ## Production upgrade, to be run later by Human
 
