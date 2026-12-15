@@ -158,18 +158,15 @@ agent requests pass the same `LocalHumanAuth` checks as above.
   authorization, restart with database reopen, two Hivemind listeners, and actual
   Vite HTTP/WS proxying. These are transport tests, not browser-engine tests.
 - `agent-listener.test.ts`: the agent listener serves the agent API, join and claim,
-  answers 404 for every Human, launcher, bot, UI and WebSocket route (with a valid
+  answers 404 for every Human, launcher, UI and WebSocket route (with a valid
   Human session and signed launcher requests, and through dot-segment and encoded
   path tricks), and binds nothing without `--agent-port`.
 - `web/human-session.test.ts`: concurrent/late responses, failed bootstrap and
   restart recovery, safe replay limits, cancellation/deadline cleanup and socket
   reconnect/disposal with deterministic mocks rather than sleeps.
-- `web/extensibility-session.test.ts`: real protected bot/configuration/credential routes,
-  zero mutations or Configure execution after rejected requests, credential/project
-  scope, durable event replay, shared restart recovery, and no mutation replay after
-  an ambiguous committed response.
 - `browser-security.test.ts`: normal-security Chrome through Vite and the real web
-  client, including bot execution, bot lifecycle and concurrent restart recovery.
+  client, including rejected cross-origin Human writes, Human writes through the
+  client and concurrent restart recovery.
 - Existing HTTP UI and thread HTTP/WS tests acquire a Human session while
   preserving their behavior and isolation assertions. CLI/MCP, package smoke,
   coverage, release, license and repository protection policies are not weakened.

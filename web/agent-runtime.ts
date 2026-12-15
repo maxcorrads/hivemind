@@ -47,7 +47,7 @@ export function verifiedStopSession(agent: Agent, agents: readonly Agent[], term
 }
 
 function statusLine(agent: Agent, work?: AgentWork): string | null {
-  if (agent.role === "human" || agent.role === "bot") return null;
+  if (agent.role === "human") return null;
   if (agent.pending) return "starting…";
   let detail: string | null = null;
   if (work?.task) {

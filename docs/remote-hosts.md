@@ -170,7 +170,7 @@ So the Node server gets a second listener, **agent-only**:
   /api/agent/join`, the unauthenticated route an agent uses to get one by name,
   resume or launch claim ticket. It also answers `GET /api/health`, the
   session-independent check `hivemind doctor` reads. Nothing under `/api/ui/*`,
-  `/api/launcher/*`, `/api/bot/*`, `/api/health/instance`, `/ws` or the static UI is
+  `/api/launcher/*`, `/api/health/instance`, `/ws` or the static UI is
   reachable through it: those, and every other path, answer 404 with
   `{"error":"Not found"}`.
 - Two layers keep it that way. The listener classifies the decoded path before the
@@ -188,9 +188,7 @@ So the Node server gets a second listener, **agent-only**:
 
 The MCP needs no change: its client takes any `HIVEMIND_URL` that is a plain
 origin (`identityOrigin` in `src/client/identity.ts`), and on the remote host that
-origin is loopback too. Bots keep using the Human listener's origin: the server
-hands them that one (and checks it with `localOrigin`) even when a brain calls a
-bot tool through the agent listener.
+origin is loopback too.
 
 *Shipped on the Server.app side.* While at least one host is configured,
 Server.app starts `hivemind serve` with `--agent-port 7422`; with none it passes

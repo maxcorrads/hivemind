@@ -12,20 +12,17 @@ import type { ToolName } from "./tool-text.ts";
  * - Destructive: the call can end, cancel or discard something that is not the caller's own to set again: another
  *   session, a worker's terminal, a worker's task memory.
  * - Repeatable: the same call again succeeds, answers the same and changes nothing more.
- * - Outside: the call reaches a system of the agent's choosing outside the hive.
+ * - Outside: the call reaches a system of the agent's choosing outside the hive. No tool does.
  */
 const READS: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
-const writes = ({ destructive = false, repeatable = false, outside = false } = {}): ToolAnnotations =>
-  ({ readOnlyHint: false, destructiveHint: destructive, idempotentHint: repeatable, openWorldHint: outside });
+const writes = ({ destructive = false, repeatable = false } = {}): ToolAnnotations =>
+  ({ readOnlyHint: false, destructiveHint: destructive, idempotentHint: repeatable, openWorldHint: false });
 
 export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   // resume cuts off the earlier session of that name; another process resuming it gets a new session each time.
   join: writes({ destructive: true }),
   whoami: READS,
   agents: READS,
-  bot_tools: READS,
-  // Runs a project bot's executable with the caller's arguments: what it does is the bot's own.
-  call_bot_tool: writes({ destructive: true, outside: true }),
   channels: READS,
   search: READS,
   history: READS,

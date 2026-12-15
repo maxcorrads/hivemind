@@ -111,7 +111,7 @@ async function mount(render: () => ReactNode) {
 test("the roster marks an unlabelled agent by the session recorded for it", async () => {
   const agents = [agent("Atlas", { role: "brain", seniority: null }), agent("Bea"), agent("Cleo", { terminalSession: "hm-acme-cleo" })];
   installBridge();
-  const host = await mount(() => <AgentList agents={agents} projectName="Acme" onCreateBot={() => {}} queued={{}} onOpen={() => {}}
+  const host = await mount(() => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
     onAskClear={() => {}} onAskRemove={() => {}} />);
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { agent: "atlas" }), session("hm-acme-b1", { agent: "Bea" }),

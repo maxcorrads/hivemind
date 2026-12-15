@@ -15,7 +15,6 @@ import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mo
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
-import { ProjectBots } from "./ProjectBots.tsx";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
@@ -128,8 +127,6 @@ export function App() {
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
-  const [botProject, setBotProject] = useState<string | null>(null);
-  const [credentialBot, setCredentialBot] = useState<Agent | null>(null);
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -281,7 +278,6 @@ export function App() {
         dms={dms}
         agentActions={{
           onAgent, onOpenPanel: agent => setAgentPanelId(agent.id),
-          onCreateBot: id => { setCredentialBot(null); setBotProject(id); }, onManageBot: bot => { setCredentialBot(bot); setBotProject(bot.projectId!); },
           onAskAgent: (name, kind) => kind === 'remove'
             ? setAgentPanelId(snap.agents.find(agent => agent.name === name)?.id ?? null)
             : agentConfirm.setAgentConfirm({ name, kind }),
@@ -403,12 +399,6 @@ export function App() {
           setErr={setErr} />
       )}
 
-      {botProject && projects.some((p) => p.id === botProject) && (
-        <ProjectBots key={botProject} project={projects.find((p) => p.id === botProject)!} initialBot={credentialBot?.id}
-          onChanged={() => { void refreshSnap().catch((e) => setErr(String(e.message || e))); }}
-          onClose={() => { setBotProject(null); setCredentialBot(null); }} />
-      )}
-
       {channelSheets.inviteOpen && activeChannel && (
         <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents}
           onInvited={async () => {
@@ -420,7 +410,6 @@ export function App() {
 
       {projectSheets.editingProject && (
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
-          onBots={() => { setCredentialBot(null); setBotProject(projects.find(p => p.slug === projectSheets.editingProject)!.id); projectSheets.setEditingProject(null); }}
           onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)} refreshSnap={refreshSnap} setErr={setErr} />
       )}
 

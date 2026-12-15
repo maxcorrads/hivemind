@@ -55,9 +55,6 @@ function help() {
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind cursor-stop-hook
   hivemind conversations < agents.json
-  hivemind bots add /absolute/hivemind-bot.json [--home /hive]
-  hivemind bots list | remove ID [--home /hive]
-  hivemind bots bind ID --project SLUG --config-home /existing/profile [--home /hive]
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -131,12 +128,6 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "mcp") {
     const { startMcp } = await import("./mcp/index.ts");
     await startMcp();
-    return;
-  }
-
-  if (cmd === "bots") {
-    const { botsMain } = await import("./server/bot-definitions.ts");
-    await botsMain(argv.slice(1));
     return;
   }
 

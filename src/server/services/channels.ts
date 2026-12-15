@@ -179,7 +179,6 @@ export class ChannelService implements ChannelAccess {
   }
 
   canPost(actor: Agent, ch: Channel): boolean {
-    if (actor.role === "bot") return false; // Bots use the observation-only ingress.
     if (actor.role === "human") return true;
     if (!actor.projectId || actor.projectId !== ch.projectId) return false;
     if (ch.type === "brains") return actor.role === "brain";
@@ -199,7 +198,7 @@ export class ChannelService implements ChannelAccess {
     },
   ): Channel {
     validated(channelInputSchema, input);
-    if (actor.role === "worker" || actor.role === "bot") throw new HiveError(403, "Workers and bots cannot create channels");
+    if (actor.role === "worker") throw new HiveError(403, "Workers cannot create channels");
     if (input.type !== "public" && input.type !== "private" && input.type !== "brains") {
       throw new HiveError(400, "Channel type must be public, private, or brains");
     }
@@ -223,7 +222,7 @@ export class ChannelService implements ChannelAccess {
       const roster = agents.listAgents().filter((a) => a.role === "human" || a.projectId === project.id);
       if (input.type === "public") {
         for (const a of roster) {
-          if (a.role !== "human" && a.role !== "bot") this.addMember(id, a.id);
+          if (a.role !== "human") this.addMember(id, a.id);
         }
       } else if (input.type === "brains") {
         for (const a of roster) {
@@ -248,7 +247,6 @@ export class ChannelService implements ChannelAccess {
     if (!other) throw new HiveError(404, `No agent named ${otherName}`);
     if (other.pending?.brainId && actor.role !== "human" && actor.id !== other.pending.brainId)
       throw new HiveError(404, `No agent named ${otherName}`);
-    if (actor.role === "bot" || other.role === "bot") throw new HiveError(403, "Bots publish observations to explicitly linked channels, not DMs");
     if (other.id === actor.id) throw new HiveError(400, "Cannot DM yourself");
     if (actor.role !== "human" && other.role !== "human" && actor.projectId !== other.projectId) {
       throw new HiveError(403, `${other.name} is not in your project`);
@@ -310,7 +308,7 @@ export class ChannelService implements ChannelAccess {
   }
 
   invite(actor: Agent, channelRef: string, memberNames: string[]): Channel {
-    if (actor.role === "worker" || actor.role === "bot") throw new HiveError(403, "Workers and bots cannot invite");
+    if (actor.role === "worker") throw new HiveError(403, "Workers cannot invite");
     if (memberNames.length === 0) throw new HiveError(400, "No members to invite");
     const ch = this.getChannel(channelRef, actor.projectId);
     if (!this.canSeeChannel(actor, ch)) throw new HiveError(403, "Cannot access channel");
@@ -324,8 +322,8 @@ export class ChannelService implements ChannelAccess {
         if (member.role !== "human" && member.projectId !== ch.projectId) {
           throw new HiveError(403, `${member.name} is not in this project`);
         }
-        if (ch.type === "brains" && (member.role === "worker" || member.role === "bot")) {
-          throw new HiveError(403, "Workers and bots cannot join brains channels");
+        if (ch.type === "brains" && member.role === "worker") {
+          throw new HiveError(403, "Workers cannot join brains channels");
         }
         this.addMember(ch.id, member.id);
         added.push(member.name);

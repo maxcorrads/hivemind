@@ -5,11 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
-import { BOT_JSON_BYTES } from "./ingress.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { markInboxRead } from "./test-fixtures.ts";
 import { API_JSON_BYTES, messageBodySchema, sendInputSchema } from "../shared/api-contract.ts";
-import { botMessageSchema } from "../shared/bot-message.ts";
 import { BODY_MAX, WAIT_MAX_BYTES, type Message, type WaitResult } from "../shared/types.ts";
 import { taskBody, type TaskAction, type TaskEnvelope } from "../shared/tasks.ts";
 
@@ -38,11 +36,8 @@ test("the body limit is 20,000 units for every schema and dependent JSON caps fi
     for (const body of [ASCII, CJK, "😀".repeat(BODY_MAX / 2)]) assert.equal(schema.safeParse(body).success, true);
     assert.equal(schema.safeParse(OVER).success, false);
   }
-  assert.equal(botMessageSchema.safeParse({ eventId: "e", body: CJK }).success, true);
-  assert.equal(botMessageSchema.safeParse({ eventId: "e", body: OVER }).success, false);
-  // Each unit escapes to at most 6 JSON bytes; both ingress caps keep >= 16 KiB for other fields.
+  // Each unit escapes to at most 6 JSON bytes; the ingress cap keeps >= 16 KiB for other fields.
   assert.ok(API_JSON_BYTES >= BODY_MAX * 6 + 16 * 1024);
-  assert.ok(BOT_JSON_BYTES >= BODY_MAX * 6 + 16 * 1024);
 });
 
 test("UI and agent HTTP accept a 20,000-unit body, even fully \\u-escaped, and reject 20,001 identically", async t => {
@@ -69,21 +64,6 @@ test("UI and agent HTTP accept a 20,000-unit body, even fully \\u-escaped, and r
   // Direct service callers (internal writers) keep the explicit length error.
   assert.throws(() => f.hive.messages.postMessage(f.human, { channel: "general", body: OVER }),
     /Message too long \(20001 > 20000\)/);
-});
-
-test("bot HTTP ingress accepts a worst-case escaped 20,000-unit body and rejects 20,001", async t => {
-  const f = fixture(t);
-  const channel = f.hive.channels.createChannel(f.human, { name: "observations", type: "private", project: "acme" });
-  const bot = f.hive.bots.createBot(f.human, channel.projectId, { name: "LongBot" });
-  f.hive.channels.invite(f.human, channel.id, [bot.bot.name]);
-  const post = (raw: string) => f.app.request(`/api/bot/channels/${channel.id}/messages`, { method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${bot.token}` }, body: raw });
-  const accepted = await post(asciiEscapedJson({ eventId: "long", body: CJK }));
-  assert.equal(accepted.status, 201, await accepted.clone().text());
-  assert.equal(f.hive.messageQueries.getMessageById(((await accepted.json()) as { message: Message }).message.id).body, CJK);
-  const rejected = await post(JSON.stringify({ eventId: "too-long", body: OVER }));
-  assert.equal(rejected.status, 400);
-  assert.equal(typeof ((await rejected.json()) as { error: unknown }).error, "string");
 });
 
 test("wait delivers a full 20,000-unit body in both formats within the unchanged byte budget", async t => {

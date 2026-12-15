@@ -2,13 +2,11 @@ import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
-import type { Agent, AgentTrafficView, BotCredentialView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
+import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import type { ProjectBotConfiguration, SettingsValues } from "../src/shared/bot-settings.ts";
-import type { BotAccess } from '../src/shared/bot-capabilities.ts';
 import { humanSession, connectHumanWs } from "./human-session.ts";
 import type { AgentWork, ChannelTaskPage, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
@@ -73,13 +71,6 @@ export type LaunchRequestView = {
   hostWaiting: boolean;
 };
 
-export type ProjectBotsView = {
-  bots: { bot: Agent; access: BotAccess; credential: BotCredentialView['credential'] }[];
-  definitions: ProjectBotConfiguration[];
-  catalogError?: string;
-  channels: Channel[];
-};
-
 /** Roster status lines. */
 export type NavStatus = {
   /** Open work per agent id; agents without any are omitted. */
@@ -121,20 +112,6 @@ export const api = {
     req<{ timeline: TimelineView }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline`, { signal }),
   exportTaskTimeline: (id: string, signal?: AbortSignal) =>
     req<{ fixture: TimelineExport }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline/export`, { signal }),
-  botCredential: (project: string, bot: string) => req<BotCredentialView>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/credential`),
-  projectBots: (project: string, signal?: AbortSignal) => req<ProjectBotsView>(`/api/ui/projects/${encodeURIComponent(project)}/bots`, { signal }),
-  setBotAccess: (project: string, bot: string, access: Omit<BotAccess, 'revision'> & { expectedRevision: number }) =>
-    req<BotAccess>(`/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/access`, { method: 'PUT', body: JSON.stringify(access) }),
-  setupBot: (project: string, name: string, definitionId: string) => req<{ bot: Agent; connected: boolean; error?: string }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/setup`, { method: 'POST', body: JSON.stringify({ name, definitionId }) }),
-  controlBot: (project: string, bot: string, action: string, expectedAccessRevision: number) => req<{ result: unknown }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/control`, { method: 'POST', body: JSON.stringify({ action, expectedAccessRevision }) }),
-  connectBot: (project: string, bot: string, expectedRevision: number, expectedAccessRevision: number) => req<{ connected: boolean }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/connect`, { method: 'POST', body: JSON.stringify({ expectedRevision, expectedAccessRevision }) }),
-  changeBotCredential: (project: string, bot: string, action: 'rotate' | 'revoke', expectedRevision: number) =>
-    req<BotCredentialView & { token?: string }>(`/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/credential`,
-      { method: 'POST', body: JSON.stringify({ action, expectedRevision }) }),
   channelTasks: (channel: string, signal?: AbortSignal) =>
     req<ChannelTaskPage>(`/api/ui/channels/${encodeURIComponent(channel)}/tasks`, { signal }),
   tasks: (project: string | null, cursor?: string | null, signal?: AbortSignal) => {
@@ -155,13 +132,6 @@ export const api = {
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
-  projectBotConfigurations: (slug: string) => req<{ configurations: ProjectBotConfiguration[] }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog`),
-  setBotAvailability: (slug: string, id: string, body: { enabled: boolean; expectedRevision: number }) =>
-    req<{ configuration: ProjectBotConfiguration }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify(body) }),
-  saveProjectBotConfiguration: (slug: string, id: string, body: { enabled: boolean; values: SettingsValues; expectedRevision: number }) =>
-    req<{ configuration: ProjectBotConfiguration }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog/${encodeURIComponent(id)}`,
-      { method: "PUT", body: JSON.stringify(body) }),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
   launchRequests: () => req<{ requests: LaunchRequestView[] }>("/api/ui/launch-requests"),
@@ -189,9 +159,6 @@ export const api = {
   /** The account a launch uses: the pin, else the driver's policy. `record` counts it as used (docs/accounts.md). */
   resolveAccount: (body: { driver: AccountDriver; accountId?: string | null; record?: boolean }) =>
     req<{ selection: AccountSelection }>("/api/ui/accounts/resolve", { method: "POST", body: JSON.stringify(body) }),
-  createBot: (projectId: string, name: string) => req<{ bot: Agent; token: string }>(
-    `/api/ui/projects/${encodeURIComponent(projectId)}/bots`, { method: "POST", body: JSON.stringify({ name }) },
-  ),
   snapshot: (signal?: AbortSignal) => req<Snapshot>("/api/ui/snapshot", { signal }),
   agentConversations: () => req<{ conversations: Record<string, CliConversation> }>("/api/ui/agents/conversations"),
   readState: (signal?: AbortSignal) => req<ReadSnapshot>("/api/ui/read-state", { signal }),

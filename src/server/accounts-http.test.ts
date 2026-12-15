@@ -138,7 +138,7 @@ test("the ninth account in one driver is refused with 429", async t => {
   assert.match(overflow.json.error, /at most 8/);
 });
 
-test("an agent or bot Authorization header is refused on the account routes, as on the other Human routes", async t => {
+test("an agent Authorization header is refused on the account routes, as on the other Human routes", async t => {
   const { hive, call, events } = fixture(t);
   const bearer = { authorization: "Bearer not-a-human-token" };
   const project = hive.projects.createProject(hive.identity.getAgent("human"), { name: "Alpha", slug: "alpha" });

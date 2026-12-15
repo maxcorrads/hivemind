@@ -40,12 +40,12 @@ const serverModules = modules(server, relative => relative === "migrations" || r
  * layer in services/, which composes the core domain) that may reference them in SQL.
  */
 const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
-  // Identity, projects, channels, messages, reads, files, bots and inbox delivery. Owned by the
+  // Identity, projects, channels, messages, reads, files and inbox delivery. Owned by the
   // services layer (services/*) and its stores; everything else goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
     tables: ["projects", "agents", "agent_name_aliases", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
-      "message_reads", "ui_read_revision", "attachments", "bot_credentials", "bot_access", "bot_events", "inbox_sessions",
+      "message_reads", "ui_read_revision", "attachments", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
   },
   // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
@@ -73,7 +73,9 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
       // Rooms, source links, notification subscriptions and worker matching (drop_unused_coordination, migration 48).
       "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
-      "worker_capabilities"],
+      "worker_capabilities",
+      // Project bots (drop_project_bots, migration 49).
+      "bot_events", "bot_credentials", "bot_access"],
   },
 };
 

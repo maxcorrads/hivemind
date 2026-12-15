@@ -63,8 +63,6 @@ export function packWait(
     eventType: m.eventType,
     taskEvent: m.taskEvent,
     recipientIds: m.recipientIds,
-    source: m.source,
-    botEvent: m.botEvent,
     // A task message's body is taskBody(taskEvent): its header line is enough beside the envelope.
     body: m.taskEvent ? m.body.split("\n", 1)[0]! : m.body.length > BODY_MAX ? m.body.slice(0, BODY_MAX) : m.body,
     threadId: m.threadId,
@@ -86,8 +84,6 @@ export function packWait(
       authorRole: last.authorRole,
       kind: last.kind,
       eventType: last.eventType,
-      source: last.source,
-      botEvent: last.botEvent,
       excerpt,
       count: items.length,
       firstSeq: items[0]!.seq,

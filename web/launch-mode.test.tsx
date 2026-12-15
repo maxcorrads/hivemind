@@ -27,7 +27,7 @@ async function fixture(t: TestContext) {
   const root = createRoot(host);
   function Harness() {
     const [agents, setAgents] = useState<Agent[]>([agent("Atlas", "brain"), agent("Forge", "worker")]);
-    return <AgentList agents={agents} projectName="Acme" queued={{}} onCreateBot={() => {}} onOpen={() => {}}
+    return <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
       onAskClear={() => {}} onAskRemove={() => {}} onSetLaunchMode={async (current, mode) => {
         const { agent: saved } = await api.setAgentLaunchMode(current.name, mode);
         setAgents(items => items.map(item => item.id === saved.id ? saved : item));

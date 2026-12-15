@@ -66,8 +66,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
   await t.test("all advertised production inputs retain types, required fields and enums", async () => {
     const { tools } = await connected.listTools({}, { timeout: 5000, signal: t.signal });
     const expected: Record<string, [string[], Record<string, string>]> = {
-      bot_tools: [[], {}],
-      call_bot_tool: [['botId', 'tool', 'arguments'], { botId: 'string', tool: 'string', arguments: 'object' }],
       join: [["role"], { role: "string", seniority: "string", focus: "string", resume: "string", project: "string", claim: "string" }],
       whoami: [[], { orders: "boolean" }], agents: [[], {}], wait: [[], {}],
       channels: [[], { unread: "boolean" }],

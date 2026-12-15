@@ -136,12 +136,12 @@ test('a failed send keeps the draft; Send is disabled while a send is in flight'
 test('mention autocomplete: arrows move, Enter/Tab insert, Escape closes, Enter sends only when closed and not composing', async t => {
   const sent: string[] = [];
   const f = mount(t);
-  const agents = [agent('Ada'), agent('Adrian', 'brain'), agent('Adfeed', 'bot'), agent('Bob')];
+  const agents = [agent('Ada'), agent('Adrian', 'brain'), agent('Bob')];
   await f.render(<Composer agents={agents} placeholder="Message" onSend={async body => { sent.push(body); return true; }} />);
   await f.type('Hi @');
-  assert.deepEqual(f.hints().map(h => h.text), ['@Adaworker', '@Adrianbrain', '@Bobworker'], 'a bare @ offers every non-bot');
+  assert.deepEqual(f.hints().map(h => h.text), ['@Adaworker', '@Adrianbrain', '@Bobworker'], 'a bare @ offers everyone');
   await f.type('Hi @Ad');
-  assert.deepEqual(f.hints(), [{ text: '@Adaworker', active: true }, { text: '@Adrianbrain', active: false }], 'bots are never offered');
+  assert.deepEqual(f.hints(), [{ text: '@Adaworker', active: true }, { text: '@Adrianbrain', active: false }]);
   assert.equal(f.textarea().getAttribute('aria-activedescendant'), f.host.querySelector('[role="option"][aria-selected="true"]')!.id);
   assert.equal(await f.key('ArrowDown'), true);
   assert.deepEqual(f.hints().map(h => h.active), [false, true]);

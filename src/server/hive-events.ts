@@ -18,7 +18,7 @@ export type HiveEvents = {
   message: Message;
   /** A committed message is in the Human's For you feed (the running server publishes it right after its `message`). */
   activity: ActivityItem;
-  /** An agent joined, changed presence, or a bot was created: the current Agent row. */
+  /** An agent joined or changed presence: the current Agent row. */
   agent: Agent;
   /** A channel was created or its membership/metadata changed (including task-driven changes). */
   channel: Channel;

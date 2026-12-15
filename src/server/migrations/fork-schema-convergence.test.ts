@@ -6,6 +6,9 @@ import { botCapabilities } from "./bot-capabilities.ts";
 import { applyMigrations, LATEST_VERSION, MIGRATIONS, schemaVersion } from "./index.ts";
 import { hasColumn } from "./schema.ts";
 
+// Migration 39 converges two shipped fork schemas (Bot preview 31 and Bot+terminal 32) with upstream 31–38.
+// Every path must still reach the current schema; drop_project_bots later retires the bot identity.
+
 function previousSchema(t: TestContext): DatabaseSync {
   const sql = readFileSync(new URL("../fixtures/storage/main-populated-v2.sql", import.meta.url), "utf8");
   t.mock.timers.enable({ apis: ["Date"], now: Number(/^-- generated at (\d+)/.exec(sql)![1]) + 60_000 });
@@ -24,14 +27,16 @@ function rowsOf(db: DatabaseSync): Record<string, unknown[]> {
     [String(name), db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
 }
 
-// drop_jev, drop_telegram and drop_unused_coordination remove these tables later in the chain, with their rows.
+// drop_jev, drop_telegram, drop_unused_coordination and drop_project_bots remove these tables later in the chain,
+// with their rows.
 const DROPPED_LATER = new Set(["jev_calls", "adaptive_topology_executions", "adaptive_topology_events",
   "adaptive_evidence_runs", "adaptive_evidence_attempts", "telegram_state", "telegram_bot_state", "telegram_bot_identities",
   "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
   "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
   "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
-  "worker_capabilities"]);
+  "worker_capabilities", "bot_events", "bot_credentials", "bot_access"]);
 
+/** Every earlier row keeps its values, except the bot identity, which ends as a signed-out tombstone. */
 function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, unknown[]>): void {
   const after = rowsOf(db);
   for (const [table, rows] of Object.entries(before)) {
@@ -39,29 +44,31 @@ function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, un
       assert.equal(after[table], undefined, `${table}: dropped`);
       continue;
     }
-    assert.equal(after[table]?.length, rows.length, `${table}: no rows lost or added`);
-    if (!rows.length) continue;
-    const columns = Object.keys(rows[0] as object);
-    assert.deepEqual(after[table]!.map(row => Object.fromEntries(columns.map(column =>
-      [column, (row as Record<string, unknown>)[column]]))), rows, `${table}: existing values preserved`);
+    const kept = table === "agents" ? rows.filter(row => (row as { id: string }).id !== "fixture-bot") : rows;
+    const current = table === "agents" ? after[table]!.filter(row => (row as { id: string }).id !== "fixture-bot") : after[table];
+    assert.equal(current?.length, kept.length, `${table}: no rows lost or added`);
+    if (!kept.length) continue;
+    const columns = Object.keys(kept[0] as object);
+    assert.deepEqual(current!.map(row => Object.fromEntries(columns.map(column =>
+      [column, (row as Record<string, unknown>)[column]]))), kept, `${table}: existing values preserved`);
   }
+  const bot = db.prepare("SELECT removed_at, token_hash FROM agents WHERE id = 'fixture-bot'").get()!;
+  assert.notEqual(bot.removed_at, null, "the bot identity is a tombstone");
+  assert.notEqual(bot.token_hash, "synthetic-bot-token-hash", "its credential no longer authenticates");
 }
 
-test("upstream terminal schema 31 gains Bot access without changing existing rows or terminal labels", t => {
+test("upstream terminal schema 31 upgrades without changing existing rows or terminal labels", t => {
   const db = previousSchema(t);
   applyMigrations(db, { target: 31 });
   db.prepare("UPDATE agents SET terminal_session = ? WHERE role = 'worker'").run("hm-fixture-worker");
   const before = rowsOf(db);
   assert.deepEqual(applyMigrations(db).map(m => m.name), MIGRATIONS.filter(m => m.version > 31).map(m => m.name));
   assert.equal(schemaVersion(db), LATEST_VERSION);
-  const { bot_access } = rowsOf(db);
   assertPreviousRowsPreserved(db, before);
-  assert.deepEqual(bot_access, [{ bot_id: "fixture-bot", capabilities: '["publish"]', receive_channels: "[]",
-    definition_id: null, revision: 1 }]);
   assert.deepEqual(applyMigrations(db), []);
 });
 
-test("local Bot preview schema 31 gains terminal labels without resetting grants, subscriptions or revisions", t => {
+test("local Bot preview schema 31 gains terminal labels and loses its bot grants", t => {
   const db = previousSchema(t);
   // Reproduce the already-deployed preview, independently of the new migration ordering.
   botCapabilities(db);
@@ -80,7 +87,7 @@ test("local Bot preview schema 31 gains terminal labels without resetting grants
   assert.deepEqual(rowsOf(db), migrated);
 });
 
-test("deployed fork schema 32 converges without losing Bot grants or terminal labels", t => {
+test("deployed fork schema 32 converges keeping terminal labels", t => {
   const db = previousSchema(t);
   applyMigrations(db, { target: 31 });
   botCapabilities(db);
@@ -100,7 +107,7 @@ test("deployed fork schema 32 converges without losing Bot grants or terminal la
 });
 
 for (const version of [32, 33, 34, 35, 36, 37, 38]) {
-  test(`upstream schema ${version} gains Bot grants and preserves existing data`, t => {
+  test(`upstream schema ${version} upgrades and preserves existing data`, t => {
     const db = previousSchema(t);
     applyMigrations(db, { target: version });
     const project = String(db.prepare("SELECT id FROM projects ORDER BY id LIMIT 1").get()!.id);
@@ -110,20 +117,7 @@ for (const version of [32, 33, 34, 35, 36, 37, 38]) {
     applyMigrations(db);
     assert.equal(schemaVersion(db), LATEST_VERSION);
     assertPreviousRowsPreserved(db, before);
-    assert.deepEqual(db.prepare("SELECT * FROM bot_access WHERE bot_id = 'fixture-bot'").get(),
-      Object.assign(Object.create(null), { bot_id: "fixture-bot", capabilities: '["publish"]', receive_channels: '[]', definition_id: null, revision: 1 }));
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     assert.deepEqual(applyMigrations(db), []);
   });
 }
-
-test("preview Bot access disabled by Human is not re-enabled during the merge migration", t => {
-  const db = previousSchema(t);
-  botCapabilities(db);
-  db.exec("PRAGMA user_version = 31");
-  db.prepare("UPDATE bot_access SET capabilities = '[]', revision = 9").run();
-  const before = db.prepare("SELECT * FROM bot_access").all();
-  applyMigrations(db);
-  assert.deepEqual(db.prepare("SELECT * FROM bot_access").all(), before);
-  assert.equal(hasColumn(db, "agents", "terminal_session"), true);
-});

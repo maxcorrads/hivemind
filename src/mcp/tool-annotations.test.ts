@@ -52,7 +52,6 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const reads: Record<string, Array<Record<string, unknown>>> = {
     whoami: [{}, { orders: true }],
     agents: [{}],
-    bot_tools: [{}],
     channels: [{}, { unread: true }],
     search: [{ q: 'read' }],
     history: [{ channel: task.channelId, meta: true }, { channel: task.channelId, threadId: task.id }],

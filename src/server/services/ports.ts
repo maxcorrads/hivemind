@@ -114,7 +114,7 @@ export type ChannelArchiveDeps = Core & Channels<"getChannel" | "canSeeChannel">
   readonly tasks: Pick<TaskStore, "control">;
 };
 export type TimelineDeps = Core & Channels<"getChannel" | "canSeeChannel"> & Messages<"getMessageById"> & {
-  readonly messageQueries: Pick<MessageQueries, "messageRef" | "wakeHeader" | "traceMessages" | "postedByBot" | "seqsOf">;
+  readonly messageQueries: Pick<MessageQueries, "messageRef" | "wakeHeader" | "traceMessages" | "seqsOf">;
   readonly identity: Pick<IdentityService, "findAgent">;
   readonly tasks: Pick<TaskStore, "get" | "unfinished">;
 };

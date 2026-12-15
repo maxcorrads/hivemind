@@ -7,7 +7,7 @@ import { Hive } from "./hive.ts";
 import { INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { waitUntilMail } from "../mcp/wait-loop.ts";
-import { countRows, failWrites, inboxCursor, insertRow, markInboxRead, markLegacyStorage, readValue, seedAgedInboxReceipts, seedChannels, seedMessages, updateRows } from "./test-fixtures.ts";
+import { countRows, failWrites, inboxCursor, markInboxRead, markLegacyStorage, seedAgedInboxReceipts, seedChannels, seedMessages, updateRows } from "./test-fixtures.ts";
 import { BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_NEXT, type WaitResult } from "../shared/types.ts";
 
 function fixture(t: TestContext, role: "brain" | "worker" = "brain") {
@@ -379,13 +379,14 @@ test("control bodies, UTF-8 and JSON escapes obey byte caps; truncated originals
 });
 
 test("oversize single-message metadata returns an explicit history stub, not a stuck queue", async t => {
-  const f = fixture(t);
-  const seq = f.bulk(1)[0];
-  insertRow(f.hive, "bot_events", { message_id: readValue(f.hive, "messages", "id", { seq })!, bot_id: f.writer.agent.id, channel_id: f.dm.id,
-    event_id: "legacy", metadata: JSON.stringify({ eventId: "legacy", origin: { label: "x".repeat(100_000) } }), payload_hash: "fixture" });
+  const f = fixture(t, "worker");
+  const contract = { objective: "Check", scope: [], nonGoals: [], acceptanceCriteria: ["Known value"], dependencies: [], evidenceSeqs: [] };
+  const { task } = f.hive.tasks.assign(f.writer.agent, { requestId: "oversize", worker: f.reader.agent.name, contract });
+  // An envelope another/older writer left beyond the read bound: wait never materializes it.
+  updateRows(f.hive, "task_events", { envelope: JSON.stringify({ note: "x".repeat(100_000) }) }, { task_id: task.id });
   const result = await f.wait(); bounded(result);
-  assert.match(result.mail![0].body!, /exceeds the wait budget/);
-  assert.ok(result.mail![0].recovery);
+  const stub = result.mail!.find(item => item.recovery)!;
+  assert.match(stub.body!, /exceeds the wait budget/);
   f.ack(result);
   assert.equal((await f.wait()).idle, true);
 });

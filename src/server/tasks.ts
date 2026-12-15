@@ -40,7 +40,7 @@ export class TaskStore {
   has(id: string) { return Boolean(this.db.prepare('SELECT 1 FROM task_records WHERE id = ?').get(id)); }
   get(actor: Agent, id: string): TaskSnapshot {
     const row = this.row(id);
-    if (actor.role === 'bot' || !this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(row.channel_id)))
+    if (!this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(row.channel_id)))
       throw new HiveError(403, 'Cannot read this task');
     const task = JSON.parse(row.snapshot) as TaskSnapshot;
     return { ...task, coordination: this.coordination.view(actor, task), receivedAt: row.received_at,
@@ -58,7 +58,7 @@ export class TaskStore {
   /** The newest 100 tasks of one channel, most recently updated first (Human UI Tasks tab). */
   listForChannel(actor: Agent, channelRef: string): ChannelTaskPage {
     const channel = this.deps.channels.getChannel(channelRef);
-    if (actor.role === 'bot' || !this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, 'Cannot read this channel');
+    if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, 'Cannot read this channel');
     const rows = this.db.prepare(`SELECT received_at, snapshot FROM task_records WHERE channel_id = ?
       ORDER BY CAST(json_extract(snapshot, '$.updatedAt') AS INTEGER) DESC, rowid DESC LIMIT 101`).all(channel.id) as Pick<Row, 'received_at' | 'snapshot'>[];
     const items = rows.slice(0, 100).map(row => {

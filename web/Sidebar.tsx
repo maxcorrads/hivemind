@@ -17,8 +17,6 @@ import type { ProjectSheets } from "./use-sheets.ts";
 type AgentActions = {
   onAgent: (agent: Agent) => void;
   onOpenPanel: (agent: Agent) => void;
-  onCreateBot: (projectId: string) => void;
-  onManageBot: (agent: Agent) => void;
   onAskAgent: (name: string, kind: "clear" | "remove") => void;
   onSetLaunchMode?: (agent: Agent, mode: "approval" | "auto") => Promise<void>;
 };
@@ -181,13 +179,6 @@ function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Pro
   );
 }
 
-/** "#general", or "#general +2" for a bot linked to several channels. */
-function botWhere(channels: Channel[], bot: Agent): string | undefined {
-  const linked = channels.filter(ch => ch.type !== "dm" && ch.memberIds.includes(bot.id));
-  if (!linked.length) return undefined;
-  return `#${linked[0]!.name}${linked.length > 1 ? ` +${linked.length - 1}` : ""}`;
-}
-
 function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, onNewChannel, dms,
   agentActions, onLaunch, agentWork, onUnread }: {
   project: Project;
@@ -259,8 +250,6 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiveAgents = (snap.agents ?? []).filter((a) => a.role === "human" || a.project === project.slug);
   const online = hiveAgents.filter(a => a.online && (a.role === "brain" || a.role === "worker")).length;
-  const botChannels = Object.fromEntries(hiveAgents.filter(a => a.role === "bot")
-    .flatMap(bot => { const where = botWhere(channels, bot); return where ? [[bot.id, where]] : []; }));
   const n = snap.mentionCounts[project.slug] ?? 0;
   const inboxActive = sel.kind === "inbox" && sel.project === project.slug;
   const tasksActive = sel.kind === "tasks" && sel.project === project.slug;
@@ -401,13 +390,10 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         <AgentList
           agents={hiveAgents}
           projectName={project.name}
-          onCreateBot={() => agentActions.onCreateBot(project.id)}
           onLaunch={() => onLaunch(project.slug)}
-          onManageBot={agentActions.onManageBot}
           queued={snap.queued ?? {}}
           inbox={snap.inbox}
           work={agentWork}
-          botChannels={botChannels}
           onOpen={agentActions.onAgent}
           onPanel={agentActions.onOpenPanel}
           onAskClear={(name) => agentActions.onAskAgent(name, "clear")}

@@ -117,8 +117,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
               <p className="help-p">No templates yet. Add one for each kind of worker brains should be able to launch.</p>
             )}
             {templates?.map(template => (
-              <section key={template.id} className="bot-settings-card" aria-label={template.spec.label}>
-                <div className="bot-settings-heading">
+              <section key={template.id} className="settings-card" aria-label={template.spec.label}>
+                <div className="settings-heading">
                   <strong>{template.spec.label}</strong>
                   <code>{template.slug}</code>
                   <span>{template.spec.enabled ? describe(template.spec) : `Disabled · ${describe(template.spec)}`}</span>

@@ -110,11 +110,10 @@ discard the tail. Ordinary bounded retries keep their stable ID and sequences.
 
 Message semantics are optional and sender-declared: `eventType` may be `progress`,
 `blocker`, `question` or `action_required`. Only explicit non-actionable progress from
-workers/bots can be digested; untyped/legacy messages are kept full, as are Human/brain
+workers can be digested; untyped/legacy messages are kept full, as are Human/brain
 messages, explicit mentions, controls, attachments and byte-recovery stubs. A later
 acknowledgement cannot hide an earlier blocker. No keyword heuristics are used.
 These types do not change authority, wake policy, priority or task lifecycle state.
-Bot action requests remain observations, not authorization.
 
 Grouping uses channel, root/thread, author and message kind. Separate unthreaded roots
 are separate groups, never an implied shared task. Compact full/control messages have

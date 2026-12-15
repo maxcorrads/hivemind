@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bot, Ellipsis, Plus, SquareTerminal } from "lucide-react";
+import { Ellipsis, SquareTerminal } from "lucide-react";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, InboxStatus } from "../src/shared/types.ts";
 import { InboxReceipt, QueueBadge } from "./InboxReceipt.tsx";
@@ -10,13 +10,10 @@ import { useTerminalState } from "./use-terminal.ts";
 export function AgentList({
   agents,
   projectName,
-  onCreateBot,
-  onManageBot,
   onLaunch,
   queued,
   inbox = {},
   work = {},
-  botChannels = {},
   onOpen,
   onPanel,
   onAskClear,
@@ -25,16 +22,12 @@ export function AgentList({
 }: {
   agents: Agent[];
   projectName: string;
-  onCreateBot: () => void;
-  onManageBot?: (a: Agent) => void;
   /** Opens the Launch sheet for this project; shown as the call to action when no brain or worker has joined. */
   onLaunch?: () => void;
   queued: Record<string, number>;
   inbox?: Record<string, InboxStatus>;
   /** Open work per agent id, shown as each brain's and worker's status line. */
   work?: Record<string, AgentWork>;
-  /** Where each bot posts, by agent id, e.g. "#general". */
-  botChannels?: Record<string, string>;
   onOpen: (a: Agent) => void;
   onPanel?: (a: Agent) => void;
   onAskClear: (name: string) => void;
@@ -49,7 +42,6 @@ export function AgentList({
   const human = agents.find((a) => a.role === "human");
   const brains = agents.filter((a) => a.role === "brain");
   const workers = agents.filter((a) => a.role === "worker");
-  const bots = agents.filter((a) => a.role === "bot");
   const rank = { senior: 0, mid: 1, junior: 2 } as const;
   workers.sort((a, b) => (rank[a.seniority ?? "mid"] ?? 3) - (rank[b.seniority ?? "mid"] ?? 3) || a.name.localeCompare(b.name));
   const row = (a: Agent, canClear: boolean) => {
@@ -90,18 +82,6 @@ export function AgentList({
       )}
       {brains.map((a) => row(a, false))}
       {workers.map((a) => row(a, true))}
-      <div className="group-h bot-h" title="Services with Publish, Receive and Tools capabilities. Bots never take agent tasks.">
-        <span>Bots</span>
-        <button type="button" className="plus" title={`Manage bots in ${projectName}`}
-          aria-label={`Manage bots in ${projectName}`} onClick={onCreateBot}><Plus size={14} aria-hidden="true" /></button>
-      </div>
-      {bots.map((a) => (
-        <PersonRow key={a.id} agent={a} onOpen={() => undefined} self status={botChannels[a.id]}
-          onManageCredential={onManageBot ? () => onManageBot(a) : undefined}
-          menuOpen={menu === a.name}
-          onMenu={onManageBot ? () => setMenu(menu === a.name ? null : a.name) : undefined}
-          onCloseMenu={() => setMenu(null)} />
-      ))}
     </div>
   );
 }
@@ -114,7 +94,6 @@ function roleLabel(agent: Agent): string | null {
 }
 
 function PersonRow({
-  onManageCredential,
   agent,
   queued,
   inbox,
@@ -130,7 +109,6 @@ function PersonRow({
   onAskRemove,
   onSetLaunchMode,
 }: {
-  onManageCredential?: () => void;
   agent: Agent;
   queued?: number;
   inbox?: InboxStatus;
@@ -188,9 +166,7 @@ function PersonRow({
   return (
     <div className={`person ${agent.online ? "on" : "off"}`} ref={menuRef}>
       <button type="button" className="person-main" onClick={onOpen} disabled={self}>
-        {agent.role === "bot"
-          ? <Bot className="person-icon" size={14} aria-hidden="true" />
-          : <i className={`sdot ${agent.online ? "ok" : ""}`} aria-hidden="true" />}
+        <i className={`sdot ${agent.online ? "ok" : ""}`} aria-hidden="true" />
         <span className="person-details">
           <span className="person-label">
             <span className="pn" title={agent.name}>{agent.name}</span>
@@ -234,12 +210,6 @@ function PersonRow({
         <div className="person-menu" role="menu" aria-label={`Actions for ${agent.name}`}
           onKeyDown={(event) => menuKeyDown(event, actionRef, () => onCloseMenu?.())}>
           {onPanel && <button type="button" role="menuitem" onClick={onPanel}>Agent details</button>}
-          {onManageCredential && (
-            <button type="button" role="menuitem" aria-label={`Manage bot ${agent.name}`}
-              onClick={() => { onCloseMenu?.(); onManageCredential(); }}>
-              Manage bot
-            </button>
-          )}
           {onAskClear && (
             <button type="button" role="menuitem" onClick={onAskClear}>
               Clear context

@@ -126,9 +126,8 @@ test('removed names stay reserved and removal is a single transaction', async t 
 
   assert.equal((await f.remove(worker.agent.name)).status, 200);
   assert.equal((await f.remove(worker.agent.name)).status, 404, 'a removed agent cannot be removed again');
-  // The name stays attached to the tombstone: no bot, join or resume can take it over.
+  // The name stays attached to the tombstone: no join or resume can take it over.
   assert.equal(hive.identity.findAgentByName(worker.agent.name)?.id, worker.agent.id);
-  assert.throws(() => hive.bots.createBot(f.human, room.projectId, { name: worker.agent.name }), status(409));
   assert.throws(() => hive.identity.join({ role: 'worker', seniority: 'mid', resumeName: worker.agent.name }), /was removed from the hive/);
   for (let i = 0; i < 5; i++) assert.notEqual(hive.identity.join({ role: 'worker', seniority: 'mid' }).agent.name, worker.agent.name);
 });

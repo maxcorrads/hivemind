@@ -87,7 +87,7 @@ Findings from reading the code at `8f0e583`. File paths are relative to the repo
 
 ### Roster and agent UI
 
-- The roster (`web/AgentList.tsx`, rendered by `web/Sidebar.tsx`) shows Human, brains, workers by seniority and bots. Per-row actions: Clear context (workers only) and Remove. Clicking an agent opens its DM (`App.tsx`, `onAgent`).
+- The roster (`web/AgentList.tsx`, rendered by `web/Sidebar.tsx`) shows Human, brains and workers by seniority. Per-row actions: Clear context (workers only) and Remove. Clicking an agent opens its DM (`App.tsx`, `onAgent`).
 - Agent information is scattered: status line and queue badge in the roster, `InboxReceipt`, the DM header (`DmTitle` in `ChannelDesk.tsx`), the DM's Terminal tab. There is no agent overview.
 - Offline agents stay in the roster forever; Remove is the only way out and it is final.
 
