@@ -338,7 +338,7 @@ export class TaskStore {
           if (task.pause.resumeRequestId) throw new HiveError(409, 'A resume is already pending');
           const brain = this.deps.identity.getAgent(task.assignerId);
           this.deps.launcherQueue.createResume({ requestId: input.requestId, brain, taskId: task.id,
-            agent: this.deps.identity.getAgent(task.workerId), approval: brain.launchMode !== 'auto' });
+            agent: this.deps.identity.getAgent(task.workerId) });
           task.pause.resumeRequestId = input.requestId;
         }
       } else {
@@ -401,8 +401,7 @@ export class TaskStore {
     });
   }
 
-  resumeOutcome(taskId: string, requestId: string, workerId: string,
-    state: 'launched' | 'failed' | 'rejected' | 'expired'): void {
+  resumeOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
     this.transaction(() => {
       const task = this.get(this.deps.identity.getAgent(HUMAN_ID), taskId);
       if (task.workerId !== workerId || task.state !== 'paused' || task.pause?.resumeRequestId !== requestId) return;
@@ -430,7 +429,7 @@ export class TaskStore {
       task.pause.closedAt !== undefined && task.pause.resumeRequestId === requestId;
   }
   /** Native launcher outcomes enter the task thread as durable, server-authored task events. */
-  launchOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'rejected' | 'expired'): void {
+  launchOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
     this.transaction(() => {
       const row = this.row(taskId), task = JSON.parse(row.snapshot) as TaskSnapshot;
       const eventId = `${requestId}.${state}`;

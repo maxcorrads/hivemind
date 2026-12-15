@@ -2,9 +2,6 @@ import { z } from "zod";
 import { jobReferenceSchema } from "./jobs.ts";
 import { taskContractSchema } from "./tasks.ts";
 
-export const launchModeSchema = z.enum(["approval", "auto"]);
-export type LaunchMode = z.infer<typeof launchModeSchema>;
-
 export const requestWorkerSchema = z.object({
   requestId: z.string().uuid(),
   template: z.string().trim().min(1).max(100),

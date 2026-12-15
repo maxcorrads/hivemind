@@ -184,7 +184,7 @@ struct LaunchAccountTests {
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     #expect(String(decoding: try encoder.encode(decoded), as: UTF8.self) == json)
     for bad in [
-      #"{"driver":"opencode","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
+      #"{"driver":"cursor","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
       #"{"driver":"codex","id":"a1","label":"x","shadowPath":""}"#,
       #"{"driver":"codex","homePath":null,"id":"a1","label":"x","shadowPath":""}"#,
     ] {

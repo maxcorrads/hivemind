@@ -10,6 +10,7 @@ import { dropJev } from "./drop-jev.ts";
 import { dropTelegram } from "./drop-telegram.ts";
 import { dropUnusedCoordination } from "./drop-unused-coordination.ts";
 import { dropProjectBots } from "./drop-project-bots.ts";
+import { dropLaunchApprovalAndNameAliases } from "./drop-launch-approval-and-name-aliases.ts";
 import { botCapabilities } from './bot-capabilities.ts';
 import { jevAdvisory } from "./jev-advisory.ts";
 import { performanceRetention } from "./performance-retention.ts";
@@ -107,6 +108,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 47, name: "drop_telegram", up: dropTelegram },
   { version: 48, name: "drop_unused_coordination", up: dropUnusedCoordination },
   { version: 49, name: "drop_project_bots", up: dropProjectBots },
+  { version: 50, name: "drop_launch_approval_and_name_aliases", up: dropLaunchApprovalAndNameAliases },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

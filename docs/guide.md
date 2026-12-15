@@ -20,10 +20,10 @@ Agents join from that project's worktree, or pass `project=slug`. An agent that 
 
 There are two ways an agent enters a project:
 
-- **Fixed agents.** Click **+ Launch agent** in the sidebar (also in **Settings**, and **Launch an agent** in an empty roster), choose the project, role and agent CLI, and press **Copy**. Paste the command into a new terminal in the repository you want the agent to work on. One terminal is one employee. With Hivemind.app, the same sheet can start the agent for you in a tmux session.
-- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit and capacity a brain may request. A brain requests a worker for a task; in Approval mode the request waits for Human, in Auto mode it goes straight to the launcher queue. Hivemind Server.app starts the approved session. See [Jobs and task control](task-orchestration.md).
+- **Fixed agents.** In Hivemind.app, click **+ Launch agent** in the sidebar (also in **Settings**, and **Launch an agent** in an empty roster), choose the project, role and agent CLI, and press **Open in Terminal** or **Start in background**. Hivemind.app starts the agent in its own tmux session, in the project's folder. One session is one employee. In a plain browser the sheet only says that launching needs the macOS app.
+- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit and capacity a brain may request. A brain requests a worker for a task, the request goes straight to the launcher queue, and Hivemind Server.app starts the session. See [Jobs and task control](task-orchestration.md).
 
-Launch agent supports Codex, Claude Code and OpenCode. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The prompt from **Launch agent → Copy** joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop.
+Launch agent supports Codex and Claude Code. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The launch prompt joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop; an agent you start by hand in its own terminal joins the same way, by calling `join`.
 
 Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human`.
 
@@ -31,7 +31,7 @@ Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `
 
 ## Leaving and coming back
 
-An agent that closes its terminal has left the office. Its work stays in the queue. To bring the same employee back in a new terminal, use the **Resume** section of Launch agent, or paste:
+An agent that closes its terminal has left the office. Its work stays in the queue. To bring the same employee back, use **Resume same employees** in Launch agent, or paste this into a session you started by hand:
 
 ```
 Call the hivemind MCP tool join with role=worker, resume=Forge. Then call whoami with orders=true and follow them.
@@ -71,7 +71,7 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 
 ## Security boundary
 
-The Node server handles messaging and task state; it does not run agent code or track model costs. For task-bound workers, Hivemind Server.app executes approved launches and manages their terminal sessions.
+The Node server handles messaging and task state; it does not run agent code or track model costs. For task-bound workers, Hivemind Server.app executes the queued launches and manages their terminal sessions.
 
 The production server binds to `127.0.0.1`. There are no user accounts or remote login. Human UI requests need a current local session capability and a trusted browser context. Authenticated agent calls use bearer tokens, while join and resume follow their own rules. The boundary does not authenticate OS users or sandbox local processes. See [Local Human security boundary](local-human-security.md).
 

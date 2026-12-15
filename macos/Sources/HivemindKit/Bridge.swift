@@ -53,10 +53,6 @@ public enum BridgeMessage: Equatable, Sendable {
   case templateSecretsSet(id: String?, template: TemplateID, name: String, value: TemplateSecretValue)
   /// `name` nil: every secret of the template.
   case templateSecretsDelete(id: String?, template: TemplateID, name: String?)
-  /// A Human decision travels through the verified native bridge and the
-  /// Server.app broker, which signs the HTTP request with its instance secret.
-  case launcherApprove(id: String?, requestId: String, templateId: TemplateID?)
-  case launcherReject(id: String?, requestId: String)
   /// The Accounts sheet's Prepare (docs/accounts.md): the broker builds the
   /// account's directory before its login; answered with account-prepared.
   /// The account is checked as a launch's is, and its "~/" left to the broker.
@@ -143,22 +139,6 @@ public enum BridgeMessage: Equatable, Sendable {
       case let name as String where TemplateSecrets.isValidName(name): self = .templateSecretsDelete(id: id, template: template, name: name)
       default: return nil
       }
-    case "launcher-approve":
-      guard let id = Self.requestID(object["id"]), let requestId = object["requestId"] as? String,
-            UUID(uuidString: requestId) != nil else { return nil }
-      let templateId: TemplateID?
-      switch object["templateId"] {
-      case nil, is NSNull: templateId = nil
-      case let value as String:
-        guard let parsed = TemplateID(value) else { return nil }
-        templateId = parsed
-      default: return nil
-      }
-      self = .launcherApprove(id: id, requestId: requestId, templateId: templateId)
-    case "launcher-reject":
-      guard let id = Self.requestID(object["id"]), let requestId = object["requestId"] as? String,
-            UUID(uuidString: requestId) != nil else { return nil }
-      self = .launcherReject(id: id, requestId: requestId)
     case "account-prepare":
       guard let id = Self.requestID(object["id"]), let account = LaunchAccount(bridge: object["account"]),
             (try? account.validate()) != nil, let host = Self.host(object["host"]) else { return nil }
@@ -260,9 +240,6 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   public let command: String
   /// The agent's last reported session, reused when it still runs (BrokerLaunch.session).
   public let session: SessionName?
-  /// OPENCODE_API_KEY, typed into the sheet for this launch only
-  /// (BrokerLaunch.secrets). Never logged: LaunchSecrets redacts itself.
-  public let secrets: LaunchSecrets?
   /// The sheet's Environment variables (BrokerLaunch.environment). Never
   /// logged: LaunchEnvironment redacts itself.
   public let environment: LaunchEnvironment?
@@ -276,11 +253,11 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
 
   public init?(
     project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName? = nil,
-    secrets: LaunchSecrets? = nil, environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
+    environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
     host: String? = nil
   ) {
     // Validate with the home folder standing in for "~" and a missing folder.
-    guard Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    guard Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
                       environment: environment, template: template, account: account, host: host, home: "/") != nil else { return nil }
     if let cwd {
       guard cwd.hasPrefix("/") || cwd == "~" || cwd.hasPrefix("~/"), cwd.utf8.count <= BrokerLimits.maxCwdBytes else { return nil }
@@ -291,7 +268,6 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     self.cwd = cwd
     self.command = command
     self.session = session
-    self.secrets = secrets
     self.environment = environment
     self.template = template
     self.account = account
@@ -323,21 +299,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
       session = valid
     default: return nil
     }
-    // Only allowlisted names with valid values; anything else drops the message.
-    let secrets: LaunchSecrets?
-    switch object["secrets"] {
-    case nil, is NSNull: secrets = nil
-    case let entries as [String: Any]:
-      var values: [String: String] = [:]
-      for (name, value) in entries {
-        guard let text = value as? String else { return nil }
-        values[name] = text
-      }
-      guard let valid = try? LaunchSecrets(values) else { return nil }
-      secrets = valid
-    default: return nil
-    }
-    // The same for the environment: every name and value valid, or no message.
+    // Every name and value of the environment valid, or no message.
     let environment: LaunchEnvironment?
     switch object["environment"] {
     case nil, is NSNull: environment = nil
@@ -375,7 +337,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
       host = id
     default: return nil
     }
-    self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
               environment: environment, template: template, account: account, host: host)
   }
 
@@ -394,12 +356,12 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   /// folder meaning `home`, the account unchanged. Nil only when the
   /// expanded folder breaks the broker's limits.
   public func brokerLaunch(home: String) -> BrokerLaunch? {
-    Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
                 environment: environment, template: template, account: account, host: host, home: home)
   }
 
   private static func launch(
-    project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName?, secrets: LaunchSecrets?,
+    project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName?,
     environment: LaunchEnvironment?, template: TemplateID?, account: LaunchAccount?, host: String?, home: String
   ) -> BrokerLaunch? {
     let base = home.hasSuffix("/") && home.count > 1 ? String(home.dropLast()) : home
@@ -409,7 +371,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     case let path? where path.hasPrefix("~/"): folder = (base == "/" ? "" : base) + path.dropFirst()
     case let path?: folder = path
     }
-    return try? BrokerLaunch(project: project, agent: agent, title: title, cwd: folder, command: command, session: session, secrets: secrets,
+    return try? BrokerLaunch(project: project, agent: agent, title: title, cwd: folder, command: command, session: session,
                              environment: environment, template: template, account: account, host: host)
   }
 }
@@ -448,7 +410,6 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
   case killedMany(id: String?, sessions: [SessionName], errors: [BridgeKillFailure])
   /// A template's secret names, answering a template-secrets-* message.
   case templateSecrets(id: String?, template: TemplateID, names: [String])
-  case launcherDecided(id: String?, requestId: String, action: String)
   /// The answer to account-prepare: `ok`, `loggedIn`, and `error` when not ok.
   case accountPrepared(id: String?, AccountPreparation)
   /// The answer to conversations-find: each agent's last conversation on the host, by agent id.
@@ -482,7 +443,6 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .exit: "terminal-exit"
     case .killed, .killedMany: "terminal-killed"
     case .templateSecrets: "template-secrets"
-    case .launcherDecided: "launcher-decided"
     case .accountPrepared: "account-prepared"
     case .conversationsFound: "conversations-found"
     case .error: "terminal-error"
@@ -502,7 +462,6 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .exit(let stream, let status): self = .exit(stream: stream, status: status)
     case .killed(let session): self = .killed(id: id, session: session)
     case .secrets(let template, let names): self = .templateSecrets(id: id, template: template, names: names)
-    case .launcherDecided(let requestId, let action): self = .launcherDecided(id: id, requestId: requestId, action: action)
     case .accountPrepared(let preparation): self = .accountPrepared(id: id, preparation)
     case .conversations(let found): self = .conversationsFound(id: id, found)
     case .error(let code, let message, let stream): self = .error(id: id, code: code, message: message, stream: stream)
@@ -551,10 +510,6 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
       put("id", id)
       detail["template"] = template.rawValue
       detail["names"] = names
-    case .launcherDecided(let id, let requestId, let action):
-      put("id", id)
-      detail["requestId"] = requestId
-      detail["action"] = action
     case .accountPrepared(let id, let preparation):
       put("id", id)
       detail["ok"] = preparation.ok

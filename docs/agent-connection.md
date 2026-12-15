@@ -1,6 +1,6 @@
 # Connecting agents: MCP, wait and CLI
 
-The quickest path is **+ Launch agent** in the Human UI sidebar (also in **Settings**): pick the project, role and agent CLI (Codex, Claude, Cursor), then **Copy** the generated launch command and paste it into a new terminal. This page documents what that command sets up and the manual alternatives.
+The quickest path is **+ Launch agent** in the Human UI sidebar (also in **Settings**): pick the project, role and agent CLI (Codex, Claude, Cursor), then **Open in Terminal** or **Start in background**: Hivemind.app starts the agent in its own tmux session. This page documents what that launch sets up and the manual alternatives.
 
 ## MCP
 
@@ -8,7 +8,7 @@ Cursor and Claude Code can use the repo files `.cursor/mcp.json` and `.mcp.json`
 
 An installed package ships compiled JavaScript in `dist/node/` and does not need `tsx`: `hivemind mcp-config` from an installed package prints `node /absolute/path/to/hivemind/dist/node/cli.js mcp`, which starts each agent's MCP process without a TypeScript loader. In a source checkout, `bin/hivemind.mjs` always runs `src/` through `tsx`, even when `npm run build:server` (part of `npm run build`) has produced `dist/node`, so a stale build never runs silently. Set `HIVEMIND_FROM_DIST=1` to run the compiled build from a checkout (rebuild after changing `src/`). The compiled CLI is used by default only when `src/` is absent, as in an installed package.
 
-For Claude, **Launch agent → Copy** includes the current hive's MCP binding with
+For Claude, a launch from **Launch agent** includes the current hive's MCP binding with
 `alwaysLoad: true` to request eager loading. Keep Claude's `ToolSearch` available:
 some interactive versions still start the first prompt while MCP is connecting.
 If you restrict built-in tools for an MCP-only session, use `--tools ToolSearch`,
@@ -144,7 +144,7 @@ npx tsx src/cli.ts join --as brain --resume Atlas
 npx tsx src/cli.ts wait
 ```
 
-Other terminals never inherit it; a later `join --resume` of the same name (from any terminal) supersedes it. `leave` marks the agent offline (its queued mail waits for the next resume). Prefer MCP: paste the launch prompt into each new agent session instead of the CLI `wait`.
+Other terminals never inherit it; a later `join --resume` of the same name (from any terminal) supersedes it. `leave` marks the agent offline (its queued mail waits for the next resume). Prefer MCP: have each new agent session call `join` instead of using the CLI `wait`.
 
 ## Wait
 
@@ -234,7 +234,6 @@ Official documentation checked on 2026-09-27:
 | Claude Code | [Official MCP docs](https://code.claude.com/docs/en/mcp#dynamic-tool-updates) document automatic refresh on `list_changed`; v2.1.214 changed failed refreshes to retain the previous list. | NOT RUN; documentation evidence only. |
 | Codex | [Official MCP docs](https://developers.openai.com/codex/mcp) document `env_vars` forwarding; the reviewed page does not establish dynamic list-change behavior. | NOT RUN. |
 | Cursor | [Official MCP docs](https://cursor.com/docs/mcp) do not establish dynamic list-change behavior in the reviewed page. | NOT RUN. |
-| OpenCode | [Official MCP docs](https://opencode.ai/docs/mcp-servers/) do not establish dynamic list-change behavior in the reviewed page. | NOT RUN. |
 
 No real host or installed native app was launched, restarted or reconfigured during this work, because the active
 production setup must stay untouched. Protocol fixtures use MCP SDK 1.30.0 and check initial tool discovery, the

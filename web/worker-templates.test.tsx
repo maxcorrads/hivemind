@@ -18,15 +18,15 @@ after(() => window.happyDOM.close());
 test("environment text round-trips through the field's parser, quotes included", () => {
   const environment = { PLAIN: "1", JSON: '{"snapshot":false}', DOUBLE: '"quoted"', SINGLE: "'quoted'", EMPTY: "", SPACES: "  a b  " };
   assert.deepEqual(parseLaunchEnvironment(environmentText(environment)).environment, environment);
-  assert.deepEqual(secretNamesFrom(" OPENCODE_API_KEY \n\nOTHER_KEY\n"), ["OPENCODE_API_KEY", "OTHER_KEY"]);
+  assert.deepEqual(secretNamesFrom(" GITHUB_TOKEN \n\nOTHER_KEY\n"), ["GITHUB_TOKEN", "OTHER_KEY"]);
 });
 
 test("the command preview uses the launch builder and reports what it refuses", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
   const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high",
-    environment: { OPENCODE_DISABLE_FFF: "1" } }, project);
+    environment: { TOOL_DISABLE_CACHE: "1" } }, project);
   assert.ok(ok.ok);
-  assert.match(ok.text, /^OPENCODE_DISABLE_FFF='1' /);
+  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' /);
   assert.match(ok.text, /codex2/);
   assert.match(ok.text, /gpt-6-sol/);
   const refused = templateCommandPreview({ ...emptyTemplateSpec(), extraFlags: "--x $(whoami)" }, project);
@@ -83,18 +83,18 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.type("Slug", "codex-senior");
   await f.type("When to use it", "Backend work that needs care.");
   await f.type("Software", "codex2");
-  await f.type("Environment variables", "OPENCODE_DISABLE_FFF=1");
-  await f.type("Secret names", "OPENCODE_API_KEY");
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /OPENCODE_DISABLE_FFF='1' .*codex2/);
+  await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
+  await f.type("Secret names", "GITHUB_TOKEN");
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /TOOL_DISABLE_CACHE='1' .*codex2/);
   await f.submit();
 
   const [saved] = f.hive.workerTemplates.list(f.project.id);
   assert.ok(saved);
   assert.equal(saved.slug, "codex-senior");
-  assert.deepEqual(saved.spec.environment, { OPENCODE_DISABLE_FFF: "1" });
-  assert.deepEqual(saved.spec.secretNames, ["OPENCODE_API_KEY"]);
+  assert.deepEqual(saved.spec.environment, { TOOL_DISABLE_CACHE: "1" });
+  assert.deepEqual(saved.spec.secretNames, ["GITHUB_TOKEN"]);
   assert.match(f.host.textContent!, /Codex senior/);
-  assert.match(f.host.textContent!, /Secrets: OPENCODE_API_KEY/);
+  assert.match(f.host.textContent!, /Secrets: GITHUB_TOKEN/);
 
   await f.click("Edit Codex senior");
   assert.match(f.host.textContent!, /Secret values are entered in Hivemind\.app on the Mac, and kept/,

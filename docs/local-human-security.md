@@ -63,13 +63,11 @@ can make the server send a file whose id it already knows (start a download, or
 learn from an image's load whether that id exists). It still cannot read the
 bytes, and attachment ids are random UUIDs that only Human and agent views reveal.
 
-### Native launch approval
+### Native launcher channel
 
-The Human capability authorizes reading the launch-request list, including
-from a browser. It does not authorize approving or rejecting a worker launch.
-Those actions travel through the app's verified native bridge, the broker,
-and the separately authenticated launcher channel. A plain page cannot sign
-it. HMAC
+A brain's worker request is queued without a Human decision, and no page
+starts it: only Hivemind Server.app reads the queue, over the separately
+authenticated launcher channel, which a plain page cannot sign. HMAC
 requests have a ±60-second clock window and a nonce replay cache that covers
 the complete window. The launcher verifies the Node instance proof before
 trusting a returned command. See the precise [launcher protocol](terminal-broker.md#launcher-channel).

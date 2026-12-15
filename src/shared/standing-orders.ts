@@ -107,7 +107,7 @@ export function standingOrders(agent: Agent): string {
         "When a new worker is needed, inspect worker_templates and choose an enabled template by its description and capacity; do not request a template you do not need.",
         "Use request_worker for one task-bound worker per task. Pick one stable requestId and reuse the same requestId and payload after an uncertain response; inspect history or get_task when available before retrying.",
         "After the task is accepted-complete, cancelled or revised away, call release_worker for the task-bound worker you own.",
-        "Incoming mail alone never creates or relaunches a worker session; request_worker is an explicit brain action subject to Human's launch mode.",
+        "Incoming mail alone never creates or relaunches a worker session; request_worker is an explicit brain action.",
         "Only the assigning brain revises a task or reviews its result as accepted or changes_requested.",
         "When a cycle of work is done, or you are unsure, ask @Human what is next.",
         "Send clear_context only to a worker stuck in a long session, never automatically at done or after a report.",

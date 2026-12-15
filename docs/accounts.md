@@ -32,7 +32,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Balanced with partial data | Accounts without a snapshot are eligible but rank after accounts with one. When no eligible account has a snapshot: round-robin by `lastSelectedAt` (oldest first, `null` first, ties by order), marked stale. |
 | Pin on an exhausted account | The pin wins (it skips the policy). The result carries a warning the UI shows. |
 | Usage probe | Runs in Hivemind Server.app, on the Mac that launches. Snapshots go to Node over the signed launcher channel. Policy and dashboard read the same stored snapshot. |
-| Copy-only launches (browser) | No account. The sheet says that accounts apply to launches from the apps. |
+| A browser | Launches nothing, so it picks no account: the Launch sheet only says that launching needs the macOS app. |
 | Claude `~/.claude.json` | Confirmed by [Findings: Claude](#findings-claude): with `CLAUDE_CONFIG_DIR` set, Claude reads and writes `$CLAUDE_CONFIG_DIR/.claude.json` and never `~/.claude.json`. The swap in #319 and the "one Claude account at a time" limit are dropped. `.claude.json` is a private real file in each shadow, and parallel Claude accounts are allowed. |
 | Variables an account controls | Codex: `CODEX_HOME`, `CODEX_SQLITE_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`. Claude: `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`. With an account, none of them may appear in the free-form environment or among the secret names. The broker sets the account's own variables and unsets the rest, because a login shell's `.zshrc` could export them and they override the directory's login ([Claude](#findings-claude), [Codex](#findings-codex)). |
 | Codex shadow runs | `CODEX_HOME=<shadow>` and `CODEX_SQLITE_HOME=<absolute home>`. With the second variable, every SQLite database stays in the home and none is linked ([Findings: Codex](#findings-codex)). The shared `config.toml` must not set `cli_auth_credentials_store` to `keyring`, `auto` or `ephemeral`. Each shadow runs its own Codex daemon, as separate homes do today. |
@@ -207,7 +207,7 @@ place, as [Logging in](#logging-in) describes.
 
 A launch of `codex` or `claude` runs under one account, chosen when its session starts. The Launch sheet and a worker
 template's **Start** ask the server with `POST /api/ui/accounts/resolve` (`{driver, accountId?, record?}`, answering
-`{selection}`); a brain's approved request is chosen the same way in the launch queue. The rules are in
+`{selection}`); a brain's request is chosen the same way in the launch queue. The rules are in
 `selectAccount` (`src/shared/account-selection.ts`). A driver with no accounts launches exactly as before, and so does
 a Software that is not exactly `codex` or `claude` (see Aliases below).
 
@@ -248,9 +248,8 @@ its own driver's account. While one is running, the sheet says "This session kee
 it and launch again to switch." The broker does the same for a reused session: it checks no account and writes nothing
 ([Launch environment](terminal-broker.md#launch-environment)).
 
-**Copy-only launches.** **Copy**, **Copy all**, **Copy command** and **Reserve and copy** pick no account: the copied
-command runs without one, in whatever terminal it is pasted into. A browser picks no account either and keeps copying as
-before. Where its driver has accounts, the Launch sheet says "Accounts apply to launches from the apps."
+**A browser.** Only the apps launch, so only they pick an account: in a plain browser the Launch sheet says that
+launching needs the macOS app. An agent you start by hand in your own terminal runs with whatever login that terminal has.
 
 **Aliases.** Only a Software that is exactly `codex` or `claude` takes an account; an empty Software is `codex`.
 An alias such as `codex2` or `claude-work` still launches, but without an account, even when its driver has accounts.
@@ -554,7 +553,7 @@ no tap.
 **The settings.** Before a created session of a Claude account starts, after its other checks and its shadow, the broker
 writes `<id>/settings.json` and the script, and puts `HIVEMIND_CLAUDE_SETTINGS=<that file>` in the launch file. The launch
 command of exactly `claude` carries `${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${HIVEMIND_CLAUDE_SETTINGS:+"$HIVEMIND_CLAUDE_SETTINGS"}`,
-so Claude gets `--settings <file>` only then: a copied block run outside such a session, an alias (`claude-work`) or a
+so Claude gets `--settings <file>` only then: the same command run outside such a session, an alias (`claude-work`) or a
 launch without an account gets nothing. The session's shell exports the variable, like `CLAUDE_CONFIG_DIR`, so a block run
 there after Claude exits records for the same account. A launch never sets the variable itself: `HIVEMIND_` names are
 refused in its environment. When the files cannot be written, the session starts without `--settings` and the broker log

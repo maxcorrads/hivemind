@@ -255,7 +255,7 @@ extension TerminalBroker {
     let tap = launch.account?.driver == .claude && deps.claudeTap != nil
       ? ClaudeStatusTap(folder: URL(fileURLWithPath: "\(home)/\(RemoteHostScripts.supportFolder)/accounts", isDirectory: true)) : nil
     if let account = launch.account {
-      if let message = account.environmentConflict(in: launch.environment, secretNames: launch.secrets?.names ?? []) {
+      if let message = account.environmentConflict(in: launch.environment, secretNames: []) {
         return failed(.badMessage, "account", message)
       }
       if let message = BrokerConnection.projectOverride(of: account, settings: facts.projectSettings ?? []) {
@@ -325,7 +325,7 @@ extension TerminalBroker {
       }
     }
     let contents = environmentFile == nil ? []
-      : LaunchSecretStore.contents(environment: fileEnvironment, secrets: launch.secrets, templateSecrets: templateSecrets)
+      : LaunchSecretStore.contents(environment: fileEnvironment, templateSecrets: templateSecrets)
     let starting = await remoteHosts.run(
       onHost: host.id,
       script: RemoteHostScripts.start(actions: actions, tapFiles: tapFiles, file: environmentFile, tmux: tmux, arguments: arguments, name: name,

@@ -25,7 +25,7 @@ Once, on the remote Mac:
    on "Allow full disk access for remote users". Without it, agents fail there with
    `Operation not permitted`.
 3. **Install the tools your agents use:** `tmux` and the agent CLIs (`codex`,
-   `claude`, Cursor's `agent`, `opencode`…), plus `git`, `gh` and whatever your
+   `claude`, Cursor's `agent`…), plus `git`, `gh` and whatever your
    projects build with (Xcode, the Android SDK, Node.js…). Hivemind needs no install
    of its own there: it copies its runtime over SSH.
 

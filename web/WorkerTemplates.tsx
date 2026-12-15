@@ -342,7 +342,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <label>
         Software
         <input className="mono" value={spec.software} onChange={event => setSoftware(event.target.value)}
-          placeholder="codex2, opencode-hm, claude…" autoComplete="off" spellCheck={false} />
+          placeholder="codex, codex2, claude…" autoComplete="off" spellCheck={false} />
       </label>
       {aliasWarning && <p className="help-p" role="status">{aliasWarning}</p>}
       {driver && accounts && driverAccounts.length > 0 && (
@@ -404,7 +404,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <label>
         Secret names
         <textarea className="mono" rows={2} value={secretsText} onChange={event => setSecretsText(event.target.value)}
-          placeholder={"optional — one per line, e.g. OPENCODE_API_KEY"} autoComplete="off" spellCheck={false} />
+          placeholder={"optional — one per line, e.g. GITHUB_TOKEN"} autoComplete="off" spellCheck={false} />
       </label>
       {editing.template
         ? <SecretValues template={editing.template} />

@@ -88,8 +88,8 @@ test("the field stays open while it is cleared, and says when the text is not on
   assert.equal(f.input()?.getAttribute("aria-invalid"), "true");
 });
 
-test("Cursor and OpenCode get no effort for a custom model", async () => {
-  for (const software of ["agent", "opencode"]) {
+test("Cursor gets no effort for a custom model", async () => {
+  for (const software of ["agent", "cursor"]) {
     const f = await mount(software);
     await f.choose("Model", CUSTOM_MODEL);
     assert.ok(f.input(), software);

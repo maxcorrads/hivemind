@@ -1,4 +1,4 @@
-import { ArrowLeft, Copy, Play, SquareTerminal, X } from "lucide-react";
+import { ArrowLeft, Play, SquareTerminal, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
 import { buildLaunchCommand, codexSessionTitle, launchBlockText, projectLaunchTools, type LaunchContext } from "../src/shared/launch-prompt.ts";
@@ -9,7 +9,7 @@ import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
-import { inNativeApp, terminalSessionLaunchProblem } from "./native-bridge.ts";
+import { terminalSessionLaunchProblem } from "./native-bridge.ts";
 import { relativeTime } from "./RelativeTime.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { terminalBlocker, terminalHub, useTerminalState } from "./use-terminal.ts";
@@ -57,7 +57,7 @@ export function templateLaunch(template: WorkerTemplate, project: Project, conte
 
 /**
  * Launch agent → From a template: Human reserves a worker from one of the project's templates, named after the task,
- * and starts it (the apps) or copies its command (a browser). The template's secrets reach it only from the apps.
+ * and starts it in its own tmux session. Only the apps open this sheet (LaunchSheet).
  */
 export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, onClose }: {
   projects: Project[];
@@ -66,7 +66,6 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   onBack: () => void;
   onClose: () => void;
 }) {
-  const [native] = useState(() => inNativeApp());
   const terminals = useTerminalState();
   const [projectSlug, setProjectSlug] = useState(defaultProject);
   const project = projects.find(item => item.slug === projectSlug) ?? projects[0];
@@ -109,7 +108,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   // A template on a remote host (docs/remote-hosts.md#launch) starts there, with that host's MCP; none: this Mac.
   const hostId = template?.spec.hostId ?? null;
   const host = hostId ? hosts.find(entry => entry.id === hostId) : undefined;
-  const hostProblem = native && hostId
+  const hostProblem = hostId
     ? !host ? "This template's host is not connected to Hivemind Server." : !host.online ? `${host.label} is offline.` : null
     : null;
   useEffect(() => {
@@ -131,17 +130,17 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       return { ok: false as const, error: String((failure as Error).message || failure) };
     }
   }, [template, project, context, workspacePath]);
-  const blocker = native ? terminalBlocker(terminals) : null;
-  const canStart = Boolean(template && project && preview?.ok && !full && !busy && (!native || !blocker) && !hostProblem);
+  const blocker = terminalBlocker(terminals);
+  const canStart = Boolean(template && project && preview?.ok && !full && !busy && !blocker && !hostProblem);
   // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
   const templateDriver = template ? accountDriverForSoftware(template.spec.software) : null;
   const driverAccounts = templateDriver ? catalog.filter(account => account.driver === templateDriver) : [];
   const accountForConflict = driverAccounts.find(account => account.id === template?.spec.accountId) ?? driverAccounts[0];
-  const accountConflict = native && template && accountForConflict
+  const accountConflict = template && accountForConflict
     ? accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(accountForConflict)) : null;
 
-  /** Reserves the worker, then starts it in tmux (the apps) or copies its command. */
-  const go = async (openInTerminal: boolean | null) => {
+  /** Reserves the worker, then starts it in tmux. */
+  const go = async (openInTerminal: boolean) => {
     if (!template || !project) return;
     setBusy(true);
     setError("");
@@ -150,20 +149,12 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     let reserving = false;
     try {
       // Before the reservation, so an account that cannot run the worker leaves no reserved worker behind.
-      const account = openInTerminal === null
-        ? { ok: true as const, account: null, text: null }
-        : await resolveTemplateAccount(template);
+      const account = await resolveTemplateAccount(template);
       if (!account.ok) throw new Error(account.text);
       reserving = true;
       const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null);
       const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name });
       const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
-      if (openInTerminal === null) {
-        await navigator.clipboard.writeText(launchBlockText(launch, environment));
-        setNotice(`${agent.name} is reserved; paste the copied command in a terminal within 30 minutes.` +
-          (template.spec.secretNames.length ? " Its secrets are passed only when it is started from Hivemind.app." : ""));
-        return;
-      }
       const hub = terminalHub();
       const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
         ...(environment ? { environment } : {}), template: template.id, ...(account.account ? { account: account.account } : {}),
@@ -239,27 +230,20 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
               <p className="help-p">The name and the one-time ticket are filled in when the worker is reserved.</p>
             </section>
           ) : <p className="help-p">{preview.error}</p>)}
-          {native && blocker && <TerminalNotice blocker={blocker} compact />}
-          {native && accountConflict && <p className="err" role="alert">{accountConflict}</p>}
+          {blocker && <TerminalNotice blocker={blocker} compact />}
+          {accountConflict && <p className="err" role="alert">{accountConflict}</p>}
           {error && <p className="err" role="alert">{error}</p>}
           {notice && <p className="help-p" role="status">{notice}</p>}
         </div>
         <div className="row sheet-footer launch-footer">
           <button type="button" className="launch-close" onClick={onClose}>Close</button>
-          <button type="button" className={native ? "btn" : "primary"} disabled={!canStart} onClick={() => void go(null)}>
-            <Copy size={14} aria-hidden="true" /> Reserve and copy
+          <button type="button" className="btn" disabled={!canStart || Boolean(accountConflict)}
+            onClick={() => void go(false)}>
+            <Play size={14} aria-hidden="true" /> {busy ? "Launching…" : "Start in background"}
           </button>
-          {native && (
-            <button type="button" className="btn" disabled={!canStart || Boolean(accountConflict)}
-              onClick={() => void go(false)}>
-              <Play size={14} aria-hidden="true" /> {busy ? "Launching…" : "Start in background"}
-            </button>
-          )}
-          {native && (
-            <button type="button" className="primary" disabled={!canStart || Boolean(accountConflict)} onClick={() => void go(true)}>
-              <SquareTerminal size={14} aria-hidden="true" /> Open in Terminal
-            </button>
-          )}
+          <button type="button" className="primary" disabled={!canStart || Boolean(accountConflict)} onClick={() => void go(true)}>
+            <SquareTerminal size={14} aria-hidden="true" /> Open in Terminal
+          </button>
         </div>
       </div>
     </Modal>

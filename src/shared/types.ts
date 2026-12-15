@@ -77,8 +77,6 @@ export type Agent = {
   removedAt?: number;
   /** Task-bound worker history remains after its session is closed. */
   archivedAt?: number;
-  /** Human-controlled launch policy for brains; new brains begin in approval mode. */
-  launchMode?: "approval" | "auto";
   /** Brain roster projection; task counts come from structured task records. */
   origin?: { type: "fixed" } | { type: "template"; templateId: string };
   openTasks?: number;

@@ -23,7 +23,7 @@ beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); });
 const agent: Agent = { id: 'a1', name: 'Atlas', role: 'brain', seniority: 'senior', focus: 'coord', online: true,
   lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme', identityRevision: 2 };
 const buildMac = '20000000-0000-4000-8000-000000000001';
-const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, resumeAliases: [], profile: { type: 'fixed' },
+const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, profile: { type: 'fixed' },
   work: { task: null, assigned: 0, delegated: 0, toReview: 0 }, currentTask: null,
   inbox: { queued: { atLeast: 2, exact: true }, awaitingReceipt: 1, acknowledgedMessages: 5, lastAcknowledgedAt: null },
   traffic: { since: 100, bytes: 2048, calls: 3, routes: {} }, lifecycle: [], ...patch });
@@ -112,7 +112,7 @@ test('a realtime identity revision change blocks stale edits until the saved val
     await f.type('Focus', 'planning');
     latest = overview({ agent: { ...agent, focus: 'review', identityRevision: 3 }, identityRevision: 3 });
     await f.refresh();
-    assert.match(f.host.textContent!, /Current saved name: Atlas; focus: review/);
+    assert.match(f.host.textContent!, /Current saved focus: review/);
     await f.click('Save identity');
     assert.equal(f.calls.some(call => call.path.endsWith('/identity')), false);
     await f.click('Reload saved values');
@@ -141,10 +141,8 @@ test('stop requires a connected broker and unique live project/name ownership', 
   assert.equal(verifiedStopSession(seat, [seat], { ...state, broker: 'unavailable', sessions: null }), null);
   assert.equal(verifiedStopSession(seat, [seat, { ...seat, id: 'a2' }], state), null);
   assert.equal(verifiedStopSession(seat, [seat], { ...state, sessions: [{ ...session, agent: 'Other' }] }), null);
-  const renamed = { ...seat, name: 'AtlasNew' };
-  assert.equal(verifiedStopSession(renamed, [renamed], state, ['Atlas']), session.name,
-    'a server-owned resume alias can identify the old native session');
-  assert.equal(verifiedStopSession(renamed, [renamed], state, ['Foreign']), null);
+  assert.equal(verifiedStopSession(seat, [seat], { ...state, sessions: [{ ...session, agent: 'ATLAS' }] }), session.name,
+    'the session is matched to the name without case');
 });
 
 test('fixed Stop waits for native kill acknowledgement before logging the observation', async () => {
@@ -194,6 +192,8 @@ test('targeted fixed resume selects exactly one agent and requires an explicit s
     hivemindMcp: { command: 'hivemind', args: ['mcp'], env: {} } });
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host as unknown as Element);
+  // Launching is the apps': the sheet's form exists only there.
+  (window as typeof window & { webkit?: unknown }).webkit = { messageHandlers: { hivemind: { postMessage: () => {} } } };
   try {
     await act(async () => root.render(<LaunchSheet projects={[{ id: 'p1', slug: 'acme', name: 'Acme',
       worktree: '/tmp/acme', createdAt: 0 }]} agents={[agent, { ...agent, id: 'a2', name: 'Bea' }]}
@@ -205,16 +205,19 @@ test('targeted fixed resume selects exactly one agent and requires an explicit s
     assert.match(host.textContent!, /Resume Atlas only/);
     assert.doesNotMatch(host.textContent!, /From a template/);
     assert.equal(host.querySelectorAll('.launch-card').length, 1);
-    const copy = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Copy all');
-    assert.ok(copy?.disabled);
-    const cardCopy = host.querySelector<HTMLButtonElement>('.launch-card button');
-    assert.ok(cardCopy?.disabled, 'individual copy cannot bypass the target launch gate');
+    await act(async () => window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT,
+      { detail: { type: 'terminal-status', tmux: 'available', broker: 'connected' } })));
+    const start = Array.from(host.querySelectorAll('button')).find(button => button.textContent?.trim() === 'Open in Terminal');
+    assert.ok(start?.disabled, 'nothing launches before a software is chosen');
+    assert.equal(host.querySelector('.launch-card button'), null, 'a card has no action of its own');
+    assert.equal(host.querySelector('.launch-pre'), null);
     await act(async () => { Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(software, 'codex');
       software.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event); });
-    assert.equal(copy.disabled, false);
-    assert.equal(cardCopy.disabled, false);
+    assert.equal(start.disabled, false);
+    assert.match(host.querySelector('.launch-pre')?.textContent ?? '', /codex [^]*resume=Atlas/);
   } finally {
     await act(async () => root.unmount()); host.remove(); api.launchContext = originalContext;
+    delete (window as typeof window & { webkit?: unknown }).webkit; resetTerminalHub();
   }
 });
 

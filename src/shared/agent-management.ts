@@ -3,12 +3,12 @@ import type { Agent, AgentTrafficView, InboxStatus, QueueEstimate } from './type
 import type { AgentWork } from './tasks.ts';
 import type { TaskOverview } from './task-views.ts';
 
+/** Focus and worker seniority. The name stays as assigned: it is not an identity field Human edits. */
 export const agentIdentityEditSchema = z.object({
   expectedRevision: z.number().int().positive().safe(),
-  name: z.string().trim().min(1).max(100).regex(/^[A-Za-z][A-Za-z0-9_-]*$/).optional(),
   focus: z.string().trim().min(1).max(200).nullable().optional(),
   seniority: z.enum(['junior', 'mid', 'senior']).optional(),
-}).strict().refine(value => value.name !== undefined || value.focus !== undefined || value.seniority !== undefined,
+}).strict().refine(value => value.focus !== undefined || value.seniority !== undefined,
   'Provide at least one identity field');
 
 export const agentRemoveSchema = z.object({ impactToken: z.string().regex(/^[0-9a-f]{64}$/) }).strict();
@@ -26,7 +26,7 @@ export type AgentLifecycleEvent = { seq: number; agentId: string; projectId: str
 export type AgentProfile = { type: 'fixed' } | { type: 'task_bound'; templateId: string;
   label: string | null; software: string | null; model: string | null; effort: string | null;
   configurationSource: 'current_template' | 'unavailable' };
-export type AgentOverview = { agent: Agent; identityRevision: number; resumeAliases: string[]; profile: AgentProfile;
+export type AgentOverview = { agent: Agent; identityRevision: number; profile: AgentProfile;
   work: AgentWork | null; currentTask: TaskOverview | null; inbox: InboxStatus & { queued: QueueEstimate };
   traffic: AgentTrafficView | null; lifecycle: AgentLifecycleEvent[] };
 export type AgentRemoveImpact = { agentId: string; name: string;

@@ -39,7 +39,8 @@ test('agent_management upgrades populated v37 identities and cards without chang
   assert.deepEqual(listRows(db, 'agent_lifecycle_events'), savedEvent);
   assert.deepEqual(applyMigrations(db, { target: VERSION }), []);
   applyMigrations(db);
-  assert.deepEqual(listRows(db, 'agent_name_aliases'), savedAlias);
+  // drop_launch_approval_and_name_aliases removes the former names later in the chain; the lifecycle log stays.
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'agent_name_aliases'").get(), undefined);
   assert.deepEqual(listRows(db, 'agent_lifecycle_events'), savedEvent);
   assert.deepEqual(applyMigrations(db), []);
   assert.equal(schemaVersion(db), LATEST_VERSION);

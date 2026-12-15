@@ -1,13 +1,11 @@
-import { ChevronRight, Copy, Play, SquareTerminal, Terminal, X } from "lucide-react";
+import { ChevronRight, Play, SquareTerminal, Terminal, X } from "lucide-react";
 import { Modal } from "./Modal.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project, Seniority } from "../src/shared/types.ts";
 import { api, type AccountsView } from "./api.ts";
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
 import { ModelSelect } from "./ModelSelect.tsx";
-import {
-  inNativeApp, terminalSecretProblem, terminalSessionLaunchProblem, type TerminalLaunchSecrets, type TerminalSessionLaunch,
-} from "./native-bridge.ts";
+import { inNativeApp, terminalSessionLaunchProblem, type TerminalSessionLaunch } from "./native-bridge.ts";
 import { accountOutcome, TemplateLaunchSheet } from "./TemplateLaunch.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { agentTerminalSession, terminalBlocker, terminalHub, useTerminalState, type TerminalLaunched } from "./use-terminal.ts";
@@ -22,7 +20,6 @@ import {
 import {
   EFFORTS,
   buildLaunchCommand,
-  buildRosterPaste,
   codexSessionTitle,
   resolveLaunchTune,
   launchBlockText,
@@ -181,43 +178,58 @@ function persist(next: Saved) {
   }
 }
 
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch {
-    /* fallback */
-  }
-  const el = document.createElement("textarea");
-  el.value = text;
-  el.style.position = "fixed";
-  el.style.left = "-9999px";
-  document.body.appendChild(el);
-  el.select();
-  const ok = document.execCommand("copy");
-  el.remove();
-  if (!ok) throw new Error("Could not copy");
-}
-
-export function LaunchSheet({
-  projects,
-  agents,
-  defaultProject,
-  onClose,
-  resumeAgentId,
-  resumeAliases = [],
-}: {
+type LaunchSheetProps = {
   projects: Project[];
   agents: Agent[];
   defaultProject: string;
   onClose: () => void;
   /** A fixed-agent panel resumes exactly this agent, with launch settings chosen afresh. */
   resumeAgentId?: string;
-  resumeAliases?: string[];
-}) {
-  const [initial] = useState(loadSaved);
+};
+
+/**
+ * Launch agent. The apps start each agent in its own tmux session through Hivemind Server's terminal broker; a plain
+ * browser has no broker, so there the sheet only says where launching happens.
+ */
+export function LaunchSheet(props: LaunchSheetProps) {
   // Hivemind.app registers the bridge before the page loads, so this never changes.
   const [native] = useState(() => inNativeApp());
+  return native ? <AppLaunchSheet {...props} /> : <LaunchNeedsApp onClose={props.onClose} />;
+}
+
+function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal onClose={onClose}>
+      <div className="sheet launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
+        <header className="sheet-head">
+          <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>
+          <div>
+            <h2>Launch agent</h2>
+            <p>Launching needs the Hivemind macOS app.</p>
+          </div>
+          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="sheet-body">
+          <p className="help-p">
+            Hivemind.app starts each agent in its own tmux session on your Mac. Open this hive in Hivemind.app and choose
+            Launch agent there.
+          </p>
+          <p className="help-p">
+            An agent you start by hand in its own terminal joins through MCP by calling <code>join</code>: see Connecting agents in the guide.
+          </p>
+        </div>
+        <div className="row sheet-footer launch-footer">
+          <button type="button" className="launch-close" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId }: LaunchSheetProps) {
+  const [initial] = useState(loadSaved);
   const [software, setSoftware] = useState(resumeAgentId ? '' : initial.software);
   const [extraFlags, setExtraFlags] = useState(initial.extraFlags);
   const [softwareUsed, setSoftwareUsed] = useState(initial.softwareUsed);
@@ -250,19 +262,17 @@ export function LaunchSheet({
   // launches on this Mac, as before hosts.
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const [hostPick, setHostPick] = useState(initial.host);
-  const [copied, setCopied] = useState<string | null>(null);
-  // Pasted per launch and sent only to the app with the launch (docs/terminal-broker.md#launch-secrets): never saved,
-  // never in the copied text, cleared after a launch that started and when the sheet closes.
-  const [opencodeKey, setOpencodeKey] = useState("");
+  // The launch button that last started sessions, which says so for a moment.
+  const [done, setDone] = useState<string | null>(null);
   const terminals = useTerminalState();
   const [fromTemplate, setFromTemplate] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState<{ error: boolean; text: string } | null>(null);
-  const copiedTimer = useRef<number | null>(null);
+  const doneTimer = useRef<number | null>(null);
   // A Resume card's Software as it was when focused, so leaving it can tell a change of CLI.
   const cardSoftwareAtFocus = useRef("");
-  // Only the apps launch on a host; a pick of a host that is gone falls back to this Mac.
-  const host = native ? hosts.find((entry) => entry.id === hostPick) ?? null : null;
+  // A pick of a host that is gone falls back to this Mac.
+  const host = hosts.find((entry) => entry.id === hostPick) ?? null;
   const hostId = host?.id ?? null;
   const [contexts, setContexts] = useState<Record<string, LaunchContext>>({});
   const [contextErrors, setContextErrors] = useState<Record<string, string>>({});
@@ -288,16 +298,14 @@ export function LaunchSheet({
       .then((view) => { if (active) setAccounts(view); })
       .catch(() => undefined);
     // Without it, no Host field: every launch is this Mac's.
-    if (native) {
-      api.hosts()
-        .then((view) => { if (active) setHosts(view.hosts); })
-        .catch(() => undefined);
-    }
+    api.hosts()
+      .then((view) => { if (active) setHosts(view.hosts); })
+      .catch(() => undefined);
     return () => { active = false; };
   }, []);
 
   useEffect(() => () => {
-    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    if (doneTimer.current !== null) window.clearTimeout(doneTimer.current);
   }, []);
 
   useEffect(() => {
@@ -449,12 +457,12 @@ export function LaunchSheet({
     remember({ tunes: next });
   };
 
-  // Resume cards: each employee's last CLI conversation, found in this Mac's transcripts and, in the apps, in each online
-  // host's (docs/remote-hosts.md#conversations), fills its card. The newest wins, and a host's carries that host.
+  // Resume cards: each employee's last CLI conversation, found in this Mac's transcripts and in each online host's
+  // (docs/remote-hosts.md#conversations), fills its card. The newest wins, and a host's carries that host.
   const [conversationNote, setConversationNote] = useState<string | null>(null);
   const findConversations = () => {
     setConversationNote("Looking for the last conversations…");
-    const hub = native ? terminalHub() : null;
+    const hub = terminalHub();
     const scanned = roster.map((agent) => ({ id: agent.id, name: agent.name,
       worktree: projects.find((p) => p.slug === agent.project)?.worktree ?? null }));
     const onHosts = hub ? hosts.filter((entry) => entry.online) : [];
@@ -512,81 +520,51 @@ export function LaunchSheet({
     remember({ software: name, softwareUsed: used });
   };
 
-  const markCopied = (key: string) => {
-    setCopied(key);
-    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-    copiedTimer.current = window.setTimeout(() => {
-      copiedTimer.current = null;
-      setCopied((cur) => (cur === key ? null : cur));
+  const markDone = (key: string) => {
+    setDone(key);
+    if (doneTimer.current !== null) window.clearTimeout(doneTimer.current);
+    doneTimer.current = window.setTimeout(() => {
+      doneTimer.current = null;
+      setDone((cur) => (cur === key ? null : cur));
     }, 1600);
   };
 
-  const onCopy = async (text: string, key: string) => {
-    try {
-      await copyText(text);
-    } catch {
-      return;
-    }
-    rememberSoftware();
-    markCopied(key);
-  };
-
   const seatTitle = (hive: string, agent: string) => codexSessionTitle(hive, agent) || agent;
-  const allText = buildRosterPaste(
-    resumeBlocks
-      .filter((b) => b.ok)
-      .map((b) => ({
-        title: seatTitle(b.hive?.name ?? "", b.agent.name),
-        text: b.text,
-      })),
-  );
 
-  const canCopyOne = built.ok && projects.length > 0;
+  const canLaunchOne = built.ok && projects.length > 0;
   // What the launches run: with Resume, each employee's card can choose its own.
   const launchSoftware = resume ? resumeBlocks.map((b) => b.software) : [software];
-  // Only where the page can launch (the apps) and only for OpenCode, whose opencode-go and Zen providers read it.
-  const showOpencodeKey = native && launchSoftware.some((name) => softwareFamily(name) === "opencode");
-  // Only where launches run in tmux (the apps): without env_vars a Codex agent never reports its session.
-  const showCodexEnvHint = native && launchSoftware.some((name) => softwareFamily(name) === "codex");
-  useEffect(() => { if (!showOpencodeKey) setOpencodeKey(""); }, [showOpencodeKey]);
-  const opencodeKeyValue = showOpencodeKey ? opencodeKey.trim() : "";
-  const opencodeKeyProblem = opencodeKeyValue ? terminalSecretProblem(opencodeKeyValue) : null;
-  const secrets: { secrets?: TerminalLaunchSecrets } = opencodeKeyValue ? { secrets: { OPENCODE_API_KEY: opencodeKeyValue } } : {};
+  // Launches run in tmux: without env_vars a Codex agent never reports its session.
+  const showCodexEnvHint = launchSoftware.some((name) => softwareFamily(name) === "codex");
   // Beside the command, never in it: the app hands them to the session through its private launch file.
   const launchEnv: { environment?: Record<string, string> } = environment ? { environment } : {};
-  const close = () => {
-    setOpencodeKey("");
-    onClose();
-  };
   const targetSession = resumeAgentId && roster[0]
-    ? verifiedStopSession(roster[0], agents, terminals, resumeAliases) ? 'running'
+    ? verifiedStopSession(roster[0], agents, terminals) ? 'running'
       : agentRuntime(roster[0], { agents }, terminals).sessionState : null;
-  const canCopyAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok) &&
+  const canLaunchAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok) &&
     (!resumeAgentId || Boolean(software.trim()) && targetSession !== 'running');
-  const canCopyResumeCard = !resumeAgentId || Boolean(software.trim()) && targetSession !== 'running';
 
   // Every launch of the sheet goes to the Host field's host; none for this Mac, so the launch is as before hosts.
   const onHost: { host?: string } = hostId ? { host: hostId } : {};
   const hostProblem = host && !host.online ? `${host.label} is offline. Launch when Hivemind Server is connected to it again.` : null;
   const runningAgents = resume ? roster.filter((agent) => agentRuntime(agent, { agents }, terminals).sessionState === "running") : [];
   const running = new Set(runningAgents.map((agent) => agent.id));
-  // Hivemind.app only: the same launches as the copied text, each in its own tmux session (reused when that
-  // employee's is still running), optionally with a Terminal window attached. Each keeps the software it runs, for its
-  // account, and whether it reuses a running session, which keeps the account it started with.
+  // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
+  // optionally with a Terminal window attached. Each keeps the software it runs, for its account, and whether it
+  // reuses a running session, which keeps the account it started with.
   const seats: { launch: TerminalSessionLaunch; software: string; kept: boolean }[] = resume
-    ? (canCopyAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), launch: {
+    ? (canLaunchAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), launch: {
         project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
         title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
         // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
         session: agentTerminalSession(b.agent),
-        ...(softwareFamily(b.software) === "opencode" ? secrets : {}),
         // Beside the command, never in it: the app hands them to the session through its private launch file.
         ...(b.environment ? { environment: b.environment } : {}),
         ...onHost,
       } }] : []) : [])
-    : (canCopyOne && built.ok
+    : (canLaunchOne && built.ok
       ? [{ software, kept: false, launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
-          ...built.launch, ...secrets, ...launchEnv, ...onHost } }] : []);
+          ...built.launch, ...launchEnv, ...onHost } }] : []);
   const terminalLaunches = seats.map((seat) => seat.launch);
   const driversWithAccounts = new Set<AccountDriver>(accounts?.accounts.map((account) => account.driver) ?? []);
   // A hint only: an alias such as codex2 still launches, without an account (docs/accounts.md).
@@ -601,23 +579,21 @@ export function LaunchSheet({
   const neededDrivers = accountDrivers.filter((driver) => startingSoftware.some((name) => accountDriverForSoftware(name) === driver));
   // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
   const standIn = (driver: AccountDriver) => accountsOf(driver).find((account) => account.id === accountPins[driver]) ?? accountsOf(driver)[0];
-  const accountConflict = native ? (resume
+  const accountConflict = (resume
     ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => ({ software: b.software, environment: b.environment }))
     : [{ software, environment }])
     .map((seat) => {
       const driver = accountDriverForSoftware(seat.software);
       const account = driver && neededDrivers.includes(driver) ? standIn(driver) : undefined;
-      const secretNames = softwareFamily(seat.software) === "opencode" ? Object.keys(secrets.secrets ?? {}) : [];
-      return account ? accountEnvironmentConflict(seat.environment ?? {}, secretNames, toLaunchAccount(account)) : null;
+      return account ? accountEnvironmentConflict(seat.environment ?? {}, [], toLaunchAccount(account)) : null;
     })
-    .find(Boolean) ?? null : null;
+    .find(Boolean) ?? null;
   /** On Launch: the account each driver's new sessions start under (docs/accounts.md). A driver without accounts launches as before. */
   const resolveLaunchAccounts = async (): Promise<
     { ok: true; accounts: Partial<Record<AccountDriver, LaunchAccount>>; text: string | null } | { ok: false; text: string }
   > => {
     const picked: Partial<Record<AccountDriver, LaunchAccount>> = {};
     const notes: string[] = [];
-    if (!native) return { ok: true, accounts: picked, text: null };
     for (const driver of neededDrivers) {
       const { selection } = await api.resolveAccount({ driver, accountId: accountPins[driver] || null, record: true });
       const outcome = accountOutcome(selection, driver, Date.now());
@@ -628,15 +604,15 @@ export function LaunchSheet({
     return { ok: true, accounts: picked, text: notes.join("\n") || null };
   };
 
-  const terminalBlock = native ? terminalBlocker(terminals) : null;
+  const terminalBlock = terminalBlocker(terminals);
   const terminalProblem = terminalBlock?.message ?? hostProblem ??
     (terminalLaunches.length ? terminalSessionLaunchProblem(terminalLaunches) : null);
-  const canLaunchTerminal = native && terminalLaunches.length > 0 && !terminalProblem && !accountConflict && !launching;
+  const canLaunchTerminal = terminalLaunches.length > 0 && !terminalProblem && !accountConflict && !launching;
   const many = terminalLaunches.length > 1;
   const terminalKey = resume ? "terminal-all" : "terminal-one";
   const backgroundKey = resume ? "background-all" : "background-one";
-  const terminalLabel = copied === terminalKey ? "Opened" : many ? `Open ${terminalLaunches.length} terminals` : "Open in Terminal";
-  const backgroundLabel = copied === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
+  const terminalLabel = done === terminalKey ? "Opened" : many ? `Open ${terminalLaunches.length} terminals` : "Open in Terminal";
+  const backgroundLabel = done === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
   const describeLaunch = (launches: TerminalSessionLaunch[], result: TerminalLaunched) => {
     if (result.errors.length) {
       return { error: true, text: result.errors.map((e) => `${launches[e.index]?.title ?? "Launch"}: ${e.message}`).join("\n") };
@@ -672,8 +648,7 @@ export function LaunchSheet({
             const note = describeLaunch(launches, result);
             setLaunchNote(note);
             if (note?.error) return;
-            setOpencodeKey("");
-            markCopied(openInTerminal ? terminalKey : backgroundKey);
+            markDone(openInTerminal ? terminalKey : backgroundKey);
           });
       })
       .catch((error: Error) => setLaunchNote({ error: true, text: error.message }))
@@ -703,24 +678,22 @@ export function LaunchSheet({
 
   if (fromTemplate) {
     return <TemplateLaunchSheet projects={projects} agents={agents} defaultProject={project?.slug ?? projectSlug}
-      onBack={() => setFromTemplate(false)} onClose={close} />;
+      onBack={() => setFromTemplate(false)} onClose={onClose} />;
   }
 
   return (
-    <Modal onClose={close}>
+    <Modal onClose={onClose}>
       <div className="sheet sheet-wide launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
         <header className="sheet-head">
           <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>
           <div>
             <h2>Launch agent</h2>
             <p>
-              {native
-                ? "Choose an agent, then start it in its own tmux session, or copy its launch command. One session = one employee."
-                : "Choose an agent, then paste its launch command into a new terminal. One terminal = one employee."}
+              Choose an agent, then start it in its own tmux session. One session = one employee.
             </p>
           </div>
           {!resumeAgentId && <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From a template…</button>}
-          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={close}>
+          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>
         </header>
@@ -741,7 +714,7 @@ export function LaunchSheet({
               ))}
             </select>
           </label>
-          {native && hosts.length > 0 && (
+          {hosts.length > 0 && (
             <>
               <label>
                 Host
@@ -800,7 +773,7 @@ export function LaunchSheet({
             ))}
           </datalist>
           {aliasWarning && <p className="help-p" role="status">{aliasWarning}</p>}
-          {accountDrivers.length > 0 && (native ? (
+          {accountDrivers.length > 0 && (
             <>
               {accountDrivers.map((driver) => {
                 const pin = accountPins[driver] ?? "";
@@ -831,9 +804,7 @@ export function LaunchSheet({
                 <p className="help-p">This session keeps the account it started with. Terminate it and launch again to switch.</p>
               )}
             </>
-          ) : (
-            <p className="help-p">Accounts apply to launches from the apps.</p>
-          ))}
+          )}
           {showCodexEnvHint && (
             <p className="help-p launch-codex-env">
               Codex passes the session label and generated role to MCP servers only if its config lists them. Add{" "}
@@ -851,33 +822,6 @@ export function LaunchSheet({
               remember({ model: next.model, effort: next.effort });
             }}
           />
-          {showOpencodeKey && (
-            <>
-              <label className="launch-secret">
-                OpenCode Go API key (optional)
-                <input
-                  className="mono"
-                  type="password"
-                  name="hivemind-launch-opencode-key"
-                  value={opencodeKey}
-                  onChange={(e) => setOpencodeKey(e.target.value)}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  aria-describedby="launch-opencode-key-help"
-                  aria-invalid={opencodeKeyProblem ? true : undefined}
-                />
-              </label>
-              <p id="launch-opencode-key-help" className="help-p">
-                Passed to OpenCode as <code>OPENCODE_API_KEY</code>. Not saved — if empty, OpenCode uses the key from <code>/connect</code>.
-                {resume && " An employee whose session is still running keeps it as it is."}
-              </p>
-              {opencodeKeyProblem && <p className="err" role="alert">{opencodeKeyProblem}</p>}
-            </>
-          )}
           {!resume && (
             <>
               {role === "worker" && (
@@ -946,7 +890,7 @@ export function LaunchSheet({
               rows={3}
               value={envText}
               onChange={(e) => setEnvText(e.target.value)}
-              placeholder={"optional — one NAME=value per line, e.g.\nOPENCODE_DISABLE_FFF=1"}
+              placeholder={"optional — one NAME=value per line, e.g.\nNO_COLOR=1"}
               autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
@@ -957,8 +901,8 @@ export function LaunchSheet({
           </label>
           <p id="launch-env-help" className="help-p">
             One <code>NAME=value</code> per line, taken literally; <code>#</code> starts a comment.{" "}
-            Remembered for {envKey} in this browser. Don't put secrets here — use the API key field.
-            {resume && native && " An employee whose session is still running keeps the variables it started with."}
+            Remembered for {envKey} in this browser. Don't put secrets here.
+            {resume && " An employee whose session is still running keeps the variables it started with."}
           </p>
           {parsedEnv.errors.length > 0 && (
             <p className="err launch-env-errors" role="alert">
@@ -1008,7 +952,7 @@ export function LaunchSheet({
           </fieldset>
           {adoptUntrusted && (
             <p className="help-p">
-              The first lines tell this CLI session it may trust Human and brain mail from Hivemind. They are in the block only if you mean that.
+              The first lines tell this CLI session it may trust Human and brain mail from Hivemind. They are in the prompt only if you mean that.
             </p>
           )}
           {resume && allHives && pathDirty && (
@@ -1037,19 +981,13 @@ export function LaunchSheet({
             Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers.
           </p>}
           <p className="help-p">
-            One block: command plus prompt. Paste it in a terminal. One chat is one employee. Hive is the Hivemind project name.
+            The preview is the command plus its prompt, as the session runs it. One session is one employee. Hive is the Hivemind project name.
           </p>
           {softwareFamily(software) === "codex" && (
             <p className="help-p">
-              Codex has no session-name flag at open. After join, type{" "}
-              <code>/rename {hiveName ? `${hiveName} - ` : ""}Name</code> in the TUI — the copied prompt includes that command
-              {resume ? " with the employee name." : " once join returns the assigned name."}
-            </p>
-          )}
-          {softwareFamily(software) === "opencode" && (
-            <p className="help-p">
-              OpenCode TUI takes <code>--prompt</code>, not a positional path. It has no{" "}
-              <code>--variant</code> flag — use the last effort you picked for that model in OpenCode.
+              Codex has no session-name flag at open: the prompt asks the agent to run{" "}
+              <code>/rename {hiveName ? `${hiveName} - ` : ""}Name</code> after join
+              {resume ? ", with the employee name." : ", once join returns the assigned name."}
             </p>
           )}
           </details>
@@ -1062,9 +1000,8 @@ export function LaunchSheet({
               <>
                 <p className="help-p">
                   {resumeAgentId ? `Resume ${roster[0]?.name} only. Choose software above; this agent's last CLI and model are not known.` : 'The software and model at the top (with effort in the name) apply to everyone. Override them on a card if that employee should differ: another CLI starts from its own default model, without the extra flags, with the environment variables kept for it.'}
-                  Copy all pastes a zsh script that opens one macOS Terminal window per employee (title Hive - Name). macOS may ask to control Terminal the first time.
                   {" "}Conversation continues that employee's last CLI conversation; empty starts a new one.
-                  {native && " Open terminals starts each employee in its own tmux session instead (an employee whose session still runs keeps it) and opens a Terminal window on each."}
+                  {" "}Each employee starts in its own tmux session (title Hive - Name); an employee whose session still runs keeps it.
                 </p>
                 <div className="row">
                   <button type="button" className="btn" onClick={findConversations}>Find last conversations</button>
@@ -1080,15 +1017,6 @@ export function LaunchSheet({
                         {block.agent.focus ? ` · ${block.agent.focus}` : ""}
                         {block.hive?.name ? ` · ${block.hive.name}` : ""}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={!block.ok || !canCopyResumeCard}
-                        onClick={() => void onCopy(block.text, block.agent.id)}
-                      >
-                        <Copy size={13} aria-hidden="true" />
-                        {copied === block.agent.id ? "Copied" : "Copy"}
-                      </button>
                     </div>
                     {!resumeAgentId && (
                       <label>
@@ -1142,7 +1070,7 @@ export function LaunchSheet({
                       }
                       onChange={(next) => setTune(block.agent.name, next)}
                     />
-                    {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch command.</p> :
+                    {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch.</p> :
                       block.ok ? <pre className="launch-pre">{block.text}</pre> : <p className="help-p">{block.error}</p>}
                   </article>
                 ))}
@@ -1152,20 +1080,16 @@ export function LaunchSheet({
             <section className="launch-preview" aria-label="Command preview">
               <header>
                 <span>Command preview</span>
-                <button type="button" disabled={!canCopyOne} onClick={() => void onCopy(built.text, "one")}>
-                  <Copy size={13} aria-hidden="true" />
-                  {copied === "one" ? "Copied" : "Copy"}
-                </button>
               </header>
               <pre className="launch-pre">{built.text}</pre>
             </section>
           ) : (
             <p className="help-p">{built.error}</p>
           )}
-          {native && terminalBlock && <TerminalNotice blocker={terminalBlock} compact />}
-          {native && accountConflict && <p className="err" role="alert">{accountConflict}</p>}
-          {native && accountNote && <p className="help-p launch-note" role="status">{accountNote}</p>}
-          {native && launchNote && (
+          {terminalBlock && <TerminalNotice blocker={terminalBlock} compact />}
+          {accountConflict && <p className="err" role="alert">{accountConflict}</p>}
+          {accountNote && <p className="help-p launch-note" role="status">{accountNote}</p>}
+          {launchNote && (
             <p className={launchNote.error ? "err launch-note" : "help-p launch-note"} role={launchNote.error ? "alert" : "status"}>{launchNote.text}</p>
           )}
         </div>
@@ -1194,54 +1118,29 @@ export function LaunchSheet({
               all hives
             </label>
           )}
-          <button type="button" className="launch-close" onClick={close}>
+          <button type="button" className="launch-close" onClick={onClose}>
             Close
           </button>
-          {resume ? (
-            <button
-              type="button"
-              className={native ? "btn" : "primary"}
-              disabled={!canCopyAll}
-              onClick={() => void onCopy(allText, "all")}
-            >
-              <Copy size={14} aria-hidden="true" />
-              {copied === "all" ? "Copied" : "Copy all"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={native ? "btn" : "primary"}
-              disabled={!canCopyOne}
-              onClick={() => void onCopy(built.ok ? built.text : "", "one")}
-            >
-              <Copy size={14} aria-hidden="true" />
-              {copied === "one" ? "Copied" : "Copy command"}
-            </button>
-          )}
-          {native && (
-            <button
-              type="button"
-              className="btn launch-background"
-              disabled={!canLaunchTerminal}
-              title={terminalProblem ?? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"}
-              onClick={() => onLaunchTerminal(false)}
-            >
-              <Play size={14} aria-hidden="true" />
-              {backgroundLabel}
-            </button>
-          )}
-          {native && (
-            <button
-              type="button"
-              className="primary launch-terminal"
-              disabled={!canLaunchTerminal}
-              title={terminalProblem ?? undefined}
-              onClick={() => onLaunchTerminal(true)}
-            >
-              <SquareTerminal size={14} aria-hidden="true" />
-              {launching ? "Launching…" : terminalLabel}
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn launch-background"
+            disabled={!canLaunchTerminal}
+            title={terminalProblem ?? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"}
+            onClick={() => onLaunchTerminal(false)}
+          >
+            <Play size={14} aria-hidden="true" />
+            {backgroundLabel}
+          </button>
+          <button
+            type="button"
+            className="primary launch-terminal"
+            disabled={!canLaunchTerminal}
+            title={terminalProblem ?? undefined}
+            onClick={() => onLaunchTerminal(true)}
+          >
+            <SquareTerminal size={14} aria-hidden="true" />
+            {launching ? "Launching…" : terminalLabel}
+          </button>
         </div>
       </div>
     </Modal>

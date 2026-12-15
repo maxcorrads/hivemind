@@ -74,8 +74,7 @@ export class WorkerOrchestration {
         if (!['cancelled', 'rejected'].includes(old.state) && current.removedAt === undefined && current.archivedAt === undefined)
           throw new HiveError(409, "Task still has an active assigned worker");
       }
-      const approval = brain.launchMode !== "auto";
-      const { agent, ticket } = this.deps.identity.reserve(brain, template, input.slug ?? input.contract.objective, approval);
+      const { agent, ticket } = this.deps.identity.reserve(brain, template, input.slug ?? input.contract.objective);
       const oldWorker = input.taskId ? this.deps.identity.getAgent(this.deps.tasks.get(brain, input.taskId).workerId) : null;
       const channelId = this.deps.channels.createChannel(brain, { name: `task-${input.requestId}`, type: "private",
         topic: input.contract.objective.slice(0, 200), memberNames: [agent.name,
@@ -87,7 +86,7 @@ export class WorkerOrchestration {
         : this.deps.tasks.assign(brain, { requestId: input.requestId, worker: agent.name, channel: channelId, contract: input.contract });
       const task = job ? this.deps.jobs.attach(brain, assignment.task.id, job.id) : assignment.task;
       const request = this.deps.launcherQueue.create({ requestId: input.requestId, brain, template, agent, ticket,
-        taskId: task.id, jobId: task.jobId, approval });
+        taskId: task.id, jobId: task.jobId });
       this.db.prepare("UPDATE launch_requests SET request_hash=? WHERE id=?").run(hash, input.requestId);
       return { task, request, worker: agent };
     });

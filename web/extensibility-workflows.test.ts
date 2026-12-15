@@ -11,6 +11,8 @@ import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import { api } from "./api.ts";
 import { App } from "./App.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
+import { TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
+import { resetTerminalHub } from "./use-terminal.ts";
 import { hasRow, listRows, seedMessages } from "../src/server/test-fixtures.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -81,6 +83,28 @@ async function fixture(t: TestContext) {
   };
   let closed = 0;
   const onClose = () => { closed++; };
+  // Launching is the apps': the Launch sheet's form exists only where the page has the native bridge and a broker.
+  type Launch = Extract<NativeMessage, { type: "terminal-launch" }>;
+  const posted: NativeMessage[] = [];
+  const fromApp = (detail: object) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
+  const inApp = async () => {
+    const page = window as typeof window & { webkit?: unknown };
+    page.webkit = { messageHandlers: { hivemind: { postMessage: (message: NativeMessage) => { posted.push(structuredClone(message)); } } } };
+    t.after(() => { delete page.webkit; resetTerminalHub(); });
+    resetTerminalHub();
+  };
+  const brokerReady = () => fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  const launches = () => posted.filter((message): message is Launch => message.type === "terminal-launch");
+  /** Presses a launch button and answers as the app does once every session started. */
+  const launch = async (label: string) => {
+    const before = launches().length;
+    await click(button(label));
+    const sent = launches()[before];
+    assert.ok(sent, `${label} sent no launch`);
+    const names = sent.launches.map((_, index) => `hm-fixture-${before}-${index}`);
+    await fromApp({ type: "terminal-launched", id: sent.id, names, created: names, errors: [] });
+    return sent.launches;
+  };
   const renderLaunch = async (projects = [a, b], defaultProject = a.slug) => {
     await act(async () => root.render(createElement(LaunchSheet, {
       projects, agents: hive.identity.listAgents(human), defaultProject, onClose,
@@ -92,7 +116,8 @@ async function fixture(t: TestContext) {
       hivemindMcp: { command: "node", args: ["/fixture/hive.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7421" } } };
   };
   return { home: dir, hive, human, a, b, brainA, brainB, worker, channel, host, root,
-    requests, copies, button, click, change, field, renderLaunch, context, closed: () => closed };
+    requests, copies, button, click, change, field, renderLaunch, context, closed: () => closed,
+    inApp, brokerReady, launch, launches };
 }
 
 test("App renders a live message once under duplicate delivery", async t => {
@@ -110,11 +135,13 @@ test("App renders a live message once under duplicate delivery", async t => {
   assert.ok(f.host.querySelector('[title="3 waiting"]'));
 });
 
-test("mounted launch switches projects safely and only copies scoped commands", async t => {
+test("mounted launch switches projects safely and only launches scoped commands", async t => {
   const f = await fixture(t);
   const scoped = (slug: string) => new RegExp(`project=${slug}\\b`);
   t.mock.method(api, "launchContext", async (slug: string) => f.context(slug));
+  await f.inApp();
   await f.renderLaunch();
+  await f.brokerReady();
   assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
   await f.click(f.field("worker"));
   assert.match(f.host.querySelector("pre")!.textContent!, /role=worker/);
@@ -125,8 +152,10 @@ test("mounted launch switches projects safely and only copies scoped commands", 
   await f.change(f.field("Project"), f.b.slug);
   assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.b.slug));
   assert.doesNotMatch(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
+  assert.equal(f.button("Open in Terminal").disabled, false);
   await f.change(f.field("CLI flags"), "; untrusted-command");
-  assert.ok(f.button("Copy command").disabled);
+  assert.ok(f.button("Open in Terminal").disabled);
+  assert.ok(f.button("Start in background").disabled);
   assert.match(f.host.textContent!, /metacharacters/);
   await f.change(f.field("CLI flags"), "");
   await f.click(f.field("Resume same employees"));
@@ -141,9 +170,9 @@ test("mounted launch switches projects safely and only copies scoped commands", 
     assert.match(prompt, scoped(slug));
     assert.doesNotMatch(prompt, scoped(slug === f.a.slug ? f.b.slug : f.a.slug));
   }
-  await f.click(f.button("Copy all"));
-  assert.equal(f.copies.length, 1);
-  assert.match(f.copies[0]!, /#!\/bin\/zsh/);
+  const started = await f.launch("Open 3 terminals");
+  assert.deepEqual(started.map(item => item.agent).sort(), [f.brainA.name, f.brainB.name, f.worker.name].sort());
+  assert.equal(f.copies.length, 0, "nothing is copied");
   assert.ok(!window.localStorage.getItem("hivemind-launch")!.includes("/fixture/hive.ts"));
   await act(async () => {
     f.field("Project").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event);
@@ -153,20 +182,23 @@ test("mounted launch switches projects safely and only copies scoped commands", 
   assert.equal(f.closed(), 1);
 });
 
-test("launch discards obsolete project context responses and disables copying when the current connection fails", async t => {
+test("launch discards obsolete project context responses and disables launching when the current connection fails", async t => {
   const f = await fixture(t);
+  await f.inApp();
   window.localStorage.setItem("hivemind-launch", "not valid JSON");
   let resolveOld!: (context: LaunchContext) => void;
   const obsolete = new Promise<LaunchContext>(resolve => { resolveOld = resolve; });
   t.mock.method(api, "launchContext", (slug: string) => slug === f.a.slug ? obsolete : Promise.reject(new Error("Connection unavailable")));
   await f.renderLaunch([f.a]);
-  assert.ok(f.button("Copy command").disabled);
+  await f.brokerReady();
+  assert.ok(f.button("Open in Terminal").disabled);
   await f.renderLaunch([f.b], f.b.slug);
   await act(async () => { resolveOld(f.context(f.a.slug)); await obsolete; });
   assert.match(f.host.textContent!, /Connection unavailable/);
-  assert.ok(f.button("Copy command").disabled);
+  assert.ok(f.button("Open in Terminal").disabled);
+  assert.ok(f.button("Start in background").disabled);
   assert.equal(f.host.querySelector("pre"), null);
-  assert.equal(f.copies.length, 0);
+  assert.equal(f.launches().length, 0);
 });
 
 test("private-channel UI grants access only by an explicit same-project invitation", async t => {
@@ -256,7 +288,9 @@ test("launch preferences and per-seat overrides survive remount without persisti
     softwareUsed: [" codex ", "codex", "claude"], role: "invalid", seniority: "invalid", tunes: { gone: null },
   }));
   t.mock.method(api, "launchContext", async (slug: string) => f.context(slug));
+  await f.inApp();
   await f.renderLaunch();
+  await f.brokerReady();
   await f.change(f.field("Software"), "claude");
   const model = f.field("Model") as HTMLSelectElement;
   const chosen = Array.from(model.options).find(o => o.value)!;
@@ -264,16 +298,15 @@ test("launch preferences and per-seat overrides survive remount without persisti
   await f.change(f.field("Workspace path"), "/tmp/selected-project");
   await f.change(f.field("Focus"), "review");
   for (const label of ["cd into", "treat hive mail"]) { await f.click(f.field(label)); }
-  assert.ok(!f.button("Copy command").disabled, f.host.textContent!);
-  await f.click(f.button("Copy command"));
-  assert.match(f.copies[0]!, /--mcp-config/);
-  assert.doesNotMatch(f.copies[0]!, /cd '\/tmp\/selected-project'/);
+  assert.ok(!f.button("Open in Terminal").disabled, f.host.textContent!);
+  const [started] = await f.launch("Open in Terminal");
+  assert.match(started!.command, /--mcp-config/);
+  assert.equal("cwd" in started!, false, "cd into the workspace is off: the session starts in the home folder");
   await f.click(f.field("Resume same employees"));
   const card = f.host.querySelector(".launch-card")!;
   const seatModel = card.querySelector("select")!;
   const override = Array.from(seatModel.options).find(o => o.value)!;
   await f.change(seatModel, override.value);
-  await f.click(f.button("Copy", card));
   const saved = JSON.parse(window.localStorage.getItem("hivemind-launch")!);
   assert.equal(saved.software, "claude");
   assert.equal(saved.resume, true);

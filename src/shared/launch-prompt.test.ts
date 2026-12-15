@@ -12,7 +12,6 @@ import {
   buildModelFlags,
   buildLaunchCommand,
   buildLaunchPrompt,
-  buildRosterPaste,
   CLAUDE_SETTINGS_FLAG,
   codexSessionTitle,
   sanitizeExtraFlags,
@@ -36,10 +35,11 @@ const base = {
   adoptUntrusted: true,
 };
 
-test("the guide points to the UI prompts and keeps only a resume one-liner", () => {
+test("the guide points to launching from Hivemind.app and keeps only a resume one-liner", () => {
   const guide = readFileSync(new URL("../../docs/guide.md", import.meta.url), "utf8");
   const section = guide.split("## Connecting agents")[1]!.split("## Tasks and jobs")[0]!;
-  assert.match(section, /Launch agent → Copy/);
+  assert.match(section, /Hivemind\.app starts the agent in its own tmux session/);
+  assert.doesNotMatch(section, /\bCopy\b/);
   const prompts = [...section.matchAll(/```\n([\s\S]*?)\n```/g)].map(match => match[1]!);
   assert.equal(prompts.length, 1);
   assert.match(prompts[0]!, /join with role=worker, resume=Forge\. Then call whoami with orders=true/);
@@ -178,7 +178,7 @@ test("Claude launch requests eager loading only for Hivemind without changing pe
     }
   }
   assert.deepEqual(binding, original);
-  for (const software of ["codex", "agent", "opencode"]) {
+  for (const software of ["codex", "agent", "gemini"]) {
     assert.doesNotMatch(buildLaunchBlock({ ...base, software, hivemindMcp: binding }), /alwaysLoad|--mcp-config/);
   }
 });
@@ -199,7 +199,7 @@ test("exactly claude passes --settings only when the broker sets HIVEMIND_CLAUDE
       assert.deepEqual(JSON.parse(result.stdout), [...flag, "--model", "opus", buildLaunchPrompt(input)], `${shell} ${args.join(" ")}`);
     }
   }
-  for (const software of ["claude-tw", "bin/claude", "codex", "opencode", "agent"]) {
+  for (const software of ["claude-tw", "bin/claude", "codex", "gemini", "agent"]) {
     assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /HIVEMIND_CLAUDE_SETTINGS/);
   }
 });
@@ -211,7 +211,7 @@ test("generated commands carry their known role for new, resume and claimed work
     { ...base, role: 'worker' as const, resume: true, resumeName: 'Forge' },
     { ...base, role: 'worker' as const, claim: `hmc_${'a'.repeat(48)}`, claimName: 'Forge' },
   ]) {
-    for (const software of ['codex', 'claude', 'opencode']) {
+    for (const software of ['codex', 'claude', 'gemini']) {
       const block = buildLaunchBlock({ ...input, software, cdWorktree: false });
       const capture = `function ${software}() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify({role:process.env.HIVEMIND_ROLE,argv:process.argv.slice(1)}))' -- "$@"; }\n`;
       const result = spawnSync(shell, ['-f'], { input: capture + block, encoding: 'utf8', env: childEnv() });
@@ -237,7 +237,7 @@ test("launch prompt requires a real join result, waits for a slow MCP start and 
     assert.match(prompt, /If join is still unavailable after that, or fails, report the startup failure and stop; never stop silently\./);
   }
   // Every family and both roles get the same instruction: any CLI can start its first turn before the MCP server is ready.
-  for (const software of ["codex", "claude", "agent", "opencode"]) {
+  for (const software of ["codex", "claude", "agent", "gemini"]) {
     for (const role of ["brain", "worker"] as const) {
       const prompt = buildLaunchPrompt({ ...base, software, role, seniority: "mid" });
       assert.match(prompt, /pause about 15 seconds and check again, for up to about 2 minutes/, `${software} ${role}`);
@@ -322,18 +322,17 @@ test("resume worker without seniority omits the join field", () => {
   assert.equal(text.includes("seniority="), false);
 });
 
-test("OpenCode TUI takes --prompt and does not pass --variant", () => {
+test("a CLI Hivemind does not know takes --model, --effort and the prompt as its last argument", () => {
   const block = buildLaunchBlock({
     ...base,
-    software: "opencode",
-    model: "opencode/muse-spark-1.3-contributor-free",
+    software: "gemini",
+    model: "provider/model-1",
     effort: "xhigh",
     cdWorktree: false,
   });
-  assert.match(block, /^HIVEMIND_ROLE='brain' opencode -m opencode\/muse-spark-1\.3-contributor-free --prompt /);
-  assert.equal(block.includes("--variant"), false);
-  assert.equal(softwareFamily("opencode"), "opencode");
-  assert.equal(sanitizeModel("opencode/muse-spark-1.3-contributor-free"), "opencode/muse-spark-1.3-contributor-free");
+  assert.match(block, /^HIVEMIND_ROLE='brain' gemini --model provider\/model-1 --effort xhigh '/);
+  assert.equal(softwareFamily("gemini"), "other");
+  assert.equal(sanitizeModel("provider/model-1"), "provider/model-1");
   assert.throws(() => sanitizeModel("../evil"), /one token/);
 });
 
@@ -365,31 +364,6 @@ test("Grok 4.7 dropdown selection launches a senior frontend worker with the ori
     assert.match(block, /join with role=worker, seniority=senior, focus=frontend, project=alpha/);
     assert.doesNotMatch(block, /--effort|model_reasoning_effort|cursor-grok-4\.7/);
   }
-});
-
-test("roster paste is a macOS script that opens one Terminal window per employee", () => {
-  const forge = "codex \"$(cat <<'HIVEMIND_PROMPT'\nhi\nHIVEMIND_PROMPT\n)\"";
-  const ada = "claude --model opus \"$(cat <<'HIVEMIND_PROMPT'\nho\nHIVEMIND_PROMPT\n)\"";
-  const text = buildRosterPaste([
-    { title: "Alpha - Forge", text: forge },
-    { title: "Alpha - Ada", text: ada },
-  ]);
-  assert.ok(text.startsWith("#!/bin/zsh"));
-  assert.match(text, /osascript/);
-  assert.match(text, /do script/);
-  assert.match(text, /HIVEMIND_LAUNCH_1/);
-  assert.match(text, /HIVEMIND_LAUNCH_2/);
-  assert.ok(text.includes(forge));
-  assert.ok(text.includes(ada));
-  assert.match(text, /'Alpha - Forge'/);
-  assert.match(text, /'Alpha - Ada'/);
-  assert.equal(text.includes("does not launch anyone"), false);
-  if (process.platform === "darwin") {
-    const chk = spawnSync("zsh", ["-n"], { input: text, encoding: "utf8", env: childEnv() });
-    assert.equal(chk.status, 0, chk.stderr);
-  }
-  const empty = buildRosterPaste([]);
-  assert.match(empty, /No employees to launch/);
 });
 
 test("resume without a name does not emit a placeholder", () => {
@@ -493,14 +467,14 @@ test("a conversation continues the CLI's own session: Codex resume, Claude and C
   assert.match(cursor.command, /^HIVEMIND_ROLE='brain' agent --resume b14326cc-7c9d-455d-8960-ada07cb85589 '/);
   assert.doesNotMatch(buildLaunchCommand({ ...seat, software: "codex", conversation: "  " }).command, /resume /);
   assert.throws(() => buildLaunchCommand({ ...seat, software: "codex", conversation: "abc; rm -rf ~" }), /Conversation must be a session ID/);
-  assert.throws(() => buildLaunchCommand({ ...seat, software: "opencode", conversation: "01a13757-5872-7e90" }), /cannot resume a conversation/);
+  assert.throws(() => buildLaunchCommand({ ...seat, software: "gemini", conversation: "01a13757-5872-7e90" }), /cannot resume a conversation/);
 });
 
 test("ultra effort reaches Codex and is refused for other CLIs", () => {
   assert.equal(buildModelFlags("codex2", "gpt-6.2-sol", "ultra"), "-m gpt-6.2-sol -c model_reasoning_effort=ultra");
   assert.equal(buildModelFlags("claude", "claude-fable-5-2", "xhigh"), "--model claude-fable-5-2 --effort xhigh");
   assert.throws(() => buildModelFlags("claude-tw", "claude-fable-5-2", "ultra"), /only for Codex/);
-  assert.throws(() => buildModelFlags("opencode", "opencode/muse-spark-1.3-contributor-free", "ultra"), /only for Codex/);
+  assert.throws(() => buildModelFlags("gemini", "provider/model-1", "ultra"), /only for Codex/);
   assert.equal(buildModelFlags("agent", "gpt-5.5-high", "ultra"), "--model gpt-5.5-high");
   assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("ultra").success, true);
 });
@@ -511,7 +485,7 @@ test("persistent effort reaches Codex and is refused for other CLIs", () => {
     "-m gpt-6.3-astra -c model_reasoning_effort=persistent",
   );
   assert.throws(() => buildModelFlags("claude", "opus", "persistent"), /Effort persistent is only for Codex/);
-  assert.throws(() => buildModelFlags("opencode", "opencode/muse-spark-1.3-contributor-free", "persistent"), /only for Codex/);
+  assert.throws(() => buildModelFlags("gemini", "provider/model-1", "persistent"), /only for Codex/);
   assert.equal(buildModelFlags("agent", "gpt-5.5-high", "persistent"), "--model gpt-5.5-high");
   assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("persistent").success, true);
   assert.equal(workerTemplateSpecSchema.shape.effort.safeParse("forever").success, false);

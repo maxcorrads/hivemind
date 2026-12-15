@@ -11,7 +11,7 @@ import {
   appLinks, badgeSync, inNativeApp, nativeBridge, notifyNative, parseTerminalEvent, postNative, runNativeCommand,
   startHivemindServer, terminalLaunchItems, terminalSessionLaunchProblem, useNativeBridge,
   BROKER_UNAVAILABLE_HINT, NATIVE_EVENT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT,
-  OPENCODE_API_KEY_PROBLEM, TMUX_INSTALL_HINT, type NativeCommandHandlers, type NativeMessage,
+  TMUX_INSTALL_HINT, type NativeCommandHandlers, type NativeMessage,
   type TerminalSessionLaunch,
 } from "./native-bridge.ts";
 import type { Sel } from "./selection.ts";
@@ -291,18 +291,26 @@ const fromApp = (detail: unknown) => act(async () => {
 const ready = () => fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
 const launchesPosted = () => posted.filter((m): m is Extract<NativeMessage, { type: "terminal-launch" }> => m.type === "terminal-launch");
 
-test("the Launch agent sheet starts the command it would copy in a tmux session, inside the app only", async () => {
+test("in a browser the Launch agent sheet only says that launching needs the macOS app", async () => {
   const browser = await mountLaunchSheet();
-  assert.ok(browser.button(/^Copy command$/));
-  assert.equal(browser.button(/Terminal|background/), undefined);
+  const host = browser.view.host;
+  assert.equal(host.querySelector("[role=dialog]")?.getAttribute("aria-label"), "Launch agent");
+  assert.match(host.textContent ?? "", /Launching needs the Hivemind macOS app/);
+  assert.match(host.textContent ?? "", /Hivemind\.app starts each agent in its own tmux session/);
+  assert.match(host.textContent ?? "", /joins through MCP by calling join: see Connecting agents in the guide/);
+  assert.deepEqual(Array.from(host.querySelectorAll("button")).map(b => b.textContent?.trim() || b.getAttribute("aria-label")),
+    ["Close dialog", "Close"]);
+  assert.equal(host.querySelector("input, select, textarea, .launch-pre"), null, "no form and no command to paste");
   assert.deepEqual(posted, [], "a browser sends nothing");
-  for (const unmount of unmounts.splice(0).reverse()) unmount();
+});
 
+test("the Launch agent sheet starts the command it previews in a tmux session", async () => {
   installBridge();
   const sheet = await mountLaunchSheet();
   assert.deepEqual(posted, [{ type: "sessions-subscribe" }]);
   await ready();
-  assert.ok(sheet.button(/^Copy command$/), "Copy stays");
+  assert.equal(Array.from(sheet.view.host.querySelectorAll("button")).some(b => /Copy/.test(b.textContent ?? "")), false,
+    "launching is the sheet's only action");
   const open = sheet.button(/^Open in Terminal$/)!;
   assert.equal(open.disabled, false);
   await act(async () => { open.click(); });
@@ -313,7 +321,7 @@ test("the Launch agent sheet starts the command it would copy in a tmux session,
   assert.deepEqual({ project: launch.project, agent: launch.agent, title: launch.title, cwd: launch.cwd },
     { project: "acme", agent: null, title: "Acme - new brain", cwd: "/Users/me/My Acme" });
   assert.match(launch.command, /^HIVEMIND_ROLE='brain' codex /);
-  // One source of truth: the copied block is this launch with its cd.
+  // One source of truth: the preview is this launch with its cd.
   assert.equal(launchBlockText({ cwd: launch.cwd ?? null, command: launch.command }), sheet.blocks()[0]);
   assert.ok(sheet.button(/^Launching…$/)?.disabled);
   await fromApp({ type: "terminal-launched", id: message.id, names: ["hm-acme-new-1"], created: ["hm-acme-new-1"], errors: [] });
@@ -334,7 +342,6 @@ test("Resume same employees starts one session per employee at once, each named 
   // Atlas was first launched as a new agent and still runs in that session: resuming reuses it.
   const sheet = await mountLaunchSheet([{ ...seat("a1", "Atlas", "brain"), terminalSession: "hm-acme-new-1" }, seat("a2", "Bea", "worker")]);
   await ready();
-  assert.ok(sheet.button(/^Copy all$/));
   assert.ok(sheet.button(/^Start 2 in background$/));
   const open = sheet.button(/^Open 2 terminals$/)!;
   await act(async () => { open.click(); });
@@ -382,7 +389,7 @@ test("the launch buttons wait for Hivemind Server and tmux, and say what is miss
   assert.equal(sheet.view.host.querySelector(".term-notice"), null);
 });
 
-test("a workspace path the app cannot cd into disables the launch buttons but not Copy", async () => {
+test("a workspace path the app cannot cd into disables the launch buttons and says why", async () => {
   installBridge();
   const sheet = await mountLaunchSheet();
   await ready();
@@ -395,12 +402,10 @@ test("a workspace path the app cannot cd into disables the launch buttons but no
   const open = sheet.button(/^Open in Terminal$/)!;
   assert.equal(open.disabled, true);
   assert.match(open.title, /absolute workspace path/);
-  assert.equal(sheet.button(/^Copy command$/)!.disabled, false);
+  assert.equal(sheet.button(/^Start in background$/)!.disabled, true);
 });
 
-// The OpenCode Go API key (docs/terminal-broker.md#launch-secrets): pasted per launch, sent only with it.
-const OPENCODE_KEY = "sk-go-TEST_s3cr3t_VALUE";
-const keyInput = (host: ParentNode) => host.querySelector(".launch-secret input") as unknown as HTMLInputElement | null;
+
 async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
     const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!.set!;
@@ -408,53 +413,8 @@ async function typeInto(input: HTMLInputElement | HTMLTextAreaElement, value: st
     input.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
   });
 }
-const everywhereButTheLaunch = (host: ParentNode) => {
-  const stored = Array.from({ length: localStorage.length }, (_, i) => localStorage.getItem(localStorage.key(i)!) ?? "");
-  return [host.textContent ?? "", ...stored, window.location.href, JSON.stringify(posted.filter(m => m.type !== "terminal-launch"))];
-};
-
-test("the OpenCode Go API key field shows only for OpenCode, and only where the page can launch", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode" }));
-  const browser = await mountLaunchSheet();
-  assert.equal(keyInput(browser.view.host), null, "not in a browser, which cannot launch");
-  for (const unmount of unmounts.splice(0).reverse()) unmount();
-
-  installBridge();
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "codex" }));
-  const codex = await mountLaunchSheet();
-  assert.equal(keyInput(codex.view.host), null, "not for Codex");
-  for (const unmount of unmounts.splice(0).reverse()) unmount();
-
-  for (const software of ["opencode", "/opt/homebrew/bin/opencode"]) {
-    localStorage.setItem("hivemind-launch", JSON.stringify({ software }));
-    const sheet = await mountLaunchSheet();
-    const input = keyInput(sheet.view.host)!;
-    assert.ok(input, software);
-    assert.equal(input.type, "password");
-    assert.equal(input.getAttribute("autocomplete"), "off");
-    assert.equal(input.getAttribute("spellcheck"), "false");
-    assert.match(input.closest("label")?.textContent ?? "", /^OpenCode Go API key \(optional\)/);
-    assert.match(sheet.view.host.querySelector("#launch-opencode-key-help")?.textContent ?? "",
-      /^Passed to OpenCode as OPENCODE_API_KEY\. Not saved — if empty, OpenCode uses the key from \/connect\./);
-    // Switching the software away hides it and forgets what was typed.
-    await typeInto(input, OPENCODE_KEY);
-    const software_ = sheet.view.host.querySelector("input[list='launch-software']") as unknown as HTMLInputElement;
-    await typeInto(software_, "claude");
-    assert.equal(keyInput(sheet.view.host), null);
-    await typeInto(software_, "opencode");
-    assert.equal(keyInput(sheet.view.host)!.value, "");
-    for (const unmount of unmounts.splice(0).reverse()) unmount();
-  }
-
-});
-
-test("the Codex env_vars hint shows under Software for Codex, and only where the page can launch", async () => {
+test("the Codex env_vars hint shows under Software for Codex only", async () => {
   const hint = (host: ParentNode) => host.querySelector(".launch-codex-env")?.textContent ?? null;
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "codex" }));
-  const browser = await mountLaunchSheet();
-  assert.equal(hint(browser.view.host), null, "not in a browser, which launches nothing in tmux");
-  for (const unmount of unmounts.splice(0).reverse()) unmount();
-
   installBridge();
   for (const software of ["codex", "", "/opt/homebrew/bin/codex"]) {
     localStorage.setItem("hivemind-launch", JSON.stringify({ software }));
@@ -464,7 +424,7 @@ test("the Codex env_vars hint shows under Software for Codex, and only where the
       + "hivemind mcp-config --codex prints the block.", JSON.stringify(software));
     const field = sheet.view.host.querySelector("input[list='launch-software']")!.closest("label")!;
     assert.equal(field.nextElementSibling?.nextElementSibling?.className, "help-p launch-codex-env", "right under the Software field");
-    for (const other of ["claude", "opencode", "agent"]) {
+    for (const other of ["claude", "agent", "gemini"]) {
       await typeInto(sheet.view.host.querySelector("input[list='launch-software']") as unknown as HTMLInputElement, other);
       assert.equal(hint(sheet.view.host), null, other);
     }
@@ -472,105 +432,45 @@ test("the Codex env_vars hint shows under Software for Codex, and only where the
   }
 });
 
-test("the key goes with the launch only: never copied, stored or shown, and cleared once the launch started", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode" }));
-  installBridge();
-  const copies: string[] = [];
-  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copies.push(text); } } });
-  const sheet = await mountLaunchSheet();
-  await ready();
-  await typeInto(keyInput(sheet.view.host)!, `  ${OPENCODE_KEY}  `);
-  await act(async () => { sheet.button(/^Copy command$/)!.click(); });
-  assert.equal(copies.length, 1);
-  assert.ok(!copies[0]!.includes(OPENCODE_KEY), "not in the copied command");
-  assert.ok(sheet.blocks().every(block => !block.includes(OPENCODE_KEY)), "nor in the preview");
-
-  await act(async () => { sheet.button(/^Start in background$/)!.click(); });
-  const [message] = launchesPosted();
-  assert.deepEqual(message.launches[0]!.secrets, { OPENCODE_API_KEY: OPENCODE_KEY }, "trimmed, and sent with the launch");
-  assert.ok(!message.launches[0]!.command.includes(OPENCODE_KEY), "never part of the command");
-  for (const text of everywhereButTheLaunch(sheet.view.host)) assert.ok(!text.includes(OPENCODE_KEY));
-  // A launch that failed keeps it for another try.
-  await fromApp({ type: "terminal-launched", id: message.id, names: [null], created: [],
-    errors: [{ index: 0, code: "cwd-missing", message: "No such folder" }] });
-  assert.equal(keyInput(sheet.view.host)!.value, `  ${OPENCODE_KEY}  `);
-
-  posted = [];
-  await act(async () => { sheet.button(/^Start in background$/)!.click(); });
-  const [second] = launchesPosted();
-  await fromApp({ type: "terminal-launched", id: second.id, names: ["hm-acme-new-1"], created: ["hm-acme-new-1"], errors: [] });
-  assert.equal(keyInput(sheet.view.host)!.value, "", "cleared once the launch started");
-  posted = [];
-  await act(async () => { sheet.button(/^Started$/)!.click(); });
-  assert.equal(launchesPosted()[0]!.launches[0]!.secrets, undefined, "the next launch goes without it");
-  for (const text of everywhereButTheLaunch(sheet.view.host)) assert.ok(!text.includes(OPENCODE_KEY));
-  delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
-});
-
-test("an empty key sends nothing, a malformed one blocks the launch without quoting it, and Resume passes it to every employee", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode", resume: true }));
-  installBridge();
-  const sheet = await mountLaunchSheet([seat("a1", "Atlas", "brain"), seat("a2", "Bea", "worker")]);
-  await ready();
-  assert.match(sheet.view.host.querySelector("#launch-opencode-key-help")?.textContent ?? "", /still running keeps it/);
-  const start = () => sheet.button(/^(Start 2 in background|Started)$/)!;
-
-  await typeInto(keyInput(sheet.view.host)!, `${OPENCODE_KEY} extra`);
-  assert.equal(start().disabled, true);
-  assert.equal(start().title, OPENCODE_API_KEY_PROBLEM);
-  assert.equal(sheet.view.host.querySelector(".launch-secret ~ [role=alert]")?.textContent, OPENCODE_API_KEY_PROBLEM);
-  assert.ok(!(sheet.view.host.textContent ?? "").includes(OPENCODE_KEY));
-  assert.equal(sheet.button(/^Copy all$/)!.disabled, false, "Copy never needs the key");
-
-  await typeInto(keyInput(sheet.view.host)!, "");
-  await act(async () => { start().click(); });
-  assert.ok(launchesPosted()[0]!.launches.every(l => !("secrets" in l)), "no key, no secrets");
-  await fromApp({ type: "terminal-launched", id: launchesPosted()[0]!.id, names: ["hm-acme-atlas", "hm-acme-bea"], created: [], errors: [] });
-
-  posted = [];
-  await typeInto(keyInput(sheet.view.host)!, OPENCODE_KEY);
-  await act(async () => { start().click(); });
-  assert.deepEqual(launchesPosted()[0]!.launches.map(l => l.secrets), [{ OPENCODE_API_KEY: OPENCODE_KEY }, { OPENCODE_API_KEY: OPENCODE_KEY }]);
-});
-
-// Environment variables (docs/terminal-broker.md#launch-environment): remembered per software, prefixed to the copied
-// command, and beside the command (never in it) in the apps.
+// Environment variables (docs/terminal-broker.md#launch-environment): remembered per software, shown before the command
+// in the preview, and sent beside the command (never in it).
 const envInput = (host: ParentNode) => host.querySelector(".launch-env textarea") as unknown as HTMLTextAreaElement;
 const softwareInput = (host: ParentNode) => host.querySelector("input[list='launch-software']") as unknown as HTMLInputElement;
 const savedEnvironments = () => JSON.parse(localStorage.getItem("hivemind-launch") ?? "{}").environments as Record<string, string> | undefined;
 const ENV_MARKER = "V4LUE_MARKER";
 const ENV_TEXT = [
-  "# OpenCode",
-  "OPENCODE_DISABLE_FFF=1",
-  `OPENCODE_CONFIG_CONTENT={"snapshot":false,"x":"${ENV_MARKER}"}`,
+  "# Claude",
+  "TOOL_DISABLE_CACHE=1",
+  `TOOL_CONFIG_CONTENT={"snapshot":false,"x":"${ENV_MARKER}"}`,
   "QUOTE=it's $HOME `id` 😀",
 ].join("\n");
-const ENV = { OPENCODE_DISABLE_FFF: "1", OPENCODE_CONFIG_CONTENT: `{"snapshot":false,"x":"${ENV_MARKER}"}`, QUOTE: "it's $HOME `id` 😀" };
+const ENV = { TOOL_DISABLE_CACHE: "1", TOOL_CONFIG_CONTENT: `{"snapshot":false,"x":"${ENV_MARKER}"}`, QUOTE: "it's $HOME `id` 😀" };
 
 test("environment variables are remembered per software in this browser and come back with that software", async () => {
+  installBridge();
   const sheet = await mountLaunchSheet();
   const host = sheet.view.host;
   assert.equal(envInput(host).value, "");
   assert.match(host.querySelector("#launch-env-help")?.textContent ?? "",
-    /Remembered for codex in this browser\. Don't put secrets here — use the API key field\./);
+    /Remembered for codex in this browser\. Don't put secrets here\./);
   await typeInto(envInput(host), "CODEX_ONLY=1");
   assert.deepEqual(savedEnvironments(), { codex: "CODEX_ONLY=1" });
 
-  await typeInto(softwareInput(host), "  opencode ");
+  await typeInto(softwareInput(host), "  claude ");
   assert.equal(envInput(host).value, "", "another software starts empty");
-  assert.match(host.querySelector("#launch-env-help")?.textContent ?? "", /Remembered for opencode in this browser/);
+  assert.match(host.querySelector("#launch-env-help")?.textContent ?? "", /Remembered for claude in this browser/);
   await typeInto(envInput(host), ENV_TEXT);
-  assert.deepEqual(savedEnvironments(), { opencode: ENV_TEXT, codex: "CODEX_ONLY=1" }, "keyed by the trimmed software");
+  assert.deepEqual(savedEnvironments(), { claude: ENV_TEXT, codex: "CODEX_ONLY=1" }, "keyed by the trimmed software");
   await typeInto(softwareInput(host), "codex");
   assert.equal(envInput(host).value, "CODEX_ONLY=1");
   assert.match(host.querySelector(".settings-disclosure summary small")?.textContent ?? "", /1 env variable/);
   // Emptying the field forgets it for that software only.
   await typeInto(envInput(host), "");
-  assert.deepEqual(savedEnvironments(), { opencode: ENV_TEXT });
+  assert.deepEqual(savedEnvironments(), { claude: ENV_TEXT });
   for (const unmount of unmounts.splice(0).reverse()) unmount();
 
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode", environments: {
-    opencode: ENV_TEXT, constructor: "X=1", junk: 7, "": "Y=1", __proto__: "Z=1" } }));
+  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", environments: {
+    claude: ENV_TEXT, constructor: "X=1", junk: 7, "": "Y=1", __proto__: "Z=1" } }));
   const again = await mountLaunchSheet();
   assert.equal(envInput(again.view.host).value, ENV_TEXT, "restored on the next visit");
   assert.match(again.view.host.querySelector(".settings-disclosure summary small")?.textContent ?? "", /3 env variables/);
@@ -584,6 +484,7 @@ test("storage that throws never breaks the environment field", async () => {
   proto.getItem = () => { throw new Error("denied"); };
   proto.setItem = () => { throw new Error("quota"); };
   try {
+    installBridge();
     const sheet = await mountLaunchSheet();
     await typeInto(envInput(sheet.view.host), "A=1");
     assert.equal(envInput(sheet.view.host).value, "A=1");
@@ -594,23 +495,16 @@ test("storage that throws never breaks the environment field", async () => {
   }
 });
 
-test("in a browser the preview and Copy command start the command with the variables, single-quoted", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode", environments: { opencode: ENV_TEXT } }));
-  const copies: string[] = [];
-  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copies.push(text); } } });
-  try {
-    const sheet = await mountLaunchSheet();
-    const [block] = sheet.blocks();
-    assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && OPENCODE_DISABLE_FFF='1' ` +
-      `OPENCODE_CONFIG_CONTENT='{"snapshot":false,"x":"${ENV_MARKER}"}' QUOTE='it'\\''s $HOME \`id\` 😀' HIVEMIND_ROLE='brain' opencode `), block);
-    await act(async () => { sheet.button(/^Copy command$/)!.click(); });
-    assert.deepEqual(copies, [block]);
-  } finally {
-    delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
-  }
+test("the preview starts the command with the variables, single-quoted", async () => {
+  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", environments: { claude: ENV_TEXT } }));
+  installBridge();
+  const sheet = await mountLaunchSheet();
+  const [block] = sheet.blocks();
+  assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && TOOL_DISABLE_CACHE='1' ` +
+    `TOOL_CONFIG_CONTENT='{"snapshot":false,"x":"${ENV_MARKER}"}' QUOTE='it'\\''s $HOME \`id\` 😀' HIVEMIND_ROLE='brain' claude `), block);
 });
 
-test("a refused line blocks Copy and launching and says why without quoting it; a repeated name warns", async () => {
+test("a refused line blocks launching and says why without quoting it; a repeated name warns", async () => {
   installBridge();
   const sheet = await mountLaunchSheet();
   await ready();
@@ -619,7 +513,7 @@ test("a refused line blocks Copy and launching and says why without quoting it; 
   assert.equal(host.querySelector(".launch-env-errors")?.getAttribute("role"), "alert");
   assert.match(host.querySelector(".launch-env-errors")?.textContent ?? "", /Line 2: PATH belongs to the shell/);
   assert.equal(envInput(host).getAttribute("aria-invalid"), "true");
-  assert.equal(sheet.button(/^Copy command$/)!.disabled, true);
+  assert.equal(sheet.button(/^Start in background$/)!.disabled, true);
   assert.equal(sheet.button(/^Open in Terminal$/)!.disabled, true);
   assert.match(host.textContent ?? "", /Fix the environment variables first/);
   assert.match(host.querySelector(".launch-env-warnings")?.textContent ?? "", /A is set on lines 1, 3; line 3 wins/);
@@ -627,12 +521,12 @@ test("a refused line blocks Copy and launching and says why without quoting it; 
 
   await typeInto(envInput(host), "A=1\nA=2");
   assert.equal(host.querySelector(".launch-env-errors"), null);
-  assert.equal(sheet.button(/^Copy command$/)!.disabled, false);
+  assert.equal(sheet.button(/^Open in Terminal$/)!.disabled, false);
   assert.match(sheet.blocks()[0]!, /&& A='2' HIVEMIND_ROLE='brain' codex /, "the last one wins");
 });
 
 test("the apps send the variables beside the command, never in it, and Resume gives every employee the same", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode", environments: { opencode: ENV_TEXT } }));
+  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", environments: { claude: ENV_TEXT } }));
   installBridge();
   const sheet = await mountLaunchSheet();
   await ready();
@@ -640,14 +534,14 @@ test("the apps send the variables beside the command, never in it, and Resume gi
   const [message] = launchesPosted();
   assert.deepEqual(message.launches[0]!.environment, ENV);
   assert.ok(!message.launches[0]!.command.includes(ENV_MARKER), "never part of the command");
-  assert.ok(!message.launches[0]!.command.includes("OPENCODE_DISABLE_FFF"));
-  // The copied text keeps them, for a person to paste.
+  assert.ok(!message.launches[0]!.command.includes("TOOL_DISABLE_CACHE"));
+  // The preview shows them before the command.
   assert.equal(launchBlockText({ cwd: message.launches[0]!.cwd ?? null, command: message.launches[0]!.command }, ENV), sheet.blocks()[0]);
   for (const unmount of unmounts.splice(0).reverse()) unmount();
 
   posted = [];
   resetTerminalHub();
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode", resume: true, environments: { opencode: ENV_TEXT } }));
+  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", resume: true, environments: { claude: ENV_TEXT } }));
   const resumed = await mountLaunchSheet([seat("a1", "Atlas", "brain"), seat("a2", "Bea", "worker")]);
   await ready();
   assert.match(resumed.view.host.querySelector("#launch-env-help")?.textContent ?? "", /still running keeps the variables it started with/);
@@ -656,15 +550,15 @@ test("the apps send the variables beside the command, never in it, and Resume gi
   assert.deepEqual(resume.launches.map(l => l.environment), [ENV, ENV]);
   assert.ok(resume.launches.every(l => !l.command.includes(ENV_MARKER)));
   assert.equal(resumed.blocks().length, 2);
-  assert.ok(resumed.blocks().every(block => block.includes("&& OPENCODE_DISABLE_FFF='1' ") &&
-    (block.includes("😀' HIVEMIND_ROLE='brain' opencode ") || block.includes("😀' HIVEMIND_ROLE='worker' opencode "))),
-    "each card's Copy (and so Copy all) has them too");
+  assert.ok(resumed.blocks().every(block => block.includes("&& TOOL_DISABLE_CACHE='1' ") &&
+    (block.includes("😀' HIVEMIND_ROLE='brain' claude ") || block.includes("😀' HIVEMIND_ROLE='worker' claude "))),
+    "each card's preview shows them too");
 
-  // No variables, no key.
+  // No variables, no environment.
   for (const unmount of unmounts.splice(0).reverse()) unmount();
   posted = [];
   resetTerminalHub();
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode" }));
+  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude" }));
   const plain = await mountLaunchSheet();
   await ready();
   await act(async () => { plain.button(/^Start in background$/)!.click(); });
@@ -681,7 +575,7 @@ test("a launch's account is checked as the app checks it and goes beside the com
   const refused: [unknown, RegExp][] = [
     [null, /Not a Codex or Claude account/],
     ["a1", /Not a Codex or Claude account/],
-    [{ ...account, driver: "opencode" }, /Not a Codex or Claude account/],
+    [{ ...account, driver: "cursor" }, /Not a Codex or Claude account/],
     [{ ...account, id: "" }, /Not a Codex or Claude account/],
     [{ ...account, id: "é".repeat(33) }, /Not a Codex or Claude account/],
     [{ ...account, homePath: undefined }, /Not a Codex or Claude account/],
@@ -733,7 +627,7 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   // Refused before it is posted, as the app would drop it.
   await assert.rejects(hub.prepareAccount({ ...account, shadowPath: "~/.codex" }),
     { code: "bad-message", message: "The account Codex work: a shadow is its own directory, not the shared tree" });
-  await assert.rejects(hub.prepareAccount({ ...account, driver: "opencode" } as unknown as LaunchAccount), { code: "bad-message" });
+  await assert.rejects(hub.prepareAccount({ ...account, driver: "cursor" } as unknown as LaunchAccount), { code: "bad-message" });
   assert.equal(prepares().length, 4);
 
   assert.deepEqual(parseTerminalEvent({ type: "account-prepared", id: null, ok: true, loggedIn: true, error: null }),
@@ -778,7 +672,7 @@ test("on a host, Prepare names it, and Find last conversations asks it and takes
   for (const bad of [
     { atlas: { ...conversation, host: undefined } },
     { atlas: { ...conversation, host: "Build Mac" } },
-    { atlas: { ...conversation, cli: "opencode" } },
+    { atlas: { ...conversation, cli: "gemini" } },
     { atlas: { ...conversation, at: "5" } },
     { atlas: { ...conversation, cwd: 3 } },
   ]) assert.equal(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: bad }), null, JSON.stringify(bad));

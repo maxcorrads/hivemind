@@ -88,8 +88,11 @@ test("post-baseline migrations are idempotent on the current schema", t => {
   applyMigrations(db);
   const before = { schema: schemaOf(db), rows: rowsOf(db) };
   // These wrote to tables that drop_jev, drop_unused_coordination or drop_project_bots removes (bot_capabilities
-  // created the bot access table): each runs once, before the drop, and cannot run on the current schema.
-  const once = ["jev_advisory", "performance_retention", "agent_management", "channel_archives", "bot_capabilities"];
+  // created the bot access table), and brain_worker_orchestration and agent_management would add back the column and
+  // the table that drop_launch_approval_and_name_aliases removes: each runs once, before the drop, and cannot run on
+  // the current schema.
+  const once = ["jev_advisory", "performance_retention", "agent_management", "channel_archives", "bot_capabilities",
+    "brain_worker_orchestration"];
   for (const migration of MIGRATIONS.filter(m => m.version > BASELINE_VERSION && !once.includes(m.name))) rerunMigration(db, migration.name);
   assert.deepEqual({ schema: schemaOf(db), rows: rowsOf(db) }, before);
 });
@@ -132,18 +135,18 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
-    "agent_name_aliases", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
+    "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
     "agent_account_usage"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined.
   assert.deepEqual(afterAgents.map(({ token_hash: _t, ...row }) => row),
     beforeAgents.map(({ token_hash: _t, ...row }) => ({ ...row, removed_at: null, terminal_session: null, pending_until: null,
-      claim_hash: null, template_id: null, launch_mode: 'approval', archived_at: null, reserved_by_brain_id: null,
+      claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
       identity_revision: 1, seniority_overridden: 0, focus_overridden: 0 })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
-  assert.deepEqual(after.rows.agent_name_aliases, []);
+  assert.equal(after.rows.agent_name_aliases, undefined, "the former names of the removed agent rename are dropped");
   assert.deepEqual(after.rows.agent_lifecycle_events, []);
   assert.deepEqual(after.rows.channel_archives, []);
   assert.deepEqual(after.rows.agent_accounts, []);

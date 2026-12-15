@@ -36,7 +36,6 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.controller.launch()
     model.terminals.start()
     model.hosts.start()
-    model.approvalNotifier.install()
     model.launcher.serverChanged()
     model.usage.serverChanged()
   }

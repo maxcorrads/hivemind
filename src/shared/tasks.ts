@@ -94,6 +94,7 @@ export type TaskEnvelope = {
   previousWorkerId?: string;
   checkpointVersion?: number;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
+    // `rejected` is only read: task history written while a launch could wait for Human's approval.
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
     { type: 'pause'; mode: 'soft' | 'hard'; reason?: string } |
     { type: 'resume'; reason?: string } |

@@ -48,8 +48,6 @@ async function fixture(t: TestContext, native: boolean, options: Options = {}) {
   const accounts = (options.accounts ?? [spec()]).map(account => hive.accounts.create(human, account));
   // Every resolve request the sheet sends, as its body.
   const resolves: unknown[] = [];
-  let copied = "";
-  Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied = text; } } });
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     if (url === "/api/ui/agents/conversations") return Response.json({ conversations: options.conversations ?? {} });
@@ -113,17 +111,16 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
       created, errors: [] } })); });
     await settle();
   };
-  return { hive, host, accounts, labelled, button, setInput, choose, click, launched, answer, settle, resolves: () => resolves,
-    copied: () => copied, posted };
+  return { hive, host, accounts, labelled, button, setInput, choose, click, launched, answer, settle, resolves: () => resolves, posted };
 }
 
-test("in a browser the sheet says accounts apply to the apps and copies the command as before", async t => {
+test("in a browser the sheet offers no account and resolves none: launching needs the macOS app", async t => {
   const f = await fixture(t, false, { accounts: [spec(), personal] });
-  assert.match(f.host.textContent!, /Accounts apply to launches from the apps\./);
+  assert.match(f.host.textContent!, /Launching needs the Hivemind macOS app\./);
   assert.equal(f.labelled("Account"), undefined);
-  await f.click("Copy command");
-  assert.match(f.copied(), /codex/);
+  assert.equal(f.button("Start in background"), undefined);
   assert.deepEqual(f.resolves(), []);
+  assert.deepEqual(f.posted, []);
 });
 
 test("the Account select lists the driver's accounts in order, and Launch starts under the chosen one", async t => {
@@ -167,7 +164,7 @@ test("a variable the account controls disables Launch and names the account", as
   await f.setInput("Environment variables", "CODEX_HOME=/tmp/elsewhere");
   assert.match(f.host.textContent!, /CODEX_HOME is managed by the account Work; remove it\./);
   assert.equal(f.button("Start in background")!.disabled, true);
-  assert.equal(f.button("Copy command")!.disabled, false, "copying is not a launch");
+  assert.equal(f.button("Open in Terminal")!.disabled, true);
 });
 
 test("software without accounts launches as before, with no account attached", async t => {

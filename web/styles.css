@@ -225,7 +225,7 @@ pre {
 
 /* Shared primitives. The area partials in web/styles/ build on these and leave them alone:
    .btn               30px hairline button (13px/500); an icon goes first. Variants: .btn-primary (accent fill:
-                      Send, Copy command), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted).
+                      Send), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted).
    .icon-btn          28px square icon-only button, muted until hover; always give it an aria-label.
    .seg               segmented control well; a child lights up with aria-checked, aria-selected, aria-pressed or .on.
    .tone-chip         status pill with a leading dot: .accent (default) .ok .warn .bad .muted. Its text leans 15% toward

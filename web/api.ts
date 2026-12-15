@@ -44,31 +44,6 @@ export type Snapshot = ReadSnapshot & {
   agentWork?: Record<string, AgentWork>;
   /** Bytes the agent API returned per brain/worker since the server started. */
   agentTraffic?: Record<string, AgentTrafficView>;
-  /** A verified Hivemind Server.app can receive launcher commands. */
-  launcherAvailable?: boolean;
-};
-
-export type LaunchRequestView = {
-  id: string;
-  projectId: string;
-  brainId: string;
-  templateId: string;
-  /** Saved with the request so historical cards keep their label after the template is deleted. */
-  templateLabel: string;
-  taskId: string | null;
-  jobId: string | null;
-  agentId: string;
-  state: "awaiting_approval" | "approved" | "launching" | "launched" | "failed" | "rejected" | "cancelled" | "expired";
-  reason: string | null;
-  requestedAt: number;
-  decidedBy: string | null;
-  decidedAt: number | null;
-  session: string | null;
-  error: string | null;
-  capBlocked: boolean;
-  /** The remote host the worker runs on (docs/remote-hosts.md#launch), null for this Mac; `hostWaiting` while it is offline. */
-  hostId: string | null;
-  hostWaiting: boolean;
 };
 
 /** Roster status lines. */
@@ -134,7 +109,6 @@ export const api = {
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
-  launchRequests: () => req<{ requests: LaunchRequestView[] }>("/api/ui/launch-requests"),
   createWorkerTemplate: (project: string, body: { slug: string; spec: WorkerTemplateSpec }) =>
     req<WorkerTemplate>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkerTemplate: (id: string, body: { expectedRevision: number; slug?: string; spec: WorkerTemplateSpec }) =>
@@ -197,7 +171,7 @@ export const api = {
     req<{ ok: true; name: string }>(`/api/ui/agents/${encodeURIComponent(name)}`, { method: "DELETE" }),
   agentOverview: (id: string, signal?: AbortSignal) =>
     req<AgentOverview>(`/api/ui/agents/${encodeURIComponent(id)}/overview`, { signal }),
-  editAgentIdentity: (id: string, body: { expectedRevision: number; name?: string; focus?: string | null;
+  editAgentIdentity: (id: string, body: { expectedRevision: number; focus?: string | null;
     seniority?: 'junior' | 'mid' | 'senior' }) =>
     req<{ agent: Agent; identityRevision: number }>(`/api/ui/agents/${encodeURIComponent(id)}/identity`,
       { method: 'PATCH', body: JSON.stringify(body) }),
@@ -211,10 +185,6 @@ export const api = {
   agentRuntimeEvent: (id: string, kind: 'stop_requested' | 'stop_observed', session: string) =>
     req<{ event: AgentLifecycleEvent }>(`/api/ui/agents/${encodeURIComponent(id)}/runtime-event`,
       { method: 'POST', body: JSON.stringify({ kind, session }) }),
-  setAgentLaunchMode: (name: string, mode: "approval" | "auto") =>
-    req<{ agent: Agent }>(`/api/ui/agents/${encodeURIComponent(name)}/launch-mode`, {
-      method: "PATCH", body: JSON.stringify({ mode }),
-    }),
   search: (q: string, project: string, beforeSeq?: number, limit?: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, project });
     if (beforeSeq) params.set("beforeSeq", String(beforeSeq));
