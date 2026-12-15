@@ -125,8 +125,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "decision_requests", "decision_mutations", "telegram_state", "telegram_bot_state", "telegram_bot_identities",
     "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
     "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
-    "rooms", "room_acks", "room_events", "room_tasks", "source_links", "task_request_aliases", "notification_subscriptions",
-    "routing_outcomes", "worker_capabilities"];
+    "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
+    "worker_capabilities"];
   const rewritten = ["agents", "task_records"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table.
@@ -230,24 +230,58 @@ test("drop_telegram drops the bridge's tables with their rows; a message sent fr
   assert.deepEqual(schemaOf(upgraded.db), JSON.parse(fixture("main-schema.json")));
 });
 
-test("drop_unused_coordination drops the removed tables and claim leases, and keeps tasks, their events and archives", t => {
+const COORDINATION_DROP = MIGRATIONS.find(m => m.name === "drop_unused_coordination")!.version;
+const fixtureContract = { objective: "Fixture", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] };
+
+/**
+ * A hive at the version before drop_unused_coordination: a brain and a worker in a private channel. `task` adds a
+ * task there with its root message and assign event, linked to the channel's room when `link` gives a status.
+ */
+function beforeCoordinationDrop(db: DatabaseSync) {
+  db.exec("PRAGMA foreign_keys = ON");
+  applyMigrations(db, { target: COORDINATION_DROP - 1 });
+  db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+    INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id)
+      VALUES('b','Brain','brain','hb',1,1,'p'),('w','Worker','worker','hw',1,1,'p');
+    INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
+    INSERT INTO channel_members VALUES('c','b'),('c','w');
+    INSERT INTO rooms VALUES('c','{"state":"active","contractVersion":2}');`);
+  const task = (id: string, extra: Record<string, unknown> = {}, link?: string) => {
+    const snapshot: Record<string, unknown> = { id, channelId: "c", assignerId: "b", assignerName: "Brain", workerId: "w", workerName: "Worker", revision: 2,
+      contractVersion: 1, state: "accepted", contract: fixtureContract, dispatchSeq: 1, receivedAt: null, lastEventSeq: 1, updatedAt: 1,
+      result: null, review: null, ...extra };
+    db.prepare("INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES(?,'c','b','Task assign','chat','[]',1)").run(id);
+    db.prepare("INSERT INTO task_records(id,channel_id,worker_id,dispatch_seq,received_at,snapshot,job_id) VALUES(?,'c','w',1,NULL,?,?)")
+      .run(id, JSON.stringify(snapshot), typeof extra.jobId === "string" ? extra.jobId : null);
+    db.prepare("INSERT INTO task_events(message_id,task_id,actor_id,request_id,request_hash,envelope) VALUES(?,?,'b',?,'h',?)")
+      .run(id, id, `assign-${id}`, JSON.stringify({ taskId: id, action: { type: "assign" } }));
+    if (link) db.prepare("INSERT INTO room_tasks VALUES(?,'c',1,?,'p',?)").run(id, `key-${id}`, link);
+    return snapshot;
+  };
+  const snapshots = () => Object.fromEntries(db.prepare("SELECT id, snapshot FROM task_records ORDER BY id").all()
+    .map(row => [String(row.id), JSON.parse(String(row.snapshot)) as Record<string, unknown>]));
+  return { task, snapshots };
+}
+
+test("drop_unused_coordination drops the removed tables and what they left in a task, and keeps tasks, events, archives and consumed request IDs", t => {
   const file = temp(t);
-  const version = MIGRATIONS.find(m => m.name === "drop_unused_coordination")!.version;
-  assert.equal(version, 48);
-  const removed = ["rooms", "room_events", "room_tasks", "room_acks", "source_links", "task_request_aliases",
-    "notification_subscriptions", "worker_capabilities", "routing_outcomes"];
+  assert.equal(COORDINATION_DROP, 48);
+  const removed = ["rooms", "room_events", "room_tasks", "room_acks", "source_links", "notification_subscriptions",
+    "worker_capabilities", "routing_outcomes"];
   inspect(file, db => {
-    db.exec("PRAGMA foreign_keys = ON");
-    applyMigrations(db, { target: version - 1 });
-    // A hive that used every removed feature: a contracted, archived room with a stopped task, a source link, a
+    // A hive that used every removed feature: a contracted, archived room with a task, a source link, a
     // subscription, a capability card with a classified outcome, and a task holding an advisory claim.
-    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
-      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id)
-        VALUES('b','Brain','brain','hb',1,1,'p'),('w','Worker','worker','hw',1,1,'p');
-      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
-      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('t1','c','b','Task assign','chat','[]',1);
-      INSERT INTO messages(id,channel_id,thread_id,author_id,body,kind,mentions,created_at) VALUES('m2','c','t1','b','Task claim','chat','[]',2);
-      INSERT INTO rooms VALUES('c','{"state":"archived"}');
+    const f = beforeCoordinationDrop(db);
+    const claim = { version: 1, coordinatorId: "b", coordinatorName: "Brain", workerId: "w", contractVersion: 1, state: "held",
+      paths: ["src"], overlapAcknowledgements: [], updatedAt: 2, expiresAt: 3 };
+    // t3 and t4 carry the room projection that an early prototype cached in the snapshot: alone, and beside a claim
+    // on a task that no room links.
+    const room = { channelId: "c", contractVersion: 1, currentVersion: 1, roomRevision: 1, actionKey: "k", status: "stopped", acknowledged: true };
+    const expected = { t1: f.task("t1", { claim }, "active"), t2: f.task("t2"), t3: f.task("t3", { room }, "active"),
+      t4: f.task("t4", { claim, room }) };
+    for (const snapshot of Object.values(expected)) for (const key of ["claim", "room"]) delete snapshot[key];
+    db.exec(`INSERT INTO messages(id,channel_id,thread_id,author_id,body,kind,mentions,created_at) VALUES('m2','c','t1','b','Task claim','chat','[]',2);
+      UPDATE rooms SET snapshot='{"state":"archived"}';
       INSERT INTO room_events VALUES('b','r1','c','h','t1',1,'{}');
       INSERT INTO room_acks VALUES('c','w',1);
       INSERT INTO source_links VALUES('c','w','sensor','{}');
@@ -255,45 +289,105 @@ test("drop_unused_coordination drops the removed tables and claim leases, and ke
       INSERT INTO notification_subscriptions VALUES('b','c','','["blocker"]');
       INSERT INTO worker_capabilities(worker_id,project_id,revision,updated_at,configuration,card) VALUES('w','p',1,1,'cfg','{}');
       INSERT INTO agent_lifecycle_events(agent_id,project_id,actor_id,kind,summary,at,source)
-        VALUES('w','p','w','capability_edited','Worker capability card updated.',1,'server'),('w','p',NULL,'joined','Joined.',2,'server');`);
-    const claim = { version: 1, coordinatorId: "b", coordinatorName: "Brain", workerId: "w", contractVersion: 1, state: "held",
-      paths: ["src"], overlapAcknowledgements: [], updatedAt: 2, expiresAt: 3 };
-    const snapshot = { id: "t1", channelId: "c", assignerId: "b", workerId: "w", revision: 2, contractVersion: 1, state: "accepted",
-      contract: { objective: "Fixture", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } };
-    db.prepare("INSERT INTO task_records(id,channel_id,worker_id,dispatch_seq,received_at,snapshot) VALUES('t1','c','w',1,NULL,?)")
-      .run(JSON.stringify({ ...snapshot, claim }));
-    db.prepare("INSERT INTO task_records(id,channel_id,worker_id,dispatch_seq,received_at,snapshot) VALUES('t2','c','w',1,NULL,?)")
-      .run(JSON.stringify({ ...snapshot, id: "t2" }));
-    db.prepare("INSERT INTO task_events(message_id,task_id,actor_id,request_id,request_hash,envelope) VALUES('t1','t1','b','assign','h',?),('m2','t1','b','claim','h',?)")
-      .run(JSON.stringify({ taskId: "t1", action: { type: "assign" } }), JSON.stringify({ taskId: "t1", claimVersion: 1, action: { type: "claim", paths: ["src"] } }));
-    db.exec(`INSERT INTO room_tasks VALUES('t1','c',1,'k','p','stopped');
+        VALUES('w','p','w','capability_edited','Worker capability card updated.',1,'server'),('w','p',NULL,'joined','Joined.',2,'server');
       INSERT INTO task_request_aliases VALUES('b','alias','h','t1');
       INSERT INTO routing_outcomes VALUES('t1','p','w',2,'parser','cfg',1,1);`);
-    const kept = () => Object.fromEntries(["messages", "task_events", "channel_archives", "channels", "agents"].map(table =>
+    db.prepare("INSERT INTO task_events(message_id,task_id,actor_id,request_id,request_hash,envelope) VALUES('m2','t1','b','claim','h',?)")
+      .run(JSON.stringify({ taskId: "t1", claimVersion: 1, action: { type: "claim", paths: ["src"] } }));
+    const kept = () => Object.fromEntries(["messages", "task_events", "task_request_aliases", "channel_archives", "channels", "agents"].map(table =>
       [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
     const before = kept();
+    assert.equal(before.task_request_aliases!.length, 1);
 
-    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["drop_unused_coordination"]);
+    assert.deepEqual(applyMigrations(db, { target: COORDINATION_DROP }).map(m => m.name), ["drop_unused_coordination"]);
     assert.deepEqual(db.prepare(`SELECT name FROM sqlite_master WHERE name IN (${removed.map(() => "?").join(",")})
       OR name IN ('task_held_claims','idx_room_events_channel_revision','capabilities_project','routing_evidence','routing_project_retention')`)
       .all(...removed), [], "the tables and their indexes are gone");
-    assert.deepEqual(kept(), before, "messages, task events, archives, channels and agents are untouched");
-    const tasks = db.prepare("SELECT id, snapshot FROM task_records ORDER BY id").all().map(row => JSON.parse(String(row.snapshot)));
-    assert.deepEqual(tasks, [snapshot, { ...snapshot, id: "t2" }], "only the claim lease leaves a task; its state stays");
+    assert.deepEqual(kept(), before, "messages, task events, consumed request IDs, archives, channels and agents are untouched");
+    assert.deepEqual(f.snapshots(), expected, "only the claim lease and the cached room leave a task; its state and revision stay");
     assert.deepEqual(db.prepare("SELECT kind FROM agent_lifecycle_events").all().map(row => row.kind), ["joined"]);
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
     rerunMigration(db, "drop_unused_coordination");
     assert.deepEqual(kept(), before, "running it again changes nothing");
+    assert.deepEqual(f.snapshots(), expected);
   });
   // The upgraded file opens as a hive: the old claim event reads back with its thread, and the task goes on.
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
-  const human = hive.identity.getAgent("human");
+  const human = hive.identity.getAgent("human"), brain = hive.identity.getAgent("b");
   const thread = hive.messageQueries.listMessages(human, "c", { threadId: "t1" }).messages;
   assert.deepEqual(thread.map(message => message.taskEvent?.action.type), ["assign", "claim"]);
   assert.deepEqual(hive.timeline.traceForTask(human, "t1").events.filter(event => event.kind === "message").map(event => event.taskAction), ["assign", "claim"]);
   assert.equal(hive.tasks.get(human, "t1").state, "accepted");
+  assert.equal(Object.hasOwn(hive.tasks.get(human, "t3"), "room"), false);
   assert.deepEqual(hive.archives.archivedChannelIds(hive.channels.listChannels(human)), ["c"]);
+  // A request ID that an assignment consumed through its room stays consumed: it can name no other assignment or event.
+  const tasks = () => Number(hive.db.prepare("SELECT COUNT(*) AS n FROM task_records").get()!.n);
+  const count = tasks();
+  assert.throws(() => hive.tasks.assign(brain, { requestId: "alias", worker: "Worker", channel: "c", contract: fixtureContract }),
+    /requestId was already used for a different task event/);
+  assert.throws(() => hive.tasks.event(brain, "t2", { requestId: "alias", expectedRevision: 2,
+    action: { type: "review", decision: "accepted", summary: "Reused", evidenceSeqs: [] } }), /requestId was already used/);
+  assert.equal(tasks(), count);
+});
+
+test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the task and a requested stop pauses it", t => {
+  const file = temp(t), at = 5_000;
+  t.mock.timers.enable({ apis: ["Date"], now: at });
+  const pause = { mode: "hard", requestId: "human-pause", previousState: "accepted", requestedAt: 2, graceUntil: 3, closedAt: 4 };
+  inspect(file, db => {
+    const f = beforeCoordinationDrop(db);
+    db.exec(`INSERT INTO jobs(id,project_id,brain_id,title,state,created_at,updated_at)
+      VALUES('held','p','b','Held','active',1,1),('ended','p','b','Ended','paused',1,1),('other','p','b','Other','active',1,1)`);
+    const before = {
+      stopped: f.task("stopped", { jobId: "held" }, "stopped"),
+      requested: f.task("requested", { jobId: "held", state: "result_submitted" }, "stop_requested"),
+      "stopped-while-paused": f.task("stopped-while-paused", { jobId: "ended", state: "paused", pause }, "stopped"),
+      "requested-while-paused": f.task("requested-while-paused", { state: "paused", pause }, "stop_requested"),
+      "stopped-after-review": f.task("stopped-after-review", { state: "accepted_complete" }, "stopped"),
+      "requested-after-cancel": f.task("requested-after-cancel", { state: "cancelled" }, "stop_requested"),
+      // Linked at contract version 1 of a room now at version 2: it waited to be reconciled, and was never stopped.
+      unreconciled: f.task("unreconciled", { jobId: "other" }, "active"),
+      ordinary: f.task("ordinary"),
+    };
+    const events = () => db.prepare("SELECT * FROM task_events ORDER BY rowid").all().map(row => ({ ...row }));
+    const messages = () => db.prepare("SELECT * FROM messages ORDER BY seq").all().map(row => ({ ...row }));
+    const history = { events: events(), messages: messages() };
+
+    applyMigrations(db, { target: COORDINATION_DROP });
+    const { pause: _pause, ...unpaused } = before["stopped-while-paused"];
+    const cancellation = { reason: "Stopped in its room before rooms were removed", at };
+    const expected = { ...before,
+      stopped: { ...before.stopped, state: "cancelled", cancellation, revision: 3, updatedAt: at },
+      requested: { ...before.requested, state: "paused", revision: 3, updatedAt: at,
+        pause: { mode: "soft", requestId: "drop_unused_coordination.requested", previousState: "result_submitted", requestedAt: at, graceUntil: null } },
+      "stopped-while-paused": { ...unpaused, state: "cancelled", cancellation, revision: 3, updatedAt: at },
+    };
+    assert.deepEqual(f.snapshots(), expected);
+    assert.deepEqual({ events: events(), messages: messages() }, history, "the task history is kept and nothing is added to it");
+    assert.deepEqual(db.prepare("SELECT id, state, revision, updated_at FROM jobs ORDER BY id").all().map(row => ({ ...row })), [
+      { id: "ended", state: "cancelled", revision: 2, updated_at: at },
+      { id: "held", state: "paused", revision: 2, updated_at: at },
+      { id: "other", state: "active", revision: 1, updated_at: 1 }], "a job follows the tasks that changed");
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+    rerunMigration(db, "drop_unused_coordination");
+    assert.deepEqual(f.snapshots(), expected, "running it again changes nothing");
+  });
+  // In the upgraded hive neither task is open work: a result is refused at the revision the worker last saw and at
+  // the current one, and only Human puts the paused task back where it was.
+  const hive = open(t, file);
+  const human = hive.identity.getAgent("human"), worker = hive.identity.getAgent("w");
+  const result = (taskId: string, expectedRevision: number) => () => hive.tasks.event(worker, taskId, { requestId: `late-${taskId}-${expectedRevision}`,
+    expectedRevision, action: { type: "result", result: { summary: "Late", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } } });
+  for (const taskId of ["stopped", "requested"]) {
+    assert.throws(result(taskId, 2), /Task changed/);
+    assert.throws(result(taskId, 3), /Accept the current contract before submitting work/);
+  }
+  assert.deepEqual(hive.tasks.get(human, "stopped").cancellation, { reason: "Stopped in its room before rooms were removed", at });
+  assert.equal(hive.tasks.isOpenFor("stopped", "w"), false);
+  const resumed = hive.tasks.control(human, "requested", { requestId: crypto.randomUUID(), expectedRevision: 3, action: { type: "resume" } }).task;
+  assert.deepEqual([resumed.state, resumed.pause, resumed.revision], ["result_submitted", undefined, 4]);
+  assert.equal(hive.jobs.get(human, "held").state, "active");
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

@@ -314,8 +314,8 @@ sent lean, and on 2026-12-15 after rooms, notification subscriptions, worker mat
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | Now (2026-12-15) |
 | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 28 tools, 25 087 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 28 tools, 25 087 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 28 tools, 25 116 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 28 tools, 25 116 bytes |
 | Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.

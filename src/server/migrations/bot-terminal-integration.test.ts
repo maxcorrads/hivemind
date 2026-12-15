@@ -29,8 +29,8 @@ const DROPPED_LATER = new Set(["jev_calls", "adaptive_topology_executions", "ada
   "adaptive_evidence_runs", "adaptive_evidence_attempts", "telegram_state", "telegram_bot_state", "telegram_bot_identities",
   "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
   "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
-  "rooms", "room_acks", "room_events", "room_tasks", "source_links", "task_request_aliases", "notification_subscriptions",
-  "routing_outcomes", "worker_capabilities"]);
+  "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
+  "worker_capabilities"]);
 
 function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, unknown[]>): void {
   const after = rowsOf(db);

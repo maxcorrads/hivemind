@@ -48,10 +48,12 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "message_reads", "ui_read_revision", "attachments", "bot_credentials", "bot_access", "bot_events", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
   },
-  // Structured tasks with their dependencies, and channel archives (plus the dropped Human decision tables of baseline v20).
+  // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
+  // decision tables of baseline v20).
   coordination: {
     modules: ["tasks.ts", "task-coordination.ts", "channel-archives.ts"],
-    tables: ["task_records", "task_events", "channel_archives", "archive_policy", "decision_requests", "decision_mutations"],
+    tables: ["task_records", "task_events", "task_request_aliases", "channel_archives", "archive_policy", "decision_requests",
+      "decision_mutations"],
   },
   timeline: { modules: ["timeline.ts"], tables: ["message_provenance", "timeline_deliveries"] },
   // Brain-launched, task-bound workers (docs/agent-management-roadmap.md).
@@ -70,8 +72,8 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "telegram_state", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
       "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
       // Rooms, source links, notification subscriptions and worker matching (drop_unused_coordination, migration 48).
-      "rooms", "room_acks", "room_events", "room_tasks", "source_links", "task_request_aliases", "notification_subscriptions",
-      "routing_outcomes", "worker_capabilities"],
+      "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
+      "worker_capabilities"],
   },
 };
 

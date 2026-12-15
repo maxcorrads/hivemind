@@ -11,6 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { Hive } from '../server/hive.ts';
 import { startServer } from '../server/serve.ts';
 import { childEnv } from '../test-support/child-process.ts';
+import { countTables } from '../server/test-fixtures.ts';
 
 test('real stdio MCP preserves HTTP task payloads across client reconnect and enforces project/actor scope', { timeout: 20000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -76,4 +77,17 @@ test('real stdio MCP preserves HTTP task payloads across client reconnect and en
     action: { type: 'review', decision: 'accepted', summary: 'Worker is not the reviewer', evidenceSeqs: [] } } });
   assert.equal(forged.isError, true);
   assert.deepEqual(await http(taskUrl, worker.token), task);
+  // An assignment from a client that still sends the removed room field is refused whole, as it is over HTTP: the
+  // MCP process must not drop the field and assign the rest as ordinary work.
+  const assigner = await connect(brain.token);
+  const written = () => countTables(hive, ['task_records', 'task_events', 'messages']);
+  const before = written();
+  const stale = await assigner.callTool({ name: 'assign_task', arguments: { requestId: 'stale-room', channel: channel.id,
+    worker: worker.agent.name, contract, room: { contractVersion: 1, actionKey: 'stable' } } });
+  assert.equal(stale.isError, true, JSON.stringify(stale));
+  assert.match(JSON.stringify(stale.content), /Input validation error.*room/);
+  assert.deepEqual(written(), before, 'nothing was assigned');
+  const current = await call(assigner, 'assign_task', { requestId: 'stale-room', channel: channel.id, worker: worker.agent.name, contract });
+  assert.equal(current.duplicate, false);
+  assert.equal(written().task_records, before.task_records + 1, 'the refused request ID was not consumed');
 });

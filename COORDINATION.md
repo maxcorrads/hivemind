@@ -36,6 +36,15 @@ drops their tables. Task dependencies and their gate stay
 ([Task protocol](TASK-PROTOCOL.md#dependencies-and-their-gate)), and so do channel
 archives ([Archived channels](docs/channel-archive.md)).
 
+Two things survive the upgrade. A stop that a room recorded stays on the task: a
+stop the worker had confirmed cancels the task, and a stop that was only requested
+soft-pauses it until Human resumes or cancels it
+([Storage and backup](docs/storage-and-backup.md)). And a notice these features
+posted that an agent had not yet acknowledged (a room change, a source report, a
+capability edit) is delivered as history: it names no removed tool, and the
+capability notice arrives as a system message, not as control. `history` and the
+Human UI keep the original text.
+
 ## Validation and limits
 
 Run `npm run check` and `npm run test:coverage`, including Node 22.13.0 and Node

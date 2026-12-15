@@ -305,8 +305,10 @@ export async function startMcp() {
     },
   );
 
+  // The whole strict schema, not its shape: a field that no longer exists (the removed `room`) is refused here as
+  // it is over HTTP, instead of being dropped and the rest assigned as ordinary work.
   brainTools.push(server.registerTool("assign_task",
-    { ...declared("assign_task"), inputSchema: assignTaskSchema.shape },
+    { ...declared("assign_task"), inputSchema: assignTaskSchema },
     async args => text(await agentRequest('POST', '/api/agent/tasks',
       { ...args, channel: args.channel ? normalizeChannelReference(args.channel) : undefined }, token()))));
   brainTools.push(server.registerTool("job_event", { ...declared("job_event"), inputSchema: jobEventSchema.shape },
