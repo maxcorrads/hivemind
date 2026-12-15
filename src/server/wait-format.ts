@@ -101,9 +101,9 @@ export function packWait(
     const byScope = new Map<string, Message[]>();
     const instructions: Message[] = [];
     for (const m of other) {
-      // Only explicitly non-actionable progress can be summarized. Untyped legacy
+      // Only explicitly non-actionable progress from a worker can be summarized. Untyped legacy
       // messages may contain a blocker/question anywhere in the body: keep them full.
-      if (m.taskEvent || m.recipientIds?.length || m.eventType !== "progress" || m.authorRole === "human" || m.authorRole === "brain" || m.attachments?.length || m.recovery) {
+      if (m.taskEvent || m.recipientIds?.length || m.eventType !== "progress" || m.authorRole !== "worker" || m.attachments?.length || m.recovery) {
         instructions.push(m);
         continue;
       }

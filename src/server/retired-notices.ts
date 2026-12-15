@@ -22,9 +22,9 @@ export function retiredNotice(message: Message): Message {
       ? { ...message, kind: "system", body: "Capability cards were removed; this old notice needs no action." } : message;
   }
   if (message.kind !== "chat" || message.eventType !== "decision" || message.taskEvent) return message;
+  const room = message.body.replace(ROOM, "$1Rooms were removed; get_task has each task's state.");
   // A project bot wrote the source report; drop_project_bots retired every bot identity as a removed worker.
   const body = message.authorRole === "worker"
-    ? message.body.replace(SOURCE, "$1Source links were removed; this old report needs no action.")
-    : message.body.replace(ROOM, "$1Rooms were removed; get_task has each task's state.");
+    ? room.replace(SOURCE, "$1Source links were removed; this old report needs no action.") : room;
   return body === message.body ? message : { ...message, body };
 }

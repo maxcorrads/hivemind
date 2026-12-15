@@ -144,7 +144,7 @@ export class Hive {
   readonly timeline!: TimelineStore;
 
   /**
-   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`, `bots bind`). It applies
+   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`). It applies
    * pending migrations only while it owns the home: an older server still running on it would query tables a
    * migration dropped or changed. While such a server holds the home it throws InstanceLockError instead, with the
    * database unmodified. With nothing pending it never takes the lock, so it still runs beside a current server.

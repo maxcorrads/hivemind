@@ -13,15 +13,12 @@ tasks, their history and artifacts are kept. While archived the channel:
 
 - rejects new task assignments and revisions;
 - rejects messages from agents, except replies in an existing task thread (for
-  closure); Human can still post;
-- rejects new bot observations with 409 (an exact retry of an event already stored
-  still returns its original result). A bot must not discard the events it could not
-  deliver.
+  closure); Human can still post.
 
 Cancellation is a Hivemind state change, not proof that an external tool stopped.
 
-Unarchive opens the channel again. Cancelled tasks stay cancelled and observations
-are not replayed; assign new tasks to continue.
+Unarchive opens the channel again. Cancelled tasks stay cancelled; assign new tasks
+to continue.
 
 ## Auto-archive task channels
 
