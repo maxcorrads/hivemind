@@ -151,7 +151,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 | **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
 | **Agents** | [Identity lifecycle](docs/identity-lifecycle.md) · [Inbox delivery](DELIVERY-PROTOCOL.md) · [Terminal broker](docs/terminal-broker.md) |
 | **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
-| **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) · [Benchmarks](docs/coordination-benchmark.md) |
+| **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) |
 
 ## Contributing
 

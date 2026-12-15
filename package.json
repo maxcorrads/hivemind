@@ -24,22 +24,12 @@
     "prepack": "npm run build",
     "lint": "oxlint --deny-warnings src web scripts tests vite.config.ts playwright.config.ts",
     "test:inbox-bounds": "tsx --test src/server/inbox-bounds.test.ts",
-    "benchmark:inbox": "tsx scripts/benchmark-inbox.ts",
-    "benchmark:coordination": "node scripts/benchmark-coordination.mjs --all",
     "test:browser": "playwright test",
     "typecheck:browser": "tsc -p tsconfig.browser.json",
     "browser:server": "npm run build && vite preview --config tests/browser/preview.config.ts",
     "test:unit": "node scripts/run-tests.mjs --suite=unit",
     "test:integration": "node scripts/run-tests.mjs --suite=integration",
-    "check:all": "node scripts/check-all.mjs",
-    "replay:timeline": "node --import tsx scripts/replay-timeline.mjs",
-    "benchmark:timeline": "node --import tsx scripts/benchmark-timeline.mjs",
-    "benchmark:timeline:diagnosis": "node --import tsx scripts/benchmark-timeline-diagnosis.mjs",
-    "benchmark:coordination:pilot": "node scripts/benchmark-coordination-real.mjs prepare --preset pilot-v1",
-    "benchmark:coordination:clarification": "node scripts/benchmark-coordination-real.mjs prepare --preset clarification-v1",
-    "benchmark:coordination:pilot:run": "node scripts/run-coordination-pilot-codex.mjs",
-    "benchmark:coordination:run": "node scripts/run-coordination-pilot-codex.mjs",
-    "benchmark:coordination:mcp-errors": "node scripts/analyze-coordination-mcp-errors.mjs"
+    "check:all": "node scripts/check-all.mjs"
   },
   "engines": {
     "node": ">=22.13.0"

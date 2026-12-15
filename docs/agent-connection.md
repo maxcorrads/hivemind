@@ -172,7 +172,6 @@ An oversized legacy/control item includes `recovery` arguments for `history`; th
 original is retained. This byte-budget fallback is separate from exact digest expansion.
 Empty scan-progress pages stay inside the MCP wait loop, without a model
 turn. The roster marks partial queue counts with `+`, or `…` when the count is unknown.
-Run `npm run benchmark:inbox -- 4 1200` for an isolated concurrent-client load probe.
 
 ### Delivery receipts
 

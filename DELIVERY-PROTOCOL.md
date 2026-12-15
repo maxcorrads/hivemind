@@ -225,22 +225,6 @@ agent/project deletion via foreign-key cascades.
 Tests use temporary SQLite databases, dropped HTTP responses and real local stdio MCP
 clients. No provider, model session or real user inbox is needed for those tests.
 
-## Reproducible load probe
-
-Run `npm run benchmark:inbox -- 4 1200` to create a temporary hive with four concurrent
-HTTP clients and 1,200 messages of 4,000 characters per client, interleaved across DMs.
-It drains and verifies every sequence, confirms receipts, and reports actual response
-bytes, scan/hydration maxima, request latency and event-loop delay (10 ms resolution).
-The fixture is removed afterward; the live hive is never opened. Optional arguments
-change client count (1–32) and messages per client (1–100,000).
-
-Example measurement on Node v24.17.0, macOS arm64, Apple M2 Pro: 4,800 messages in
-372 wait responses, 2.64 s elapsed; maximum HTTP body 57,793 bytes, maximum serialized
-wire representation 61,062 bytes; 256 headers / 14 hydrated messages maximum per page.
-Event-loop delay p99 23.30 ms, maximum 25.69 ms; wait latency p99 36.09 ms. This was an
-absolute local measurement with recoverable-digest references, not a before/after speedup
-claim or a production latency guarantee. Re-run on the target workload and machine.
-
 ## Retryable sends and desired-state reactions
 
 Ordinary UI, CLI and MCP sends accept a `requestId` (1–100 ASCII letters, digits,
