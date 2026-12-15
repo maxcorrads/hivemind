@@ -413,13 +413,13 @@ server about hosts.
 | Remote hosts ([remote hosts](remote-hosts.md#hosts)) | `~/Library/Application Support/Hivemind/hosts.json` (`0600`) |
 | Host connections' control sockets | `~/Library/Application Support/Hivemind/ssh/` (`0700`), or `/tmp/hivemind-ssh-<uid>/` when that path is too long for a socket |
 | Host connections log | `~/Library/Logs/Hivemind/hosts.log` (**Show Hosts Log**) |
+| Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
 
 Versions that had remote access for the removed iPhone and iPad app also left
 `~/Library/Application Support/Hivemind/devices.json`,
 `~/Library/Logs/Hivemind/gateway.log`, a login Keychain item labelled "Hivemind
 Server remote access" and the `remoteAccess` and `remoteAccessPort`
 preferences. Nothing reads them any more; you can delete them.
-| Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
 
 Backup and restore of the data folder work the same as for any other server:
 see [Storage, backup and restore](storage-and-backup.md). Stop the server from
