@@ -29,6 +29,7 @@ import { hiveHome } from "./paths.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
 import { ReadState } from "./read-state.ts";
 import { SendRequests } from "./send-requests.ts";
+import { applyConnectionSettings } from "./sqlite-settings.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
 import { TimelineStore } from "./timeline.ts";
@@ -186,6 +187,7 @@ export class Hive {
         this.db.exec("PRAGMA journal_mode = WAL");
         this.db.exec("PRAGMA foreign_keys = ON");
         this.db.exec("PRAGMA busy_timeout = 5000");
+        applyConnectionSettings(this.db);
         // Every table, index and trigger comes from the versioned migrations; stores only prepare statements.
         applyMigrations(this.db);
       } finally {

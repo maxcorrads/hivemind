@@ -82,6 +82,12 @@ The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS
 
 Any other value (negative, fractional, text) stops `serve` at startup with an error that names the variable.
 
+## SQLite settings
+
+Node's SQLite is synchronous: while a statement runs, the server answers nothing else. These settings keep reads and commits short (#480).
+
+- **Memory map and page cache.** Each connection reads `hive.db` through a memory map of up to 1 GiB (`PRAGMA mmap_size`) and keeps a page cache of up to 64 MB (`PRAGMA cache_size = -65536`; SQLite's default is 2 MB). Pages then come straight from the operating system's file cache, without a copy and a system call each, and the large indexes no longer evict each other. The server may use up to about 64 MB more memory. With a memory map, an I/O error while reading the file (a failing disk, a network volume that disappears) ends the server process instead of failing one request: keep `HIVEMIND_HOME` on a local disk.
+
 ## Files and attachments
 
 Messages can have 0–4 attachments (empty body is allowed). Caps: 512 MB per file, 60-second upload deadline, two active uploads per actor/four per hive, an 8 GiB attachment-and-reservation quota, sha256 blob reuse under `~/.hivemind/files`. Any type is accepted and stored with the sender's type. Only PNG, JPEG, WebP, GIF, PDF and plain text are served inline; every other type (HTML and SVG included) downloads as `application/octet-stream` with `Content-Disposition: attachment`, `nosniff` and a `sandbox` CSP, and carries its stored type in `X-File-Mime` ([details](remote-hosts.md#attachments-of-any-type)). The quota counts each stored blob once: attachments with identical content share one file and one quota charge. Orphan uploads expire; the `serve` maintenance pass and `hivemind gc` sweep them.

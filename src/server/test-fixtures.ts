@@ -356,3 +356,13 @@ export function dropTable(owner: DbOwner, table: string): void {
   dbOf(owner).exec(`DROP TABLE ${ident(table)}`);
   markLegacyStorage(owner);
 }
+
+// ---------------------------------------------------------------------------
+// Connection settings
+// ---------------------------------------------------------------------------
+
+/** The value of a pragma that returns a single value, such as `mmap_size` or `wal_autocheckpoint`. */
+export function pragmaValue(owner: DbOwner, name: string): SQLOutputValue | undefined {
+  const row = dbOf(owner).prepare(`PRAGMA ${ident(name)}`).get();
+  return row === undefined ? undefined : Object.values(row)[0];
+}
