@@ -124,8 +124,7 @@ to ask: the job is listed under **Finished** until you close it or open its thre
   and notified even if you saw the first one.
 - **Close job** is fenced by the job's current revision: a job that changed since the view loaded is refused, and the
   card says so; the view reloads with the change.
-- **After the upgrade** (migration 59), a job that had finished before it and is not closed is listed like any other:
-  nothing says you saw it. Hivemind Server learns what is listed when it starts, so none of them is notified.
+- **After the upgrade** (migration 59), jobs that had finished before it are taken as seen: none of them is listed.
 
 ### The thresholds
 
@@ -644,7 +643,7 @@ See [Storage, backup and restore](storage-and-backup.md).
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset; migration 58 follows each job's finished tasks, adds the seen markers, unset, and the indexes the status reads;
-  migration 59 records when settled jobs finished.
+  migration 59 records when settled jobs finished and takes them as seen.
 - `web/job-status.test.tsx`: the one-line summary, the time in a state, what changed from a view's baseline, a
   checkpoint's note, and a stream kept at its newest message; the mounted app on a real hive: a job in Needs you with
   its tasks, what changed marked and kept marked through a live change, the job marked seen, nothing seen while the page
