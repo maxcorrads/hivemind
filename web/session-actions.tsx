@@ -188,14 +188,21 @@ export function sessionActionBar(actions: SessionActions, agent: Agent, { onTerm
 }
 
 /**
- * Open terminal's sheet, while the exact session it was opened for is the one the broker lists: a session that ended, or
- * was replaced under the same name, closes it, so nothing typed there reaches another session.
+ * Open terminal's sheet, while the exact session it was opened for (its host, name and creation time, as they were when
+ * it opened) is the only live session of its name the broker lists: the sheet attaches by name, so a session that ended,
+ * was replaced under the same name, or got a namesake closes it, and nothing typed there reaches another session.
  */
 export function useTerminalFor(actions: SessionActions): [string | null, (session: string | null) => void] {
-  const [open, setOpen] = useState<string | null>(null);
-  const known = actions.terminals.broker === "connected" && actions.terminals.sessions !== null;
-  useEffect(() => { if (open && known && !actions.listedExact) setOpen(null); }, [open, known, actions.listedExact]);
-  return [open, setOpen];
+  const [open, setOpen] = useState<ExpectedSession | null>(null);
+  const { sessions, broker } = actions.terminals;
+  const known = broker === "connected" && sessions !== null;
+  const live = open ? (sessions ?? []).filter(entry => entry.name === open.name && entry.alive) : [];
+  const holds = live.length === 1 && (live[0]!.host ?? null) === open?.host && live[0]!.createdAt === open?.createdAt;
+  useEffect(() => { if (open && known && !holds) setOpen(null); }, [open, known, holds]);
+  // Only the session the actions name now, exactly: Open terminal is on only while the broker lists it so.
+  const show = (name: string | null) => setOpen(name !== null && actions.expected?.name === name && actions.listedExact
+    ? actions.expected : null);
+  return [open?.name ?? null, show];
 }
 
 /** The confirmation of Stop session or Resume, the same on a card and in the agent panel. */

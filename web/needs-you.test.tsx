@@ -607,12 +607,20 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
   const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
   await ui.until(() => Boolean(card()), "the view loads");
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
-  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 }] });
+  const own = { name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 };
+  await ui.fromApp({ type: "sessions", items: [own] });
 
   await ui.click("Open terminal", card());
   const sheet = () => ui.host.querySelector('[role="dialog"][aria-label="Terminals"]');
   await ui.until(() => Boolean(sheet()), "the Terminals sheet opens");
   assert.match(sheet()!.querySelector(".sheet-head h2")!.textContent!, new RegExp(f.atlas.name), "on the agent's own session");
+  // A live session of the same name on a host: the sheet attaches by name, so it closes rather than reach either.
+  await ui.fromApp({ type: "sessions", items: [own, { ...own, host: HOST, createdAt: 5_000 }] });
+  await ui.until(() => !sheet(), "the sheet closes with a namesake");
+  assert.equal(ui.button("Open terminal", card())!.disabled, true, "and Open terminal is off");
+  await ui.fromApp({ type: "sessions", items: [own] });
+  await ui.click("Open terminal", card());
+  await ui.until(() => Boolean(sheet()), "the sheet opens again once the session is the only one of its name");
   await act(async () => (sheet()!.querySelector('button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
   await ui.settle();
 
