@@ -22,9 +22,11 @@ import path from "node:path";
 import { Hive } from "./src/server/hive.ts";
 import { startServer } from "./src/server/serve.ts";
 const hive = new Hive(path.join(process.env.UI_TEST_HOME, "hive.db"));
-// A second public channel for the navigation checks: channels are no longer created over HTTP (#473).
-const [project] = hive.projects.listProjects();
-if (project) hive.channels.createChannel(hive.identity.getAgent("human"), { name: "second", type: "public", project: project.slug });
+// A fresh hive has no project: the checks run in "chapter", with a second public channel for the navigation
+// check (channels are no longer created over HTTP, #473).
+const human = hive.identity.getAgent("human");
+const project = hive.projects.createProject(human, { name: "chapter", slug: "chapter" });
+hive.channels.createChannel(human, { name: "second", type: "public", project: project.slug });
 const service = startServer({ hive, port: 0 });
 console.log(JSON.stringify({ port: await service.ready }));
 let closing = false;
@@ -39,8 +41,10 @@ process.on("SIGTERM", () => {
 async def fixture(pw, browser):
     with tempfile.TemporaryDirectory(prefix='hive-ui-read-browser-') as home:
         error_file = open(Path(home) / 'server.log', 'w+')
+        # The server creates the one project itself: a test runner's fixture project would be a second one.
+        env = {**{k: v for k, v in os.environ.items() if k != 'HIVEMIND_FIXTURE_PROJECT'}, 'UI_TEST_HOME': home}
         proc = await asyncio.create_subprocess_exec(NODE, '--import', 'tsx', '--input-type=module', '-e', SERVER,
-            cwd=REPO, env={**os.environ, 'UI_TEST_HOME': home}, stdout=asyncio.subprocess.PIPE, stderr=error_file)
+            cwd=REPO, env=env, stdout=asyncio.subprocess.PIPE, stderr=error_file)
         context = None
         api = None
         try:
@@ -53,7 +57,10 @@ async def fixture(pw, browser):
             await context.add_init_script('''window.testSockets = []; const Native = window.WebSocket;
               window.WebSocket = class extends Native { constructor(...args) { super(...args); window.testSockets.push(this); } };''')
             page = await context.new_page()
-            api = await pw.request.new_context(base_url=base)
+            # /api/ui needs a Human session: bootstrap one as the web app does (web/human-session.ts).
+            api = await pw.request.new_context(base_url=base, extra_http_headers={'x-hivemind-ui': '1'})
+            session = await api.post('/api/ui/session', headers={'origin': base}, data={})
+            assert session.ok, (session.status, await session.text())
             async def call(method, url, data=None, token=None):
                 response = await api.fetch(url, method=method, data=data, headers={'authorization': 'Bearer ' + token} if token else {})
                 body = await response.json()
@@ -163,7 +170,7 @@ async def forward_thread_history(pw, browser):
 async def delayed_navigation(pw, browser):
     async with fixture(pw, browser) as (page, base, call, post, reads, go, errors):
         await post('@Human NEVER DISPLAYED A')
-        room = next(c for c in (await call('GET', '/api/ui/snapshot'))['channels'] if c['name'] == 'second')
+        room = next(c for c in (await call('GET', '/api/ui/snapshot'))['channels'] if c['project'] == 'chapter' and c['name'] == 'second')
         await post('@Human DISPLAYED B', channel=room['id'])
         captured, release = asyncio.Event(), asyncio.Event()
         async def block(route):

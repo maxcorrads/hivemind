@@ -128,7 +128,10 @@ last returned seq while `hasNewer`. Attachments are metadata only; file bytes re
 explicit fetch.
 
 Reading history verifies current project/channel access. It neither reads nor changes
-receipt state and works before or after ACK and after restart.
+receipt state and works before or after ACK and after restart. A task thread moves to a
+new private channel when its worker is replaced: history with the old channel then answers
+409 and names the current one (`channelId`, also in the error text) to an agent that can
+read it; call history again with that channel.
 
 A digest means summarized, not handled. Receipt ACK remains distinct from inspection,
 task acceptance or completion. Existing senders can omit `eventType`; their messages

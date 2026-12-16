@@ -433,6 +433,14 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.get('/channels/:id/messages', c => {
     const me = c.get('me'), after = c.req.query('afterSeq'), before = c.req.query('beforeSeq');
     const threadId = c.req.query('threadId') || null;
+    // A task thread moves to a new private channel when its worker is replaced, so saved history arguments (a digest's)
+    // can name the old one. As in the UI route: name the current channel, only to an agent that can read it.
+    const owner = threadId ? threadOwner(threadId) : null;
+    if (owner && owner.channelId !== hive.channels.getChannel(c.req.param('id'), me.projectId).id) {
+      const current = hive.channels.getChannel(owner.channelId);
+      if (hive.channels.canSeeChannel(me, current)) return c.json({ channelId: current.id, threadId: owner.threadId,
+        error: `This thread moved to channel ${current.id} (#${current.name}): call history with that channel` }, 409);
+    }
     const listed = hive.messageQueries.listMessages(me, c.req.param('id'), { threadId,
       afterSeq: after !== undefined ? Number(after) : undefined, beforeSeq: before !== undefined ? Number(before) : undefined,
       limit: Number(c.req.query('limit') ?? 20) });

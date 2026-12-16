@@ -8,6 +8,7 @@ import { createApp } from "./app.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { markInboxRead, markLegacyStorage } from "./test-fixtures.ts";
 import { WAIT_MAX_BYTES, type Message, type WaitResult } from "../shared/types.ts";
+import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digests-"));
@@ -184,6 +185,56 @@ test("digests of Unicode/control-character bodies fit the existing byte budget a
     received += batch.delivery!.messageSeqs.length;
     f.hive.delivery.acknowledgeInbox(f.brain.agent, f.sessionId, batch.delivery!.id);
   }
+});
+
+test("a digest's saved history finds its task thread after a worker replacement moved it to a new channel", async t => {
+  const f = fixture(t), app = createApp(f.hive);
+  const human = f.hive.identity.getAgent("human");
+  const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
+    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
+  f.hive.projects.updateProject(human, f.brain.agent.project!, { worktree: f.dir });
+  f.hive.workerTemplates.create(human, f.brain.agent.projectId!, { slug: "codex", spec });
+  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], dependencies: [], evidenceSeqs: [] };
+  // A third member of the room does not follow the task to its new channel.
+  const bystander = f.hive.identity.join({ role: "worker", seniority: "mid" });
+  f.hive.channels.invite(f.brain.agent, f.room.id, [bystander.agent.name]);
+  const task = f.hive.tasks.assign(f.brain.agent, { requestId: crypto.randomUUID(), worker: f.worker.agent.name, channel: f.room.id, contract }).task;
+  markInboxRead(f.hive, f.brain.agent.id);
+  const steps = [1, 2, 3].map(i => f.send(`Step ${i}`, "progress", task.id, f.room.id));
+  f.send("Other task", "progress");
+  const batch = await f.wait(); bounded(batch);
+  const digest = batch.mail!.find(m => m.rootId === task.id)!;
+  assert.equal(digest.count, steps.length);
+  const saved = digest.history!;
+  assert.deepEqual(saved, { channel: f.room.id, threadId: task.id, since: steps[0]!.seq - 1 });
+  f.hive.delivery.acknowledgeInbox(f.brain.agent, f.sessionId, batch.delivery!.id);
+
+  f.hive.tasks.control(human, task.id, { requestId: crypto.randomUUID(), expectedRevision: f.hive.tasks.get(human, task.id).revision,
+    action: { type: "cancel", reason: "Start again" } });
+  const replaced = f.hive.workerOrchestration.request(f.brain.agent, { requestId: crypto.randomUUID(), template: "codex", contract,
+    taskId: task.id, expectedRevision: f.hive.tasks.get(f.brain.agent, task.id).revision });
+  const moved = replaced.task.channelId;
+  assert.notEqual(moved, f.room.id);
+
+  const history = (token: string, channel: string) => app.request(`/api/agent/channels/${channel}/messages?` +
+    new URLSearchParams({ threadId: saved.threadId, afterSeq: String(saved.since), limit: "20" }), { headers: { authorization: `Bearer ${token}` } });
+  // The saved arguments no longer read an empty page: they name the thread's current channel.
+  const stale = await history(f.brain.token, saved.channel);
+  assert.equal(stale.status, 409);
+  const redirect = await stale.json() as { error: string; channelId: string; threadId: string };
+  assert.deepEqual([redirect.channelId, redirect.threadId], [moved, task.id]);
+  assert.match(redirect.error, new RegExp(`moved to channel ${moved}`));
+  // Recovery: the same arguments with that channel read every digested original.
+  const recovered = await history(f.brain.token, redirect.channelId);
+  assert.equal(recovered.status, 200);
+  const page = await recovered.json() as { messages: Message[] };
+  assert.deepEqual(page.messages.filter(m => steps.some(s => s.id === m.id)).map(m => m.id), steps.map(m => m.id));
+  // An agent that cannot read the new channel learns nothing about it.
+  const outside = await history(bystander.token, saved.channel);
+  assert.equal(outside.status, 200);
+  const empty = await outside.json() as { messages: Message[]; hasNewer: boolean };
+  assert.deepEqual([empty.messages, empty.hasNewer], [[], false]);
+  assert.equal(JSON.stringify(empty).includes(moved), false);
 });
 
 test("an existing schema migrates without classifying legacy messages or breaking receipt replay", async t => {
