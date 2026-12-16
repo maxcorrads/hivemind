@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -78,6 +78,22 @@ test("the idle socket serves one waiter: a newer hook cancels the older wait, an
   server.close();
   assert.equal(await older, null, "the cancelled hook got no mail and lets its turn end");
   assert.equal(await requestCursorIdleWait(socketPath), null, "nobody listens after close");
+});
+
+test("an older process that closes after its replacement bound the session's socket leaves the replacement's socket", async () => {
+  const socketPath = cursorIdleSocketPath(session());
+  const older = startCursorIdleServer(socketPath, async () => "for the older process");
+  await older.listening;
+  const replacement = startCursorIdleServer(socketPath, async () => "for the replacement");
+  try {
+    await replacement.listening;
+    older.close();
+    assert.ok(existsSync(socketPath), "the older process removed only its own socket");
+    assert.deepEqual(await requestCursorIdleWait(socketPath, 1_000), { mail: "for the replacement" }, "the stop hook still reaches the replacement");
+  } finally {
+    replacement.close();
+  }
+  assert.equal(existsSync(socketPath), false, "the replacement removes its socket when it closes");
 });
 
 test("a Cursor session with the stop hook ends its turn when idle and gets its mail through the hook", { timeout: 30_000 }, async () => {
