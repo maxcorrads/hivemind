@@ -17,10 +17,14 @@ export type SupervisionDeps = Core & { readonly projects: Pick<ProjectDirectory,
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LONGEST_DAYS = Math.max(...Object.values(SUPERVISION_WINDOW_DAYS));
 /**
- * Task events that change nothing for a blocked task (or one paused before #474), as SQL: another block, a checkpoint, and
- * the steps of a hard pause and the advisory claims of old history. The walk from a block (`blocks`) reads the others.
+ * Task events that change nothing for a blocked task (or one paused before #474), as SQL: another block, a checkpoint and
+ * the advisory claims of old history. The walk from a block (`blocks`) reads the others.
  */
-const UNCHANGED = ["block", "checkpoint", "hard_stop_requested", "hard_stopped", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
+const UNCHANGED = ["block", "checkpoint", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
+/** The steps of a hard pause before #474: Human's pause asked the worker's session to stop, then saw it closed. */
+const HARD_STOP = new Set(["hard_stop_requested", "hard_stopped"]);
+/** The task events that could follow a pause before #474, until a resume or a cancel ended it (`UNCHANGED` apart). */
+const WHILE_PAUSED = new Set(["pause", "resume", "cancel", "launch", ...HARD_STOP]);
 /** The walk from a block reads a task's events this many at a time: most waits end within the first. */
 const WALK_PAGE = 16;
 /** The task events by which Human, not an agent, takes a task out of blocked: its task controls (a pause in history from before #474). */
@@ -136,8 +140,10 @@ export class SupervisionStatistics {
    * waiting (an answer can reach the agent), or closed unanswered. Each decision is its author's (the answer's message):
    * an authorization request the rules left to a brain (`approver_id`) that the brain decided, or that still waits for
    * it, never reached Needs you, so it counts among the brains' figures and not in the time to resolution. One that
-   * escalated is Human's from then on, timed from its escalation; one Human decided before the brain did, from when it
-   * was asked.
+   * escalated is Human's from then on: it appeared in Needs you when it escalated, so its time to resolution counts in
+   * the windows of its escalation, timed from it (a request asked before `start` included, through
+   * `idx_question_sets_escalated`), while the request counts in the windows it was asked in. One Human decided before
+   * the brain did appeared when it was asked, and is timed from then.
    */
   private questions(start: number, tally: Count): void {
     const rows = this.db.prepare(`SELECT q.created_at AS createdAt, q.answered_at AS answeredAt, q.answer, c.project_id AS projectId,
@@ -146,9 +152,9 @@ export class SupervisionStatistics {
         CASE WHEN q.answered_at IS NULL AND a.id IS NOT NULL AND ${REACHABLE} THEN 1 ELSE 0 END AS waiting
       FROM question_sets q CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
         LEFT JOIN agents a ON a.id = q.asker_id LEFT JOIN messages am ON am.id = q.answer_message_id
-      WHERE q.created_at >= ?`).all(start) as Array<{ createdAt: number; answeredAt: number | null; answer: string | null;
-        projectId: string | null; authorization: number; leftToBrain: number; escalatedAt: number | null; answeredBy: string | null;
-        waiting: number }>;
+      WHERE q.created_at >= ? OR q.escalated_at >= ?`).all(start, start) as Array<{ createdAt: number; answeredAt: number | null;
+        answer: string | null; projectId: string | null; authorization: number; leftToBrain: number; escalatedAt: number | null;
+        answeredBy: string | null; waiting: number }>;
     for (const row of rows) {
       const kind: SupervisionKind = row.authorization ? "authorization" : "question";
       const answers = row.answer === null ? null : JSON.parse(row.answer) as QuestionChoice[];
@@ -156,12 +162,13 @@ export class SupervisionStatistics {
       const byBrain = answers !== null && row.answeredBy !== null && row.answeredBy !== HUMAN_ID;
       // Left to a brain and neither escalated nor decided by Human: it is the brain's, and never reached Needs you.
       const withBrain = Boolean(row.leftToBrain) && row.escalatedAt === null && (answers === null || byBrain);
-      const reached = row.escalatedAt ?? row.createdAt;
-      const fate: Fate = row.answeredAt !== null ? { by: "byYou", ms: Number(row.answeredAt) - Number(reached) }
+      // When it reached Needs you: its escalation, else when it was asked.
+      const reached = Number(row.escalatedAt ?? row.createdAt);
+      const fate: Fate = row.answeredAt !== null ? { by: "byYou", ms: Number(row.answeredAt) - reached }
         : row.waiting ? "waiting" : "untimed";
+      if (!withBrain) tally(row.projectId, reached, entry => appeared(entry, kind, fate));
       tally(row.projectId, Number(row.createdAt), entry => {
         if (kind === "question") {
-          appeared(entry, kind, fate);
           entry.questions.asked++;
           if (answers) entry.questions.answered++; else if (row.waiting) entry.questions.waiting++; else entry.questions.closed++;
           return;
@@ -170,7 +177,6 @@ export class SupervisionStatistics {
         entry.authorizations.asked++;
         if (row.leftToBrain) brain.asked++;
         if (row.escalatedAt !== null) brain.escalated++;
-        if (!withBrain) appeared(entry, kind, fate);
         if (!answers) {
           if (!row.waiting) entry.authorizations.closed++;
           else if (withBrain) brain.waiting++;
@@ -196,7 +202,11 @@ export class SupervisionStatistics {
    *
    * History from before #474 may hold Human's pauses: a pause took the task out, but a resume that put it back to blocked
    * (at once when the pause was soft, once the worker relaunched when it was hard) continued the same wait, as Needs you
-   * listed it again under the same block; a pause that stayed ended it as Human's.
+   * listed it again under the same block, and a cancel ended it as Human's at the pause. A pause neither ended was one
+   * migration 72 (drop_task_pause_and_dependencies) ended without an event: it cancelled a hard pause whose stop was
+   * asked and that no resume was relaunching, which ended the wait as Human's at the pause, and put any other back to
+   * blocked, like a resume: the same wait goes on, to the next event that takes the task out (its task's state when
+   * there is none).
    *
    * Only the events between a block and its end are read: each block's task events are found through
    * `idx_task_events_block`, and the walk from it by its task (`task_event_task`), a page at a time.
@@ -229,6 +239,8 @@ export class SupervisionStatistics {
         json_extract(envelope,'$.action.state') AS state, json_extract(envelope,'$.action.requestId') AS "of"
       FROM task_events WHERE task_id = ? AND rowid > ? AND json_extract(envelope,'$.action.type') NOT IN (${UNCHANGED})
       ORDER BY rowid LIMIT ${WALK_PAGE}`);
+    const states = new Map((this.db.prepare(`SELECT id, json_extract(snapshot,'$.state') AS state FROM task_records
+      WHERE id IN (SELECT value FROM json_each(?))`).all(list) as Array<{ id: string; state: string }>).map(row => [row.id, row.state]));
     /**
      * The wait that begins with the block at `position`: the event that took the task out of Needs you for good (null
      * while it is still blocked, or for old history), whether the task is blocked at the end of its events, and the
@@ -236,18 +248,26 @@ export class SupervisionStatistics {
      */
     const walk = (taskId: string, position: number): { left: WalkEvent | null; blocked: boolean; until: number } => {
       let left: WalkEvent | null = null;
-      /** While the task is paused: how, and the hard resume that waits for its relaunch. */
-      let paused: { mode: string | null; resume: string | null } | null = null;
+      /** While the task is paused: how, whether its hard stop was asked, and the hard resume that waits for its relaunch. */
+      let paused: { mode: string | null; stopped: boolean; resume: string | null } | null = null;
       for (let cursor = position; ;) {
         const events = page.all(taskId, cursor) as WalkEvent[];
         for (const event of events) {
           cursor = Number(event.position);
+          if (paused && !WHILE_PAUSED.has(event.type)) {
+            // Migration 72 had ended the pause: Human's when it cancelled the task, else blocked again under this block.
+            if (paused.mode === "hard" && paused.stopped && paused.resume === null) return { left, blocked: false, until: cursor };
+            paused = null;
+            left = null;
+          }
           if (!paused) {
-            if (event.type === "launch") continue; // A relaunch with a wider profile: still blocked.
+            // A relaunch with a wider profile, or a hard stop's step: still blocked.
+            if (event.type === "launch" || HARD_STOP.has(event.type)) continue;
             left = event;
             if (event.type !== "pause") return { left, blocked: false, until: cursor };
-            paused = { mode: event.mode, resume: null };
+            paused = { mode: event.mode, stopped: false, resume: null };
           } else if (event.type === "cancel") return { left, blocked: false, until: cursor };
+          else if (HARD_STOP.has(event.type)) paused.stopped = true;
           else if (event.type === "resume") {
             if (paused.mode === "soft") { paused = null; left = null; } else paused.resume = event.requestId;
           } else if (event.type === "launch" && paused.resume !== null && event.of === paused.resume) {
@@ -255,11 +275,13 @@ export class SupervisionStatistics {
           }
           // Anything else while paused (a hard stop retried, another launch's outcome) leaves it paused.
         }
-        if (events.length < WALK_PAGE) return { left, blocked: !paused, until: Infinity };
+        if (events.length < WALK_PAGE) {
+          // A pause migration 72 ended with nothing after it: blocked again (the wait goes on), else cancelled (Human's).
+          if (paused && states.get(taskId) === "blocked") return { left: null, blocked: true, until: Infinity };
+          return { left, blocked: !paused, until: Infinity };
+        }
       }
     };
-    const states = new Map((this.db.prepare(`SELECT id, json_extract(snapshot,'$.state') AS state FROM task_records
-      WHERE id IN (SELECT value FROM json_each(?))`).all(list) as Array<{ id: string; state: string }>).map(row => [row.id, row.state]));
     // Each wait that began with a block in the window, and the event that ended it (null: none yet).
     const episodes: Array<{ block: (typeof blocks)[number]; left: WalkEvent | null; waiting: boolean }> = [];
     let task: string | null = null, until = -Infinity;

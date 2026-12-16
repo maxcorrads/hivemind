@@ -95,9 +95,9 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
     <Section title="Resolved by you" note={<>Median and 90th percentile (p90) of the time from when an item appeared in Needs you to
       when an action of yours resolved it: your answer to a question or authorization request, your cancellation of a blocked
       task, a Wake up whose line was sent at most {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes before the agent listened
-      again. An authorization request the rules leave to a brain reaches you only if it escalates, and is timed from then;
-      one the brain decided is not here. Each item counts in the window it appeared in; one still waiting is counted, not
-      timed.</>}>
+      again. An authorization request the rules leave to a brain reaches you when it escalates, and is timed from then; one
+      you decided before it escalated, from when it was asked; one the brain decided is not here. Each item counts in the
+      window it appeared in (an escalated request, when it escalated); one still waiting is counted, not timed.</>}>
       {BY_YOU_KINDS.map(kind => <ResolutionRow key={kind} kind={kind} group="byYou" stats={stats} />)}
     </Section>
     <Section title="Left Needs you otherwise" note={<>How long items stayed in Needs you when they left with their problem over but
