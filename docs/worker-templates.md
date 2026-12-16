@@ -144,7 +144,8 @@ Each template picks a **permission profile**: what its workers' CLI may do witho
 nobody at their terminal, so a CLI that stops at a permission prompt, or at its classifier, stops the task. A profile
 replaces that prompt with a fixed answer: what it allows runs at once, and what it does not allow fails at once, so
 the worker can say what it lacks. The editor's **Permissions** select describes each profile and what it becomes for
-the template's CLI; the command preview shows it.
+the template's CLI; the command preview shows it. **Launch agent** offers the same profiles for the brains and fixed
+workers it starts ([Launch agent](#launch-agent)).
 
 | Profile | What the worker may do |
 | --- | --- |
@@ -156,7 +157,8 @@ the template's CLI; the command preview shows it.
 ### What each CLI gets
 
 The profile is translated at launch into the CLI's own settings. It is added to the command Hivemind builds, so a
-template's launch from **From a template…**, a brain's request, a resume after a hard pause and a relaunch all get it.
+template's launch from **From a template…**, a brain's request, a resume after a hard pause, a relaunch and a launch
+from [Launch agent](#launch-agent) all get it.
 
 | CLI | Read-only | Development | Full |
 | --- | --- | --- | --- |
@@ -194,7 +196,8 @@ their content: launches with the same settings share one, and a file is never re
 
 **Codex.** `-a never` everywhere, so what the sandbox refuses fails instead of waiting for an approval, and
 `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, so Hivemind's own tools, such as submitting a result,
-never wait either; other MCP servers keep their mode. This needs the Hivemind server in Codex's configuration under the
+never wait either; other MCP servers keep their mode. `-c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=<profile>`
+tells Hivemind's MCP process the profile too (Codex hands an MCP server only the variables its table names). This needs the Hivemind server in Codex's configuration under the
 name `hivemind`, as `hivemind mcp-config --codex` writes it: without it Codex refuses to start. Codex's `workspace-write`
 sandbox alone has no network and keeps `.git` read-only, so a worker could neither fetch nor commit. Development
 therefore adds `-c sandbox_workspace_write.network_access=true` and makes the `.git` folder of the folder it starts in,
@@ -215,7 +218,8 @@ Read-only worker's attachments in a private folder of its MCP process outside th
 temporary folder), so Hivemind writes nothing into a workspace its worker may not change; other workers get
 `.hivemind-inbox` in the workspace, as before. The MCP reads the profile from `/api/agent/me` (`you.permissionProfile`,
 also in `whoami`): the profile the worker's launch was handed out with, or its template's for a launch from
-**From a template…**.
+**From a template…**; when the server has none, the one the launch handed it in `HIVEMIND_PERMISSION_PROFILE`
+([Launch agent](#launch-agent)).
 
 **Conflicting flags.** With a profile other than Unmanaged, the template's CLI flags may not set permissions
 themselves: `--permission-mode`, `--dangerously-skip-permissions`, `--settings` and `--setting-sources` (which would
@@ -235,13 +239,80 @@ when you want Hivemind to set the permissions. A brain cannot widen an Unmanaged
 nothing to widen. A worker whose session started before the upgrade counts as Unmanaged until a launch with a profile
 replaces that session, even after you give its template a profile.
 
+### Launch agent
+
+**Launch agent** has the same **Permissions** select, below Model, for the brains and fixed workers it starts (#468).
+It offers the profiles up to the project's [permission maximum](#the-projects-maximum-and-relaunches), narrowest
+first, then Unmanaged. Every project's maximum starts at Read-only, so the sheet then offers Read-only and Unmanaged:
+raise the maximum in **Project settings** to launch with Development or Full. The sheet remembers the last pick per
+project, in Hivemind.app with its other launch settings (`profiles` in the stored settings, by project slug). A project
+where you never picked one launches Unmanaged, exactly as before profiles. A pick above a maximum lowered since
+launches at the maximum, and the sheet says so; the pick itself is kept, so raising the maximum again gives it back.
+
+**Checked right before the launch.** The sheet reads each project's maximum from the server when it opens
+(`GET /api/ui/launch-permissions`) and again right before each launch, after the accounts are resolved, and once more
+before a launch that waited for a [clone](remote-hosts.md#launch). A maximum another window lowered meanwhile is never
+exceeded: the launch goes at the new maximum, and the sheet says which agents started with less.
+
+**The project it joins.** The command is capped at the selected project's maximum, so the agent must join that
+project. With **pass project on join** off, the server takes the project whose registered worktree the agent starts
+in, which may be another one; with more than one project, a launch with a profile other than Unmanaged then starts
+only in the selected project's own registered worktree, as written there, and the sheet otherwise asks you to pass the
+project or to start it there.
+
+The command comes from the same launch builder as a template's: the preview shows it, Claude gets its settings file,
+Codex and Cursor their flags, and with a profile other than Unmanaged the sheet's CLI flags may not set permissions
+themselves ([Conflicting flags](#what-each-cli-gets)); the sheet then says which flag and launches nothing. A profile
+does for a brain what the table above says it does for a worker. For Claude and Codex, Hivemind's own tools are
+approved under every profile, so a brain at Development sends, waits and assigns tasks without a prompt while its shell
+and file edits follow the profile: Claude's rules allow `mcp__hivemind`, the server the launch gives Claude, and Codex gets
+`-c mcp_servers.hivemind.default_tools_approval_mode=approve` (which needs Hivemind in Codex's configuration under the
+name `hivemind`, as `hivemind mcp-config --codex` writes it; a launch on a remote host passes it on the command line).
+**Cursor** takes no such setting from a launch: its approval of Hivemind's tools follows Cursor's own MCP approval
+settings, which the launch does not change, so a Cursor agent can stop at an approval prompt for them until you allow
+the hivemind server's tools in Cursor. The sheet says so beside a Development or Full pick for Cursor.
+A worker's launch prompt names its profile, as a template worker's does; a brain's prompt is the same with or without
+one.
+
+**Resume same employees and restart recovery.** Each employee's Resume card records the profile its last launch from
+Hivemind.app started a session with (`lastProfile`): written only once the broker reports that session created, never
+by a launch that failed or one that found the session already running, and never by an edit of the card. A new
+employee's waits under its session's name until an employee of the launch's project that joined after the launch
+started reports that session: the broker gives a free `hm-<project>-new-<n>` name to the next new launch, and an
+earlier employee that still reports it takes nothing. The card's own **Permissions** select is a separate pick
+(`profile`); its empty choice is **As its last launch** when the record is known, else **Same as above**, the sheet's
+pick for the employee's project, as for an employee last launched before profiles or started by hand. **Resume same
+employees** starts each employee with its card's pick, else its record, else the sheet's pick, capped at its project's
+maximum as the server has it then (the card says when it is). An employee whose session still runs keeps that
+session, and with it its permissions: its card shows the profile its launch recorded, whatever the maximum is now, and
+when no command could be built to start it again (a profile and conflicting flags, say), it is left out of the launch
+rather than holding up the others. A Launch sheet left open takes in what the app records meanwhile (a new employee
+that joined, a launch, restart recovery), and an answer that arrives later (Find last conversations) keeps a pick you
+made while it was on its way. [Restart recovery](terminal-broker.md#restart-recovery) resumes each lost session with
+the profile it started with: Hivemind Server.app records it with the session when the broker creates it (`profile` in
+`sessions.json`), so it survives a lost browser store and a crash before the launch was acknowledged; else the card's
+record, else its pick, else the sheet's.
+
+**Task-bound workers.** A worker started from a template, by a brain's request or **From a template…**, keeps its
+template's profile: Resume same employees and restart recovery start it with the profile its session runs with as the
+server keeps it (what its launch was handed out with, else its template's), not capped by the maximum, which does not
+limit a template, and never with the project's pick. Its card shows the profile, with nothing to pick; until the server
+answered, it waits. Its brain relaunches it with another profile (`relaunch_worker`).
+
+**What the server knows.** The profile of a fixed agent's launch is kept by Hivemind.app and the broker only. The launch
+hands it to Hivemind's MCP process (`HIVEMIND_PERMISSION_PROFILE`: in Claude's per-launch MCP binding, in Codex's
+`-c` override above), so `fetch_file` saves a Read-only agent's attachments in its private folder outside the workspace,
+as a Read-only worker's. The server itself does not know it: `whoami` and `/api/agent/me` give such an agent no
+`permissionProfile`, and its standing orders are the usual ones. Its brain cannot relaunch it with another profile:
+`relaunch_worker` is for task-bound workers only.
+
 ### The project's maximum and relaunches
 
-**Project settings → Permission maximum** is how far a brain may widen a worker's profile without asking you. Every
-project starts at Read-only, the narrowest profile, so a brain widens nothing until you raise it. It does not limit
-what a template itself picks. The sheet sends the maximum only when you changed it, together with the value it read:
-when another window changed it meanwhile, the save is refused ("changed elsewhere"), so an old sheet cannot put back a
-maximum you lowered.
+**Project settings → Permission maximum** is how far a brain may widen a worker's profile without asking you, and how
+far [Launch agent](#launch-agent) offers. Every project starts at Read-only, the narrowest profile, so a brain widens
+nothing until you raise it. It does not limit what a template itself picks. The sheet sends the maximum only when you
+changed it, together with the value it read: when another window changed it meanwhile, the save is refused ("changed
+elsewhere"), so an old sheet cannot put back a maximum you lowered.
 
 A worker whose CLI refuses something the task needs blocks its task with the reason `permission`
 (`task_event {type: "block", needed, reason: "permission"}`), naming the refused command or file; it never works around

@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DEFAULT_PROJECT_MAXIMUM, DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILES, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS,
-  TEMPLATE_PERMISSION_PROFILES, claudePermissions, claudeSettingsWithProfile, isPermissionProfile,
-  isTemplatePermissionProfile, permissionFlagConflict, permissionProfileApplication, permissionProfileApplied, permissionProfileEffect,
-  permissionProfileFlags, permissionProfileRank, permissionProfileSummary, templatePermissionProfile,
+  DEFAULT_LAUNCH_PROFILE, DEFAULT_PROJECT_MAXIMUM, DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILES, PERMISSION_PROFILE_DESCRIPTIONS,
+  PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES, cappedPermissionProfile, claudePermissions, claudeSettingsWithProfile,
+  isPermissionProfile, isTemplatePermissionProfile, launchPermissionProfile, launchPermissionProfiles, PERMISSION_PROFILE_ENV,
+  permissionFlagConflict, permissionProfileApplication,
+  permissionProfileApplied, permissionProfileEffect, permissionProfileFlags, permissionProfileRank, permissionProfileSummary,
+  templatePermissionProfile,
 } from "./permission-profiles.ts";
 
 // CLI permission profiles (#426): the profiles, their order, and what each becomes for Claude, Codex and Cursor.
@@ -24,6 +26,26 @@ test("the profiles are ordered narrowest first, and unmanaged is a template's ch
   assert.equal(templatePermissionProfile({}), "unmanaged", "a template saved before profiles");
   assert.equal(templatePermissionProfile({ permissionProfile: null }), "unmanaged");
   assert.equal(templatePermissionProfile({ permissionProfile: "full" }), "full");
+});
+
+test("a launch's profile reaches Hivemind's MCP process by one variable, which only a profile name sets", () => {
+  assert.equal(PERMISSION_PROFILE_ENV, "HIVEMIND_PERMISSION_PROFILE");
+  for (const profile of TEMPLATE_PERMISSION_PROFILES) assert.equal(launchPermissionProfile({ HIVEMIND_PERMISSION_PROFILE: profile }), profile);
+  for (const value of [undefined, "", "Read-only", "everything"]) assert.equal(launchPermissionProfile({ HIVEMIND_PERMISSION_PROFILE: value }), undefined);
+});
+
+test("Launch agent offers the profiles up to the project's maximum, then Unmanaged, and caps a wider one at the maximum", () => {
+  assert.equal(DEFAULT_LAUNCH_PROFILE, "unmanaged", "a launch passes nothing until Human picks a profile, as before profiles");
+  assert.deepEqual(launchPermissionProfiles("read-only"), ["read-only", "unmanaged"]);
+  assert.deepEqual(launchPermissionProfiles("development"), ["read-only", "development", "unmanaged"]);
+  assert.deepEqual(launchPermissionProfiles("full"), ["read-only", "development", "full", "unmanaged"]);
+  assert.equal(cappedPermissionProfile("full", "development"), "development");
+  assert.equal(cappedPermissionProfile("development", "read-only"), "read-only");
+  assert.equal(cappedPermissionProfile("read-only", "full"), "read-only", "a narrower profile stays");
+  for (const maximum of PERMISSION_PROFILES) {
+    assert.equal(cappedPermissionProfile("unmanaged", maximum), "unmanaged", "Unmanaged passes nothing, so there is nothing to cap");
+    for (const profile of TEMPLATE_PERMISSION_PROFILES) assert.ok(launchPermissionProfiles(maximum).includes(cappedPermissionProfile(profile, maximum)));
+  }
 });
 
 test("Claude's permissions: nothing asks below Full, Hivemind's tools are always allowed, and Read-only has no shell and no file edits", () => {
@@ -79,11 +101,13 @@ test("the settings file keeps whatever the launch already had and only adds the 
 });
 
 test("Codex gets its sandbox and never asks; Cursor what its CLI has; another CLI nothing", () => {
-  const mcp = "-c mcp_servers.hivemind.default_tools_approval_mode=approve";
-  assert.equal(permissionProfileFlags("codex", "read-only"), `-s read-only -a never ${mcp}`);
+  // Hivemind's tools are approved, and its MCP process learns the profile (docs/worker-templates.md#launch-agent).
+  const mcp = (profile: string) =>
+    `-c mcp_servers.hivemind.default_tools_approval_mode=approve -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
+  assert.equal(permissionProfileFlags("codex", "read-only"), `-s read-only -a never ${mcp("read-only")}`);
   assert.equal(permissionProfileFlags("codex", "development"), "-s workspace-write -c sandbox_workspace_write.network_access=true " +
-    `-c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${mcp}`, "Development can fetch and commit inside the project");
-  assert.equal(permissionProfileFlags("codex", "full"), `-s danger-full-access -a never ${mcp}`);
+    `-c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${mcp("development")}`, "Development can fetch and commit inside the project");
+  assert.equal(permissionProfileFlags("codex", "full"), `-s danger-full-access -a never ${mcp("full")}`);
   assert.equal(permissionProfileFlags("cursor", "read-only"), "", "Cursor's CLI has no read-only setting");
   assert.equal(permissionProfileFlags("cursor", "development"), "--sandbox enabled");
   assert.equal(permissionProfileFlags("cursor", "full"), "--force");
@@ -137,7 +161,10 @@ test("a managed profile and a CLI flag that sets permissions disagree; without a
     "-c 'sandbox_workspace_write.writable_roots=[\"/\"]'", "-c mcp_servers.hivemind.default_tools_approval_mode=prompt"]) {
     assert.match(conflict("codex", flag) ?? "", /CLI flags set permissions themselves \((sandbox_mode|approval_policy|sandbox_workspace_write\.\w+|mcp_servers\.hivemind\.default_tools_approval_mode)\)/, flag);
   }
-  assert.equal(conflict("codex", "--search -c model_verbosity=low -c mcp_servers.hivemind.tool_timeout_sec=60"), null);
+  // The profile Hivemind's MCP process learns is the launch's to set too.
+  assert.match(conflict("codex", "-c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=full") ?? "",
+    /\(mcp_servers\.hivemind\.env\.HIVEMIND_PERMISSION_PROFILE\)/);
+  assert.equal(conflict("codex", "--search -c model_verbosity=low -c mcp_servers.hivemind.tool_timeout_sec=60 -c mcp_servers.hivemind.env.NO_COLOR=1"), null);
   for (const flag of ["--force", "-f", "--yolo", "--sandbox disabled", "--mode plan", "--plan", "--auto-review"]) assert.ok(conflict("cursor", flag), flag);
   assert.equal(conflict("other", "--yolo --force"), null, "an unknown CLI gets nothing from a profile, so nothing can disagree");
   for (const profile of ["unmanaged", null, undefined] as const)

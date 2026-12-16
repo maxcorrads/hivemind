@@ -40,17 +40,46 @@ test("an employee seen running leaves its host on its card, in its own session o
 
 test("a new employee's launch is kept under its session until the employee that joined from it reports it", () => {
   store.clear();
-  rememberSessionPlaces({ "hm-acme-new-1": { host: buildMac, account: "cw" } }, NOW);
+  rememberSessionPlaces({ "hm-acme-new-1": { host: buildMac, account: "cw", project: "acme" } }, NOW);
   adoptPlaces([worker("Atlas")], null, NOW);
   assert.equal(cards().Atlas, undefined, "nobody reported it yet");
-  adoptPlaces([worker("Atlas"), worker("Cy", { terminalSession: "hm-acme-new-1" })], null, NOW + 1);
+  adoptPlaces([worker("Atlas"), worker("Cy", { terminalSession: "hm-acme-new-1", createdAt: NOW + 1 })], null, NOW + 1);
   assert.equal(cards().Cy!.host, buildMac);
   assert.equal(cards().Cy!.lastAccount, "cw", "the account it started under, not a pin");
   assert.equal(cards().Cy!.account, undefined);
   assert.equal(store.get(SESSION_PLACES_STORE), undefined, "matched once, then forgotten");
+  // The permission profile it started with goes to its card too, as what its last launch had, not as a pick on the card
+  // (docs/worker-templates.md#launch-agent).
+  rememberSessionPlaces({ "hm-acme-new-4": { host: "", profile: "development", project: "acme" },
+    "hm-acme-new-5": { host: "", profile: "bogus" as never, project: "acme" } }, NOW);
+  adoptPlaces([worker("Dee", { terminalSession: "hm-acme-new-4", createdAt: NOW }), worker("Eve", { terminalSession: "hm-acme-new-5", createdAt: NOW })],
+    null, NOW + 1);
+  assert.equal(cards().Dee!.lastProfile, "development");
+  assert.equal(cards().Dee!.profile, undefined);
+  assert.equal(cards().Eve!.lastProfile, undefined, "what is not a profile is dropped");
   // A launch nobody reports is forgotten after a week.
-  rememberSessionPlaces({ "hm-acme-new-2": { host: "" } }, NOW);
+  rememberSessionPlaces({ "hm-acme-new-2": { host: "", project: "acme" } }, NOW);
   adoptPlaces([], null, NOW + 8 * 24 * 3_600_000);
-  rememberSessionPlaces({ "hm-acme-new-3": { host: "" } }, NOW + 8 * 24 * 3_600_000);
+  rememberSessionPlaces({ "hm-acme-new-3": { host: "", project: "acme" } }, NOW + 8 * 24 * 3_600_000);
   assert.deepEqual(Object.keys(JSON.parse(store.get(SESSION_PLACES_STORE)!)), ["hm-acme-new-3"]);
+});
+
+test("a session name the broker gave again goes to the employee that joined from it, not to the one that still reports it", () => {
+  store.clear();
+  // Atlas joined from hm-acme-new-1 long ago; its session ended and the label stays with it until another join takes it.
+  const atlas = worker("Atlas", { terminalSession: "hm-acme-new-1", createdAt: NOW - 3_600_000 });
+  // The next new launch gets the same, lowest free name, with Full.
+  rememberSessionPlaces({ "hm-acme-new-1": { host: buildMac, account: "cw", profile: "full", project: "acme" } }, NOW);
+  // The broker's list changes before the new agent joins: Atlas still reports the name, and takes nothing of the launch.
+  adoptPlaces([atlas], [session("hm-acme-new-1", null, buildMac)], NOW + 1);
+  assert.equal(cards().Atlas!.lastProfile, undefined, "Atlas never ran with the new launch's permissions");
+  assert.equal(cards().Atlas!.lastAccount, undefined);
+  assert.ok(JSON.parse(store.get(SESSION_PLACES_STORE)!)["hm-acme-new-1"], "the launch waits for its own employee");
+  // An employee of another project that reports the same name is not it either.
+  adoptPlaces([worker("Zed", { terminalSession: "hm-acme-new-1", createdAt: NOW + 2, project: "beta", projectId: "p2" })], null, NOW + 2);
+  assert.equal(cards().Zed, undefined);
+  // The new employee joins from it: the label moves to it, and so does the launch's place.
+  adoptPlaces([{ ...atlas, terminalSession: undefined }, worker("Bea", { terminalSession: "hm-acme-new-1", createdAt: NOW + 3 })], null, NOW + 3);
+  assert.deepEqual([cards().Bea!.host, cards().Bea!.lastAccount, cards().Bea!.lastProfile], [buildMac, "cw", "full"]);
+  assert.equal(store.get(SESSION_PLACES_STORE), undefined);
 });

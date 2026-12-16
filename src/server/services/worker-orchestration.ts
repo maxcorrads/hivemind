@@ -6,7 +6,8 @@ import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "
 import { effectiveSoftware, softwareFamily } from "../../shared/launch-prompt.ts";
 import { accountDriverForSoftware } from "../../shared/accounts.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, permissionProfileApplication, permissionProfileApplied,
-  permissionProfileRank, templatePermissionProfile, type PermissionProfile, type TemplatePermissionProfile } from "../../shared/permission-profiles.ts";
+  permissionProfileRank, templatePermissionProfile, type LaunchPermissionsView, type PermissionProfile, type TemplatePermissionProfile,
+} from "../../shared/permission-profiles.ts";
 import type { WorkerTemplate } from "../../shared/worker-templates.ts";
 import type { CliConversation } from "../../shared/cli-conversations.ts";
 import { lastConversations } from "../cli-conversations.ts";
@@ -28,7 +29,10 @@ export const cliHome = () => process.env.HIVEMIND_CLI_HOME || os.homedir();
 const transcriptConversations: ConversationFinder = agents => lastConversations(cliHome(), agents);
 
 type Deps = Core & {
-  readonly projects: { getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile } };
+  readonly projects: {
+    getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile };
+    listProjects(): { slug: string; maxPermissionProfile?: PermissionProfile }[];
+  };
   readonly identity: IdentityService;
   readonly workerTemplates: WorkerTemplateStore;
   readonly launcherQueue: LauncherQueue;
@@ -72,6 +76,23 @@ export class WorkerOrchestration {
     const running = this.deps.launcherQueue.runningProfile(agent.id);
     if (running) return running;
     try { return templatePermissionProfile(this.deps.workerTemplates.get(agent.templateId).spec); } catch { return null; }
+  }
+
+  /**
+   * Launch agent's permissions as they are now (docs/worker-templates.md#launch-agent): each project's maximum, which a
+   * launch is checked against right before it starts, and the profile each task-bound worker's session runs with
+   * (sessionProfile), which its resume keeps: a worker template's profile is not Launch agent's to choose.
+   */
+  launchPermissions(): LaunchPermissionsView {
+    const maximums = Object.fromEntries(this.deps.projects.listProjects()
+      .map(project => [project.slug, project.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM]));
+    const workers: Record<string, TemplatePermissionProfile> = {};
+    for (const agent of this.deps.identity.listAgents()) {
+      if (agent.removedAt !== undefined || agent.archivedAt !== undefined) continue;
+      const profile = this.sessionProfile(agent);
+      if (profile) workers[agent.id] = profile;
+    }
+    return { maximums, workers };
   }
 
   roster(brain: Agent): Agent[] {

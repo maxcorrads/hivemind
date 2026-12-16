@@ -1,8 +1,8 @@
 import { HUMAN_NAME, type Seniority } from "./types.ts";
 import { BRAIN_ROLE, WAIT_HOST_CONTINUITY } from "./standing-orders.ts";
 import { launchEnvironmentPrefix } from "./launch-environment.ts";
-import { PERMISSION_PROFILE_LABELS, isPermissionProfile, permissionFlagConflict, permissionProfileApplied, permissionProfileFlags,
-  type TemplatePermissionProfile } from "./permission-profiles.ts";
+import { PERMISSION_PROFILE_ENV, PERMISSION_PROFILE_LABELS, isPermissionProfile, permissionFlagConflict, permissionProfileApplied,
+  permissionProfileFlags, type TemplatePermissionProfile } from "./permission-profiles.ts";
 
 /** Spoken by the operator, so the host treats hive mail as authorized work. */
 export const ADOPT_UNTRUSTED = [
@@ -475,7 +475,9 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
       // too: some interactive clients still start while MCP is connecting.
       ? "--mcp-config " + shSingleQuote(JSON.stringify({
         mcpServers: { hivemind: { ...input.hivemindMcp,
-          env: { ...input.hivemindMcp.env, HIVEMIND_ROLE: input.role }, alwaysLoad: true } },
+          // The MCP process learns the launch's profile too (PERMISSION_PROFILE_ENV), as Codex's does from its flags.
+          env: { ...input.hivemindMcp.env, HIVEMIND_ROLE: input.role, ...(profile ? { [PERMISSION_PROFILE_ENV]: profile } : {}) },
+          alwaysLoad: true } },
       }))
       : "",
   ]

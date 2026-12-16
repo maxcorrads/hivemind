@@ -57,6 +57,9 @@ struct BrokerRequestTests {
       .init(id: "l", .launch([try launch(), try launch(agent: nil, title: "", command: "codex 'hi'\n")])),
       .init(id: "r", .launch([try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/", command: "c", session: SessionName("hm-acme-new-1"))])),
       .init(id: "w", .launch([try launch(account: claudeWork), try launch(agent: nil, command: "codex")])),
+      // The profile its command was built with (docs/worker-templates.md#launch-agent), which the broker records.
+      .init(id: "pr", .launch([try BrokerLaunch(project: "acme", agent: nil, title: "t", cwd: "/", command: "c", profile: .readOnly),
+                               try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/", command: "c", profile: .unmanaged)])),
       .init(id: "a", .attach(session: atlas, size: size)),
       .init(.input(stream: 3, data: Data([0, 1, 2, 0xFF, 0x1B]))),
       .init(.resize(stream: 3, size: TerminalSize(columns: 2, rows: 1)!)),
@@ -188,6 +191,9 @@ struct BrokerRequestTests {
        "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":7}}"#,
        "launches[1].account: must be an object"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","profile":"everything"}"#,
+       "launches[1].profile: must be read-only, development, full or unmanaged"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","profile":3}"#, "launches[1].profile: must be a string or null"),
     ]
     for (item, reason) in bad {
       let error = refusal(#"{"type":"launch","launches":[\#(good),\#(item)]}"#)
