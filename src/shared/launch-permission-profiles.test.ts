@@ -92,6 +92,37 @@ test("a worker's prompt names a profile its CLI gets, and a Read-only worker is 
   assert.doesNotMatch(buildLaunchPrompt({ ...worker, role: "brain", seniority: undefined, permissionProfile: "read-only" }), /permission profile/);
 });
 
+test("a brain from Launch agent gets its profile from the same builder, and Development approves Hivemind's own tools", { timeout: 60_000 }, t => {
+  // #468: Launch agent passes the profile to buildLaunchCommand like a template does, for a brain as for a worker.
+  const brain = { ...worker, role: "brain" as const, seniority: null, focus: "coord" } satisfies LaunchInput;
+  const mcp = { command: "/fixture/node", args: ["/fixture/cli.js", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
+  const development = permissionProfileFlags("codex", "development");
+  // Codex: the approval mode names the server `hivemind`, which is the server the launch gives it on a remote host too.
+  for (const codexMcpFlags of [false, true]) {
+    const block = buildLaunchBlock({ ...brain, permissionProfile: "development", hivemindMcp: mcp, codexMcpFlags });
+    assert.ok(block.startsWith(`HIVEMIND_ROLE='brain' codex ${development} `), block.slice(0, 300));
+    assert.ok(development.endsWith(CODEX_MCP), "Hivemind's own tools never wait for an approval");
+    if (codexMcpFlags) assert.match(block, / -c 'mcp_servers\.hivemind\.command="\/fixture\/node"' /);
+  }
+  // Claude: the settings file the launch's own command writes allows every tool of the server named `hivemind`.
+  const home = path.join(temp(t), "clients");
+  const hivemindCli = [`HIVEMIND_HOME=${shSingleQuote(home)}`, ...[process.execPath, ...cliLaunchArgs([], false)].map(shSingleQuote)].join(" ");
+  const input = { ...brain, software: "claude", permissionProfile: "development" as const, hivemindCli, hivemindMcp: mcp };
+  const [shell, ...args] = SHELLS[0]!;
+  const result = spawnSync(shell!, args, { input: capture("claude") + buildLaunchBlock(input), encoding: "utf8",
+    env: childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: "" }) });
+  assert.equal(result.status, 0, result.stderr);
+  const argv = JSON.parse(result.stdout) as string[];
+  assert.equal(argv[0], "--settings");
+  const settings = JSON.parse(readFileSync(argv[1]!, "utf8")) as { permissions: { defaultMode: string; allow: string[] } };
+  assert.equal(settings.permissions.defaultMode, "dontAsk");
+  assert.ok(settings.permissions.allow.includes("mcp__hivemind"));
+  assert.deepEqual(Object.keys(JSON.parse(argv[argv.indexOf("--mcp-config") + 1]!).mcpServers), ["hivemind"]);
+  assert.equal(argv.at(-1), buildLaunchPrompt(input));
+  // A brain's prompt is the same with or without a profile.
+  assert.equal(buildLaunchPrompt(input), buildLaunchPrompt({ ...input, permissionProfile: undefined }));
+});
+
 test("Claude starts with the one settings file Hivemind's CLI wrote, tap or not, and does not start without it", t => {
   const dir = temp(t);
   // Stands in for Hivemind's CLI: records how it was called and prints the file it "wrote". Its path needs quoting.

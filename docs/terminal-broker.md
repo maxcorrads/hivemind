@@ -501,13 +501,17 @@ Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
   last week, so a session that ran for weeks is still found; its account is the
   one it started under (else the one it last ran under), unless the
   conversation lives in another account's folder
-  ([Resuming a conversation](accounts.md#resuming-a-conversation)); and its
+  ([Resuming a conversation](accounts.md#resuming-a-conversation)); its
   software, model, effort and environment variables are its Resume card's,
-  else the Launch sheet's. They start in the background, each in its own
+  else the Launch sheet's; and so is its
+  [permission profile](worker-templates.md#launch-agent), the one its last
+  launch from the app had, else the sheet's pick for its project, capped at
+  the project's permission maximum as it is now. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
   ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now
-  run and the account they started under. One that cannot start says why and
+  run, the account they started under and the permission profile they started
+  with. One that cannot start says why and
   stays offered, still selected; the others, and the ones left unchecked, are
   dismissed. Nothing starts in place of what was lost: an employee whose last
   conversation is not found there ("Its last conversation was not found on This

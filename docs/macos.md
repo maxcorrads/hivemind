@@ -239,11 +239,20 @@ host whose project folder is missing there asks before cloning it, with its size
 and git's progress ([Launch](remote-hosts.md#launch)). With no host there is no
 field and nothing changes.
 
+**Permissions** (below Model) is the [permission profile](worker-templates.md#launch-agent)
+the agent's CLI runs with: Read-only, Development or Full, up to the project's
+**Permission maximum** (Project settings), or Unmanaged, which passes nothing, as
+before profiles, and is what a project starts with. The sheet remembers the pick
+per project, the command preview shows what it adds, and a CLI flag that sets
+permissions itself is refused beside a profile. With **Resume same employees**
+each card has its own **Permissions**: the profile its last launch had, else
+**Same as above**.
+
 **After a restart.** When the Mac (or a remote host) restarted, the agents'
 tmux sessions are gone. Hivemind.app then shows **N agents were running before
 Hivemind stopped**, all selected: **Resume selected** starts each one again where
-it ran, with its account and its last conversation, and **Dismiss** stops
-offering them ([Restart recovery](terminal-broker.md#restart-recovery)).
+it ran, with its account, its permissions and its last conversation, and
+**Dismiss** stops offering them ([Restart recovery](terminal-broker.md#restart-recovery)).
 
 **Advanced launch options** have an **Environment variables** field for any
 software: one `NAME=value` per line (for example `NO_COLOR=1` or

@@ -109,7 +109,7 @@ function RecoveryOffer({ projects, agents }: Props) {
             <span className="sheet-icon" aria-hidden="true"><RotateCcw size={18} /></span>
             <div>
               <h2 id="recovery-title">{count === 1 ? "1 agent was running" : `${count} agents were running`} before Hivemind stopped</h2>
-              <p>Choose the ones to resume. Each one resumes where it ran, with its account and its last conversation.</p>
+              <p>Choose the ones to resume. Each one resumes where it ran, with its account, its permissions and its last conversation.</p>
             </div>
             <button type="button" className="icon-btn" aria-label="Not now" title="Not now" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>
               <X size={16} aria-hidden="true" />

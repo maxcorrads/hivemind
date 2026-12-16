@@ -48,6 +48,11 @@ test("a new employee's launch is kept under its session until the employee that 
   assert.equal(cards().Cy!.lastAccount, "cw", "the account it started under, not a pin");
   assert.equal(cards().Cy!.account, undefined);
   assert.equal(store.get(SESSION_PLACES_STORE), undefined, "matched once, then forgotten");
+  // The permission profile it started with goes to its card too (docs/worker-templates.md#launch-agent).
+  rememberSessionPlaces({ "hm-acme-new-4": { host: "", profile: "development" }, "hm-acme-new-5": { host: "", profile: "bogus" as never } }, NOW);
+  adoptPlaces([worker("Dee", { terminalSession: "hm-acme-new-4" }), worker("Eve", { terminalSession: "hm-acme-new-5" })], null, NOW + 1);
+  assert.equal(cards().Dee!.profile, "development");
+  assert.equal(cards().Eve!.profile, undefined, "what is not a profile is dropped");
   // A launch nobody reports is forgotten after a week.
   rememberSessionPlaces({ "hm-acme-new-2": { host: "" } }, NOW);
   adoptPlaces([], null, NOW + 8 * 24 * 3_600_000);

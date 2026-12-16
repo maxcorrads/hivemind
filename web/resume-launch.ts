@@ -6,13 +6,41 @@ import {
   type LaunchInput,
 } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import {
+  cappedPermissionProfile, DEFAULT_LAUNCH_PROFILE, DEFAULT_PROJECT_MAXIMUM, type PermissionProfile, type TemplatePermissionProfile,
+} from "../src/shared/permission-profiles.ts";
 import { api } from "./api.ts";
 import { environmentKey, type FoundConversation, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import type { TerminalHub } from "./use-terminal.ts";
 
 // What Resume same employees and restart recovery (docs/terminal-broker.md#restart-recovery) share: finding each
 // employee's last conversation with the account folder that holds it, the card that follows it (its host, its account,
-// the command that reaches its CLI home), why a card cannot resume there, and the command each one runs.
+// the command that reaches its CLI home), why a card cannot resume there, its permission profile, and the command each
+// one runs.
+
+/** A project's permission maximum (docs/worker-templates.md#the-projects-maximum-and-relaunches), Read-only when not known. */
+export function projectMaximum(project: Pick<Project, "maxPermissionProfile"> | undefined): PermissionProfile {
+  return project?.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
+}
+
+/**
+ * The Permissions select's profile for a new launch in `project` (docs/worker-templates.md#launch-agent): Human's last
+ * pick there, else Unmanaged, capped at the project's maximum as it is now.
+ */
+export function sheetProfile(profiles: Readonly<Record<string, TemplatePermissionProfile>>,
+  project: Pick<Project, "slug" | "maxPermissionProfile"> | undefined): TemplatePermissionProfile {
+  const picked = project && Object.hasOwn(profiles, project.slug) ? profiles[project.slug]! : DEFAULT_LAUNCH_PROFILE;
+  return cappedPermissionProfile(picked, projectMaximum(project));
+}
+
+/**
+ * The profile a Resume card launches with: its own (the one its last launch started with, or chosen on it since), else
+ * `fallback` (the sheet's Permissions), capped at its project's maximum as it is now.
+ */
+export function cardProfile(tune: Tune | undefined, fallback: TemplatePermissionProfile,
+  project: Pick<Project, "maxPermissionProfile"> | undefined): TemplatePermissionProfile {
+  return cappedPermissionProfile(tune?.profile ?? fallback, projectMaximum(project));
+}
 
 /** What a scan needs of the catalog: each account's paths, as stored. */
 export function conversationAccounts(catalog: readonly AgentAccount[]): ConversationAccount[] {
@@ -184,11 +212,12 @@ export type ResumeSeat =
  * CLI starts from its own defaults, without the sheet's extra flags), its conversation, and the environment variables
  * kept for that software. `context` is the Hivemind connection for the agent's project on the host it launches on.
  * `account`: the one the preview runs under (a pinned account's command runs in Software's place); the launch builds
- * the command again under the account the server resolves.
+ * the command again under the account the server resolves. `permissionProfile`: the card's (cardProfile).
  */
 export function resumeSeat(input: {
   agent: Agent; hive: Project | undefined; projectSlug: string; shared: ResumeShared; tune: Tune | undefined;
   context: LaunchContext | undefined; contextError?: string; workspacePath: string; account?: LaunchAccount | null;
+  permissionProfile?: TemplatePermissionProfile | null;
   environmentFor: (key: string) => { environment: Record<string, string> | null; error: string | null };
 }): ResumeSeat {
   const { agent, hive, shared, tune } = input;
@@ -216,6 +245,7 @@ export function resumeSeat(input: {
       focus: agent.focus,
       resume: true,
       resumeName: agent.name,
+      permissionProfile: input.permissionProfile ?? null,
     };
     const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...command, account });
     const launch = build(input.account ?? null);

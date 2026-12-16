@@ -4,6 +4,7 @@ import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { ACCOUNT_DRIVERS, type AccountDriver } from "../src/shared/accounts.ts";
 import { MAX_CONVERSATION_ACCOUNTS } from "../src/shared/cli-conversations.ts";
+import { isTemplatePermissionProfile, type TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 
 // The Launch sheet's settings, kept in this browser (never sent anywhere but with a launch). Resume same employees and
 // restart recovery (docs/terminal-broker.md#restart-recovery) read the same ones, so a resumed employee starts the way
@@ -48,6 +49,11 @@ export type Tune = {
    * conversation, Find last conversations and restart recovery pick this one.
    */
   lastAccount?: string;
+  /**
+   * The permission profile it resumes with (docs/worker-templates.md#launch-agent): the one its last launch from
+   * Hivemind.app started with, or the one chosen on its card since. Absent: not known, so the sheet's Permissions.
+   */
+  profile?: TemplatePermissionProfile;
 };
 
 export const emptyTune = (): Tune => ({ software: "", model: "", effort: "", conversation: "" });
@@ -75,6 +81,11 @@ export type LaunchSettings = {
   accountPins: Partial<Record<AccountDriver, string>>;
   /** The Host select's pick (docs/remote-hosts.md#launch): a host id, or "" for this Mac. New launches and employees with no known location use it. */
   host: string;
+  /**
+   * The Permissions select's last pick per project slug (docs/worker-templates.md#launch-agent); absent: Unmanaged.
+   * A launch caps it at the project's permission maximum as it is then.
+   */
+  profiles: Record<string, TemplatePermissionProfile>;
 };
 
 export const launchDefaults: LaunchSettings = {
@@ -96,6 +107,7 @@ export const launchDefaults: LaunchSettings = {
   environments: {},
   accountPins: {},
   host: "",
+  profiles: {},
 };
 
 /** Software names whose Environment variables are kept, and the characters of one field's text. */
@@ -125,6 +137,7 @@ function readTune(raw: Record<string, unknown>): Tune {
   if (raw.host === "" || (typeof raw.host === "string" && HOST_ID_PATTERN.test(raw.host))) tune.host = raw.host;
   if (typeof raw.account === "string" && raw.account.trim() && raw.account.length <= 64) tune.account = raw.account.trim();
   if (typeof raw.lastAccount === "string" && raw.lastAccount.trim() && raw.lastAccount.length <= 64) tune.lastAccount = raw.lastAccount.trim();
+  if (isTemplatePermissionProfile(raw.profile)) tune.profile = raw.profile;
   const found = raw.found as Record<string, unknown> | undefined;
   if (found && typeof found === "object" && typeof found.id === "string" && found.id &&
       (found.host === "" || (typeof found.host === "string" && HOST_ID_PATTERN.test(found.host))) &&
@@ -187,6 +200,12 @@ export function loadLaunchSettings(): LaunchSettings {
         if (typeof id === "string" && id.trim()) accountPins[driver] = id.trim();
       }
     }
+    const profiles: Record<string, TemplatePermissionProfile> = {};
+    if (parsed.profiles && typeof parsed.profiles === "object" && !Array.isArray(parsed.profiles)) {
+      for (const [slug, profile] of Object.entries(parsed.profiles)) {
+        if (slug && slug !== "__proto__" && isTemplatePermissionProfile(profile)) profiles[slug] = profile;
+      }
+    }
     return {
       ...launchDefaults,
       software: typeof parsed.software === "string" && parsed.software.trim() ? parsed.software.trim() : "codex",
@@ -207,6 +226,7 @@ export function loadLaunchSettings(): LaunchSettings {
       environments,
       accountPins,
       host: typeof parsed.host === "string" && HOST_ID_PATTERN.test(parsed.host) ? parsed.host : "",
+      profiles,
     };
   } catch {
     return launchDefaults;
@@ -228,12 +248,16 @@ export function rememberTunes(tunes: Record<string, Tune>) {
   saveLaunchSettings({ ...settings, tunes: { ...settings.tunes, ...tunes } });
 }
 
-/** Where an employee last ran: its host ("" for this Mac) and, when Hivemind.app started it, its account. */
-export type Place = { host: string; account?: string };
+/**
+ * Where an employee last ran: its host ("" for this Mac) and, when Hivemind.app started it, its account and its
+ * permission profile.
+ */
+export type Place = { host: string; account?: string; profile?: TemplatePermissionProfile };
 
 /**
  * Remembers where each employee (by name) last ran, on its card, whatever launched it (docs/remote-hosts.md#launch):
- * its Host, and its account as `lastAccount`. A card's other fields stay. Saves only what changed.
+ * its Host, its account as `lastAccount` and the permission profile it started with. A card's other fields stay.
+ * Saves only what changed.
  */
 export function rememberPlaces(places: Record<string, Place>) {
   const settings = loadLaunchSettings();
@@ -243,8 +267,9 @@ export function rememberPlaces(places: Record<string, Place>) {
     if (!name || name === "__proto__") continue;
     const card = tunes[name] ?? emptyTune();
     const account = place.account ?? card.lastAccount;
-    if (card.host === place.host && card.lastAccount === account) continue;
-    tunes[name] = { ...card, host: place.host, ...(account ? { lastAccount: account } : {}) };
+    const profile = place.profile ?? card.profile;
+    if (card.host === place.host && card.lastAccount === account && card.profile === profile) continue;
+    tunes[name] = { ...card, host: place.host, ...(account ? { lastAccount: account } : {}), ...(profile ? { profile } : {}) };
     changed = true;
   }
   if (changed) saveLaunchSettings({ ...settings, tunes });

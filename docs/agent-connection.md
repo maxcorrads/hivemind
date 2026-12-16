@@ -1,6 +1,6 @@
 # Connecting agents: MCP, wait and CLI
 
-The quickest path is **+ Launch agent** in the Human UI sidebar (also in **Settings**): pick the project, role and agent CLI (Codex, Claude, Cursor), then **Open in Terminal** or **Start in background**: Hivemind.app starts the agent in its own tmux session. This page documents what that launch sets up and the manual alternatives.
+The quickest path is **+ Launch agent** in the Human UI sidebar (also in **Settings**): pick the project, role, agent CLI (Codex, Claude, Cursor) and its **Permissions**, then **Open in Terminal** or **Start in background**: Hivemind.app starts the agent in its own tmux session. This page documents what that launch sets up and the manual alternatives; the permission profiles are in [Launch agent](worker-templates.md#launch-agent).
 
 ## MCP
 
@@ -13,8 +13,10 @@ For Claude, a launch from **Launch agent** includes the current hive's MCP bindi
 some interactive versions still start the first prompt while MCP is connecting.
 If you restrict built-in tools for an MCP-only session, use `--tools ToolSearch`,
 not an empty `--tools` list. This permits tool discovery, not file or shell access.
-The launcher does not approve tools, change permission mode, or change how other
-MCP servers load. The agent must discover missing tools and report an unavailable
+With **Permissions** at Unmanaged (a project's default) the launcher does not approve
+tools or change the permission mode; another profile gives Claude a settings file with
+its mode and rules ([Launch agent](worker-templates.md#launch-agent)). It never changes
+how other MCP servers load. The agent must discover missing tools and report an unavailable
 or failed join rather than invent success. Any CLI can start its first turn while
 the MCP server is still starting, above all when many agents start at once, so
 every launch prompt also tells the agent to pause about 15 seconds and check again,

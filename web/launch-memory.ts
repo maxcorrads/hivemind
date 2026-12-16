@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
+import { isTemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { ownedLiveSession } from "./agent-runtime.ts";
 import { rememberPlaces, type Place } from "./launch-settings.ts";
 import type { TerminalSessionInfo } from "./native-bridge.ts";
@@ -8,8 +9,8 @@ import { useTerminalState } from "./use-terminal.ts";
 
 // Where each employee last ran (docs/remote-hosts.md#launch), kept on its Resume card whatever launched it and however
 // its session ended, so Resume same employees and restart recovery start it there again: every employee seen running
-// leaves its host, and a new employee's launch (hm-<project>-new-<n>, which has no name yet) leaves its host and
-// account under its session's name until the employee that joined from it reports it.
+// leaves its host, and a new employee's launch (hm-<project>-new-<n>, which has no name yet) leaves its host, account
+// and permission profile under its session's name until the employee that joined from it reports it.
 
 export const SESSION_PLACES_STORE = "hivemind-launch-sessions";
 /** New employees' launches waiting for their employee: at most this many, for at most this long. */
@@ -25,10 +26,11 @@ function loadSessionPlaces(now: number): SessionPlaces {
     const out: SessionPlaces = {};
     for (const [session, raw] of Object.entries(parsed as Record<string, unknown>)) {
       if (session === "__proto__" || !raw || typeof raw !== "object") continue;
-      const { host, account, at } = raw as Record<string, unknown>;
+      const { host, account, profile, at } = raw as Record<string, unknown>;
       if (typeof at !== "number" || now - at > SESSION_PLACE_MS) continue;
       if (!(host === "" || (typeof host === "string" && HOST_ID_PATTERN.test(host)))) continue;
-      out[session] = { host, at, ...(typeof account === "string" && account ? { account } : {}) };
+      out[session] = { host, at, ...(typeof account === "string" && account ? { account } : {}),
+        ...(isTemplatePermissionProfile(profile) ? { profile } : {}) };
     }
     return out;
   } catch {
@@ -67,7 +69,8 @@ export function adoptPlaces(agents: readonly Agent[], sessions: readonly Termina
   for (const [session, place] of Object.entries(pending)) {
     const agent = employees.find(candidate => candidate.terminalSession === session);
     if (!agent) continue;
-    places[agent.name] = { host: place.host, ...(place.account ? { account: place.account } : {}) };
+    places[agent.name] = { host: place.host, ...(place.account ? { account: place.account } : {}),
+      ...(place.profile ? { profile: place.profile } : {}) };
     delete pending[session];
     matched = true;
   }

@@ -12,8 +12,8 @@ Object.assign(globalThis, { localStorage: {
   getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); },
   removeItem: (key: string) => { store.delete(key); }, clear: () => store.clear(),
 } });
-const { accountFolder, approximateSize, conversationProblem, newestConversations, resolvedAccountProblem, withConversation } =
-  await import("./resume-launch.ts");
+const { accountFolder, approximateSize, cardProfile, conversationProblem, newestConversations, projectMaximum, resolvedAccountProblem,
+  resumeSeat, sheetProfile, withConversation } = await import("./resume-launch.ts");
 const { emptyTune, loadLaunchSettings, rememberPlaces, rememberTunes, LAUNCH_STORE } = await import("./launch-settings.ts");
 
 const host = "20000000-0000-4000-8000-000000000001";
@@ -133,4 +133,52 @@ test("the sheet keeps each card's host, pin and where its conversation was found
   assert.deepEqual({ host: placed.Atlas!.host, lastAccount: placed.Atlas!.lastAccount, account: placed.Atlas!.account,
     conversation: placed.Atlas!.conversation }, { host: "", lastAccount: "cp", account: "cp", conversation: "c1" });
   assert.deepEqual(placed.Dee, { ...emptyTune(), host });
+});
+
+test("a card resumes with the profile its last launch had, else its project's pick, capped at the project's maximum now", () => {
+  // #468 (docs/worker-templates.md#launch-agent).
+  const acme = { id: "p1", slug: "acme", name: "Acme", worktree: "/Users/me/acme", createdAt: 0, maxPermissionProfile: "development" as const };
+  assert.equal(projectMaximum(undefined), "read-only");
+  assert.equal(projectMaximum({}), "read-only", "a project from before maxima");
+  assert.equal(sheetProfile({}, acme), "unmanaged", "nothing picked: as before profiles");
+  assert.equal(sheetProfile({ acme: "full" }, acme), "development");
+  assert.equal(sheetProfile({ other: "read-only" }, acme), "unmanaged", "each project keeps its own pick");
+  assert.equal(sheetProfile({ acme: "read-only" }, undefined), "unmanaged", "no project, no pick");
+  assert.equal(cardProfile({ ...emptyTune(), profile: "full" }, "read-only", acme), "development");
+  assert.equal(cardProfile({ ...emptyTune(), profile: "unmanaged" }, "read-only", acme), "unmanaged", "its own, even Unmanaged");
+  assert.equal(cardProfile(emptyTune(), "read-only", acme), "read-only", "not known: the sheet's");
+  assert.equal(cardProfile(undefined, "full", { maxPermissionProfile: "read-only" }), "read-only");
+
+  // The command is the launch builder's, with the card's profile.
+  const agent = { id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: null, online: false, lastSeenAt: 0, createdAt: 0,
+    projectId: "p1", project: "acme" } as const;
+  const context = { project: { id: "p1", slug: "acme" }, hivemindMcp: { command: "/fixture/node", args: ["mcp"], env: {} } };
+  const shared = { software: "codex", extraFlags: "", model: "", effort: "", cdWorktree: false, passProject: true, adoptUntrusted: false };
+  const seat = (permissionProfile?: "read-only" | "unmanaged") => resumeSeat({ agent, hive: acme, projectSlug: "acme", shared, tune: undefined,
+    context, workspacePath: "/Users/me/acme", permissionProfile, environmentFor: () => ({ environment: null, error: null }) });
+  const readOnly = seat("read-only");
+  assert.ok(readOnly.ok && readOnly.launch.command.startsWith("HIVEMIND_ROLE='worker' codex -s read-only -a never "), readOnly.ok ? readOnly.launch.command : "");
+  const before = seat();
+  assert.ok(before.ok && before.launch.command.startsWith("HIVEMIND_ROLE='worker' codex 'You are already a Hivemind worker."));
+  const unmanaged = seat("unmanaged");
+  assert.ok(unmanaged.ok && before.ok);
+  assert.deepEqual(unmanaged.launch, before.launch, "Unmanaged builds the command as before profiles");
+});
+
+test("the sheet keeps each project's pick and each card's profile, drops what is not a profile, and a place keeps the profile", () => {
+  store.set(LAUNCH_STORE, JSON.stringify({ profiles: { acme: "development", beta: "everything", __proto__: "full", gamma: "unmanaged" },
+    tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", profile: "full" }, Bea: { profile: "Full" } } }));
+  const settings = loadLaunchSettings();
+  assert.deepEqual(settings.profiles, { acme: "development", gamma: "unmanaged" });
+  assert.equal(settings.tunes.Atlas!.profile, "full");
+  assert.equal("profile" in settings.tunes.Bea!, false);
+  store.set(LAUNCH_STORE, JSON.stringify({ profiles: ["development"] }));
+  assert.deepEqual(loadLaunchSettings().profiles, {});
+  // Where an employee runs is remembered without touching its profile, unless the launch says which it started with.
+  store.set(LAUNCH_STORE, JSON.stringify({ tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", profile: "full" } } }));
+  rememberPlaces({ Atlas: { host }, Cy: { host: "", profile: "read-only" } });
+  assert.equal(loadLaunchSettings().tunes.Atlas!.profile, "full");
+  assert.equal(loadLaunchSettings().tunes.Cy!.profile, "read-only");
+  rememberPlaces({ Atlas: { host, profile: "development" } });
+  assert.equal(loadLaunchSettings().tunes.Atlas!.profile, "development");
 });

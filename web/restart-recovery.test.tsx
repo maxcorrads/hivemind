@@ -23,7 +23,7 @@ const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { resetTerminalHub } = await import("./use-terminal.ts");
 const { RestartRecovery } = await import("./RestartRecovery.tsx");
 const { recoveredAgents, recordedHost, resumeRecovered } = await import("./restart-recovery.ts");
-const { launchDefaults } = await import("./launch-settings.ts");
+const { emptyTune, launchDefaults } = await import("./launch-settings.ts");
 after(() => window.happyDOM.close());
 
 const buildMac: HostCatalogEntry = { id: "20000000-0000-4000-8000-000000000001", label: "Build Mac", online: true };
@@ -312,6 +312,48 @@ test("more employees than the app takes at once start in batches, each one's out
     assert.equal(result.started.length, count === 24 ? 24 : count - 1);
     assert.deepEqual(Object.keys(result.failed), count === 24 ? [] : ["worker25"], "only the refused one failed");
   }
+});
+
+test("each one resumes with the permission profile its card keeps, capped at its project's maximum now, else the sheet's", async t => {
+  // #468 (docs/worker-templates.md#launch-agent).
+  const dir = mkdtempSync(path.join(os.tmpdir(), "restart-recovery-profiles-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const app = createApp(hive);
+  t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const human = hive.identity.getAgent("human");
+  const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme", maxPermissionProfile: "development" as const };
+  const agents = ["Atlas", "Bea", "Cy"].map((name): Agent => ({ ...human, id: name.toLowerCase(), name, role: "worker", seniority: "mid",
+    focus: null, project: project.slug, projectId: project.id }));
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/ui/agents/conversations")) {
+      return Response.json({ conversations: Object.fromEntries(agents.map((agent, index) => [agent.id, { cli: "codex", software: "codex",
+        id: `01a10000-cd9d-7fa0-9b9e-${String(index).padStart(12, "0")}`, cwd: "/Users/me/acme", at: 1, folder: "~/.codex", accounts: [] }])) });
+    }
+    return app.request(url, init);
+  });
+  const launched: { agent: string | null; command: string }[] = [];
+  const hub = {
+    launch: async (launches: { agent: string | null; command: string }[]) => {
+      launched.push(...launches);
+      const names = launches.map(item => `hm-acme-${item.agent!.toLowerCase()}`);
+      return { names, created: names, errors: [] };
+    },
+    clone: () => { throw new Error("no clone"); },
+    findConversations: async () => ({}),
+  };
+  const settings = { ...launchDefaults, profiles: { acme: "read-only" as const }, tunes: {
+    Atlas: { ...emptyTune(), profile: "full" as const }, Cy: { ...emptyTune(), profile: "unmanaged" as const } } };
+  const result = await resumeRecovered({ picked: agents.map(agent => ({ agent, session: lost(`hm-acme-${agent.name.toLowerCase()}`, agent.name) })),
+    projects: [project], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
+    clone: { begin: () => ({ cancelled: () => false }), ask: async () => false, cloning: () => undefined, progress: () => undefined,
+      done: () => undefined }, sleep: async () => undefined });
+  assert.deepEqual(result.failed, {});
+  const command = (name: string) => launched.find(item => item.agent === name)!.command;
+  assert.match(command("Atlas"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "Full, capped at the maximum now");
+  assert.match(command("Bea"), /^HIVEMIND_ROLE='worker' codex -s read-only /, "not known: the sheet's pick for its project");
+  assert.match(command("Cy"), /^HIVEMIND_ROLE='worker' codex resume /, "Unmanaged: as before profiles");
+  assert.deepEqual(["Atlas", "Bea", "Cy"].map(name => result.tunes[name]!.profile), ["development", "read-only", "unmanaged"],
+    "each card remembers what its launch ran with");
 });
 
 test("the lost sessions reach the page whichever answer comes first, and it asks again on every connection", async t => {

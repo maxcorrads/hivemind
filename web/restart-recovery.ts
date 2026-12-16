@@ -10,14 +10,16 @@ import { api, type AccountsView } from "./api.ts";
 import { launchWithClone, RELAUNCH_GAP_MS, type CloneHub, type CloneUi } from "./CloneLaunch.tsx";
 import { emptyTune, keptEnvironment, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import { terminalSessionLaunchProblem, type RecoveredSession, type TerminalSessionLaunch } from "./native-bridge.ts";
-import { conversationAccounts, conversationProblem, resolvedAccountProblem, resumeSeat, withConversation } from "./resume-launch.ts";
+import {
+  cardProfile, conversationAccounts, conversationProblem, resolvedAccountProblem, resumeSeat, sheetProfile, withConversation,
+} from "./resume-launch.ts";
 import { accountOutcome } from "./TemplateLaunch.tsx";
 import { agentTerminalSession, type TerminalHub, type TerminalState } from "./use-terminal.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind Server.app records the sessions that run, and
 // after a restart of the app, the Mac or a host it offers the ones that are gone. The page maps each to its employee
-// and resumes the ones Human picks where they ran: on their host, with their account and their last conversation,
-// through the same command, account resolution and broker launch as Resume same employees.
+// and resumes the ones Human picks where they ran: on their host, with their account, their permission profile and
+// their last conversation, through the same command, account resolution and broker launch as Resume same employees.
 
 /** A lost session and the employee it ran. */
 export type RecoveredAgent = { agent: Agent; session: RecoveredSession };
@@ -82,7 +84,8 @@ function batches<T extends { launch: TerminalSessionLaunch }>(seats: readonly T[
  * Resumes `picked` where they ran (docs/terminal-broker.md#restart-recovery). For each: its last conversation on the
  * host it ran on (this Mac's from the server's scan, a host's from the broker's, looking back to when its session
  * started), the account it started under pinned unless the conversation lives in another account's folder, and its
- * Resume card's software, model and environment (else the sheet's). One whose conversation is not found, or whose
+ * Resume card's software, model, environment and permission profile (else the sheet's; the profile capped at its
+ * project's permission maximum, docs/worker-templates.md#launch-agent). One whose conversation is not found, or whose
  * account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same employees.
  * The others start in the background, in batches the app takes, a missing project folder on a host cloned once Human
  * agrees.
@@ -159,11 +162,14 @@ export async function resumeRecovered(input: {
     const known = (id: string | undefined) => id && catalog?.some(account => account.id === id &&
       (!session.driver || id !== session.account || account.driver === session.driver)) ? id : undefined;
     const recorded = known(session.account) ?? known(stored.lastAccount);
-    const tune: Tune = { ...withConversation(stored, found, settings.software, { preferred: recorded, catalog: catalog ?? undefined }), host };
+    // The profile it started with, as its card keeps it: the card then remembers what this launch runs with.
+    const permissionProfile = cardProfile(stored, sheetProfile(settings.profiles, project), project);
+    const tune: Tune = { ...withConversation(stored, found, settings.software, { preferred: recorded, catalog: catalog ?? undefined }), host,
+      profile: permissionProfile };
     const { context, error: contextError } = await contextOf(project.slug, host);
     const seat = resumeSeat({
       agent, hive: project, projectSlug: project.slug, shared: settings, tune, context, contextError,
-      workspacePath: project.worktree ?? "", environmentFor: key => keptEnvironment(settings.environments, key),
+      workspacePath: project.worktree ?? "", permissionProfile, environmentFor: key => keptEnvironment(settings.environments, key),
     });
     if (!seat.ok) { failed[agent.id] = seat.error; continue; }
     const driver = accountDriverForSoftware(seat.software);
