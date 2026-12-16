@@ -240,7 +240,7 @@ private actor HTTPFake: LauncherHTTP {
     let wire = dispatchedBeforeTheUpgrade(environment: true,
       account: #"{"driver":"claude","homePath":"","id":"a2","label":"Claude work","shadowPath":"~/.claude-work"}"#)
     let command = try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8))
-    // The folder its CLI read, and where its login is, as migration 60 made the catalog's account.
+    // The folder its CLI read, and where its login is, as migration 73 made the catalog's account.
     #expect(command.account == LaunchAccount(id: "a2", driver: .claude, label: "Claude work", homePath: "~/.claude-work"))
     let broker = BrokerFake(), journal = JournalFake()
     #expect(try await service(broker, journal).execute(command) == .launched(workerSession))

@@ -411,7 +411,7 @@ struct BrokerEventTests {
   }
 
   @Test func anOlderSendersShadowIsTheAccountsHome() throws {
-    // A sender before #475 adds shadowPath: naming a folder, that folder is the account's home, as migration 60 made
+    // A sender before #475 adds shadowPath: naming a folder, that folder is the account's home, as migration 73 made
     // the catalog's; it is checked as any home.
     let host = "20000000-0000-4000-8000-000000000001"
     let launch = #"{"type":"launch","launches":[{"project":"acme","title":"t","cwd":"/x","command":"claude","#
