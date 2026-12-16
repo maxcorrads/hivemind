@@ -51,16 +51,19 @@ many items of the kind fell in each group:
 Questions and the authorization requests that reach you wait for you alone, so they are in the first table only. An
 authorization request the rules leave to a brain is that brain's until it escalates: one the brain decided, or that
 still waits for it, never reached Needs you, and is counted under [Authorization requests](#authorization-requests)
-only. One that escalated is timed from its escalation; one you decided in its thread before the brain did, from when it
-was asked. Disconnected sessions and host problems are resolved outside Hivemind (a session stopped in its terminal, a
+only. One that escalated appeared when it escalated: it is timed from then, in the windows its escalation falls in (even
+when it was asked before them), while [Authorization requests](#authorization-requests) counts it where it was asked.
+One you decided in its thread before the brain did appeared when it was asked, and is timed from then. Disconnected sessions and host problems are resolved outside Hivemind (a session stopped in its terminal, a
 host repaired), so nothing attributes them to you, and they are in the second only.
 
 A block while the task is already blocked starts nothing: the wait runs from the first block. A relaunch of the
 worker (a brain's `relaunch_worker` with a wider permission profile or another model) leaves the task blocked, so the
 wait goes on under the same block, whether the relaunch starts or fails: it ends with whoever takes the task out of
 blocked. History from before task pause was removed may hold your pauses: a pause took the task out of Needs you, a
-resume that put it back to blocked continued the same wait (its time includes the pause), and a pause that stayed ended
-it as yours.
+resume that put it back to blocked continued the same wait (its time includes the pause), and a cancel ended it as yours.
+A pause still held when task pause was removed was ended by the upgrade: a hard pause that had stopped the worker's
+session cancelled the task, which ended the wait as yours, and any other put the task back to blocked, so the same wait
+goes on until something takes the task out.
 
 A not-listening episode that left Needs you only because you raised the threshold, or because its agent went offline, is
 unresolved: the agent did not start listening, whatever Wake up did before. Any other request from the agent (reading its
