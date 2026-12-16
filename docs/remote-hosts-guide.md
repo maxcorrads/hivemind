@@ -89,9 +89,10 @@ Logging in over SSH, without a screen on the remote Mac:
 its own `CLAUDE_CONFIG_DIR`) are not prepared by Hivemind. Create them yourself on
 the remote Mac at the same path, with the configuration only (settings, skills,
 plugins, `config.toml`; never `auth.json`, `.credentials.json` or `.claude.json`),
-add the alias to the remote `~/.zshrc`, and log in. For Codex, copy the
-`[mcp_servers.hivemind]` block from a prepared home's `config.toml` there. For
-Cursor, write the MCP and stop-hook files with the remote runtime:
+add the alias to the remote `~/.zshrc`, and log in. For Codex nothing more is
+needed: every Codex launch on a remote Mac passes the Hivemind MCP on its
+command line, over whatever `[mcp_servers.hivemind]` the home's `config.toml`
+has. For Cursor, write the MCP and stop-hook files with the remote runtime:
 
 ```sh
 R="$HOME/Library/Application Support/Hivemind/remote/<version>"
@@ -99,8 +100,8 @@ HIVEMIND_URL=http://127.0.0.1:7422 "$R/node" "$R/server/bin/hivemind.mjs" mcp-co
 HIVEMIND_URL=http://127.0.0.1:7422 "$R/node" "$R/server/bin/hivemind.mjs" mcp-config --cursor-hooks
 ```
 
-These hand-made files name the runtime's version: update them when Hivemind is
-updated (prepared accounts are updated by Hivemind itself).
+These hand-made Cursor files name the runtime's version: update them when
+Hivemind is updated (prepared accounts are updated by Hivemind itself).
 
 ## 4. Put the projects there
 

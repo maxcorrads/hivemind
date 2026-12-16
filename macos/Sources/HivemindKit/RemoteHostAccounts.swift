@@ -395,7 +395,7 @@ public enum RemoteAccountScripts {
   }
 
   /// How long Codex waits for the Hivemind MCP server to start, in place of its 10 s default: after a restart every
-  /// agent on the host starts at once. The same value as MCP_STARTUP_TIMEOUT_SEC (src/cli.ts).
+  /// agent on the host starts at once. The same value as MCP_STARTUP_TIMEOUT_SEC (src/shared/launch-prompt.ts).
   static let codexStartupTimeoutSeconds = 60
 
   /// The comment above the block, which a later write replaces with it.
