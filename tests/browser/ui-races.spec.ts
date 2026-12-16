@@ -1005,7 +1005,8 @@ test("archived channels are consultable, reachable from the switcher and project
   const oldRow = archived.getByRole("button", { name: "# review-closed", exact: true });
   await expect(archived).not.toHaveAttribute("open", "");
   await expect(oldRow).toBeHidden();
-  await expect(section.locator(".group > .nav .nav-open")).toHaveText(["# General"]);
+  // The live channel rows only: the archived ones sit inside the closed details.
+  await expect(section.locator(".group > .channel-row .nav-open")).toHaveText(["# General"]);
   const summary = archived.locator("summary");
   await expect(summary).toHaveText("Archived 1");
   await summary.focus();
