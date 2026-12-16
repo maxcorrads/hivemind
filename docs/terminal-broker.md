@@ -503,7 +503,14 @@ Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
   conversation lives in another account's folder
   ([Resuming a conversation](accounts.md#resuming-a-conversation)); and its
   software, model, effort and environment variables are its Resume card's,
-  else the Launch sheet's. They start in the background, each in its own
+  else the Launch sheet's. A worker started from a template resumes with the
+  settings it was running with (its template's Software, model, effort, CLI
+  flags and account at that revision, and its session's permission profile):
+  the list says so, and when the template changed since it offers **Use the
+  template's current settings**
+  ([Resuming a template worker](worker-templates.md#resuming-a-template-worker)).
+  One whose recorded settings cannot be read does not start with the sheet's
+  in their place. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
   ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now

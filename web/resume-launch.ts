@@ -6,6 +6,8 @@ import {
   type LaunchInput,
 } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import type { TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
+import type { RanSettings, TemplateLaunchSettings } from "../src/shared/recorded-launch.ts";
 import { api } from "./api.ts";
 import { environmentKey, type FoundConversation, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import type { TerminalHub } from "./use-terminal.ts";
@@ -184,11 +186,13 @@ export type ResumeSeat =
  * CLI starts from its own defaults, without the sheet's extra flags), its conversation, and the environment variables
  * kept for that software. `context` is the Hivemind connection for the agent's project on the host it launches on.
  * `account`: the one the preview runs under (a pinned account's command runs in Software's place); the launch builds
- * the command again under the account the server resolves.
+ * the command again under the account the server resolves. A worker started from a template has its template settings
+ * in `shared` (templateShared) and their `permissionProfile`.
  */
 export function resumeSeat(input: {
   agent: Agent; hive: Project | undefined; projectSlug: string; shared: ResumeShared; tune: Tune | undefined;
   context: LaunchContext | undefined; contextError?: string; workspacePath: string; account?: LaunchAccount | null;
+  permissionProfile?: TemplatePermissionProfile | null;
   environmentFor: (key: string) => { environment: Record<string, string> | null; error: string | null };
 }): ResumeSeat {
   const { agent, hive, shared, tune } = input;
@@ -216,6 +220,7 @@ export function resumeSeat(input: {
       focus: agent.focus,
       resume: true,
       resumeName: agent.name,
+      permissionProfile: input.permissionProfile ?? null,
     };
     const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...command, account });
     const launch = build(input.account ?? null);
@@ -224,6 +229,29 @@ export function resumeSeat(input: {
   } catch (e) {
     return { ...base, ok: false, error: String((e as Error).message || e) };
   }
+}
+
+/**
+ * The settings above a template worker's Resume card (docs/worker-templates.md#resuming-a-template-worker): the
+ * template settings it resumes with, in place of the sheet's Software, model, effort and CLI flags.
+ */
+export function templateShared<T extends ResumeShared>(shared: T, settings: TemplateLaunchSettings): T {
+  return { ...shared, software: settings.software, model: settings.model, effort: settings.effort, extraFlags: settings.extraFlags };
+}
+
+/**
+ * The account a card launches with when it pins none: a template worker's template pin for its template's driver (""
+ * for that driver's policy, Auto), else the sheet's Account for `driver`.
+ */
+export function unpinnedAccount(driver: AccountDriver, settings: TemplateLaunchSettings | null,
+  sheetPins: Partial<Record<AccountDriver, string>>): string {
+  if (settings && accountDriverForSoftware(settings.software) === driver) return settings.accountId ?? "";
+  return sheetPins[driver] ?? "";
+}
+
+/** What a card remembers of the template settings a resume started its worker with. */
+export function ranSettings(templateId: string, settings: TemplateLaunchSettings): RanSettings {
+  return { templateId, ...settings };
 }
 
 /** "about 12 MB", for a clone's size. */

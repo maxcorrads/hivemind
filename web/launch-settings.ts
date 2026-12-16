@@ -4,6 +4,7 @@ import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { ACCOUNT_DRIVERS, type AccountDriver } from "../src/shared/accounts.ts";
 import { MAX_CONVERSATION_ACCOUNTS } from "../src/shared/cli-conversations.ts";
+import { readRanSettings, type RanSettings } from "../src/shared/recorded-launch.ts";
 
 // The Launch sheet's settings, kept in this browser (never sent anywhere but with a launch). Resume same employees and
 // restart recovery (docs/terminal-broker.md#restart-recovery) read the same ones, so a resumed employee starts the way
@@ -43,6 +44,12 @@ export type Tune = {
   host?: string;
   account?: string;
   found?: FoundConversation;
+  /**
+   * A worker started from a template: the template settings the last resume from this Mac started it with
+   * (docs/worker-templates.md#resuming-a-template-worker). Newer than the server's record only after a switch to the
+   * template's current settings, which the server does not see.
+   */
+  ran?: RanSettings;
   /**
    * The account its last launch from Hivemind.app started under (not a pin): of the accounts whose folder holds its
    * conversation, Find last conversations and restart recovery pick this one.
@@ -140,6 +147,8 @@ function readTune(raw: Record<string, unknown>): Tune {
       cli: found.cli === "claude" || found.cli === "codex" || found.cli === "cursor" ? found.cli : null,
       paths };
   }
+  const ran = readRanSettings(raw.ran);
+  if (ran) tune.ran = ran;
   return tune;
 }
 

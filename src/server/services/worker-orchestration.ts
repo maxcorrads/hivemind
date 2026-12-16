@@ -8,6 +8,7 @@ import { accountDriverForSoftware } from "../../shared/accounts.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, permissionProfileApplication, permissionProfileApplied,
   permissionProfileRank, templatePermissionProfile, type PermissionProfile, type TemplatePermissionProfile } from "../../shared/permission-profiles.ts";
 import type { WorkerTemplate } from "../../shared/worker-templates.ts";
+import { recordedSettings, templateSettings, type RecordedLaunchesView, type RecordedTemplateLaunch } from "../../shared/recorded-launch.ts";
 import type { CliConversation } from "../../shared/cli-conversations.ts";
 import { lastConversations } from "../cli-conversations.ts";
 import type { LauncherQueue, RelaunchConversation } from "../launcher-queue.ts";
@@ -26,6 +27,14 @@ export type ConversationFinder = (agents: readonly { id: string; name: string; w
 /** The home whose `~/.claude*`, `~/.codex*` and `~/.cursor` hold this Mac's transcripts. */
 export const cliHome = () => process.env.HIVEMIND_CLI_HOME || os.homedir();
 const transcriptConversations: ConversationFinder = agents => lastConversations(cliHome(), agents);
+
+/** The template label a snapshot recorded, or null. */
+function snapshotLabel(raw: string | null): string | null {
+  try {
+    const label = raw ? (JSON.parse(raw) as { label?: unknown }).label : null;
+    return typeof label === "string" && label ? label : null;
+  } catch { return null; }
+}
 
 type Deps = Core & {
   readonly projects: { getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile } };
@@ -154,6 +163,35 @@ export class WorkerOrchestration {
       this.deps.launcherQueue.closeWorker(worker.id);
       return { worker: this.deps.identity.getAgent(worker.id), archived: true as const, request: this.deps.launcherQueue.get(row.id) };
     });
+  }
+
+  /**
+   * What each worker started from a template last ran (docs/worker-templates.md#resuming-a-template-worker), for the
+   * apps' resumes: the snapshot its latest launch that started a session recorded, with that session's profile, else
+   * the one its reservation recorded; and its template now. Read-only.
+   */
+  recordedLaunches(): RecordedLaunchesView {
+    const rows = this.db.prepare(`SELECT id, template_id, project_id, template_snapshot FROM agents WHERE role='worker'
+      AND template_id IS NOT NULL AND removed_at IS NULL AND archived_at IS NULL`).all() as
+      { id: string; template_id: string; project_id: string | null; template_snapshot: string | null }[];
+    const templates = new Map<string, WorkerTemplate | null>();
+    const templateOf = (id: string) => {
+      if (!templates.has(id)) {
+        try { templates.set(id, this.deps.workerTemplates.get(id)); } catch { templates.set(id, null); }
+      }
+      return templates.get(id)!;
+    };
+    const workers: Record<string, RecordedTemplateLaunch> = {};
+    for (const row of rows) {
+      if (!row.project_id) continue;
+      const template = templateOf(row.template_id);
+      const started = this.deps.launcherQueue.startedLaunch(row.id);
+      const raw = started?.snapshot ?? row.template_snapshot;
+      const recorded = recordedSettings(raw, started?.profile ?? null, template);
+      workers[row.id] = { templateId: row.template_id, label: template?.spec.label ?? snapshotLabel(raw) ?? "A deleted template", recorded,
+        current: template ? templateSettings(template) : null };
+    }
+    return { workers };
   }
 
   /**

@@ -9,6 +9,8 @@ import { loadLaunchSettings, rememberPlaces, rememberTunes, type Place } from ".
 import { Modal } from "./Modal.tsx";
 import { inNativeApp } from "./native-bridge.ts";
 import { recoveredAgents, resumeRecovered } from "./restart-recovery.ts";
+import { templateResume, type RecordedLaunchesView } from "../src/shared/recorded-launch.ts";
+import { TemplateResumeNote } from "./TemplateResumeNote.tsx";
 import { terminalHub, useTerminalState } from "./use-terminal.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): after Hivemind Server.app, the Mac or a remote host
@@ -42,8 +44,13 @@ function RecoveryOffer({ projects, agents }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
+  // What each worker started from a template ran (docs/worker-templates.md#resuming-a-template-worker), and the ones
+  // Human switched to their template's current settings. Resume selected reads the record again.
+  const [recorded, setRecorded] = useState<RecordedLaunchesView | null>(null);
+  const [useCurrent, setUseCurrent] = useState<ReadonlySet<string>>(() => new Set());
   const cloneFlow = useCloneFlow(hosts);
   const showing = offered.length > 0;
+  const templateWorkers = offered.some(({ agent }) => agent.templateId);
   useEffect(() => {
     if (!showing) return;
     let active = true;
@@ -51,6 +58,12 @@ function RecoveryOffer({ projects, agents }: Props) {
     api.accounts().then(view => { if (active) setAccounts(view); }).catch(() => undefined);
     return () => { active = false; };
   }, [showing]);
+  useEffect(() => {
+    if (!templateWorkers) return;
+    let active = true;
+    api.recordedLaunches().then(view => { if (active) setRecorded(view); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [templateWorkers, offerKey]);
 
   if (!showing || (notNow === offerKey && !busy)) return <>{cloneFlow.element}</>;
 
@@ -89,7 +102,7 @@ function RecoveryOffer({ projects, agents }: Props) {
     // The hosts' state and the catalog as they are now, not as the offer first found them.
     Promise.all([api.hosts().then(view => view.hosts, () => hosts), api.accounts().then((view): AccountsView | null => view, () => accounts)])
       .then(([nowHosts, nowAccounts]) => resumeRecovered({ picked, projects, hub, hosts: nowHosts, accounts: nowAccounts,
-        settings: loadLaunchSettings(), clone: cloneFlow.ui, progress: setBusy }))
+        settings: loadLaunchSettings(), clone: cloneFlow.ui, useCurrent, progress: setBusy }))
       .then(async (result) => {
         rememberTunes(result.tunes);
         setFailed(result.failed);
@@ -109,7 +122,8 @@ function RecoveryOffer({ projects, agents }: Props) {
             <span className="sheet-icon" aria-hidden="true"><RotateCcw size={18} /></span>
             <div>
               <h2 id="recovery-title">{count === 1 ? "1 agent was running" : `${count} agents were running`} before Hivemind stopped</h2>
-              <p>Choose the ones to resume. Each one resumes where it ran, with its account and its last conversation.</p>
+              <p>Choose the ones to resume. Each one resumes where it ran, with its account and its last conversation; a worker
+                started from a template, with the settings it was running with.</p>
             </div>
             <button type="button" className="icon-btn" aria-label="Not now" title="Not now" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>
               <X size={16} aria-hidden="true" />
@@ -122,6 +136,9 @@ function RecoveryOffer({ projects, agents }: Props) {
                 const account = accountLabel(session.account);
                 const where = [project?.name ?? agent.project, hosts.length > 0 || session.host ? hostLabel(session.host) : null, account]
                   .filter(Boolean).join(" · ");
+                const entry = agent.templateId ? recorded?.workers[agent.id] : undefined;
+                const plan = entry ? templateResume(entry, { ran: loadLaunchSettings().tunes[agent.name]?.ran,
+                  useCurrent: useCurrent.has(agent.id) }) : null;
                 return (
                   <li key={session.name}>
                     <label className="check">
@@ -133,6 +150,14 @@ function RecoveryOffer({ projects, agents }: Props) {
                         })} />
                       <span><strong>{agent.name}</strong> <span className="recovery-where">{agent.role} · {where}</span></span>
                     </label>
+                    {plan && (
+                      <TemplateResumeNote plan={plan} disabled={Boolean(busy)}
+                        onChoose={current => setUseCurrent(old => {
+                          const next = new Set(old);
+                          if (current) next.add(agent.id); else next.delete(agent.id);
+                          return next;
+                        })} />
+                    )}
                     {failed[agent.id] && <p className="err" role="alert">{agent.name}: {failed[agent.id]}</p>}
                   </li>
                 );

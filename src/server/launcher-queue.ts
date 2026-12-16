@@ -172,6 +172,20 @@ export class LauncherQueue {
   }
 
   /**
+   * What the worker's current session was started with (docs/worker-templates.md#resuming-a-template-worker): the
+   * template snapshot its launch recorded at dispatch and the profile it was handed out with (runningProfile), or null
+   * when no launch of it started a session (a worker Human started From a template…).
+   */
+  startedLaunch(agentId: string): { snapshot: string; profile: TemplatePermissionProfile } | null {
+    const row = this.db.prepare(`SELECT template_snapshot, launched_profile FROM launch_requests WHERE agent_id=? AND session IS NOT NULL
+      AND state IN ('launching','launched','cancelled') ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(agentId) as
+      { template_snapshot: string; launched_profile: string | null } | undefined;
+    if (!row) return null;
+    return { snapshot: row.template_snapshot,
+      profile: isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : UNMANAGED_PROFILE };
+  }
+
+  /**
    * When the worker's current session was started (its launch request's time), or null: a transcript older than that
    * is not of this session.
    */

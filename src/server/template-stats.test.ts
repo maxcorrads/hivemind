@@ -232,7 +232,8 @@ test("a worker Human starts from a template counts under the revision it recorde
   };
   const started = await start("Human started");
   assert.deepEqual(JSON.parse(String(readValue(f.hive, "agents", "template_snapshot", { id: started.worker.id }))),
-    { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high" });
+    { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high",
+    extraFlags: "", permissionProfile: "development", accountId: null });
   started.work({ type: "accept" });
   started.work({ type: "block", needed: "May I push to the release branch?", reason: "authorization" });
   started.work({ type: "accept" });
@@ -298,14 +299,16 @@ test("a launch records the revision it ran, and its dispatch the one Server.app 
   const f = fixture(t);
   const snapshot = (id: string) => JSON.parse(String(readValue(f.hive, "launch_requests", "template_snapshot", { id })));
   const requested = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "codex", contract: contract("Queued") });
-  const recorded = { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high" };
+  const recorded = { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high",
+    extraFlags: "", permissionProfile: "development", accountId: null };
   assert.deepEqual(snapshot(requested.request.id), recorded);
   assert.deepEqual(JSON.parse(String(readValue(f.hive, "agents", "template_snapshot", { id: requested.worker.id }))), recorded,
     "the reserved worker records it too");
   f.edit({ label: "Codex light", effort: "low" });
   const launch = f.hive.launcherQueue.next(SERVER);
   assert.ok(launch && launch.kind === "launch");
-  const light = { id: f.template.id, label: "Codex light", revision: 2, software: "codex", model: "gpt-6-sol", effort: "low" };
+  const light = { id: f.template.id, label: "Codex light", revision: 2, software: "codex", model: "gpt-6-sol", effort: "low",
+    extraFlags: "", permissionProfile: "development", accountId: null };
   assert.deepEqual(snapshot(requested.request.id), light);
   assert.equal(f.hive.launcherQueue.get(requested.request.id).templateLabel, "Codex light");
   f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });

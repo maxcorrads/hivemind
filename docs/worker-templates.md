@@ -85,6 +85,50 @@ account's usage: its session gets Hivemind's status-line tap, which shows the ac
 in the project's `.claude/settings.json` or `.claude/settings.local.json`
 ([Claude status-line tap](accounts.md#claude-status-line-tap)).
 
+## Resuming a template worker
+
+A worker started from a template resumes **with the settings it was running with**, as recorded at its launch: its
+template's Software, model, effort, CLI flags and account at that revision, and the permission profile its session ran
+with. This holds wherever the apps resume it: [restart recovery](terminal-broker.md#restart-recovery), **Launch agent →
+Resume same employees** and an agent's **Resume…** (Needs you, the agent panel). The Launch sheet's own Software,
+model, flags and Account are for brains, fixed workers and new launches; a template worker never takes them in place of
+its own.
+
+Each launch records these settings ([Statistics](#statistics), `template_snapshot`): a reservation, whoever made it, in
+`agents.template_snapshot`, and a brain's launch at dispatch, in `launch_requests.template_snapshot` beside the profile
+its session was handed out with (`launched_profile`). A worker resumes from its latest launch that started a session,
+else from its reservation. `GET /api/ui/agents/recorded-launches` (Human only, read-only) returns, by agent id, each
+joined or reserved worker's `templateId`, `label`, `recorded` (`revision`, `software`, `model`, `effort`, `extraFlags`,
+`permissionProfile` as its session ran, `templateProfile` as its template had it, `accountId`; `null` for a worker from
+before Hivemind recorded the revision) and `current` (the template now, `null` once deleted).
+
+- **The card.** Its Resume card, and the restart recovery list, say what it resumes with: "Resumes with the settings
+  it was running with: Codex, revision 3, Development permissions." The card's Software, model and effort show them
+  (in an agent's **Resume…**, the fields at the top start from them), its Account select's empty choice is the
+  template's account then (**Auto** for none), and the command preview has its CLI flags and profile. A field changed
+  on the card still wins; another CLI on the card starts from that CLI's defaults, without the template's flags. A
+  conversation found in another account's folder still pins that account
+  ([Resuming a conversation](accounts.md#resuming-a-conversation)).
+- **The template changed since.** When the template's current revision launches differently (a revision that changed
+  only the label or description does not count), the card says so, "Codex changed since it started (revision 3, now
+  5).", and offers **Use the template's current settings**, then **Use the recorded settings** to go back. A worker
+  resumed with the current settings runs that revision from then on: its card remembers it, so its next resume from
+  this Mac starts there (a launch the server records later wins again).
+- **Permissions.** The profile is exactly the one its session ran with, a profile a brain's
+  [relaunch](#the-projects-maximum-and-relaunches) widened included. A resume is yours, so the project's permission
+  maximum, which limits only what brains do on their own, does not cap it, even when you lowered the maximum since. The
+  template's current settings run its current profile.
+- **Not read yet.** Until the recorded settings are read the card waits ("Reading the settings it was running with…");
+  if they cannot be read it says why, with **Retry**, and does not launch. Restart recovery leaves such a worker
+  offered, with the reason. A worker whose template was deleted resumes with what it recorded; one that recorded
+  nothing resumes with its template's current settings.
+- **Older launches.** A launch recorded before these settings were kept (Hivemind 0.11 and earlier) has the revision,
+  Software, model and effort only: its CLI flags, profile and account are its template's, at that revision when the
+  template is still at it, else as they are now. Its session's profile, when a brain's launch recorded it, still counts.
+
+The resume itself is the apps' own launch, as for any employee: it does not pass the template's environment variables
+or secrets, which only a launch from the queue or **From a template…** carries.
+
 ## Statistics
 
 The template list shows one line per template, and the editor of a saved template a **Statistics** section, so Human can
@@ -114,7 +158,8 @@ from what it said it needed, by a conservative keyword match (for example "permi
 permissions, "approval" or "sign-off" Human authorization, "not installed" or "VPN" environment, "which approach" or
 "should we" a decision); a block that matches none is `other`. The editor says how many reasons were estimated.
 
-**Revisions.** Each worker records what it runs: the template's id, label, revision, Software, model and effort. A
+**Revisions.** Each worker records what it runs: the template's id, label, revision, Software, model and effort (and
+its CLI flags, permission profile and account, which [resumes](#resuming-a-template-worker) read). A
 reserved worker records them in `agents.template_snapshot`, whoever started it; a brain's launch also records them in
 `launch_requests.template_snapshot`, at request and again at dispatch, as Human may edit the template while the launch
 waits, and statistics use what Hivemind Server.app actually started. **From a template…** sends the revision it built
@@ -320,6 +365,9 @@ its secrets from the Keychain. A validation error names the field and the reason
 | `PUT /api/ui/worker-templates/:id` | `{expectedRevision, slug?, spec}` | the template |
 | `DELETE /api/ui/worker-templates/:id?revision=N` | | `{ok: true}` |
 | `GET /api/ui/projects/:project/worker-templates/stats?window=30d` | | [statistics](#statistics) of every template of the project |
+
+`GET /api/ui/agents/recorded-launches` returns what each worker started from a template last ran
+([Resuming a template worker](#resuming-a-template-worker)).
 
 `POST /api/ui/worker-templates/:id/reserve` with `{label?, revision?}` reserves a worker from the template and returns
 `{agent, ticket}` (`201`), or `409` when `revision` is no longer the template's; see

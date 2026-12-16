@@ -12,8 +12,8 @@ Object.assign(globalThis, { localStorage: {
   getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); },
   removeItem: (key: string) => { store.delete(key); }, clear: () => store.clear(),
 } });
-const { accountFolder, approximateSize, conversationProblem, newestConversations, resolvedAccountProblem, withConversation } =
-  await import("./resume-launch.ts");
+const { accountFolder, approximateSize, conversationProblem, newestConversations, resolvedAccountProblem, resumeSeat, templateShared,
+  unpinnedAccount, withConversation } = await import("./resume-launch.ts");
 const { emptyTune, loadLaunchSettings, rememberPlaces, rememberTunes, LAUNCH_STORE } = await import("./launch-settings.ts");
 
 const host = "20000000-0000-4000-8000-000000000001";
@@ -133,4 +133,38 @@ test("the sheet keeps each card's host, pin and where its conversation was found
   assert.deepEqual({ host: placed.Atlas!.host, lastAccount: placed.Atlas!.lastAccount, account: placed.Atlas!.account,
     conversation: placed.Atlas!.conversation }, { host: "", lastAccount: "cp", account: "cp", conversation: "c1" });
   assert.deepEqual(placed.Dee, { ...emptyTune(), host });
+});
+
+test("a template worker's card resumes over its template settings: their software, model, flags, profile and account", () => {
+  const sheet = { software: "claude", extraFlags: "--verbose", model: "opus", effort: "", cdWorktree: true, passProject: true, adoptUntrusted: true };
+  const ran = { revision: 2, software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search", permissionProfile: "development" as const,
+    accountId: "xw" };
+  const shared = templateShared(sheet, ran);
+  assert.deepEqual(shared, { ...sheet, software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search" });
+  const agent = { id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: null, project: "acme", templateId: "tpl" } as never;
+  const hive = { id: "p1", slug: "acme", name: "Acme", worktree: "/Users/me/acme" } as never;
+  const context = { project: { id: "p1", slug: "acme" }, hivemindMcp: { command: "hivemind-mcp", args: [], env: {} } };
+  const seat = (tune = emptyTune()) => resumeSeat({ agent, hive, projectSlug: "acme", shared, tune, context,
+    workspacePath: "/Users/me/acme", permissionProfile: ran.permissionProfile, environmentFor: () => ({ environment: null, error: null }) });
+  const launched = seat();
+  assert.ok(launched.ok);
+  assert.match(launched.launch.command, /codex -s workspace-write .*-m gpt-6-sol .*--search/);
+  // Another CLI on the card starts from its own defaults, without the template's flags, but keeps the profile.
+  const other = seat({ ...emptyTune(), software: "claude" });
+  assert.ok(other.ok);
+  assert.match(other.launch.command, /claude-settings development/);
+  assert.doesNotMatch(other.launch.command, /--search|gpt-6-sol/);
+  // A card without its own pin takes its template's for that driver (Auto: ""), and the sheet's for another.
+  assert.equal(unpinnedAccount("codex", ran, { codex: "sheet" }), "xw");
+  assert.equal(unpinnedAccount("codex", { ...ran, accountId: null }, { codex: "sheet" }), "");
+  assert.equal(unpinnedAccount("claude", ran, { claude: "cw" }), "cw");
+  assert.equal(unpinnedAccount("codex", null, { codex: "sheet" }), "sheet");
+});
+
+test("a card keeps the template settings its last resume started from, and drops them when they are off", () => {
+  const ran = { templateId: "tpl", revision: 3, software: "codex", model: "", effort: "", extraFlags: "", permissionProfile: "full", accountId: null };
+  store.set(LAUNCH_STORE, JSON.stringify({ tunes: { Atlas: { ...emptyTune(), ran }, Bea: { ...emptyTune(), ran: { ...ran, revision: "3" } } } }));
+  const { tunes } = loadLaunchSettings();
+  assert.deepEqual(tunes.Atlas!.ran, ran);
+  assert.deepEqual(tunes.Bea, emptyTune());
 });

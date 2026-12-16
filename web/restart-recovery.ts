@@ -5,19 +5,23 @@ import {
 } from "../src/shared/accounts.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { codexSessionTitle, type LaunchCommand, type LaunchContext } from "../src/shared/launch-prompt.ts";
+import { templateResume, type RanSettings, type RecordedLaunchesView } from "../src/shared/recorded-launch.ts";
 import { ownedLiveSession, ownsSession } from "./agent-runtime.ts";
 import { api, type AccountsView } from "./api.ts";
 import { launchWithClone, RELAUNCH_GAP_MS, type CloneHub, type CloneUi } from "./CloneLaunch.tsx";
 import { emptyTune, keptEnvironment, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import { terminalSessionLaunchProblem, type RecoveredSession, type TerminalSessionLaunch } from "./native-bridge.ts";
-import { conversationAccounts, conversationProblem, resolvedAccountProblem, resumeSeat, withConversation } from "./resume-launch.ts";
+import {
+  conversationAccounts, conversationProblem, ranSettings, resolvedAccountProblem, resumeSeat, templateShared, unpinnedAccount, withConversation,
+} from "./resume-launch.ts";
 import { accountOutcome } from "./TemplateLaunch.tsx";
 import { agentTerminalSession, type TerminalHub, type TerminalState } from "./use-terminal.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind Server.app records the sessions that run, and
 // after a restart of the app, the Mac or a host it offers the ones that are gone. The page maps each to its employee
 // and resumes the ones Human picks where they ran: on their host, with their account and their last conversation,
-// through the same command, account resolution and broker launch as Resume same employees.
+// through the same command, account resolution and broker launch as Resume same employees. A worker started from a
+// template resumes with the settings it was running with (docs/worker-templates.md#resuming-a-template-worker).
 
 /** A lost session and the employee it ran. */
 export type RecoveredAgent = { agent: Agent; session: RecoveredSession };
@@ -82,10 +86,11 @@ function batches<T extends { launch: TerminalSessionLaunch }>(seats: readonly T[
  * Resumes `picked` where they ran (docs/terminal-broker.md#restart-recovery). For each: its last conversation on the
  * host it ran on (this Mac's from the server's scan, a host's from the broker's, looking back to when its session
  * started), the account it started under pinned unless the conversation lives in another account's folder, and its
- * Resume card's software, model and environment (else the sheet's). One whose conversation is not found, or whose
- * account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same employees.
- * The others start in the background, in batches the app takes, a missing project folder on a host cloned once Human
- * agrees.
+ * Resume card's software, model and environment (else the sheet's; a worker started from a template, the template
+ * settings it was running with, as the server has them now, or its template's current ones for the ids in
+ * `useCurrent`). One whose conversation is not found, whose account cannot be checked, or whose recorded settings cannot
+ * be read, does not start: it says why in `failed`, and Human chooses in Resume same employees. The others start in
+ * the background, in batches the app takes, a missing project folder on a host cloned once Human agrees.
  */
 export async function resumeRecovered(input: {
   picked: readonly RecoveredAgent[];
@@ -95,6 +100,8 @@ export async function resumeRecovered(input: {
   accounts: AccountsView | null;
   settings: LaunchSettings;
   clone: CloneUi;
+  /** Template workers to resume with their template's current settings rather than the recorded ones. */
+  useCurrent?: ReadonlySet<string>;
   progress?: (text: string) => void;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<RecoveryResult> {
@@ -129,6 +136,17 @@ export async function resumeRecovered(input: {
     }
   }));
 
+  // What each worker started from a template ran, as the server has it now.
+  let launches: RecordedLaunchesView | null = null;
+  if (picked.some(({ agent }) => agent.templateId && !failed[agent.id])) {
+    try {
+      launches = await api.recordedLaunches();
+    } catch (error) {
+      const why = `Cannot read the settings it was running with: ${String((error as Error).message || error)}. Try again.`;
+      for (const { agent } of picked) if (agent.templateId) failed[agent.id] ??= why;
+    }
+  }
+
   // The Hivemind connection of each project on each host, as the Launch sheet asks for it.
   const contexts = new Map<string, Promise<{ context?: LaunchContext; error?: string }>>();
   const contextOf = (slug: string, host: string) => {
@@ -141,7 +159,7 @@ export async function resumeRecovered(input: {
   };
 
   type Seat = { agent: Agent; tune: Tune; software: string; pin: string; launch: TerminalSessionLaunch;
-    build: (account: LaunchAccount | null) => LaunchCommand };
+    build: (account: LaunchAccount | null) => LaunchCommand; ran?: RanSettings };
   const seats: Seat[] = [];
   for (const { agent, session } of picked) {
     if (failed[agent.id]) continue;
@@ -155,23 +173,27 @@ export async function resumeRecovered(input: {
       continue;
     }
     const stored = settings.tunes[agent.name] ?? emptyTune();
+    const entry = agent.templateId ? launches?.workers[agent.id] : undefined;
+    const plan = entry ? templateResume(entry, { ran: stored.ran, useCurrent: input.useCurrent?.has(agent.id) }) : null;
+    const shared = plan ? templateShared(settings, plan.settings) : settings;
     // The account it started under (else the one it last ran under), while the catalog still has it.
     const known = (id: string | undefined) => id && catalog?.some(account => account.id === id &&
       (!session.driver || id !== session.account || account.driver === session.driver)) ? id : undefined;
     const recorded = known(session.account) ?? known(stored.lastAccount);
-    const tune: Tune = { ...withConversation(stored, found, settings.software, { preferred: recorded, catalog: catalog ?? undefined }), host };
+    const tune: Tune = { ...withConversation(stored, found, shared.software, { preferred: recorded, catalog: catalog ?? undefined }), host };
     const { context, error: contextError } = await contextOf(project.slug, host);
     const seat = resumeSeat({
-      agent, hive: project, projectSlug: project.slug, shared: settings, tune, context, contextError,
+      agent, hive: project, projectSlug: project.slug, shared, tune, context, contextError, permissionProfile: plan?.settings.permissionProfile,
       workspacePath: project.worktree ?? "", environmentFor: key => keptEnvironment(settings.environments, key),
     });
     if (!seat.ok) { failed[agent.id] = seat.error; continue; }
     const driver = accountDriverForSoftware(seat.software);
-    const pin = driver ? tune.account ?? settings.accountPins[driver] ?? "" : "";
+    const pin = driver ? tune.account ?? unpinnedAccount(driver, plan?.settings ?? null, settings.accountPins) : "";
     const problem = conversationProblem({ tune, software: seat.software, host, pin, catalog, hostLabel,
       catalogProblem: "The accounts could not be read, so its account cannot be checked. Try again." });
     if (problem) { failed[agent.id] = `${problem} ${chooseInSheet}`; continue; }
-    seats.push({ agent, tune, software: seat.software, pin, build: seat.build, launch: {
+    seats.push({ agent, tune, software: seat.software, pin, build: seat.build,
+      ...(plan && entry ? { ran: ranSettings(entry.templateId, plan.settings) } : {}), launch: {
       project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...seat.launch,
       session: agentTerminalSession(agent),
       ...(seat.environment ? { environment: seat.environment } : {}),
@@ -241,6 +263,8 @@ export async function resumeRecovered(input: {
     done += batch.length;
   }
   const remembered: Record<string, Tune> = {};
-  for (const seat of ready) if (started.includes(seat.agent.id)) remembered[seat.agent.name] = seat.tune;
+  for (const seat of ready) {
+    if (started.includes(seat.agent.id)) remembered[seat.agent.name] = seat.ran ? { ...seat.tune, ran: seat.ran } : seat.tune;
+  }
   return { failed, started, tunes: remembered };
 }

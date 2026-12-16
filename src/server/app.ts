@@ -135,6 +135,11 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
       Number.isSafeInteger(since) && since >= 0 ? since : undefined) });
   });
+  // What each worker started from a template last ran, and its template now (docs/worker-templates.md#resuming-a-template-worker).
+  ui.get("/agents/recorded-launches", c => {
+    hive.identity.getAgent("human");
+    return c.json(hive.workerOrchestration.recordedLaunches());
+  });
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));
   ui.get("/read-state", c => c.json(hive.reads.readSnapshot(hive.identity.getAgent("human"))));
