@@ -73,7 +73,11 @@ or on a remote host. It is information only: nothing warns or acts on a size. Se
 [Conversation size](terminal-broker.md#conversation-size). Current template settings are labelled separately from the running process;
 they may have changed since launch. A deleted template retains only its saved label. Fixed agents have no persisted software/model profile: Resume asks
 Human to choose the launch settings. Stop is an explicit native broker action, available only for a verified running
-session. A missing broker connection means unknown, not stopped. Resume/Stop do not change an identity's role or
+session, and it ends only the exact session Human confirmed: its host, name and the time tmux created it. If that
+session ends, or another takes its name (a relaunch or a resume), while Human is asked, the confirmation is withdrawn,
+and so is a Stop chosen before removal, and Human checks it again. Right before the stop the panel checks the session
+on the broker's latest list, and the broker checks it once more itself: a later session of the same name is never
+killed. A missing broker connection means unknown, not stopped. Resume/Stop do not change an identity's role or
 silently launch a task-bound worker outside its task controls.
 
 Removal previews the unfinished tasks that will be cancelled and those that will lose their reviewer. Its confirmation

@@ -49,8 +49,8 @@ export function recordedAgentSession(agent: AgentIdentity, roster: Roster,
   return matches.length === 1 ? matches[0]! : null;
 }
 
-/** Native Stop requires a connected broker and one live session owned by the agent's name. */
-export function verifiedStopSession(agent: Agent, agents: readonly Agent[], terminals: TerminalState): string | null {
+/** Native Stop requires a connected broker and one live session owned by the agent's name: that session, else null. */
+export function verifiedStopEntry(agent: Agent, agents: readonly Agent[], terminals: TerminalState): TerminalSessionInfo | null {
   if (!terminals.native || terminals.broker !== 'connected' || !terminals.sessions || !agent.project ||
       agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
   const label = agentSessionLabel(agent);
@@ -60,11 +60,26 @@ export function verifiedStopSession(agent: Agent, agents: readonly Agent[], term
   const session = matches[0]!;
   if (agents.some(other => other.id !== agent.id && other.project === agent.project &&
       other.terminalSession === session.name && other.removedAt === undefined && other.archivedAt === undefined)) return null;
-  return session.name;
+  return session;
 }
 
-/** The exact session a Needs you card names: its host (null for this Mac), name and tmux creation time. */
+/** The name of verifiedStopEntry's session. */
+export function verifiedStopSession(agent: Agent, agents: readonly Agent[], terminals: TerminalState): string | null {
+  return verifiedStopEntry(agent, agents, terminals)?.name ?? null;
+}
+
+/** The exact session Needs you or the agent panel's Stop names: its host (null for this Mac), name and tmux creation time. */
 export type ExpectedSession = { name: string; host: string | null; createdAt: number };
+
+/** `session` as a kill with `expect` names it; null for none. */
+export function expectedSession(session: TerminalSessionInfo | null): ExpectedSession | null {
+  return session && { name: session.name, host: session.host ?? null, createdAt: session.createdAt };
+}
+
+/** Whether `a` and `b` are one session: same host, name and creation time (a later session of the same name is another). */
+export function sameSession(a: ExpectedSession | null, b: ExpectedSession | null): boolean {
+  return Boolean(a && b && a.name === b.name && a.host === b.host && a.createdAt === b.createdAt);
+}
 
 /**
  * What Needs you's Stop may end for `agent`: the broker's live session that is exactly `expected` (same host, name and

@@ -320,7 +320,7 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
-| `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone; a host whose list fails now is refused (`internal`), its last list notwithstanding. |
+| `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop, and the agent panel's Stop session): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone; a host whose list fails now is refused (`internal`), its last list notwithstanding. |
 | `attach.command` | `session` name | `attach.command`: the line a Terminal.app window runs to attach to the session wherever it runs. Hivemind.app asks only for a [remote host](remote-hosts.md#sessions-and-terminals)'s session. Refused as `attach` is, with the same codes. |
 | `secrets.list` | `template` id | `secrets` |
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
