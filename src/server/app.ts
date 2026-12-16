@@ -18,12 +18,15 @@ import { installLauncherChannel } from "./launcher-channel.ts";
 import { lastConversations } from "./cli-conversations.ts";
 import { sendAgentMessage } from './agent-send.ts';
 import { parseByteRange } from "./byte-range.ts";
+import { workLabel, type DiagnosticsSnapshot } from "./diagnostics.ts";
 
 export type AppHooks = {
   /** Trusted listener origin for launched agents' MCP clients, never proxy/request headers. */
   serverOrigin?: () => string;
   /** Hivemind Server.app's per-start secret (instance-proof.ts); null or absent answers the challenge with 404. */
   instanceSecret?: Buffer | null;
+  /** The slow statements and event-loop stalls so far (docs/diagnostics.md); null or absent while diagnostics are off. */
+  diagnostics?: () => DiagnosticsSnapshot | null;
 };
 /**
  * Only the safe preview list (INLINE_MIMES) is served inline under its own type. Any other type, HTML
@@ -80,6 +83,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   const health = (c: Context) => c.json({ ok: true, name: "hivemind" });
   const app = new Hono();
   app.onError(onError);
+  // First: what a stall or a slow statement names as running is the request's route.
+  app.use("*", workLabel);
   app.get("/api/health", health);
   installInstanceProof(app, hooks.instanceSecret ?? null);
   installLauncherChannel(app, hive, hooks.instanceSecret ?? null);
@@ -105,6 +110,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     if (host !== null && !hive.hosts.get(host)) throw new HiveError(404, "Host not found");
     return c.json(launchContext(hive.home, serverOrigin(c.req.url), slug ? hive.projects.getProjectBySlug(slug) : undefined, host));
   });
+  // Read-only: the slowest statements and worst event-loop stalls of this period and the last summary (docs/diagnostics.md).
+  ui.get("/diagnostics", c => c.json({ diagnostics: hooks.diagnostics?.() ?? null }));
   // The remote hosts Server.app reported (docs/remote-hosts.md#hosts): id, label and online only; empty with no host.
   ui.get("/hosts", c => {
     hive.identity.getAgent("human");
@@ -557,6 +564,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   // What a remote host reaches: the agent API (join and claim included) and the health check `hivemind doctor` reads.
   const agentApp = new Hono();
   agentApp.onError(onError);
+  agentApp.use("*", workLabel);
   agentApp.notFound(c => c.json({ error: "Not found" }, 404));
   agentApp.get("/api/health", health);
   agentApp.route('/api/agent', agent);

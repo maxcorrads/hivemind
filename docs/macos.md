@@ -30,7 +30,8 @@ listens on, and the last error line when there is one. From the menu you can:
   `~/.hivemind`, passed to the server as `HIVEMIND_HOME`). Changing either
   restarts a running server on the new setting; a server you stopped stays
   stopped.
-- **Show Logs** opens the server log in Console.
+- **Show Logs** opens the server log in Console. It also holds the server's
+  [slow-query and event-loop lines](diagnostics.md).
 - **Launch at Login** registers the app as a login item. When macOS wants you
   to approve it, the item reads "(needs approval)" and the app opens
   System Settings → General → Login Items.

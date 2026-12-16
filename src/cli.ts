@@ -124,7 +124,8 @@ export async function runCli(argv: string[]): Promise<void> {
 
   if (cmd === "serve") {
     const { startServer } = await import("./server/serve.ts");
-    const running = startServer(serveOptions(argv));
+    const { diagnosticsSettings } = await import("./server/diagnostics.ts");
+    const running = startServer({ ...serveOptions(argv), diagnostics: diagnosticsSettings() });
     stopOnSignals(running.shutdown);
     return;
   }
