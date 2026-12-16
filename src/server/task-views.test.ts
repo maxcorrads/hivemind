@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hive } from './hive.ts';
 import { createApp } from './app.ts';
-import { storedSnapshot, updateRows } from './test-fixtures.ts';
+import { insertRow, storedSnapshot, updateRows } from './test-fixtures.ts';
 import { HiveError } from '../shared/types.ts';
 import type { TaskSnapshot } from '../shared/tasks.ts';
 import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
@@ -64,6 +64,55 @@ test('Human cross-channel tasks paginate by updatedAt and id after project filte
   assert.throws(() => f.hive.taskViews.list(f.human, { cursor: 'tampered' }), status(400));
   assert.throws(() => f.hive.taskViews.list(f.human, { limit: 101 }), status(400));
   assert.throws(() => f.hive.taskViews.get(f.human, randomUUID()), status(404));
+});
+
+test('a channel filter lists one channel\'s tasks, binds the cursor and keeps only its empty jobs', async t => {
+  const f = fixture(t);
+  const ops = f.hive.channels.createChannel(f.brainA, { name: 'ops', type: 'private', memberNames: [f.workerA.name] });
+  const inOps = (objective: string) => f.hive.tasks.assign(f.brainA, { requestId: randomUUID(), worker: f.workerA.name,
+    channel: ops.id, contract: contract(objective) }).task;
+  const o1 = inOps('Ops one'), elsewhere = f.assign('alpha', 'Default channel'), o2 = inOps('Ops two'), o3 = inOps('Ops three');
+  f.timestamp(o1.id, 4000); f.timestamp(elsewhere.id, 5000); f.timestamp(o2.id, 3000); f.timestamp(o3.id, 2000);
+  const request = f.hive.messages.postMessage(f.human, { channel: ops.id, body: 'Please plan the release' });
+  const opsJob = f.hive.jobs.event(f.brainA, { requestId: randomUUID(), type: 'open', title: 'Ops request', originMessageId: request.id });
+  const otherJob = f.hive.jobs.event(f.brainA, { requestId: randomUUID(), type: 'open', title: 'Unplaced request' });
+
+  const first = f.hive.taskViews.list(f.human, { projectId: f.alpha.id, channelId: ops.id, limit: 2 });
+  assert.deepEqual(first.items.map(item => item.task.id), [o1.id, o2.id], 'filtered before the limit');
+  assert.deepEqual(first.jobs.map(job => job.id), [opsJob.id], 'an empty job shows under the channel its request was posted in');
+  const second = f.hive.taskViews.list(f.human, { projectId: f.alpha.id, channelId: ops.id, limit: 2, cursor: first.nextCursor! });
+  assert.deepEqual(second.items.map(item => item.task.id), [o3.id]);
+  assert.equal(second.nextCursor, null);
+  assert.throws(() => f.hive.taskViews.list(f.human, { projectId: f.alpha.id, cursor: first.nextCursor! }), status(400),
+    'a filtered cursor does not page the unfiltered list');
+  const unfiltered = f.hive.taskViews.list(f.human, { projectId: f.alpha.id, limit: 1 });
+  assert.deepEqual(unfiltered.items.map(item => item.task.id), [elsewhere.id]);
+  assert.deepEqual(new Set(unfiltered.jobs.map(job => job.id)), new Set([opsJob.id, otherJob.id]));
+  assert.throws(() => f.hive.taskViews.list(f.human, { projectId: f.alpha.id, channelId: ops.id, cursor: unfiltered.nextCursor! }), status(400));
+  assert.deepEqual(f.hive.taskViews.list(f.human, { projectId: f.beta.id, channelId: ops.id }).items, [], 'the channel is not in that project');
+
+  const app = createApp(f.hive);
+  const listed = async (query: string) => { const response = await app.request(`/api/ui/tasks?${query}`);
+    return { status: response.status, body: await response.json() as { items: Array<{ task: { id: string } }> } }; };
+  assert.deepEqual((await listed(`project=alpha&channel=${ops.id}`)).body.items.map(item => item.task.id), [o1.id, o2.id, o3.id]);
+  assert.deepEqual((await listed('project=alpha&channel=ops')).body.items.map(item => item.task.id), [o1.id, o2.id, o3.id], 'by name in the project');
+  assert.equal((await listed('project=beta&channel=ops')).status, 404);
+  assert.equal((await listed('channel=missing')).status, 404);
+});
+
+test('a channel filter by id is never shadowed by a channel named after that id', async t => {
+  const f = fixture(t);
+  const id = randomUUID();
+  // The channel named after the id exists first, so a lookup that takes any id-or-name match in table order finds it.
+  const shadow = f.hive.channels.createChannel(f.brainA, { name: id, type: 'private', memberNames: [f.workerA.name] });
+  assert.equal(shadow.name, id);
+  insertRow(f.hive, 'channels', { id, name: 'target', type: 'private', topic: null, created_by: 'human', created_at: Date.now(),
+    project_id: f.alpha.id });
+  f.hive.tasks.assign(f.brainA, { requestId: randomUUID(), worker: f.workerA.name, channel: shadow.id, contract: contract('In the shadow') });
+  assert.equal(f.hive.channels.getChannel(id, f.alpha.id).id, id);
+  assert.equal(f.hive.channels.getChannel(id).id, id);
+  const response = await createApp(f.hive).request(`/api/ui/tasks?project=alpha&channel=${id}`);
+  assert.deepEqual((await response.json() as { items: unknown[] }).items, [], 'the shadowing channel\'s task is not listed');
 });
 
 test('page jobs include referenced jobs and active empty jobs in scope', t => {

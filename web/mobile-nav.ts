@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Channel } from "../src/shared/types.ts";
+import { projectTasks } from "./nav-model.ts";
 import type { InboxBox, Sel } from "./selection.ts";
 
 /** Keep in sync with the `@media (max-width: 960px)` block in styles.css. */
@@ -32,7 +33,7 @@ export function mobileTab(screen: MobileScreen): MobileTab | null {
  */
 export function tabTarget(tab: MobileTab, project: string, inboxBox: InboxBox): Sel {
   if (tab === "activity") return { kind: "inbox", project, box: inboxBox };
-  if (tab === "tasks") return { kind: "tasks", project };
+  if (tab === "tasks") return projectTasks(project);
   return { kind: tab, project };
 }
 

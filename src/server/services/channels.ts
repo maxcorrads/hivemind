@@ -141,9 +141,9 @@ export class ChannelService implements ChannelAccess {
   getChannel(reference: string, projectId?: string | null): Channel {
     const idOrName = normalizeChannelReference(reference);
     if (projectId) {
-      const scoped = this.db.prepare(
-        `SELECT * FROM channels WHERE project_id = ? AND (id = ? OR lower(name) = lower(?))`,
-      ).get(projectId, idOrName, idOrName) as ChannelRow | undefined;
+      // An exact id wins over a channel whose name happens to be that id.
+      const scoped = (this.db.prepare("SELECT * FROM channels WHERE project_id = ? AND id = ?").get(projectId, idOrName)
+        ?? this.db.prepare("SELECT * FROM channels WHERE project_id = ? AND lower(name) = lower(?)").get(projectId, idOrName)) as ChannelRow | undefined;
       if (!scoped) throw new HiveError(404, "Channel not found");
       return this.mapChannel(scoped);
     }

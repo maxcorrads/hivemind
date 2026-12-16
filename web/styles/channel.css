@@ -16,7 +16,6 @@
 .channel-tabs.seg > [role=tab] { padding: 4px 10px; border: 0; border-radius: 6px; font-size: 12.5px; font-weight: 500; color: var(--mute); }
 .channel-tabs.seg > [role=tab]:hover { color: var(--ink); }
 .channel-tabs.seg > [role=tab][aria-selected=true] { font-weight: 600; color: var(--ink); }
-.channel-tabs .tab-count { min-width: 0; padding: 0; border-radius: 0; background: none; font-family: var(--mono); font-size: 11px; font-weight: 400; color: var(--ink2); }
 .channel-h-tools { flex: none; display: flex; align-items: center; gap: 6px; }
 
 .member-stack > summary { display: flex; align-items: center; height: 30px; gap: 6px; padding: 0 8px 0 6px; border: 1px solid var(--line); border-radius: 7px; }
@@ -36,6 +35,9 @@
 .dm-avatars .avatar:not(.sm) { width: 28px; height: 28px; border-radius: 7px; font-size: 11px; }
 .dm-avatars .avatar + .avatar { margin-left: -4px; box-shadow: 0 0 0 2px var(--surface); }
 .dm-title > h1 { flex: 0 1 auto; }
+/* The open-task count opens the project's Tasks view filtered to this DM; it keeps its place when the status line gives way. */
+.dm-tasks { flex: none; padding: 0; font-size: 13px; white-space: nowrap; color: var(--mute); text-decoration: underline; text-underline-offset: 2px; }
+.dm-tasks:hover { color: var(--ink); }
 .role-pill { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 11px; line-height: 1.4; color: var(--ink2); }
 
 .channel-panel { padding: 16px 20px; }

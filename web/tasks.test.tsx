@@ -8,8 +8,7 @@ import type { ChannelPayload } from './api.ts';
 import { selectThread, beginThreadLoad, failThreadLoad, receiveThreadMessage, receiveThreadTask, receiveThreadSnapshot, reconcileTask, threadRedirect } from './thread-state.ts';
 import { ApiError } from './api.ts';
 import { relativeTime } from './RelativeTime.tsx';
-import { isOpenTask, taskSteps } from './task-progress.ts';
-import { TaskList } from './ChannelDesk.tsx';
+import { taskSteps } from './task-progress.ts';
 
 const task: TaskSnapshot = { id: 'fixture', channelId: 'room', assignerId: 'b', assignerName: 'Brain', workerId: 'w', workerName: 'Worker',
   revision: 1, contractVersion: 1, state: 'sent', dispatchSeq: 1, receivedAt: null, lastEventSeq: 1, updatedAt: 0,
@@ -267,8 +266,6 @@ test('task stepper walks sent → accepted → blocked/result → reviewed and n
   assert.match(html, /class="task-chip tone-warn">blocked</);
   // The disclaimers live in one info tooltip instead of repeating under every section.
   assert.equal(html.match(/role="note"/g)?.length, 1);
-  assert.equal(isOpenTask('blocked'), true); assert.equal(isOpenTask('accepted_complete'), false); assert.equal(isOpenTask('rejected'), false);
-  assert.equal(isOpenTask('cancelled'), false);
   const cancelled = renderToStaticMarkup(<TaskCard task={{ ...task, state: 'cancelled', cancellation: { reason: 'Superseded by #12', at: 1 } }} />);
   assert.match(cancelled, /tone-fail">cancelled</); assert.match(cancelled, /Cancelled: Superseded by #12/);
 });
@@ -279,17 +276,6 @@ test('relative times read as distances from now', () => {
   assert.equal(relativeTime(0, 2 * 3_600_000), '2h ago');
   assert.equal(relativeTime(0, 3 * 86_400_000), '3d ago');
   assert.equal(relativeTime(10 * 60_000, 0), 'in 10m');
-});
-
-test('channel Tasks tab lists each task with its chip and opens its thread', () => {
-  const html = renderToStaticMarkup(<TaskList now={600_000} activeId="b" onOpen={() => undefined} error={null} page={{ hasMore: true, items: [
-    { id: 'a', channelId: 'room', state: 'accepted', workerName: 'Worker', assignerName: 'Brain', revision: 2, updatedAt: 0, objective: 'Parse <b>input</b>' },
-    { id: 'b', channelId: 'room', state: 'accepted_complete', workerName: 'Worker', assignerName: 'Brain', revision: 4, updatedAt: 540_000, objective: 'Ship' },
-  ] }} />);
-  assert.match(html, /tone-active">accepted</); assert.match(html, /tone-done">accepted complete</);
-  assert.ok(html.includes('Parse &lt;b&gt;input&lt;/b&gt;')); assert.match(html, /10m ago/); assert.match(html, /1m ago/);
-  assert.match(html, /aria-current="true"/); assert.match(html, /100 most recently updated/);
-  assert.match(renderToStaticMarkup(<TaskList page={{ items: [], hasMore: false }} error={null} activeId={null} onOpen={() => undefined} />), /No structured tasks/);
 });
 
 test('a thread opened under the wrong channel redirects to the channel that owns it', () => {

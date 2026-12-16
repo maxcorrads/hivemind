@@ -38,7 +38,7 @@
 .status-menu [role=menuitemradio] { width: 100%; min-height: 30px; padding: 0 8px; border-radius: 6px; font-size: 13px; text-transform: none; }
 .status-menu [role=menuitemradio][aria-checked=true] { font-weight: 600; background: var(--active); }
 
-/* Task state chip, here and in the channel's Tasks tab: the tone-chip look keyed by taskTone(). The dot is painted
+/* Task state chip, here and in the Tasks view: the tone-chip look keyed by taskTone(). The dot is painted
    in the background and the box is inline-block so ::first-letter can sentence-case the raw state ("accepted complete"). */
 .task-chip { --tone: var(--accent); display: inline-block; padding: 2px 8px 2px 19px; border-radius: 999px; font-size: 11.5px; font-weight: 600;
   line-height: 16px; white-space: nowrap; color: var(--accent); text-transform: none; }

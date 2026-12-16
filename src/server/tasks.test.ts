@@ -8,7 +8,7 @@ import { createApp } from './app.ts';
 import { waitWireBytes } from './wait-format.ts';
 import { WAIT_MAX_BYTES, type Agent } from '../shared/types.ts';
 import type { TaskAction, TaskSnapshot } from '../shared/tasks.ts';
-import { countRows, countTables, failWrites, findRow, inboxCursor, listRows, markInboxRead, removeChannelMember, seedAgedInboxReceipts, type FailureOptions } from './test-fixtures.ts';
+import { countRows, countTables, failWrites, findRow, inboxCursor, listRows, markInboxRead, removeChannelMember, seedAgedInboxReceipts, updateRows, type FailureOptions } from './test-fixtures.ts';
 
 const contract = () => ({ objective: 'Add a parser for the fixture format', scope: ['parser and focused tests'],
   nonGoals: ['No deployment'], acceptanceCriteria: ['Existing inputs still parse'], dependencies: [],
@@ -345,10 +345,11 @@ test('UI lists a channel\'s tasks newest first and redirects a thread opened und
   f.event(second.id, f.worker.agent, { type: 'accept' });
   const listed = await app.request(`/api/ui/channels/${first.channelId}/tasks`);
   assert.equal(listed.status, 200);
-  const page = await listed.json() as { items: Array<{ id: string; state: string; objective: string }>; hasMore: boolean };
+  const page = await listed.json() as { items: Array<{ id: string; state: string; objective: string }>; hasMore: boolean; open: number };
   assert.deepEqual(page.items.map(item => item.id), [second.id, first.id]);
   assert.equal(page.items[0]!.state, 'accepted'); assert.equal(page.items[1]!.objective, contract().objective);
   assert.equal(page.hasMore, false);
+  assert.equal(page.open, 2);
   // #224: a task thread from one channel opened next to an unrelated DM names its real channel instead of rendering there.
   const dm = f.hive.channels.openDm(human, f.brain.agent.name);
   assert.notEqual(dm.id, first.channelId);
@@ -362,6 +363,24 @@ test('UI lists a channel\'s tasks newest first and redirects a thread opened und
   assert.equal(((await right.json()) as { task: TaskSnapshot }).task.id, first.id);
   const unknown = await app.request(`/api/ui/channels/${dm.id}/messages?threadId=${crypto.randomUUID()}`);
   assert.equal(unknown.status, 200);
+});
+
+test('a channel\'s open-task count covers every task, not only the 100 listed', t => {
+  const f = fixture(t); const human = f.hive.identity.getAgent('human');
+  const oldest = f.assign().task;
+  const newer = Array.from({ length: 100 }, () => f.assign().task);
+  assert.ok(newer.every(task => task.channelId === oldest.channelId), 'one task DM');
+  // The newest 100 are finished, so the one open task is not in the list.
+  for (const [i, task] of newer.entries()) {
+    const snapshot = JSON.parse(String(findRow(f.hive, 'task_records', { id: task.id })!.snapshot)) as TaskSnapshot;
+    updateRows(f.hive, 'task_records', { snapshot: JSON.stringify({ ...snapshot, state: i % 2 ? 'accepted_complete' : 'cancelled',
+      updatedAt: oldest.updatedAt + 1 + i }) }, { id: task.id });
+  }
+  const page = f.hive.tasks.listForChannel(human, oldest.channelId);
+  assert.equal(page.items.length, 100);
+  assert.ok(!page.items.some(item => item.id === oldest.id));
+  assert.equal(page.hasMore, true);
+  assert.equal(page.open, 1);
 });
 
 test('project deletion removes task events and snapshots', t => {

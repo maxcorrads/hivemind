@@ -14,7 +14,8 @@ import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
-import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
+import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject, saveTaskChannel,
+  type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
@@ -22,7 +23,7 @@ import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { RestartRecovery } from "./RestartRecovery.tsx";
 import { SearchDesk } from "./SearchDesk.tsx";
-import { hashFor, type Sel } from "./selection.ts";
+import { hashFor, repairSel, type Sel } from "./selection.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { TaskViews } from "./TaskViews.tsx";
 import { ThreadAside } from "./ThreadAside.tsx";
@@ -204,13 +205,17 @@ export function App() {
   }, []);
   // The rail's selection and each project's last view are remembered in this browser.
   const knownProject = projects.some(p => p.slug === selectedProject);
+  // Only a settled selection is remembered: not one repairSel is about to move, such as a channel of another project.
+  const settled = snap ? repairSel(sel, snap) === null : false;
   useEffect(() => {
-    if (!knownProject) return;
+    if (!knownProject || !settled) return;
     saveSelectedProject(selectedProject);
     // All tasks and Needs you span every project: neither is a project's last view.
     if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
-  }, [knownProject, selectedProject, sel]);
+    // A project's Tasks entry opens the channel filter its Tasks view showed last.
+    if (sel.kind === 'tasks' && sel.project) saveTaskChannel(sel.project, sel.channel ?? null);
+  }, [knownProject, settled, selectedProject, sel]);
   const attention = snap ? attentionTotal(snap) : 0;
   useEffect(() => { document.title = documentTitle(attention); }, [attention]);
   // The macOS app's menus and Dock badge; inert in a browser.
@@ -319,9 +324,12 @@ export function App() {
             onOlder={search.loadOlderHits}
             onClear={() => search.setQuery("")}
           />
-        ) : sel.kind === "tasks" ? (
+          // A tasks route repairSel is about to move (an old channel tasks link, a channel of another project) shows nothing.
+        ) : sel.kind === "tasks" && !settled ? null : sel.kind === "tasks" ? (
           <TaskViews project={sel.project} projects={projects} agents={snap.agents} traffic={snap.agentTraffic ?? {}}
-            tick={taskTick} onProject={slug => navigate({ kind: 'tasks', project: slug })}
+            channel={sel.channel ?? null} channels={channels.filter(c => c.project === sel.project)} archivedChannelIds={snap.archivedChannelIds}
+            onChannel={channel => { if (sel.project) navigate({ kind: 'tasks', project: sel.project, ...(channel ? { channel } : {}) }); }}
+            tick={taskTick} onProject={slug => navigate(projectTasks(slug))}
             onBack={() => navigate({ kind: 'home', project: sel.project ?? selectedProject })}
             onAll={() => navigate({ kind: 'tasks', project: null })}
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}

@@ -9,6 +9,7 @@ import { hashFor, parseHash, type Sel } from "./selection.ts";
 
 const PROJECT_KEY = "hivemind-project";
 const VIEWS_KEY = "hivemind-project-views";
+const TASK_CHANNELS_KEY = "hivemind-task-channels";
 
 /** The project last shown in this browser, if any. */
 export function loadSelectedProject(): string | null {
@@ -19,16 +20,30 @@ export function saveSelectedProject(slug: string) {
   try { localStorage.setItem(PROJECT_KEY, slug); } catch { /* storage unavailable: the rail still works for this tab */ }
 }
 
-function loadViews(): Record<string, string> {
+function loadRecord(key: string): Record<string, string> {
   try {
-    const parsed = JSON.parse(localStorage.getItem(VIEWS_KEY) ?? "{}");
+    const parsed = JSON.parse(localStorage.getItem(key) ?? "{}");
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, string> : {};
   } catch { return {}; }
 }
+const loadViews = () => loadRecord(VIEWS_KEY);
 
 /** Remembers the view last open in a project, so switching back returns to it. */
 export function saveProjectView(slug: string, sel: Sel) {
   try { localStorage.setItem(VIEWS_KEY, JSON.stringify({ ...loadViews(), [slug]: hashFor(sel) })); } catch { /* see above */ }
+}
+
+/** Remembers the channel filter last shown in a project's Tasks view; null for All channels. */
+export function saveTaskChannel(slug: string, channel: string | null) {
+  const saved = loadRecord(TASK_CHANNELS_KEY);
+  if (channel) saved[slug] = channel; else delete saved[slug];
+  try { localStorage.setItem(TASK_CHANNELS_KEY, JSON.stringify(saved)); } catch { /* see above */ }
+}
+
+/** A project's Tasks view with the channel filter it last showed (repairSel lifts it if that channel is gone). */
+export function projectTasks(slug: string): Sel {
+  const channel = loadRecord(TASK_CHANNELS_KEY)[slug];
+  return typeof channel === "string" && channel ? { kind: "tasks", project: slug, channel } : { kind: "tasks", project: slug };
 }
 
 /** Where selecting `slug` on the rail goes: its last view while that still exists in the project, else For you. */
@@ -36,6 +51,9 @@ export function projectLanding(slug: string, snap: Pick<Snapshot, "channels">): 
   const saved = loadViews()[slug];
   const view = typeof saved === "string" ? parseHash(saved) : null;
   if (view?.kind === "channel" && snap.channels.some(channel => channel.id === view.id && channel.project === slug)) return view;
+  // A Tasks view keeps its channel filter only while that channel is still in the project.
+  if (view?.kind === "tasks" && view.channel && !snap.channels.some(channel => channel.id === view.channel && channel.project === slug))
+    return { kind: "tasks", project: slug };
   if (view && view.kind !== "channel" && view.kind !== "needs-you") return { ...view, project: slug };
   return { kind: "inbox", project: slug };
 }

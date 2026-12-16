@@ -5,7 +5,7 @@ import type { ChannelJournal } from "./channel-state.ts";
 import type { Message } from "../src/shared/types.ts";
 import type { ThreadView } from "./thread-state.ts";
 import { loadSelectedProject } from "./nav-model.ts";
-import { parseHash, repairSel, setHash, type Sel } from "./selection.ts";
+import { hashFor, parseHash, repairSel, setHash, type Sel } from "./selection.ts";
 
 type Gate = MutableRefObject<ReturnType<typeof createRequestGate>>;
 type Receipts = MutableRefObject<ReturnType<typeof createReceiptQueue> | null>;
@@ -92,13 +92,16 @@ export function useChangeSelection(
   return { changeSelection, go };
 }
 
-/** Moves a selection that points at a deleted project or channel somewhere valid. */
+/**
+ * Moves a selection that points at a deleted project or channel somewhere valid, and an old link to its new place. The
+ * repaired route replaces the broken one in the history, so Back does not land on it and get redirected again.
+ */
 export function useSelectionRepair(snap: Snapshot | null, sel: Sel, changeSelection: (next: Sel) => void) {
   useEffect(() => {
     if (!snap) return;
     const next = repairSel(sel, snap, loadSelectedProject());
     if (!next) return;
     changeSelection(next);
-    setHash(next);
+    window.history.replaceState(null, "", `#${hashFor(next)}`);
   }, [snap, sel, changeSelection]);
 }

@@ -6,7 +6,7 @@ import type { Agent, Channel, Project } from "../src/shared/types.ts";
 import { AgentList } from "./AgentList.tsx";
 import type { Snapshot } from "./api.ts";
 import { ChannelItem, DmRow } from "./ChannelNav.tsx";
-import { projectAttention, projectInitials, SWITCHER_SHORTCUT } from "./nav-model.ts";
+import { projectAttention, projectInitials, projectTasks, SWITCHER_SHORTCUT } from "./nav-model.ts";
 import { SessionsSheet } from "./SessionsSheet.tsx";
 import { SidebarResizer } from "./SidebarResizer.tsx";
 import type { InboxBox, Sel } from "./selection.ts";
@@ -320,7 +320,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         {n > 0 && <em>{n}</em>}
       </button>
       <button type="button" className={`nav ${tasksActive ? "active" : ""}`}
-        aria-current={tasksActive ? "page" : undefined} onClick={() => go({ kind: "tasks", project: project.slug })}>
+        aria-current={tasksActive ? "page" : undefined} onClick={() => go(projectTasks(project.slug))}>
         <ListTodo className="nav-icon" size={15} aria-hidden="true" /><span>Tasks</span>
       </button>
       <div className="group">
