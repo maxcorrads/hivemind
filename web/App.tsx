@@ -472,9 +472,9 @@ export function App() {
             onDraftInserted={token => setTaskDraft(current => current?.token === token ? null : current)}
             setErr={setErr} onMarkUnread={async (channelId, seq) => {
               const ticket = hive.readFence.current.ticket();
-              // The rows marked unread are not acknowledged after all; a receipt in flight lands before the mark.
-              await hive.channelReads.current?.markUnread({ channelId, threadId: null }, seq);
-              const next = await api.markUnread(channelId, seq);
+              // The rows marked unread stay unread until Human reads past them; receipts in flight land before the mark.
+              const apply = () => api.markUnread(channelId, seq);
+              const next = await (hive.unreadMarks.current?.mark(channelId, seq, apply) ?? apply());
               if (hive.acceptRead(next, ticket)) return next.firstUnreadSeq;
               // An answer older than the read state already shown places no divider either.
               hive.readRefresh.current?.request();
