@@ -5,17 +5,23 @@ import { api } from "./api.ts";
 
 /** Typing pause before a live search: the server answers in milliseconds (docs/search.md), so keep it short. */
 export const SEARCH_DEBOUNCE_MS = 150;
+/** A search request still unanswered after this long is aborted, so it cannot hold up the ones after it. */
+export const SEARCH_DEADLINE_MS = 10_000;
+
+type Flight = { done: Promise<void>; controller: AbortController; project: string };
 
 /**
  * The sidebar query: filters the navigation and, once it is a search (three characters, a seq or a mark, or any query
  * on Enter), pages message hits of the selected project. Single flight, latest wins: while a request runs, the queries
- * typed meanwhile wait, and only the newest is sent when it ends; an answer for an older query is dropped. Refining
- * the query keeps the previous hits on screen until the new ones arrive.
+ * typed meanwhile wait, and only the newest is sent when it ends; an answer for an older query is dropped. Enter, a
+ * project switch, clearing the query and leaving abort the running request instead of waiting for it, and every
+ * request is aborted after `deadlineMs`. Refining the query keeps the previous hits on screen until the new ones arrive.
  */
-export function useSearch({ selectedProject, projects, setErr }: {
+export function useSearch({ selectedProject, projects, setErr, deadlineMs = SEARCH_DEADLINE_MS }: {
   selectedProject: string;
   projects: Project[];
   setErr: (error: string) => void;
+  deadlineMs?: number;
 }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -26,15 +32,18 @@ export function useSearch({ selectedProject, projects, setErr }: {
   const hitsNeedleRef = useRef("");
   const hitsProjectRef = useRef("");
   const olderLoad = useRef<AbortController | null>(null);
-  const flight = useRef<Promise<void> | null>(null);
+  const flight = useRef<Flight | null>(null);
   const [submitted, setSubmitted] = useState("");
   const searching = isLiveSearchQuery(query) || (submitted !== "" && submitted === query.trim());
   const searchProjectOk = projects.some((p) => p.slug === selectedProject);
+
+  useEffect(() => () => flight.current?.controller.abort(), []);
 
   useEffect(() => {
     olderLoad.current?.abort();
     olderLoad.current = null;
     if (!searching || !searchProjectOk) {
+      flight.current?.controller.abort();
       hitsNeedleRef.current = "";
       hitsProjectRef.current = "";
       setHits([]);
@@ -56,8 +65,10 @@ export function useSearch({ selectedProject, projects, setErr }: {
     searchDelayRef.current = SEARCH_DEBOUNCE_MS;
     const send = () => {
       if (stale) return;
-      const request: Promise<void> = api
-        .search(needle, project)
+      const controller = new AbortController();
+      const deadline = window.setTimeout(() => controller.abort(new DOMException("Search took too long", "TimeoutError")), deadlineMs);
+      const done: Promise<void> = api
+        .search(needle, project, undefined, undefined, controller.signal)
         .then((page) => {
           if (stale) return;
           hitsNeedleRef.current = needle;
@@ -72,20 +83,25 @@ export function useSearch({ selectedProject, projects, setErr }: {
           setErr(String(e.message || e));
         })
         .finally(() => {
-          if (flight.current === request) flight.current = null;
+          window.clearTimeout(deadline);
+          if (flight.current?.done === done) flight.current = null;
           if (!stale) setHitsBusy(false);
         });
-      flight.current = request;
+      flight.current = { done, controller, project };
     };
     const timer = window.setTimeout(() => {
-      if (flight.current) void flight.current.then(send);
-      else send();
+      // Typing waits for the running request; Enter (no delay) and another project replace it.
+      if (flight.current && delay > 0 && flight.current.project === project) void flight.current.done.then(send);
+      else {
+        flight.current?.controller.abort();
+        send();
+      }
     }, delay);
     return () => {
       stale = true;
       window.clearTimeout(timer);
     };
-  }, [searching, query, selectedProject, searchProjectOk, searchTick]);
+  }, [searching, query, selectedProject, searchProjectOk, searchTick, deadlineMs]);
 
   /** Editing the query ends a search Enter started for a short one (typing it again does not restart it). */
   const editQuery = useCallback((next: string) => {

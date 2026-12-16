@@ -34,7 +34,7 @@
     "replay:timeline": "node --import tsx scripts/replay-timeline.mjs"
   },
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

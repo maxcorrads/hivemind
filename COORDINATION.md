@@ -47,8 +47,8 @@ Human UI keep the original text.
 
 ## Validation and limits
 
-Run `npm run check` and `npm run test:coverage`, including Node 22.13.0 and Node
-24. Focused coordination coverage lives in `storage.test.ts`, `tasks.test.ts`,
+Run `npm run check` and `npm run test:coverage` on Node 24, the minimum supported
+version. Focused coordination coverage lives in `storage.test.ts`, `tasks.test.ts`,
 `task-dependencies.test.ts`, `channel-archives.test.ts` and the server/MCP
 `coordination-contracts.test.ts` files. The receipt, notification and UI
 reconciliation suites remain part of `npm test`.

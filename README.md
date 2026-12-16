@@ -64,7 +64,7 @@ Then write to the brain in the chat, for example `@Atlas add a settings page on 
 <details>
 <summary><strong>Run from source instead</strong></summary>
 
-Requires Node.js 22.13 or later.
+Requires Node.js 24 or later.
 
 ```bash
 git clone https://github.com/maxcorrads/hivemind.git

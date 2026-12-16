@@ -24,8 +24,7 @@ import type { DatabaseSync } from "node:sqlite";
  *   the failure never reaches the caller whose transaction committed.
  * - `work` must be synchronous. A returned promise is rejected (and the
  *   transaction rolled back) because the transaction would end before it does.
- * - Never consults DatabaseSync.isTransaction (absent on Node 22.13.0); the
- *   depth counter is the source of truth.
+ * - The depth counter is the source of truth for nesting.
  */
 export type TransactionOptions = { immediate?: boolean };
 

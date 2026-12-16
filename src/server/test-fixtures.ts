@@ -90,11 +90,16 @@ export function listRows(owner: DbOwner, table: string, options: ListOptions = {
     .all(...clause.args).map(row => ({ ...row }));
 }
 
-/** Every row of `table`, by rowid, or by primary key for a WITHOUT ROWID table (such as an FTS5 index's config). */
+/**
+ * Every row of `table`, by rowid, or by primary key for a WITHOUT ROWID table (such as an FTS5 index's config). The
+ * FTS5 shadow tables' 64-bit ids are read as bigints.
+ */
 export function allRows(owner: DbOwner, table: string): Row[] {
   const db = dbOf(owner);
   const withoutRowid = Boolean((db.prepare("SELECT wr FROM pragma_table_list(?)").get(table) as { wr: number } | undefined)?.wr);
-  return db.prepare(`SELECT * FROM ${ident(table)}${withoutRowid ? "" : " ORDER BY rowid"}`).all().map(row => ({ ...row }));
+  const statement = db.prepare(`SELECT * FROM ${ident(table)}${withoutRowid ? "" : " ORDER BY rowid"}`);
+  if (table.startsWith("messages_fts_")) statement.setReadBigInts(true);
+  return statement.all().map(row => ({ ...row }));
 }
 
 /** The name of every table of the hive, for a before/after comparison of the whole database. */

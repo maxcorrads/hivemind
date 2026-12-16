@@ -132,18 +132,37 @@ test("random substrings of message bodies find the same messages as the LIKE sea
   const bodies = listRows(hive, "messages", { columns: ["body"], orderBy: "seq" })
     .map(row => [...String(row.body)].map(ch => ch < " " || ch === "\x7f" || ch === `"` ? " " : ch).join(""));
   let seed = 7;
-  const random = (n: number) => { seed = (seed * 1103515245 + 12345) % 2 ** 31; return seed % n; };
-  for (let i = 0; i < 150; i++) {
+  // 32-bit LCG in integer arithmetic (Math.imul), high bits first: an exact, well-spread sequence.
+  const random = (n: number) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  let indexedQueries = 0;
+  const prepare = hive.db.prepare.bind(hive.db);
+  t.mock.method(hive.db, "prepare", (sql: string) => { if (/messages_fts MATCH/.test(sql)) indexedQueries++; return prepare(sql); });
+  const lengths = new Map<number, number>();
+  for (let i = 0; i < 160; i++) {
     const chars = [...bodies[random(bodies.length)]!];
-    const length = 1 + random(8), start = random(Math.max(1, chars.length - length));
+    const length = 1 + (i % 8), start = random(Math.max(1, chars.length - length));
     const q = chars.slice(start, start + length).join("").trim();
     if (!q) continue;
+    lengths.set([...q].length, (lengths.get([...q].length) ?? 0) + 1);
     const quoted = q.includes(" ") ? `"${q}"` : q;
     assert.deepEqual(
       hive.messageQueries.searchMessages(human, { q: quoted, project: project.slug, limit: 50 }).hits.map(hit => hit.seq),
       legacySearch(hive, human, project.id, quoted, undefined, 50), `substring query #${i}`);
   }
+  for (let length = 1; length <= 8; length++) assert.ok((lengths.get(length) ?? 0) >= 10, `queries of ${length} characters`);
+  assert.ok(indexedQueries >= 80, `${indexedQueries} queries read the index`);
 });
+
+/**
+ * How a plan reads `messages`: each step on it must be a point lookup, the newest-first index walk, or a range the
+ * statement bounds with a LIMIT (the scope count). Anything else (a SCAN, an unbounded index range) is a full read.
+ */
+function messageReads(plan: string, sql: string): string[] {
+  const bounded = /^SELECT COUNT\(\*\)[\s\S]*\bLIMIT \?\)$/.test(sql.trim());
+  return plan.split("\n").filter(step => /\b(?:SCAN|SEARCH) (?:m|messages)\b/.test(step)).filter(step =>
+    !/USING (?:INTEGER PRIMARY KEY \(rowid=\?\)|(?:COVERING )?INDEX sqlite_autoindex_messages_1 \(id=\?\))/.test(step) &&
+    !(bounded && /USING (?:COVERING )?INDEX idx_messages_channel_seq \(channel_id=\? AND seq<\?\)/.test(step)));
+}
 
 test("a search of three characters or more reads the index, never a scan of messages", async t => {
   const hive = setup(t);
@@ -154,8 +173,10 @@ test("a search of three characters or more reads the index, never a scan of mess
   const mock = t.mock.method(hive.db, "prepare", (sql: string) => {
     const statement = prepare(sql);
     if (sql.startsWith("EXPLAIN")) return statement;
-    const all = statement.all.bind(statement);
-    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { statements.push({ sql, args }); return all(...args); } });
+    for (const method of ["all", "get", "run", "iterate"] as const) {
+      const original = statement[method].bind(statement) as (...args: SQLInputValue[]) => unknown;
+      Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => { statements.push({ sql, args }); return original(...args); } });
+    }
     return statement;
   });
   for (const [actor, q] of [[human, "deploy"], [brain, "oauth plan"], [human, "460 ok"], [human, `"fix to staging"`]] as const) {
@@ -168,10 +189,17 @@ test("a search of three characters or more reads the index, never a scan of mess
     assert.match(plan, /SEARCH m USING INTEGER PRIMARY KEY \(rowid=\?\)/, q);
     // Newest first straight from the index: no sort of every match, so the page stops early.
     assert.doesNotMatch(plan, /TEMP B-TREE/, q);
+    assert.ok(statements.some(s => /SELECT COUNT\(\*\)/.test(s.sql)), "the scope count (a get) is among the checked statements");
     for (const statement of statements) {
-      assert.doesNotMatch(queryPlan(hive, statement.sql, statement.args), /\bSCAN (?:m|messages)\b/, `no full scan of messages for ${q}: ${statement.sql}`);
+      assert.deepEqual(messageReads(queryPlan(hive, statement.sql, statement.args), statement.sql), [],
+        `only bounded reads of messages for ${q}: ${statement.sql}`);
     }
+    const count = statements.find(s => /SELECT COUNT\(\*\)/.test(s.sql))!;
+    assert.equal(count.args.at(-1), SEARCH_SCAN_SCOPE + 1, "the scope count stops after SEARCH_SCAN_SCOPE + 1 messages");
   }
+  // The check itself catches an unbounded read: the scan of short terms walks the newest seqs.
+  assert.notDeepEqual(messageReads("SEARCH m USING INTEGER PRIMARY KEY (rowid>? AND rowid<?)", "SELECT 1"), []);
+  assert.notDeepEqual(messageReads("SEARCH m USING INDEX idx_messages_channel_seq (channel_id=? AND seq<?)", "SELECT 1 LIMIT ?"), []);
   // Short terms only cannot use the index: the scan walks the newest seqs and stops at the page.
   statements.length = 0;
   hive.messageQueries.searchMessages(human, { q: "ok", project: project.slug });
@@ -186,7 +214,7 @@ test("a search of three characters or more reads the index, never a scan of mess
 
 test("the index follows inserts, edits, moves, renames and deletes", async t => {
   const hive = setup(t);
-  const { human, brain, posted, general } = await corpus(hive);
+  const { human, brain, worker, posted, general } = await corpus(hive);
   const project = hive.projects.getProject(brain.projectId!);
   const indexed = (term: string) => searchIndexSeqs(hive, ftsMatchExpression([term])!);
   const found = (q: string) => hive.messageQueries.searchMessages(human, { q, project: project.slug }).hits.map(hit => hit.seq);
@@ -208,8 +236,26 @@ test("the index follows inserts, edits, moves, renames and deletes", async t => 
   updateRows(hive, "agents", { name: "Renamed-Author" }, { id: target.authorId });
   assert.ok(indexed("Renamed-Author").includes(target.seq), "an agent rename re-indexes what it wrote");
 
-  const mentioned = hive.messages.postMessage(brain, { channel: general.id, body: `ping @${human.name}` });
-  assert.ok(indexed(human.name).includes(mentioned.seq), "a new message is indexed with the names it mentions");
+  // A mention the body does not spell out, as task events record their recipients.
+  const [quiet] = seedMessages(hive, [{ channelId: general.id, authorId: brain.id, body: "assigned quietly", mentions: [worker.id] }]);
+  assert.ok(indexed(worker.name).includes(quiet!), "a message is indexed with the names it mentions");
+  assert.ok(found(worker.name).includes(quiet!));
+  updateRows(hive, "agents", { name: "Renamed-Mentioned" }, { id: worker.id });
+  assert.ok(indexed("Renamed-Mentioned").includes(quiet!), "a mentioned agent's rename re-indexes the message");
+  assert.equal(indexed(worker.name).includes(quiet!), false);
+
+  // Attachment names and reactions are indexed with their message, and follow it.
+  const file = await hive.files.createFileFromBytes(brain, { name: "quarterly-figures.csv", mime: "text/csv", bytes: new TextEncoder().encode("1") });
+  const carrier = hive.messages.postMessage(brain, { channel: general.id, body: "see attached", attachmentIds: [file.id] });
+  assert.deepEqual(indexed("quarterly-figures"), [carrier.seq]);
+  assert.deepEqual(found("quarterly-figures"), [carrier.seq]);
+  insertRows(hive, "reactions", [{ message_id: carrier.id, agent_id: human.id, emoji: "🎉🎉🎉", created_at: 1 }]);
+  assert.deepEqual(indexed("🎉🎉🎉"), [carrier.seq], "a reaction is indexed with its message");
+  deleteRows(hive, "reactions", { message_id: carrier.id });
+  assert.deepEqual(indexed("🎉🎉🎉"), [], "and dropped with it");
+  assert.deepEqual(indexed("see attached"), [carrier.seq], "re-indexing keeps the body");
+  deleteRows(hive, "attachments", { id: file.id });
+  assert.deepEqual(indexed("quarterly-figures"), [], "a deleted attachment leaves the index");
 
   deleteRows(hive, "messages", { id: target.id });
   assert.deepEqual(indexed("rolled back"), [], "a delete removes the message from the index");
@@ -248,30 +294,58 @@ test("an upgraded hive searches without the index until the backfill is done, wi
   assert.equal(hive.messageQueries.buildSearchIndex(), false);
 });
 
-test("the server's backfill runs step after step until nothing is left, and stops when asked", t => {
+test("the server's backfill paces its steps, backs off when busy, retries a failure, and stops when asked", t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  let left = 3, calls = 0;
-  const stop = startSearchIndexBackfill({ messageQueries: { buildSearchIndex: () => { calls++; if (calls === 2) throw new Error("busy"); return --left > 0; } } } as never,
-    { gapMs: 10, retryMs: 100 });
+  let clock = 0;
+  const advance = (ms: number) => { clock += ms; t.mock.timers.tick(ms); };
+  const results: Array<boolean | Error> = [true, new Error("busy"), true, false];
+  const costs = [30, 0, 0, 0];
+  let calls = 0;
+  const hive = { messageQueries: { buildSearchIndex: () => {
+    clock += costs[calls]!;
+    const result = results[calls++]!;
+    if (result instanceof Error) throw result;
+    return result;
+  } } } as never;
   const error = t.mock.method(console, "error", () => {});
-  t.mock.timers.tick(10);
+  const stop = startSearchIndexBackfill(hive, { gapMs: 10, lateMs: 50, busyMs: 250, retryMs: 100, now: () => clock });
+  advance(10);
   assert.equal(calls, 1);
-  t.mock.timers.tick(10);
-  assert.equal(calls, 2, "a failed step is logged and retried later");
-  assert.equal(error.mock.callCount(), 1);
-  t.mock.timers.tick(99);
+  advance(29);
+  assert.equal(calls, 1, "a 30 ms step is followed by a pause as long");
+  advance(1);
   assert.equal(calls, 2);
-  t.mock.timers.tick(1);
-  assert.equal(calls, 3);
+  assert.equal(error.mock.callCount(), 1, "a failed step is logged");
+  advance(100);
+  assert.equal(calls, 3, "and retried later");
+  clock += 100; // requests held the event loop: the next timer fires 100 ms late
   t.mock.timers.tick(10);
+  assert.equal(calls, 3, "a late timer backs off instead of working");
+  advance(250);
   assert.equal(calls, 4);
-  t.mock.timers.tick(1_000);
+  advance(10_000);
   assert.equal(calls, 4, "no step after the last");
   stop();
-  let stoppedCalls = 0;
-  const stopNow = startSearchIndexBackfill({ messageQueries: { buildSearchIndex: () => { stoppedCalls++; return true; } } } as never, { gapMs: 10 });
-  t.mock.timers.tick(10);
+  let more = 0;
+  const stopNow = startSearchIndexBackfill({ messageQueries: { buildSearchIndex: () => { more++; return true; } } } as never,
+    { gapMs: 10, now: () => clock });
+  advance(10);
   stopNow();
-  t.mock.timers.tick(1_000);
-  assert.equal(stoppedCalls, 1, "stop cancels the next step");
+  advance(1_000);
+  assert.equal(more, 1, "stop cancels the next step");
+});
+
+
+test("a mention is an agent id listed in the message, not any id that occurs in its mentions text", async t => {
+  const hive = setup(t);
+  const { human, brain, general } = await corpus(hive);
+  const project = hive.projects.getProject(brain.projectId!);
+  // Legacy ids where one contains another: the LIKE search took a mention of "legacy-ab" for one of "legacy-a" too.
+  insertRows(hive, "agents", ["legacy-a", "legacy-ab"].map((id, i) => ({ id, name: i ? "Overlap-Long" : "Overlap-Short",
+    role: "worker", token_hash: id, online: 0, last_seen_at: 1, created_at: 1, project_id: project.id })));
+  const [seq] = seedMessages(hive, [{ channelId: general.id, authorId: brain.id, body: "for the long one", mentions: ["legacy-ab"] }]);
+  const search = (q: string) => hive.messageQueries.searchMessages(human, { q, project: project.slug }).hits.map(hit => hit.seq);
+  assert.deepEqual(search("Overlap-Long"), [seq]);
+  assert.deepEqual(search("Overlap-Short"), [], "the listed id only");
+  assert.deepEqual(legacySearch(hive, human, project.id, "Overlap-Short", undefined, 20), [seq], "where the LIKE search matched by substring");
 });

@@ -286,10 +286,14 @@ test('search is single flight, latest wins, and keeps the previous hits until th
   await act(async () => { calls[0]!.page.resolve({ hits: [hit(9)], hasMore: false }); });
   assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [9]);
 
-  await submit('revi');
+  const type = async (q: string) => {
+    await act(async () => { search.setQuery(q); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  };
+  await type('revi');
   assert.equal(calls.length, 2);
-  await submit('revie');
-  await submit('review');
+  await type('revie');
+  await type('review');
   assert.deepEqual(calls.map(call => call.q), ['rev', 'revi'], 'nothing more is sent while a request runs');
   assert.equal(search.hitsBusy, true);
   assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [9], 'the previous hits stay while the refined query loads');
@@ -301,6 +305,44 @@ test('search is single flight, latest wins, and keeps the previous hits until th
   assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [5, 4]);
   assert.equal(search.hitsBusy, false);
   assert.equal(search.hitsMore, true);
+});
+
+test('Enter aborts a running search instead of waiting for it, and a request that hangs is cut off', async t => {
+  const calls: Array<{ q: string; signal: AbortSignal; resolve: (page: { hits: never[]; hasMore: boolean }) => void }> = [];
+  t.mock.method(api, 'search', (q: string, _p: string, _before?: number, _limit?: number, signal?: AbortSignal) =>
+    new Promise((resolve, reject) => {
+      calls.push({ q, signal: signal!, resolve });
+      signal!.addEventListener('abort', () => reject(signal!.reason));
+    }));
+  const errors: string[] = [];
+  let search!: ReturnType<typeof useSearch>;
+  function Harness() {
+    search = useSearch({ selectedProject: 'alpha', projects: [{ slug: 'alpha' } as never], setErr: e => errors.push(e), deadlineMs: 80 });
+    return null;
+  }
+  const f = mount(t);
+  await f.render(<Harness />);
+  const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+  await act(async () => { search.setQuery('rev'); });
+  await act(async () => { search.searchNow(); });
+  await wait(5);
+  await act(async () => { search.setQuery('revi'); });
+  await wait(30);
+  assert.equal(calls.length, 1, 'typing waits for the running request');
+  await act(async () => { search.searchNow(); });
+  await wait(5);
+  assert.equal(calls[0]!.signal.aborted, true, 'Enter aborts it');
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi']);
+  assert.deepEqual(errors, [], 'an aborted stale request reports nothing');
+  await wait(120);
+  assert.equal(calls[1]!.signal.aborted, true, 'the deadline aborts a request that hangs');
+  assert.deepEqual(errors, ['Search took too long']);
+  assert.equal(search.hitsBusy, false);
+  await act(async () => { search.setQuery('review'); });
+  await wait(200);
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi', 'review'], 'and the next search goes out');
+  await act(async () => { search.setQuery(''); });
+  assert.equal(calls[2]!.signal.aborted, true, 'clearing the query aborts its request');
 });
 
 test('a live search starts at three characters; Enter searches a shorter query', async t => {

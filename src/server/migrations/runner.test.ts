@@ -166,7 +166,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
   assert.deepEqual(after.rows.messages_fts, [], "the existing messages are indexed by the server, after it starts");
   assert.deepEqual(after.rows.message_search_backfill, [{ singleton: 1, indexed_through: 0,
-    last_seq: Math.max(...(before.rows.messages as Array<{ seq: number }>).map(row => row.seq)) }]);
+    last_seq: Math.max(...(before.rows.messages as Array<{ seq: number }>).map(row => row.seq)), merge_steps: null }]);
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");

@@ -67,32 +67,47 @@ export function startMaintenance(hive: Hive, options: {
   return () => { clearTimeout(first); if (interval) clearInterval(interval); };
 }
 
-/** Pause between two steps of the search index backfill, so requests run in between. */
+/** Pause between two steps of the search index backfill, so requests run in between; at least the step's own time. */
 export const SEARCH_BACKFILL_GAP_MS = 25;
+/** A step whose timer fires this late finds the server busy: it waits SEARCH_BACKFILL_BUSY_MS instead of working. */
+export const SEARCH_BACKFILL_LATE_MS = 50;
+export const SEARCH_BACKFILL_BUSY_MS = 250;
 /** After a failed step (a busy database), the next one waits this long. */
 export const SEARCH_BACKFILL_RETRY_MS = 5_000;
 
 /**
- * Fills the search index of an upgraded hive in the background (docs/search.md): one bounded step, a pause, the next,
- * until nothing is left; search uses the index-free path meanwhile. The returned function stops it (call it before
+ * Fills the search index of an upgraded hive in the background (docs/search.md): one bounded step, a pause at least as
+ * long as the step, the next, until nothing is left; search uses its index-free path meanwhile. A step whose timer
+ * fires late (requests kept the event loop busy) waits longer instead. The returned function stops it (call it before
  * closing the hive); a later start resumes where it stopped.
  */
-export function startSearchIndexBackfill(hive: Pick<Hive, "messageQueries">, options: { gapMs?: number; retryMs?: number } = {}): () => void {
+export function startSearchIndexBackfill(hive: Pick<Hive, "messageQueries">, options: {
+  gapMs?: number; lateMs?: number; busyMs?: number; retryMs?: number; now?: () => number;
+} = {}): () => void {
+  const gap = options.gapMs ?? SEARCH_BACKFILL_GAP_MS;
+  const now = options.now ?? (() => performance.now());
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let due = 0;
   let stopped = false;
   const schedule = (ms: number) => {
     if (stopped) return;
+    due = now() + ms;
     timer = setTimeout(step, ms);
     timer.unref();
   };
   const step = () => {
+    if (now() - due > (options.lateMs ?? SEARCH_BACKFILL_LATE_MS)) {
+      schedule(options.busyMs ?? SEARCH_BACKFILL_BUSY_MS);
+      return;
+    }
+    const start = now();
     try {
-      if (hive.messageQueries.buildSearchIndex()) schedule(options.gapMs ?? SEARCH_BACKFILL_GAP_MS);
+      if (hive.messageQueries.buildSearchIndex()) schedule(Math.max(gap, now() - start));
     } catch (error) {
       console.error(`hivemind search index backfill failed: ${error instanceof Error ? error.message : String(error)}`);
       schedule(options.retryMs ?? SEARCH_BACKFILL_RETRY_MS);
     }
   };
-  schedule(options.gapMs ?? SEARCH_BACKFILL_GAP_MS);
+  schedule(gap);
   return () => { stopped = true; clearTimeout(timer); };
 }

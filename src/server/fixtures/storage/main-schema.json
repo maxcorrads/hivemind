@@ -393,7 +393,7 @@
   "type": "table",
   "name": "message_search_backfill",
   "tbl": "message_search_backfill",
-  "sql": "CREATE TABLE message_search_backfill ( singleton INTEGER PRIMARY KEY CHECK (singleton = 1), indexed_through INTEGER NOT NULL, last_seq INTEGER NOT NULL )"
+  "sql": "CREATE TABLE message_search_backfill ( singleton INTEGER PRIMARY KEY CHECK (singleton = 1), indexed_through INTEGER NOT NULL, last_seq INTEGER NOT NULL, merge_steps INTEGER )"
  },
  {
   "type": "table",
@@ -405,7 +405,7 @@
   "type": "table",
   "name": "messages_fts",
   "tbl": "messages_fts",
-  "sql": "CREATE VIRTUAL TABLE messages_fts USING fts5( body, names, content='', contentless_delete=1, tokenize='trigram', detail=none )"
+  "sql": "CREATE VIRTUAL TABLE messages_fts USING fts5(body, names, content='', contentless_delete=1, tokenize='trigram', detail=none)"
  },
  {
   "type": "table",
@@ -543,13 +543,31 @@
   "type": "trigger",
   "name": "messages_fts_agent_name",
   "tbl": "agents",
-  "sql": "CREATE TRIGGER messages_fts_agent_name AFTER UPDATE OF name ON agents WHEN OLD.name IS NOT NEW.name BEGIN DELETE FROM messages_fts WHERE rowid IN (SELECT seq FROM messages WHERE author_id = NEW.id OR instr(mentions, NEW.id) > 0); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') FROM messages m WHERE m.author_id = NEW.id OR instr(m.mentions, NEW.id) > 0; END"
+  "sql": "CREATE TRIGGER messages_fts_agent_name AFTER UPDATE OF name ON agents WHEN OLD.name IS NOT NEW.name BEGIN DELETE FROM messages_fts WHERE rowid IN (SELECT seq FROM messages WHERE author_id = NEW.id OR instr(mentions, NEW.id) > 0); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.author_id = NEW.id OR instr(m.mentions, NEW.id) > 0; END"
+ },
+ {
+  "type": "trigger",
+  "name": "messages_fts_attachment_delete",
+  "tbl": "attachments",
+  "sql": "CREATE TRIGGER messages_fts_attachment_delete AFTER DELETE ON attachments WHEN OLD.message_id IS NOT NULL BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = OLD.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = OLD.message_id; END"
+ },
+ {
+  "type": "trigger",
+  "name": "messages_fts_attachment_insert",
+  "tbl": "attachments",
+  "sql": "CREATE TRIGGER messages_fts_attachment_insert AFTER INSERT ON attachments WHEN NEW.message_id IS NOT NULL BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = NEW.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = NEW.message_id; END"
+ },
+ {
+  "type": "trigger",
+  "name": "messages_fts_attachment_update",
+  "tbl": "attachments",
+  "sql": "CREATE TRIGGER messages_fts_attachment_update AFTER UPDATE OF message_id, name ON attachments WHEN OLD.message_id IS NOT NEW.message_id OR OLD.name IS NOT NEW.name BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = OLD.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = OLD.message_id; DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = NEW.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = NEW.message_id; END"
  },
  {
   "type": "trigger",
   "name": "messages_fts_channel_name",
   "tbl": "channels",
-  "sql": "CREATE TRIGGER messages_fts_channel_name AFTER UPDATE OF name ON channels WHEN OLD.name IS NOT NEW.name BEGIN DELETE FROM messages_fts WHERE rowid IN (SELECT seq FROM messages WHERE channel_id = NEW.id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') FROM messages m WHERE m.channel_id = NEW.id; END"
+  "sql": "CREATE TRIGGER messages_fts_channel_name AFTER UPDATE OF name ON channels WHEN OLD.name IS NOT NEW.name BEGIN DELETE FROM messages_fts WHERE rowid IN (SELECT seq FROM messages WHERE channel_id = NEW.id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.channel_id = NEW.id; END"
  },
  {
   "type": "trigger",
@@ -561,13 +579,25 @@
   "type": "trigger",
   "name": "messages_fts_insert",
   "tbl": "messages",
-  "sql": "CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, body, names) VALUES (NEW.seq, NEW.body, coalesce((SELECT name FROM agents WHERE id = NEW.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = NEW.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(NEW.mentions) THEN NEW.mentions END) j JOIN agents ma ON ma.id = j.value), '')); END"
+  "sql": "CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN INSERT INTO messages_fts(rowid, body, names) VALUES (NEW.seq, NEW.body, coalesce((SELECT name FROM agents WHERE id = NEW.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = NEW.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(NEW.mentions) THEN NEW.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = NEW.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = NEW.id), '')); END"
+ },
+ {
+  "type": "trigger",
+  "name": "messages_fts_reaction_delete",
+  "tbl": "reactions",
+  "sql": "CREATE TRIGGER messages_fts_reaction_delete AFTER DELETE ON reactions BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = OLD.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = OLD.message_id; END"
+ },
+ {
+  "type": "trigger",
+  "name": "messages_fts_reaction_insert",
+  "tbl": "reactions",
+  "sql": "CREATE TRIGGER messages_fts_reaction_insert AFTER INSERT ON reactions BEGIN DELETE FROM messages_fts WHERE rowid = (SELECT seq FROM messages WHERE id = NEW.message_id); INSERT INTO messages_fts(rowid, body, names) SELECT m.seq, m.body, coalesce((SELECT name FROM agents WHERE id = m.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = m.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = m.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = m.id), '') FROM messages m WHERE m.id = NEW.message_id; END"
  },
  {
   "type": "trigger",
   "name": "messages_fts_update",
   "tbl": "messages",
-  "sql": "CREATE TRIGGER messages_fts_update AFTER UPDATE OF seq, body, author_id, channel_id, mentions ON messages BEGIN DELETE FROM messages_fts WHERE rowid = OLD.seq; INSERT INTO messages_fts(rowid, body, names) VALUES (NEW.seq, NEW.body, coalesce((SELECT name FROM agents WHERE id = NEW.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = NEW.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(NEW.mentions) THEN NEW.mentions END) j JOIN agents ma ON ma.id = j.value), '')); END"
+  "sql": "CREATE TRIGGER messages_fts_update AFTER UPDATE OF seq, body, author_id, channel_id, mentions ON messages BEGIN DELETE FROM messages_fts WHERE rowid = OLD.seq; INSERT INTO messages_fts(rowid, body, names) VALUES (NEW.seq, NEW.body, coalesce((SELECT name FROM agents WHERE id = NEW.author_id), '') || ' ' || coalesce((SELECT name FROM channels WHERE id = NEW.channel_id), '') || ' ' || coalesce((SELECT group_concat(ma.name, ' ') FROM json_each(CASE WHEN json_valid(NEW.mentions) THEN NEW.mentions END) j JOIN agents ma ON ma.id = j.value), '') || ' ' || coalesce((SELECT group_concat(att.name, ' ') FROM attachments att WHERE att.message_id = NEW.id), '') || ' ' || coalesce((SELECT group_concat(r.emoji, ' ') FROM reactions r WHERE r.message_id = NEW.id), '')); END"
  },
  {
   "type": "trigger",

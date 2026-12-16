@@ -12,10 +12,14 @@ export const SEARCH_SCAN_SCOPE = 2_000;
 /** A query of short terms only first scans this many of the newest seqs, which usually fills the page. */
 export const SEARCH_SHORT_WINDOW = 5_000;
 
-/** Messages (by seq) one backfill step indexes: a few tens of milliseconds of work. */
-export const SEARCH_BACKFILL_BATCH = 500;
-/** Index pages one merge step rewrites once the backfill is done. */
+/** Text one backfill step indexes at most (about 25 ms of tokenizing); a longer message still goes in whole. */
+export const SEARCH_BACKFILL_BYTES = 256 * 1024;
+/** Messages one backfill step indexes at most, whatever their size. */
+export const SEARCH_BACKFILL_ROWS = 500;
+/** Index pages one merge step writes once the backfill is done. */
 export const SEARCH_MERGE_PAGES = 250;
+/** Merge steps after which the merge stops, finished or not: messages stored meanwhile can keep it busy. */
+export const SEARCH_MERGE_MAX_STEPS = 2_000;
 
 export type SearchScope = {
   projectId: string;
@@ -67,13 +71,15 @@ type Term = { token: string; like: string; agentIds: string[]; seq: number | nul
  * Finds the newest messages in `scope` that match every token, below `before`, at most `limit` (newest first).
  *
  * A message matches a token when the token is a case-insensitive (ASCII) substring of its body, author name, channel
- * name, an attachment name, a reaction, the name of an agent it mentions, or, for digits, equals its seq. The exact
- * check is the LIKE of before; the index only narrows which messages it runs on:
+ * name, an attachment name, a reaction, or the name of an agent it mentions, or, for digits, equals its seq. The exact
+ * check is the LIKE of before, with one correction: a mention is an agent id listed in the message's mentions, where
+ * the LIKE search took any agent whose id merely occurs in that text. The index only narrows which messages the check
+ * runs on:
  *
  * - A scope of at most SEARCH_SCAN_SCOPE messages (a small project, one channel, an agent's few channels) is read
  *   whole through its channels: cheaper than walking index matches that mostly belong to other projects.
  * - Otherwise, with a term of three characters or more, the candidates are the index matches of all such terms (newest
- *   first, stopping at the page) plus the few messages whose attachment, reaction or seq matched one of them.
+ *   first, stopping at the page) plus, for a term of digits, the message with that seq.
  * - With short terms only, or while the index is still being filled (`indexed` false), the newest messages are
  *   scanned, first a window, then the rest of the scope through its channels if the window did not fill the page.
  */
@@ -119,7 +125,8 @@ export function findMessages(db: DatabaseSync, tokens: readonly string[], scope:
       JOIN messages m ON m.seq = f.rowid JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
       WHERE messages_fts MATCH ? AND f.rowid < ? AND ${where}
       ORDER BY f.rowid DESC LIMIT ?`).all(match, before, ...args, take) as SearchRow[];
-    const extra = extraCandidates(db, terms.filter(term => isIndexedTerm(term.token)));
+    // A term of digits also matches the message with that seq, which the index cannot know.
+    const extra = terms.filter(term => term.seq !== null && isIndexedTerm(term.token)).map(term => term.seq!);
     if (!extra.length) return indexed;
     const listed = db.prepare(`SELECT ${HIT} FROM messages m
       JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
@@ -128,7 +135,8 @@ export function findMessages(db: DatabaseSync, tokens: readonly string[], scope:
     const merged = new Map([...indexed, ...listed].map(row => [row.seq, row]));
     return [...merged.values()].sort((x, y) => y.seq - x.seq).slice(0, take);
   }
-  // Short terms only. `+m.channel_id` keeps SQLite on the seq order, so the scan stops at the page.
+  // Short terms only, or the index not filled yet. `+m.channel_id` keeps SQLite on the seq order, so the scan stops at
+  // the page.
   const newest = (db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM messages").get() as { seq: number }).seq;
   const floor = Math.max(0, Math.min(before, newest + 1) - SEARCH_SHORT_WINDOW);
   const recent = db.prepare(`SELECT ${HIT} FROM messages m
@@ -146,21 +154,7 @@ function resolveTerm(db: DatabaseSync, token: string): Term {
   return { token, like, agentIds, seq: /^\d+$/.test(token) ? Number(token) : null };
 }
 
-/** Seqs of messages an indexed term may match outside the index: by attachment name, reaction or seq. */
-function extraCandidates(db: DatabaseSync, terms: readonly Term[]): number[] {
-  if (!terms.length) return [];
-  const likes = terms.map(term => term.like);
-  const anyLike = (column: string) => likes.map(() => `${column} LIKE ? ESCAPE '\\'`).join(" OR ");
-  // CROSS JOIN: read the small attachment and reaction tables, never every message.
-  const rows = db.prepare(`SELECT m.seq FROM attachments att CROSS JOIN messages m ON m.id = att.message_id WHERE ${anyLike("att.name")}
-    UNION ALL SELECT m.seq FROM reactions r CROSS JOIN messages m ON m.id = r.message_id WHERE ${anyLike("r.emoji")}`)
-    .all(...likes, ...likes) as { seq: number }[];
-  const seqs = new Set(rows.map(row => row.seq));
-  for (const term of terms) if (term.seq !== null) seqs.add(term.seq);
-  return [...seqs];
-}
-
-type Backfill = { indexed_through: number; last_seq: number };
+type Backfill = { indexed_through: number; last_seq: number; merge_steps: number | null };
 
 /** True once the index holds every message, so search may use it: nothing left to fill, or only merging left. */
 export function searchIndexComplete(db: DatabaseSync): boolean {
@@ -169,30 +163,44 @@ export function searchIndexComplete(db: DatabaseSync): boolean {
 }
 
 /**
- * One bounded step of building the index for the messages stored before it existed (migration 58): index the next
- * SEARCH_BACKFILL_BATCH seqs, oldest first, then, once all are in, merge SEARCH_MERGE_PAGES pages of the index, and
- * finally drop the marker. Returns false when nothing is left. Run it in a write transaction.
+ * One bounded step of building the index for the messages stored before it existed (migration 58). Returns false when
+ * nothing is left. Run it in a write transaction.
  *
- * A batch deletes before it inserts: a message a trigger already indexed (edited or moved meanwhile) is not indexed
- * twice, and deleting one that is not in the index does nothing.
+ * 1. Fill: index the next messages, oldest first, up to SEARCH_BACKFILL_BYTES of text or SEARCH_BACKFILL_ROWS messages.
+ *    A batch deletes before it inserts: a message a trigger already indexed (edited or moved meanwhile) is not indexed
+ *    twice, and deleting one that is not in the index does nothing.
+ * 2. Merge, as FTS5 documents an incremental 'optimize': one 'merge' with a negative page count starts merging every
+ *    segment, then positive ones continue it until a step writes nothing (fewer than 2 changes). `merge_steps`
+ *    remembers the phase across steps and restarts; the merge ends after SEARCH_MERGE_MAX_STEPS anyway.
+ * 3. Delete the marker row.
  */
-export function searchIndexStep(db: DatabaseSync, batch = SEARCH_BACKFILL_BATCH): boolean {
-  const row = db.prepare("SELECT indexed_through, last_seq FROM message_search_backfill").get() as Backfill | undefined;
+export function searchIndexStep(db: DatabaseSync): boolean {
+  const row = db.prepare("SELECT indexed_through, last_seq, merge_steps FROM message_search_backfill").get() as Backfill | undefined;
   if (!row) return false;
   if (row.indexed_through < row.last_seq) {
-    const from = row.indexed_through, to = Math.min(row.last_seq, from + batch);
+    const from = row.indexed_through;
+    const sizes = db.prepare(`SELECT seq, octet_length(body) AS bytes FROM messages WHERE seq > ? AND seq <= ? ORDER BY seq LIMIT ?`)
+      .all(from, row.last_seq, SEARCH_BACKFILL_ROWS) as { seq: number; bytes: number }[];
+    let to = row.last_seq, bytes = 0;
+    for (const [i, size] of sizes.entries()) {
+      bytes += size.bytes;
+      if (bytes >= SEARCH_BACKFILL_BYTES || i === SEARCH_BACKFILL_ROWS - 1) { to = size.seq; break; }
+    }
     db.prepare("DELETE FROM messages_fts WHERE rowid IN (SELECT seq FROM messages WHERE seq > ? AND seq <= ?)").run(from, to);
     db.prepare(`INSERT INTO messages_fts(rowid, body, names) SELECT ${searchIndexColumns("m")} FROM messages m
       WHERE m.seq > ? AND m.seq <= ?`).run(from, to);
     db.prepare("UPDATE message_search_backfill SET indexed_through = ?").run(to);
     return true;
   }
-  // A negative 'merge' merges toward a single segment, a bounded number of pages at a time (an incremental 'optimize').
-  // It wrote nothing (fewer than 2 changes) once there is nothing left to merge.
+  const steps = row.merge_steps ?? 0;
   const changes = () => (db.prepare("SELECT total_changes() AS n").get() as { n: number }).n;
   const start = changes();
-  db.prepare("INSERT INTO messages_fts(messages_fts, rank) VALUES ('merge', ?)").run(-SEARCH_MERGE_PAGES);
-  if (changes() - start >= 2) return true;
+  db.prepare("INSERT INTO messages_fts(messages_fts, rank) VALUES ('merge', ?)")
+    .run(row.merge_steps === null ? -SEARCH_MERGE_PAGES : SEARCH_MERGE_PAGES);
+  if (changes() - start >= 2 && steps + 1 < SEARCH_MERGE_MAX_STEPS) {
+    db.prepare("UPDATE message_search_backfill SET merge_steps = ?").run(steps + 1);
+    return true;
+  }
   db.prepare("DELETE FROM message_search_backfill").run();
   return false;
 }
