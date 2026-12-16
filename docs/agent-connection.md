@@ -1,6 +1,6 @@
 # Connecting agents: MCP, wait and CLI
 
-The quickest path is **+ Launch agent** in the Human UI sidebar: pick the project, role and agent CLI (Codex, Claude, Cursor), then **Open in Terminal** or **Start in background**: Hivemind.app starts the agent in its own tmux session. This page documents what that launch sets up and the manual alternatives.
+The quickest path is **+ Launch agent** in the Human UI sidebar: pick the project, role, agent CLI (Codex, Claude, Cursor) and its **Permissions**, then **Open in Terminal** or **Start in background**: Hivemind.app starts the agent in its own tmux session. This page documents what that launch sets up and the manual alternatives; the permission profiles are in [Launch agent](worker-templates.md#launch-agent).
 
 ## MCP
 
@@ -13,8 +13,10 @@ For Claude, a launch from **Launch agent** includes the current hive's MCP bindi
 some interactive versions still start the first prompt while MCP is connecting.
 If you restrict built-in tools for an MCP-only session, use `--tools ToolSearch`,
 not an empty `--tools` list. This permits tool discovery, not file or shell access.
-The launcher does not approve tools, change permission mode, or change how other
-MCP servers load. The agent must discover missing tools and report an unavailable
+With **Permissions** at Unmanaged (a project's default) the launcher does not approve
+tools or change the permission mode; another profile gives Claude a settings file with
+its mode and rules ([Launch agent](worker-templates.md#launch-agent)). It never changes
+how other MCP servers load. The agent must discover missing tools and report an unavailable
 or failed join rather than invent success. Any CLI can start its first turn while
 the MCP server is still starting, above all when many agents start at once, so
 every launch prompt also tells the agent to pause about 15 seconds and check again,
@@ -352,9 +354,11 @@ Hivemind does not approve tools for a host: the Human decides. In Codex that is
 `mcp_servers.hivemind.default_tools_approval_mode` (`auto`, `prompt`, `writes` or `approve`) and, for one tool,
 `mcp_servers.hivemind.tools.<tool>.approval_mode` ([Codex MCP docs](https://developers.openai.com/codex/mcp)). A Codex
 agent that must cancel tasks or release workers with nobody to ask needs one of those settings, as it did before. The
-one exception is a worker launched from a template with a permission profile, which Human picks in the template: its
-launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, since it never asks anyone
-([Worker templates](worker-templates.md#permissions)).
+exceptions are a worker launched from a template with a permission profile, which Human picks in the template, and an
+agent launched from **Launch agent** with a profile other than Unmanaged, which Human picks in the sheet: its launch
+passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, since it never asks anyone
+([Worker templates](worker-templates.md#permissions), [Launch agent](worker-templates.md#launch-agent)). Cursor gets no
+such setting from a launch: its approval follows its own allowlist.
 
 ## Size of the tool list
 

@@ -23,6 +23,7 @@ import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { sendToolSchema } from "./send-input.ts";
 import { inboxFolder } from "./inbox-folder.ts";
+import { launchPermissionProfile } from "../shared/permission-profiles.ts";
 import { leanToolList } from "./lean-schema.ts";
 import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
@@ -448,9 +449,10 @@ export async function startMcp() {
         if (!att) throw new Error("No attachment at that seq/index");
         fileId = att.id;
       }
-      // A Read-only worker's download stays out of its workspace (docs/worker-templates.md#permissions).
+      // A Read-only worker's download stays out of its workspace (docs/worker-templates.md#permissions): the profile the
+      // server knows (a task-bound worker's), else the one its launch handed this process (Launch agent's).
       const me = await agentRequest<{ you: { permissionProfile?: string } }>("GET", "/api/agent/me", undefined, token(), undefined, extra.signal);
-      const dir = inboxFolder(me.you.permissionProfile, process.cwd());
+      const dir = inboxFolder(me.you.permissionProfile ?? launchPermissionProfile(process.env), process.cwd());
       const file = await agentDownloadToFile(
         `/api/agent/files/${encodeURIComponent(fileId)}`,
         token(),

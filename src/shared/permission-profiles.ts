@@ -1,9 +1,10 @@
 /**
- * CLI permission profiles for worker templates (docs/worker-templates.md#permissions).
+ * CLI permission profiles for worker templates and Launch agent (docs/worker-templates.md#permissions).
  *
- * A template picks one profile; a launch translates it into its CLI's own permission settings: a settings file for
- * Claude, sandbox and approval options for Codex, flags for Cursor. `unmanaged` passes nothing, so the CLI's own
- * configuration and the template's CLI flags decide, as before profiles: templates saved before profiles have it.
+ * A template, or a launch from Launch agent, picks one profile; a launch translates it into its CLI's own permission
+ * settings: a settings file for Claude, sandbox and approval options for Codex, flags for Cursor. `unmanaged` passes
+ * nothing, so the CLI's own configuration and the CLI flags decide, as before profiles: templates saved before profiles
+ * have it, and so does every Launch agent launch until Human picks another profile.
  * This module is pure data and takes the software family as a value, so launch-prompt.ts can import it.
  */
 
@@ -20,6 +21,8 @@ export type TemplatePermissionProfile = (typeof TEMPLATE_PERMISSION_PROFILES)[nu
 export const DEFAULT_TEMPLATE_PROFILE: PermissionProfile = "development";
 /** A project's maximum until Human raises it: no profile is narrower, so a brain widens nothing. */
 export const DEFAULT_PROJECT_MAXIMUM: PermissionProfile = "read-only";
+/** Launch agent's profile in a project where Human never picked one: nothing is passed, as before profiles. */
+export const DEFAULT_LAUNCH_PROFILE: TemplatePermissionProfile = UNMANAGED_PROFILE;
 
 export type PermissionSoftwareFamily = "claude" | "codex" | "cursor" | "other";
 
@@ -35,7 +38,7 @@ export const PERMISSION_PROFILE_DESCRIPTIONS: Record<TemplatePermissionProfile, 
   "read-only": "Reads and searches the workspace and talks to Hivemind, without a shell. It cannot change files; whatever else it is not allowed fails without a prompt.",
   development: "Changes files and runs commands without asking, for routine development; what the CLI still guards depends on the CLI.",
   full: "No permission prompts and no sandbox: everything the CLI can do.",
-  unmanaged: "Hivemind passes nothing: the CLI's own configuration and this template's CLI flags decide, as before profiles.",
+  unmanaged: "Hivemind passes nothing: the CLI's own configuration and its CLI flags decide, as before profiles.",
 };
 
 export function isPermissionProfile(value: unknown): value is PermissionProfile {
@@ -49,6 +52,42 @@ export function isTemplatePermissionProfile(value: unknown): value is TemplatePe
 /** 0 for read-only, 1 for development, 2 for full. */
 export function permissionProfileRank(profile: PermissionProfile): number {
   return PERMISSION_PROFILES.indexOf(profile);
+}
+
+/**
+ * `profile` capped by a project's permission maximum (Launch agent, docs/worker-templates.md#launch-agent): a wider
+ * profile becomes the maximum. Unmanaged passes nothing and stays unmanaged.
+ */
+export function cappedPermissionProfile(profile: TemplatePermissionProfile, maximum: PermissionProfile): TemplatePermissionProfile {
+  if (profile === UNMANAGED_PROFILE) return profile;
+  return permissionProfileRank(profile) > permissionProfileRank(maximum) ? maximum : profile;
+}
+
+/**
+ * The variable a launch hands Hivemind's MCP process its profile in (docs/worker-templates.md#launch-agent): Claude's
+ * per-launch MCP binding and Codex's `-c` override carry it, so `fetch_file` keeps a Read-only agent's attachments out of
+ * its workspace even when the server does not know the profile (a launch from Launch agent).
+ */
+export const PERMISSION_PROFILE_ENV = "HIVEMIND_PERMISSION_PROFILE";
+
+/** The profile a launch handed the MCP process in `env` (PERMISSION_PROFILE_ENV), or undefined. */
+export function launchPermissionProfile(env: Readonly<Record<string, string | undefined>>): TemplatePermissionProfile | undefined {
+  const value = env[PERMISSION_PROFILE_ENV];
+  return isTemplatePermissionProfile(value) ? value : undefined;
+}
+
+/**
+ * What Launch agent asks the server right before a launch (GET /api/ui/launch-permissions): each project's maximum by
+ * slug, and the profile each task-bound worker's session runs with, by agent id (docs/worker-templates.md#launch-agent).
+ */
+export type LaunchPermissionsView = {
+  maximums: Record<string, PermissionProfile>;
+  workers: Record<string, TemplatePermissionProfile>;
+};
+
+/** The profiles Launch agent offers in a project: each up to its maximum, narrowest first, then Unmanaged. */
+export function launchPermissionProfiles(maximum: PermissionProfile): TemplatePermissionProfile[] {
+  return [...PERMISSION_PROFILES.filter(profile => permissionProfileRank(profile) <= permissionProfileRank(maximum)), UNMANAGED_PROFILE];
 }
 
 /** A template's profile as stored; a spec saved before profiles has none and is unmanaged. */
@@ -129,8 +168,10 @@ const CODEX_SANDBOX: Record<PermissionProfile, string> = {
  */
 export function permissionProfileFlags(family: PermissionSoftwareFamily, profile: PermissionProfile): string {
   if (family === "codex") {
-    // Hivemind's own tools never wait for an approval nobody gives; every other MCP server keeps its mode.
-    return `${CODEX_SANDBOX[profile]} -a never -c mcp_servers.hivemind.default_tools_approval_mode=approve`;
+    // Hivemind's own tools never wait for an approval nobody gives; every other MCP server keeps its mode. Its MCP
+    // process learns the profile (PERMISSION_PROFILE_ENV): Codex hands a server only the variables its table names.
+    return `${CODEX_SANDBOX[profile]} -a never -c mcp_servers.hivemind.default_tools_approval_mode=approve ` +
+      `-c mcp_servers.hivemind.env.${PERMISSION_PROFILE_ENV}=${profile}`;
   }
   if (family === "cursor") return profile === "full" ? "--force" : profile === "development" ? "--sandbox enabled" : "";
   return "";
@@ -167,6 +208,20 @@ export function permissionProfileEffect(family: PermissionSoftwareFamily, profil
   if (family === "cursor") return CURSOR_EFFECT[profile];
   return "Not applied: Hivemind knows the permission settings of Claude, Codex and Cursor only, so nothing is passed.";
 }
+
+/**
+ * Whether a managed profile also approves Hivemind's own MCP tools for its CLI, so an agent nobody watches never waits
+ * on an approval for them: Claude's rules allow `mcp__hivemind`, and Codex gets its server's approval mode. Cursor's
+ * CLI takes no such setting from a launch, so its approval follows Cursor's own MCP settings (CURSOR_HIVEMIND_TOOLS).
+ */
+export function hivemindToolsApproved(family: PermissionSoftwareFamily, profile: TemplatePermissionProfile): boolean {
+  return profile !== UNMANAGED_PROFILE && (family === "claude" || family === "codex");
+}
+
+/** What Launch agent says of a Cursor launch with a profile it gets (docs/worker-templates.md#launch-agent). */
+export const CURSOR_HIVEMIND_TOOLS = "The profile does not approve Hivemind's own tools for Cursor: they follow Cursor's own MCP " +
+  "approval settings, which the launch does not change, so an agent can stop at an approval prompt for them until you " +
+  "allow the hivemind server's tools in Cursor.";
 
 /** False for a managed profile its CLI does not get (Cursor at Read-only, an unknown CLI): its launches run as Unmanaged. */
 export function permissionProfileApplied(family: PermissionSoftwareFamily, profile: TemplatePermissionProfile): boolean {
@@ -208,4 +263,5 @@ export function permissionFlagConflict(family: PermissionSoftwareFamily, extraFl
     : null;
 }
 
-const CODEX_PERMISSION_KEYS = /^(?:sandbox_mode|approval_policy|sandbox_workspace_write(?:\.[a-z_]+)?|mcp_servers\.hivemind\.default_tools_approval_mode)=/;
+const CODEX_PERMISSION_KEYS =
+  /^(?:sandbox_mode|approval_policy|sandbox_workspace_write(?:\.[a-z_]+)?|mcp_servers\.hivemind\.(?:default_tools_approval_mode|env\.HIVEMIND_PERMISSION_PROFILE))=/;

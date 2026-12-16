@@ -38,6 +38,17 @@ struct BridgeTerminalMessageTests {
     #expect(launches[0].brokerLaunch(home: "/Users/me")?.session == SessionName("hm-acme-new-1"))
   }
 
+  @Test func passesThePermissionProfileOnForTheBrokerToRecord() {
+    // docs/worker-templates.md#launch-agent: a label of the launch, recorded with the session the broker creates.
+    let parsed = launchMessage([launchItem(["profile": "read-only"]), launchItem(["profile": NSNull()]), launchItem()])
+    guard case .terminalLaunch(_, let launches, _) = parsed else { Issue.record("dropped"); return }
+    #expect(launches.map(\.profile) == [.readOnly, nil, nil])
+    #expect(launches[0].brokerLaunch(home: "/Users/me")?.profile == .readOnly)
+    // Anything else is refused with the message, as any other field that is off.
+    #expect(launchMessage([launchItem(["profile": "everything"])]) == nil)
+    #expect(launchMessage([launchItem(["profile": 1])]) == nil)
+  }
+
   @Test func passesTheAccountOnAsThePageSentIt() {
     let parsed = launchMessage([launchItem(["account": accountFields()]), launchItem(["account": NSNull()]), launchItem()])
     guard case .terminalLaunch(_, let launches, _) = parsed else { Issue.record("dropped"); return }
@@ -306,7 +317,7 @@ struct BridgeTerminalMessageTests {
       home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
       deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
     let lost = RecordedSession(name: SessionName("hm-acme-atlas")!, project: "acme", agent: "Atlas", host: fakeHost.id, account: "acc-1",
-                               driver: .claude, createdAt: 1, lostAt: 2)
+                               driver: .claude, profile: "development", createdAt: 1, lostAt: 2)
     router.handle(.recoveryList(id: "r1"))
     #expect(client.sent == [.recoveryList])
     client.answer(.recovery([lost]))
@@ -316,7 +327,7 @@ struct BridgeTerminalMessageTests {
     #expect(recorder.delivered == [.recovery(id: "r1", [lost]), .recovery(id: "r2", [])])
     let item = try #require((BridgeTerminalEvent.recovery(id: "r1", [lost]).detail["items"] as? [[String: Any]])?.first)
     #expect(item["name"] as? String == "hm-acme-atlas" && item["host"] as? String == fakeHost.id && item["account"] as? String == "acc-1"
-      && item["driver"] as? String == "claude" && item["lostAt"] as? Int64 == 2)
+      && item["driver"] as? String == "claude" && item["profile"] as? String == "development" && item["lostAt"] as? Int64 == 2)
     // A push reaches a page that watches sessions only.
     client.push(.recovery([lost]))
     #expect(recorder.delivered.count == 2)

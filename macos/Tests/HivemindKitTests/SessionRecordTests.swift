@@ -55,19 +55,23 @@ private func change(_ record: inout SessionRecord, _ body: (inout SessionRecord)
       RecordedSession(name: bea, project: "acme", agent: "Bea", host: nil, createdAt: 2, lostAt: 5),
       RecordedSession(name: cy, project: "acme", agent: "Cy", host: host, createdAt: 3, lostAt: 5),
     ])
-    // Atlas resumed through the broker, whatever its session's name: recorded at once, with its account.
+    // Atlas resumed through the broker, whatever its session's name: recorded at once, with its account and the
+    // permission profile its command was built with (docs/worker-templates.md#launch-agent).
     let launch = try BrokerLaunch(project: "acme", agent: "atlas", title: "Acme - Atlas", cwd: "/Users/me/acme", command: "claude",
-                                  account: LaunchAccount(id: "acc-2", driver: .claude, label: "Work", homePath: "", shadowPath: ""))
+                                  account: LaunchAccount(id: "acc-2", driver: .claude, label: "Work", homePath: "", shadowPath: ""),
+                                  profile: .readOnly)
     let resumed = SessionName("hm-acme-new-1")!
     #expect(change(&record) { $0.started(resumed, launch: launch, createdAt: 9) })
     #expect(record.running[resumed]?.account == "acc-2")
+    #expect(record.running[resumed]?.profile == "read-only")
     #expect(record.recoverable.map(\.name) == [bea, cy])
     // Bea was started by hand in a session the broker lists: her agent runs again.
     #expect(change(&record) { $0.listed([session(resumed, agent: "atlas"), session(SessionName("hm-acme-bea-2")!, agent: "BEA")],
                                         host: nil, now: 10) })
     #expect(record.recoverable.map(\.name) == [cy])
-    // The list of the session the broker just started keeps the account it recorded.
+    // The list of the session the broker just started keeps the account and profile it recorded.
     #expect(record.running[resumed]?.account == "acc-2")
+    #expect(record.running[resumed]?.profile == "read-only")
     #expect(change(&record) { $0.dismiss([cy]) })
     #expect(record.recoverable.isEmpty)
     #expect(change(&record) { $0.dismiss([cy]) } == false)
@@ -134,6 +138,23 @@ private func change(_ record: inout SessionRecord, _ body: (inout SessionRecord)
     try Data("not json".utf8).write(to: store.file)
     #expect(throws: BrokerFiles.Failure.self) { try store.load() }
   }
+
+  @Test func aRecordKeepsEachSessionsProfileAndOneFromBeforeProfilesStillLoads() throws {
+    let folder = try temporaryFolder()
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = SessionRecordStore(file: folder.appendingPathComponent("sessions.json"))
+    // A record an app wrote before profiles: no session names one, and none is made up.
+    try Data(#"{"running":[{"name":"hm-acme-atlas","project":"acme","agent":"Atlas","createdAt":1}],"recoverable":[{"name":"hm-acme-cy","project":"acme","agent":"Cy","createdAt":3,"lostAt":4}],"version":1}"#.utf8)
+      .write(to: store.file)
+    let old = try store.load()
+    #expect(old.running[atlas]?.profile == nil && old.recoverable.first?.profile == nil)
+    // A profile is kept as its name, so one a later app wrote still loads.
+    let record = SessionRecord(
+      running: [RecordedSession(name: atlas, project: "acme", agent: "Atlas", host: nil, profile: "development", createdAt: 1)],
+      recoverable: [RecordedSession(name: cy, project: "acme", agent: "Cy", host: host, profile: "a-later-profile", createdAt: 3, lostAt: 4)])
+    try store.save(record)
+    #expect(try store.load() == record)
+  }
 }
 
 @MainActor
@@ -157,7 +178,8 @@ struct BrokerRecoveryTests {
     await first.start()
     let (_, connection) = await first.client()
     await first.send(connection, .launch([
-      try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme", command: "claude", account: account),
+      try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme", command: "claude", account: account,
+                       profile: .full),
       brokerLaunch("Bea"), brokerLaunch("Cy")]))
     await first.send(connection, .kill(session: bea))
     first.broker.stop()
@@ -170,6 +192,8 @@ struct BrokerRecoveryTests {
     guard case .recovery(let items) = transport.take().first?.event else { Issue.record("no recovery"); return }
     #expect(items.map(\.name) == [atlas, cy])
     #expect(items.first?.account == "acc-1" && items.first?.driver == .claude)
+    // The profile Atlas's command was built with outlives the restart; Cy's launch named none.
+    #expect(items.map(\.profile) == ["full", nil])
     #expect(items.allSatisfy { $0.lostAt != nil && $0.host == nil })
 
     // A subscriber hears the change when one is resumed through the broker.
