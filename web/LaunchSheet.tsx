@@ -422,7 +422,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       worktree: projects.find((p) => p.slug === agent.project)?.worktree ?? null }));
     findLastConversations({ agents: scanned, local: true, hosts, hub: terminalHub(), accounts: accounts?.accounts ?? [] })
       .then(({ conversations, missed }) => {
-        let above = software.trim() || "codex";
+        // The fixed-agent panel opens with Software empty: what it found fills it even when that is the fallback.
+        const shown = software.trim();
+        let above = shown || "codex";
         const next = { ...tunes };
         // The fixed-agent panel hides the card's own Software: there the Software field itself takes what the
         // conversation needs, so the one field shown is what runs.
@@ -434,7 +436,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           const card = next[agent.name] ?? emptyTune();
           // Of the accounts that hold it, the one it last ran under.
           const followed = withConversation(card, found, above, { preferred: card.lastAccount, catalog: accounts?.accounts });
-          if (resumeAgentId && followed.software && followed.software !== above) {
+          if (resumeAgentId && followed.software && (followed.software !== above || !shown)) {
             if (softwareFamily(followed.software) !== softwareFamily(above)) Object.assign(top, { model: "", effort: "" });
             top.software = above = followed.software;
           }

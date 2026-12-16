@@ -606,6 +606,22 @@ test("in the fixed-agent panel Find last conversations sets the Software field a
   assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
 
+test("in the fixed-agent panel a Codex conversation found fills the empty Software field, and Start is enabled", async t => {
+  const id = "01a16003-cd9d-7fa0-9b9e-652b67e9aa1b";
+  const f = await fixture(t, true, { extraAgents: workers, resumeAgentId: "bea",
+    conversations: ([work]) => ({ bea: { cli: "codex", software: "codex", id, cwd: "/Users/me/acme", at: 2, folder: "~/.codex",
+      accounts: [work!.id] } }) });
+  assert.equal(f.labelled("Software")!.querySelector("input")!.value, "");
+  await f.click("Find last conversations");
+  // "codex" is also the fallback the scan compares with: the field still shows it, so the launch can start.
+  assert.equal(f.labelled("Software")!.querySelector("input")!.value, "codex");
+  assert.equal(f.button("Start in background")?.disabled, false);
+  await f.click("Start in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  assert.match(launch.launches[0]!.command, new RegExp(`codex (?:-c '[^']*' )*resume ${id}`));
+});
+
 test("a card's own account wins over the sheet's for its driver, and follows the sheet again on Same as above", async t => {
   const f = await fixture(t, true, { accounts: [claudeDefault, claudeOwn], extraAgents: workers, saved: { resume: true, software: "claude" } });
   const select = cardAccount(f.host, "Bea")!;
