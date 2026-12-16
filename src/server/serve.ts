@@ -19,6 +19,7 @@ import { heartbeatClients, sendRealtime } from "./websocket-policy.ts";
 import { packageRoot } from "../shared/package-root.ts";
 import { retentionDays, startMaintenance } from "./maintenance.ts";
 import { takeInstanceSecret } from "./instance-proof.ts";
+import { Diagnostics, runWork, type DiagnosticsOptions, type DiagnosticsSettings } from "./diagnostics.ts";
 
 /** Hive events forwarded verbatim to every web UI socket. */
 const FORWARDED_EVENTS = [
@@ -40,8 +41,11 @@ function refuse(res: ServerResponse, status: number, error: string, headers: Rec
 /**
  * `agentPort` turns on the agent-only listener (docs/remote-hosts.md#agent-listener).
  * Absent or null, only the Human listener is bound, as before remote hosts.
+ * `diagnostics` turns on the slow-query log and the event-loop monitor (docs/diagnostics.md):
+ * `hivemind serve` passes the environment's settings; absent (embedded and test servers) or both 0, nothing is timed.
  */
-export function startServer(opts: { port?: number; agentPort?: number | null; hive?: Hive; shutdownGraceMs?: number; retentionDays?: number } = {}) {
+export function startServer(opts: { port?: number; agentPort?: number | null; hive?: Hive; shutdownGraceMs?: number; retentionDays?: number;
+  diagnostics?: DiagnosticsSettings & DiagnosticsOptions } = {}) {
   // First, before anything can spawn a child that would inherit it.
   const instanceSecret = takeInstanceSecret();
   const port = integerArgument(String(opts.port ?? process.env.HIVEMIND_PORT ?? DEFAULT_PORT), 0, 65535);
@@ -56,6 +60,10 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     lock.release();
     throw error;
   }
+  const diagnostics = opts.diagnostics && (opts.diagnostics.slowQueryMs > 0 || opts.diagnostics.stallMs > 0)
+    ? new Diagnostics(opts.diagnostics, opts.diagnostics) : null;
+  const uninstrument = diagnostics ? hive.storage.instrument(diagnostics) : () => {};
+  const stopDiagnostics = diagnostics?.start() ?? (() => {});
   const { app, agentApp } = createApps(hive, {
     serverOrigin: () => {
       const address = server.address();
@@ -65,6 +73,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       return `http://127.0.0.1:${address.port}`;
     },
     instanceSecret,
+    diagnostics: () => diagnostics?.snapshot() ?? null,
   });
 
   const humanAuth = new LocalHumanAuth();
@@ -125,10 +134,10 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     for (const ws of clients) sendRealtime(ws, data, bytes);
   };
   let needsYouTimer: ReturnType<typeof setTimeout> | null = null;
-  const refreshNeedsYou = () => {
+  const refreshNeedsYou = () => runWork("needs-you refresh", () => {
     // A failed pass (a busy database) is retried by the next event or sweep; it never stops the server.
     try { hive.needsYou.refresh(); } catch (error) { console.error(`hivemind needs-you refresh failed: ${String((error as Error)?.message ?? error)}`); }
-  };
+  });
   const refreshNeedsYouSoon = () => {
     if (needsYouTimer || closing) return;
     needsYouTimer = setTimeout(() => { needsYouTimer = null; refreshNeedsYou(); }, NEEDS_YOU_COALESCE_MS);
@@ -153,8 +162,13 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.timeout = 0;
   }
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period.
-  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
-    refreshNeedsYou(); }, 15_000);
+  const sweep = setInterval(() => {
+    runWork("presence sweep", () => hive.identity.sweepPresence());
+    runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired());
+    runWork("hard pause sweep", () => hive.tasks.sweepHardPauses());
+    runWork("activity sweep", () => hive.activity.sweep());
+    refreshNeedsYou();
+  }, 15_000);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
@@ -210,6 +224,9 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       }, grace);
     });
     const drained = Promise.allSettled([httpClosed, wsClosed]).then(results => {
+      // The last summary reads query plans, so it goes before the database closes.
+      stopDiagnostics();
+      uninstrument();
       // An injected Hive belongs to its caller and may be reused by another server.
       if (!opts.hive) hive.close();
       const failed = results.find(result => result.status === "rejected");

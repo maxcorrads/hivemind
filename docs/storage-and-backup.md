@@ -82,6 +82,10 @@ The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS
 
 Any other value (negative, fractional, text) stops `serve` at startup with an error that names the variable.
 
+## Slow queries
+
+The database is synchronous: a slow statement holds up every agent and the UI while it runs. `hivemind serve` logs each statement that takes 50 ms or longer (`HIVEMIND_SLOW_QUERY_MS`) with its caller and the first line of its query plan, and each event-loop block of 100 ms or longer (`HIVEMIND_STALL_MS`), and writes a summary every 10 minutes. See [Diagnostics](diagnostics.md).
+
 ## Files and attachments
 
 Messages can have 0–4 attachments (empty body is allowed). Caps: 512 MB per file, 60-second upload deadline, two active uploads per actor/four per hive, an 8 GiB attachment-and-reservation quota, sha256 blob reuse under `~/.hivemind/files`. Any type is accepted and stored with the sender's type. Only PNG, JPEG, WebP, GIF, PDF and plain text are served inline; every other type (HTML and SVG included) downloads as `application/octet-stream` with `Content-Disposition: attachment`, `nosniff` and a `sandbox` CSP, and carries its stored type in `X-File-Mime` ([details](remote-hosts.md#attachments-of-any-type)). The quota counts each stored blob once: attachments with identical content share one file and one quota charge. Orphan uploads expire; the `serve` maintenance pass and `hivemind gc` sweep them.

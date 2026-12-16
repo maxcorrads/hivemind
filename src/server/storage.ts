@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import type { Diagnostics } from "./diagnostics.ts";
 
 /**
  * The single unit of work for a SQLite connection. Every server module opens
@@ -52,6 +53,11 @@ export class Storage {
   /** True while a transaction opened through this Storage is active. */
   get active(): boolean {
     return this.depth > 0;
+  }
+
+  /** Times every statement on this connection (docs/diagnostics.md) until the returned function is called. */
+  instrument(diagnostics: Diagnostics): () => void {
+    return diagnostics.instrument(this.db);
   }
 
   /** Lets SQLite refresh the planner statistics it considers stale (cheap; run periodically, never inside a transaction). */
