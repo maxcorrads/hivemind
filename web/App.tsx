@@ -355,6 +355,7 @@ export function App() {
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
             threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick} needsYouRevision={snap.needsYou?.revision}
+            reconnectTick={hive.reconnectTick}
             onReopenThread={threadState.refreshThread}
             onInvite={() => channelSheets.setInviteOpen(true)}
             compose={compose} draftInsert={taskDraft?.channelId === sel.id ? taskDraft : null}

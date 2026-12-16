@@ -79,6 +79,12 @@
  },
  {
   "type": "index",
+  "name": "idx_job_task_status",
+  "tbl": "job_task_status",
+  "sql": "CREATE INDEX idx_job_task_status ON job_task_status(job_id, seq, phase)"
+ },
+ {
+  "type": "index",
   "name": "idx_jobs_open",
   "tbl": "jobs",
   "sql": "CREATE INDEX idx_jobs_open ON jobs(brain_id) WHERE closed_at IS NULL AND state IN ('active','paused')"
@@ -382,6 +388,12 @@
   "name": "job_seen",
   "tbl": "job_seen",
   "sql": "CREATE TABLE job_seen ( job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL CHECK (seq >= 0), seen_at INTEGER NOT NULL )"
+ },
+ {
+  "type": "table",
+  "name": "job_task_status",
+  "tbl": "job_task_status",
+  "sql": "CREATE TABLE job_task_status ( task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, shown TEXT NOT NULL, phase TEXT NOT NULL, since INTEGER NOT NULL, seq INTEGER NOT NULL CHECK (seq >= 0) )"
  },
  {
   "type": "table",

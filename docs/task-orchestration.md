@@ -11,7 +11,9 @@ Migration 36 adds `jobs`, its request ledger `job_events`, task job links and th
 
 Each open job's status, with what changed since Human last looked, shows in [Needs you](needs-you.md#jobs) and at the
 top of the assigning brain's DM: the tasks accepted out of all, and each open task's worker, state and time in it, next
-action and last progress line. Migration 58 adds Human's seen marker per job and the indexes it reads.
+action and last progress line. Migration 58 adds each job task's status row (kept by every change of the task, a
+reserved worker joining and a removed worker's task cancelled included), Human's seen marker per job and the indexes it
+reads.
 
 ## Human actions
 

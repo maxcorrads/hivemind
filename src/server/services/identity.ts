@@ -76,6 +76,8 @@ export type IdentityServiceDeps = Core & {
   readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
     kind: 'joined' | 'resumed' | 'identity_edited' | 'archived' | 'session_ended'; summary: string;
     source: 'server' }): unknown };
+  /** A claimed worker's tasks stop waiting for its launch in each open job's status (docs/needs-you.md#jobs). */
+  readonly jobStatus?: { workerJoined(workerId: string): void };
 };
 
 /**
@@ -494,6 +496,7 @@ export class IdentityService implements AgentDirectory {
       this.claimTerminalSession(agent.id, input.terminalSession ?? null, false);
       this.deps.lifecycleLog?.record({ agentId: agent.id, projectId: agent.projectId, actorId: null,
         kind: 'joined', summary: 'Reserved worker claimed its identity.', source: 'server' });
+      this.deps.jobStatus?.workerJoined(agent.id);
       const joined = this.getAgent(agent.id);
       for (const ch of channels.channelsOfProject(agent.projectId!)) if (ch.type === "public") channels.addMember(ch.id, agent.id);
       const general = joined.projectId ? channels.generalChannelId(joined.projectId) : null;

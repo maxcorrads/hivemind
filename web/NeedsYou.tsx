@@ -6,7 +6,7 @@ import {
 import type { Agent, Message, Project } from "../src/shared/types.ts";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
 import { api } from "./api.ts";
-import { JobList, useJobsSeen } from "./JobStatus.tsx";
+import { JobList, retryJobMarks, useJobsSeen } from "./JobStatus.tsx";
 import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard } from "./QuestionCard.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
@@ -66,6 +66,8 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
       const next = await api.needsYou();
       if (ticket !== generation.current) return;
       setView(next); setError(null);
+      // The server answers again: seen markers that failed to reach it go now.
+      retryJobMarks();
     } catch (failure) {
       if (ticket === generation.current) setError(String((failure as Error).message || failure));
     } finally { if (ticket === generation.current) setLoading(false); }
@@ -77,7 +79,7 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
   useEffect(() => () => { generation.current++; }, []);
 
   const groups = view ? needsYouGroups(view, current) : { shown: [], quiet: [] };
-  // Every open job this view shows is opened: its changes since Human last looked stay marked while the view is open.
+  // Every open job this view shows is opened: its changes since Human last looked stay marked while the view shows.
   const baselines = useJobsSeen(groups.shown.flatMap(group => group.jobs), view !== null);
   return <>
     <header className="desk-h needs-you-head">

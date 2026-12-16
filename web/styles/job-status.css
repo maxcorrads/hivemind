@@ -16,6 +16,8 @@
 .job-status-objective { display: block; margin: 5px 0 2px; font-size: 13px; font-weight: 500; }
 .job-status-line { margin: 2px 0 0; color: var(--ink2); }
 .job-status-line strong { margin-right: 2px; color: var(--mute); font-weight: 600; }
+/* Said of a checkpoint without warning: who saved it, or that the task moved on since. */
+.job-status-aside { color: var(--mute); }
 
 /* A brain's DM: one line above the messages, which opens its jobs. */
 .brain-jobs { flex: none; max-height: 45vh; overflow: auto; border-bottom: 1px solid var(--line); background: var(--surface); }
@@ -26,4 +28,7 @@
 .brain-jobs.open .brain-jobs-line .lucide { transform: rotate(90deg); }
 .brain-jobs-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .brain-jobs .job-status { padding: 2px clamp(12px, 3vw, 28px) 4px; }
+/* A load that failed: said in place of the line, with Retry. */
+.brain-jobs-error { margin: 0; color: var(--warn-ink); }
+.brain-jobs-error .btn { flex: none; }
 @media (prefers-reduced-motion: reduce) { .brain-jobs-line .lucide { transition: none; } }
