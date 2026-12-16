@@ -60,6 +60,7 @@ export function TimelinePanel({ taskId }: { taskId: string }) {
             Cause: {event.relation.kind === 'explicit' ? 'explicit reference' : 'inferred thread parent'} · {event.relation.messageId}
           </small>}
           {event.kind === 'message' && event.authorization && <small><bdi>{event.authorization.request}</bdi></small>}
+          {event.kind === 'message' && event.authorization?.rule !== undefined && <small>Under the custom rule: <bdi>{event.authorization.rule}</bdi></small>}
           {event.kind === 'message' && event.authorization?.other !== undefined && <small>Human's words: <bdi>{event.authorization.other}</bdi></small>}
           {event.kind === 'message' && event.authorization?.reason !== undefined && <small>Reason: <bdi>{event.authorization.reason}</bdi></small>}
           {event.kind === 'message' && event.authorization?.approver?.escalated && <small>{escalation(event.authorization.approver.escalated)}</small>}

@@ -92,8 +92,9 @@ An agent that needs an authorization calls `ask_human` with `authorization` inst
 - `action` is `merge_pull_request`, `push_branch`, `open_pull_request`, `deploy_non_production` or `other` (anything
   else, including what a custom rule asks for).
 - `approver`, optional, says who a worker's request is for when the action's own rule does not: `"brain"` when only a
-  custom rule set to Brain approves covers it, `"human"` when a custom rule set to Ask me also covers it. Without it,
-  the action's own rule decides ([Brain approves](#brain-approves)).
+  custom rule set to Brain approves covers it, `"human"` when a custom rule set to Ask me also covers it. With
+  `"brain"`, `rule: {text, revision}` names that custom rule: its text as the orders give it, and the revision of the
+  rules it was read in. Without `approver`, the action's own rule decides ([Brain approves](#brain-approves)).
 - `request` says exactly what, where and why: one line of visible text, up to 400 characters. Line breaks, tabs,
   invisible characters (zero-width, bidirectional overrides and isolates) and malformed Unicode are refused, so the
   card, Needs you, the notification and the timeline all show the words you approve.
@@ -107,8 +108,11 @@ An agent that needs an authorization calls `ask_human` with `authorization` inst
 
 A request stays bound to its task. When the brain reassigns the task to another worker, or the task is cancelled or
 rejected, the request the former worker asked closes: it leaves Needs you, its card reads *Closed*, and a decision on
-it is refused, so nothing reaches an agent that no longer owns the work. (Should the task come back to that agent in a
-later revision, its open request reopens.)
+it is refused, so nothing reaches an agent that no longer owns the work. A worker's request is also bound to the task
+contract it was asked under: when the brain revises the task, even keeping the same worker, the contract is replaced
+and the request closes the same way, so no decision applies to work the new contract may no longer ask for. The
+worker asks again under the new contract. (A request asked before Hivemind recorded contract versions keeps the older
+binding: it reopens should the task come back to its worker.)
 
 Hivemind builds the card itself, so every request reads the same: one question, headed **Authorize**, with the
 action and the request (*Merge a pull request: Merge pull request 12 …*), and two options, **Approve** (allow this
@@ -126,16 +130,31 @@ action and the request.
 For actions you want checked, but not necessarily by you, set the rule to **Brain approves**. Then:
 
 - **Who decides.** A worker's request goes to the brain that assigned its task, when the worker asks in that task's
-  thread and the action's own rule is Brain approves, or the worker passes `approver: "brain"` because a custom rule
-  set to Brain approves covers it. Everything else comes to you: a brain's own requests, a request outside a task a
-  brain assigned, an action whose rule is Ask me or that no rule leaves to the brain, and a request with
-  `approver: "human"`. `approver: "brain"` is refused (400, with the reason) when the action's own rule is Ask me, when
-  neither the action's own rule nor any custom rule is Brain approves, or for a brain or a worker outside such a task.
-  The rules read are the project's as they are when the worker asks.
+  thread and the action's own rule is Brain approves, or the worker passes `approver: "brain"` with `rule` naming the
+  custom rule set to Brain approves that covers it:
+
+  ```json
+  { "authorization": { "action": "other", "request": "Rerun the importer's flaky CI job", "approver": "brain",
+      "rule": { "text": "Rerun a flaky CI job", "revision": 4 } }, "channel": "<task channel id>", "threadId": "<task id>" }
+  ```
+
+  Everything else comes to you: a brain's own requests, a request outside a task a brain assigned, an action whose
+  rule is Ask me or that no rule leaves to the brain, and a request with `approver: "human"`. `approver: "brain"` is
+  refused, with the reason: when the action's own rule is Ask me (400); for a brain or a worker outside such a task
+  (400); without `rule` when the action's own rule is not Brain approves (400: another custom rule set to Brain
+  approves grants nothing by itself); when `rule.revision` is not the rules' current revision (409: the worker's
+  orders are stale, it rereads them with `whoami` `orders=true` and asks again); and when no custom rule with that
+  text is Brain approves in it (400: removed, or changed). The text matches as the card shows it, whatever its case
+  and runs of spaces. Whether the named rule covers the request is the deciding brain's call, so the rule goes with
+  the request. The rules read are the project's as they are when the worker asks.
 - **Where it goes.** The request is a message in the task's thread addressed to that brain (it wakes the brain, not
-  you), whose first line reads *Authorization request for Atlas, the brain that assigned this task*. `ask_human`
+  you), whose first line reads *Authorization request for Atlas, the brain that assigned this task*, followed, for a
+  request under a custom rule, by *Under the custom rule set to Brain approves: "Rerun a flaky CI job"*. `ask_human`
   returns `approver`: the name of who decides it now, `Human` or the brain. The brain's compact `wait` carries
-  `authorizationRequest: {action, request}` on that item. It shows in the thread, with its card, and not in Needs you.
+  `authorizationRequest: {action, request, rule?, contractVersion}` on that item: `rule` is the custom rule the worker
+  named, `contractVersion` the task contract it asked under (the item's `rootId` is the task). The message's
+  `questionSet` has the same `authorization` (with `rule`) and `contractVersion`. It shows in the thread, with its
+  card (which shows the rule too), and not in Needs you.
 - **The brain's decision.** The brain decides with the MCP tool `decide_authorization`:
 
   ```json
@@ -148,19 +167,23 @@ For actions you want checked, but not necessarily by you, set the rule to **Brai
   yours: *Atlas approved authorization request #412*, then the choice and `Reason: "…"`, with
   `questionAnswer.authorization.decision` and `reason`. The card shows *Decided by Atlas* with the reason. The brain's
   standing orders tell it to follow the project's rules and the task's contract, approve only what they plainly allow,
-  exactly as requested, and deny with a reason when unsure.
+  exactly as requested, approve a request under a named custom rule only when that rule plainly covers it, and deny
+  with a reason when unsure.
 - **Escalation.** If the brain has not decided within **10 minutes**, or is offline (its session left Hivemind or
   has been silent for 10 minutes; or the brain was removed or archived), the request escalates to you: it appears in
   Needs you, with a macOS notification whose text starts *Atlas did not answer* or *Atlas is offline*, and the card
   says why it came to you. A request asked while the brain is offline comes to you at once, addressed to you and not
   to the brain (*Authorization request for Human (Atlas, the brain that assigned this task, is offline)*). The server
-  checks on its 15-second sweep. From then on only you decide it; the brain's attempt is refused (409) with the
-  reason.
+  sends a request to you as soon as its brain goes offline (it leaves Hivemind, or the presence sweep finds it
+  silent), so a brain that comes back cannot decide it; it checks the deadline on its 15-second sweep and when it
+  starts (for what passed its deadline while it was stopped), and at the brain's decision itself: a decision past the
+  deadline is refused (409) and the request comes to you at that moment, even before the sweep. From then on only you
+  decide it; the brain's attempt is refused (409) with the reason.
 - **You can decide first.** While it waits for the brain, the card in the thread is yours to answer too; whoever
   decides first decides, and the other is refused.
 
 A request the rules leave to a brain is bound to its task like any other: it closes when the task goes to another
-worker or is cancelled or rejected, and a closed request never escalates.
+worker, its contract is revised or it is cancelled or rejected, and a closed request never escalates.
 
 ### The decision
 
@@ -196,11 +219,11 @@ rules leave to a brain adds *· for Atlas*, and the time and reason it escalated
 *Atlas · decision · authorization approved: push_branch (request #413)*, with its reason.
 
 The timeline API (`GET /api/ui/tasks/:id/timeline`, MCP `get_task_timeline`) has `authorization: {action, request,
-approver?}` on the request, and `authorization: {action, request, decision, questionId, questionSeq, other?, reason?}`
+rule?, approver?}` on the request (`rule`: the custom rule a worker named, shown under the request in the panel), and `authorization: {action, request, decision, questionId, questionSeq, other?, reason?}`
 on the decision: `questionId` and `questionSeq` are the request's message, `other` your words, `reason` the brain's.
 `approver` is `{name, escalated?: {at, reason}}`, with `reason` `timeout` or `offline`. The redacted export keeps the
 action, the decision, `questionId`/`questionSeq` and, for a request the rules left to a brain, `approver` with only
-its escalation; never the request, your words, the brain's reason or its name.
+its escalation; never the request, the custom rule, your words, the brain's reason or its name.
 
 ## API
 
@@ -232,7 +255,9 @@ approve|deny [--reason TEXT]`); it answers `{ ok, questionId, questionSeq, decis
 Each project's list is one row of `authorization_rules` (migration 56), with its revision; a project without a row
 has no rules. The same migration adds `question_sets.authorization`, the marker of an authorization request.
 Migration 58 adds `question_sets.approver_id` (the brain a request is left to), `escalated_at` and `escalation` (when
-and why it went to you instead) and `decision_reason` (the brain's reason). See
+and why it went to you instead), `decision_reason` (the brain's reason) and `contract_version` (the task contract a
+worker's request was asked under). A custom rule a worker named is kept in the request's marker
+(`question_sets.authorization`). See
 [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
@@ -244,17 +269,22 @@ and why it went to you instead) and `decision_reason` (the brain's reason). See
   card, approve, deny, words, retries), their binding to the task (who may ask where, closing on reassignment and
   cancellation), the Needs you notice, the task timeline (decisions linked to their request, Human's words) and its
   redacted export, and deletion with the project.
-- `src/server/brain-approvals.test.ts`: Brain approves: routing (the action's own rule, `approver` for custom rules
-  and for Human, Ask me winning, a brain's own requests, a worker outside a task), the brain's decision over HTTP
-  (who may decide, once, a repeat, a reason, Human deciding first), what the worker receives, escalation after the
-  timeout and when the brain is offline (at once, and later), Needs you and its notice, the task timeline and its
-  redacted export, and a reassigned task's request that never escalates.
+- `src/server/brain-approvals.test.ts`: Brain approves: routing (the action's own rule, `approver` with the named
+  custom rule and for Human, an unrelated custom rule granting nothing, stale and removed rule references, Ask me
+  winning, a brain's own requests, a worker outside a task), the brain's decision over HTTP (who may decide, once, a
+  repeat, a reason, Human deciding first), what the worker receives, escalation after the timeout and when the brain
+  is offline (at once, and later), the deadline at the decision itself (before the sweep, and after a restart), the
+  server escalating as soon as the brain leaves (a brain that comes back is refused) and at start, Needs you and its
+  notice, the task timeline and its redacted export, a reassigned task's request that never escalates, and a worker's
+  request closed by a revision to the same worker.
 - `src/shared/authorization.unit.test.ts`: visible-text checks on requests and custom rules, the reserved size of the
-  largest rules, and quoted contract text that cannot forge the rules section.
+  largest rules, quoted contract text that cannot forge the rules section, and who decides a request (`approver`,
+  rule references and their revision).
 - `src/shared/agent-instructions.unit.test.ts`: the orders' rules section, with and without rules.
 - `src/mcp/questions.test.ts` and `src/mcp/schema-contract.test.ts`: a real MCP client reads the rules and asks for
-  an authorization; a worker's request goes to its brain, which decides it with `decide_authorization`; the advertised
-  schemas of `ask_human` and `decide_authorization`.
+  an authorization; a worker's request goes to its brain, which decides it with `decide_authorization` (a field the
+  tool does not take refuses the whole decision, recording nothing); the advertised schemas of `ask_human` and
+  `decide_authorization`.
 - `web/authorization-rules.test.tsx`: the settings sheet on a real hive (the three decisions, adding, conditions,
   custom rules, removing, a refused save and reload, a save after the project was deleted and its slug reused);
   `web/question-card.test.tsx`, `web/needs-you.test.tsx` and `web/timeline.test.tsx`: the card (the request isolated

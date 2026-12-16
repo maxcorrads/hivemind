@@ -170,9 +170,14 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
     assert.equal(pushRequest.approver, brain.agent.name);
     assert.deepEqual(((await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage).items, [], "not Human's");
     const request = await mailFor(asker, entry => entry.messageId === pushRequest.id);
-    assert.deepEqual(request.authorizationRequest, { action: "push_branch", request: "Push the importer branch" });
+    assert.deepEqual(request.authorizationRequest, { action: "push_branch", request: "Push the importer branch", contractVersion: 1 });
     assert.equal((await raw(helper, "decide_authorization", { questionId: pushRequest.id, decision: "approve" })).isError, true,
       "a worker has no such tool");
+    // A field the tool does not take refuses the whole decision: a condition is never dropped into an unconditional approval.
+    const conditional = await raw(asker, "decide_authorization", { questionId: pushRequest.id, decision: "approve", other: "Only after CI passes" });
+    assert.equal(conditional.isError, true, conditional.text);
+    assert.match(conditional.text, /other/);
+    assert.equal(hive.messageQueries.getMessageById(pushRequest.id).questionSet!.status, "open", "nothing was recorded");
     const decided = await call<{ decision: string; questionSeq: number }>(asker, "decide_authorization",
       { questionId: request.messageId, decision: "approve", reason: "The branch is the task's own" });
     assert.deepEqual([decided.decision, decided.questionSeq], ["approved", pushRequest.seq]);

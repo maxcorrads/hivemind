@@ -320,9 +320,11 @@ export async function startMcp() {
     });
 
   // The decision of the brain that assigned a task on its worker's authorization request (docs/authorization-rules.md).
-  // The same decision again answers the same, so a call whose response never arrived is repeated as it is.
+  // The same decision again answers the same, so a call whose response never arrived is repeated as it is. The whole
+  // strict schema, not its shape: a field the tool does not take (a condition in `other`) refuses the decision, instead
+  // of being dropped and the rest recorded as an unconditional approval.
   brainTools.push(server.registerTool("decide_authorization",
-    { ...declared("decide_authorization"), inputSchema: { questionId: z.string().uuid(), ...decideAuthorizationSchema.shape } },
+    { ...declared("decide_authorization"), inputSchema: decideAuthorizationSchema.extend({ questionId: z.string().uuid() }) },
     async ({ questionId, ...args }) => text(await agentRequest('POST', `/api/agent/questions/${questionId}/decision`, args, token()))));
 
   // The whole strict schema, not its shape: a field that no longer exists (the removed `room`) is refused here as

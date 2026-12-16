@@ -112,6 +112,11 @@ export type QuestionSetView = {
   authorization?: AuthorizationRequest;
   /** An authorization request the rules leave to the brain that assigned the task: that brain, and what became of it. */
   approver?: AuthorizationApprover;
+  /**
+   * A worker's authorization request in its task's thread: the version of the task contract it was asked under. It
+   * closes once the contract is replaced (a revision), so no decision applies to work the contract no longer asks for.
+   */
+  contractVersion?: number;
 };
 
 /** The answer as its message carries it (`Message.questionAnswer`): what the asking agent receives from `wait`. */
@@ -158,9 +163,9 @@ const choiceText = (choice: QuestionChoice) =>
 
 /**
  * Who an authorization request is for, in its body: Human, the brain that assigned the task (`brain`), or Human because
- * that brain is offline (`offline`).
+ * that brain is offline (`offline`); with the custom rule set to Brain approves that the worker relies on (`rule`).
  */
-export type AuthorizationAudience = { to: "human" } | { to: "brain" | "offline"; brain: string };
+export type AuthorizationAudience = { to: "human" } | { to: "brain" | "offline"; brain: string; rule?: string };
 
 /**
  * The readable body of a question set: history, search and notifications show it where no card is drawn. Its first
@@ -171,7 +176,9 @@ export function questionBody(questions: readonly Question[], authorization?: Aut
     : authorization.to === "brain" ? `Authorization request for ${authorization.brain}, the brain that assigned this task`
       : authorization.to === "offline" ? `Authorization request for Human (${authorization.brain}, the brain that assigned this task, is offline)`
         : "Authorization request for Human";
-  return [head, ...questions.flatMap((question, index) => [
+  const rule = authorization && authorization.to !== "human" && authorization.rule !== undefined
+    ? [`Under the custom rule set to Brain approves: ${quoted(authorization.rule)}`] : [];
+  return [head, ...rule, ...questions.flatMap((question, index) => [
     `${index + 1}. [${question.header}] ${question.question} (${question.multiSelect ? "choose any" : "choose one"})`,
     ...question.options.map(option => `   - ${option.label}: ${option.description}`),
   ])].join("\n");

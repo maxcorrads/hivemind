@@ -144,14 +144,15 @@ the agent rereads its orders when they show another revision.
 
 A rule can now leave an action to the brain that assigned the task: a worker's authorization request for it goes to
 that brain, in the task's thread, instead of Human. The brain gets it through `wait` (a compact item carries
-`authorizationRequest: {action, request}`) and decides with the new brain tool `decide_authorization`
-(`{questionId, decision: "approve" | "deny", reason?}`; HTTP `POST /api/agent/questions/<id>/decision`; CLI
-`hivemind decide-authorization`). The worker receives the decision as `questionAnswer`, as it would Human's.
-`ask_human`'s `authorization` takes an optional `approver` (`"brain"` or `"human"`) for requests a custom rule decides,
-and returns `approver`, the name of who decides. If the brain does not decide within 10 minutes, or is offline, the
-request goes to Human. See [Brain approves](authorization-rules.md#brain-approves). Restart every agent's MCP client
-after upgrading so that brains list the tool, and ask running agents for `whoami` with `orders=true`: the orders say
-how to ask and how to decide.
+`authorizationRequest: {action, request, rule?, contractVersion}`) and decides with the new brain tool
+`decide_authorization` (`{questionId, decision: "approve" | "deny", reason?}`; HTTP
+`POST /api/agent/questions/<id>/decision`; CLI `hivemind decide-authorization`). The worker receives the decision as
+`questionAnswer`, as it would Human's. `ask_human`'s `authorization` takes an optional `approver` (`"brain"` or
+`"human"`) for requests a custom rule decides (with `"brain"`, `rule: {text, revision}` names that custom rule as the
+orders give it), and returns `approver`, the name of who decides. If the brain does not decide within 10 minutes, or
+is offline, the request goes to Human. See [Brain approves](authorization-rules.md#brain-approves). Restart every
+agent's MCP client after upgrading so that brains list the tool, and ask running agents for `whoami` with
+`orders=true`: the orders say how to ask and how to decide.
 
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
@@ -343,13 +344,13 @@ worker). Whether a host shows them to its model was not checked. Measured with t
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
 were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
 permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker;
-the last column adds `decide_authorization` (656 bytes) and the authorization marker's `approver` (54 bytes).
+the last column adds `decide_authorization` (685 bytes) and the authorization marker's `approver` and `rule` (287 bytes).
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | 2026-12-16 | Now (brain approves) |
 | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 610 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 610 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 672 bytes | 19 tools, 18 726 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 872 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 872 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 672 bytes | 19 tools, 18 959 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 625 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)

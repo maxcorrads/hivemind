@@ -219,9 +219,10 @@ export type WaitMailItem = {
   questionAnswer?: QuestionAnswerView;
   /**
    * A worker's authorization request the rules leave to you, the brain that assigned its task: decide it with
-   * decide_authorization, passing messageId as questionId (docs/authorization-rules.md).
+   * decide_authorization, passing messageId as questionId (docs/authorization-rules.md). `rule` is the custom rule the
+   * worker relies on, when it named one; `contractVersion` the task contract it asked under.
    */
-  authorizationRequest?: AuthorizationRequest;
+  authorizationRequest?: AuthorizationRequest & { contractVersion?: number };
   messageId: string;
   rootId: string;
   seq: number;

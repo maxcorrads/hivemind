@@ -100,7 +100,7 @@ export class TimelineStore {
       const asked = JSON.parse(String(row.asked_authorization)) as AuthorizationRequest;
       const escalated = row.asked_escalated_at == null ? {}
         : { escalated: { at: Number(row.asked_escalated_at), reason: String(row.asked_escalation ?? 'timeout') as AuthorizationEscalation } };
-      return { action: asked.action, request: asked.request,
+      return { action: asked.action, request: asked.request, ...(asked.rule === undefined ? {} : { rule: asked.rule }),
         ...(row.asked_approver == null ? {} : { approver: { name: String(row.asked_approver), ...escalated } }) };
     }
     if (!row.answered_authorization || !row.answered_choices) return undefined;

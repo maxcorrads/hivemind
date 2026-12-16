@@ -138,6 +138,8 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
             <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!} authorization={authorization}
               disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
           ))}
+          {/* The custom rule the worker relied on to send it to the brain: Human's words, read with the request. */}
+          {authorization?.rule !== undefined && <p className="card-meta">Under the custom rule set to Brain approves: <bdi>{authorization.rule}</bdi></p>}
           <ApproverNote set={set} />
           {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}

@@ -329,6 +329,14 @@ test("a request the rules leave to the brain says who decides it, when it came t
   assert.match(denied, /tone-chip bad">Denied</);
   assert.match(denied, /Decided by <bdi>Atlas<\/bdi>, the brain that assigned this task\. Reason: <bdi>&lt;b&gt;CI&lt;\/b&gt; is red<\/bdi>/);
   assert.doesNotMatch(denied, /Submit decision/);
+  // A request under a custom rule shows that rule, Human's words isolated like the request.
+  const ruled = renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c", threadId: null, authorId: "w", authorName: "Forge",
+    authorRole: "worker", body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "w", status: "open",
+      authorization: { action: "other", request: "Rerun the importer's CI job", rule: "Rerun a <i>flaky</i> CI job" },
+      questions: [{ question: "Another action: Rerun the importer's CI job", header: "Authorize", multiSelect: false,
+        options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }], approver: { id: "b", name: "Atlas" } } }} />);
+  assert.match(ruled, /Under the custom rule set to Brain approves: <bdi>Rerun a &lt;i&gt;flaky&lt;\/i&gt; CI job<\/bdi>/);
+  assert.doesNotMatch(waiting, /Under the custom rule/);
   // Human decided it before the brain did: nothing about the brain's decision.
   const byHuman = set({ status: "answered", answers: [{ selected: ["Approve"] }], answeredAt: 3, answerMessageId: "d", approver: { id: "b", name: "Atlas" } });
   assert.match(byHuman, /tone-chip ok">Approved</);

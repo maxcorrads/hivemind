@@ -7,6 +7,7 @@ import { BRAIN_APPROVAL_TIMEOUT_MS, type AuthorizationRule } from "../shared/aut
 import type { TaskContract, TaskSnapshot } from "../shared/tasks.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
+import { startServer } from "./serve.ts";
 import { markInboxRead } from "./test-fixtures.ts";
 
 /**
@@ -26,7 +27,8 @@ const push = { action: "push_branch", request: "Push the importer branch" } as c
 
 function fixture(t: TestContext, rules: AuthorizationRule[] = RULES) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-brain-approvals-"));
-  const hive = new Hive(path.join(dir, "hive.db"));
+  const file = path.join(dir, "hive.db");
+  let hive = new Hive(file);
   t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
   const human = hive.identity.getAgent("human");
@@ -44,7 +46,11 @@ function fixture(t: TestContext, rules: AuthorizationRule[] = RULES) {
   };
   const openForHuman = () => hive.questions.open(human).items.map(item => item.message.id);
   const notices = () => hive.needsYou.notices().notices;
-  return { hive, human, brain, worker, task, project, agent, ask, wait, openForHuman, notices };
+  /** Ages a request past the brain's deadline, as if it had been asked that long ago. */
+  const age = (id: string, by = BRAIN_APPROVAL_TIMEOUT_MS) => hive.db.prepare("UPDATE question_sets SET created_at = created_at - ? WHERE message_id = ?").run(by, id);
+  return { get hive() { return hive; }, human, brain, worker, task, project, agent, ask, wait, openForHuman, notices, age,
+    /** The server stops and starts again on the same database. */
+    restart() { hive.db.close(); hive = new Hive(file); sessions.clear(); } };
 }
 
 test("a worker's request for a Brain approves action goes to the brain that assigned its task, in the thread, not to Human", async t => {
@@ -62,7 +68,8 @@ test("a worker's request for a Brain approves action goes to the brain that assi
   assert.ok(!f.notices().some(notice => notice.id === `question:${asked.id}`));
   // The brain's compact wait offers it with the marker it decides by.
   const mail = (await f.wait(f.brain.agent.id)).mail!.find(item => item.messageId === asked.id)!;
-  assert.deepEqual(mail.authorizationRequest, push);
+  assert.deepEqual(mail.authorizationRequest, { ...push, contractVersion: 1 }, "with the task contract it was asked under");
+  assert.equal(message.questionSet!.contractVersion, 1);
   assert.match(mail.body!, /^Authorization request for /);
   // A retry answers the same request.
   assert.deepEqual(f.ask(push, { requestId: "push-1" }), { ...asked, duplicate: true });
@@ -79,10 +86,30 @@ test("who decides follows the rules: Ask me wins, approver names a custom rule's
   assert.deepEqual(route({ action: "merge_pull_request", request: "Merge pull request 12" }), ["Human", null]);
   assert.deepEqual(route({ action: "deploy_non_production", request: "Deploy to staging" }), ["Human", null]);
   assert.deepEqual(route({ action: "other", request: "Rerun the flaky CI job" }), ["Human", null]);
-  // approver "brain" when only a custom rule leaves it to the brain; approver "human" when an Ask me rule also covers it.
-  assert.deepEqual(route({ action: "other", request: "Rerun the flaky CI job on main", approver: "brain" }), [brain, brain]);
-  assert.deepEqual(route({ action: "deploy_non_production", request: "Deploy the CI fix", approver: "brain" }), [brain, brain]);
+  // approver "brain" when only a custom rule leaves it to the brain, naming that rule as the orders of the current
+  // revision give it; approver "human" when an Ask me rule also covers it.
+  const flaky = { text: "Rerun a flaky CI job", revision: 1 };
+  assert.deepEqual(route({ action: "other", request: "Rerun the flaky CI job on main", approver: "brain", rule: flaky }), [brain, brain]);
   assert.deepEqual(route({ ...push, request: "Push a migration", approver: "human" }), ["Human", null]);
+  // The brain, and Human should it escalate, read the rule the worker relies on with the request.
+  const underRule = f.ask({ action: "other", request: "Rerun the importer's CI job", approver: "brain", rule: flaky });
+  const ruled = f.hive.messageQueries.getMessageById(underRule.id);
+  assert.deepEqual(ruled.questionSet!.authorization, { action: "other", request: "Rerun the importer's CI job", rule: "Rerun a flaky CI job" });
+  assert.equal(ruled.body.split("\n")[1], 'Under the custom rule set to Brain approves: "Rerun a flaky CI job"');
+  // The timeline keeps the rule with the request; the redacted export drops it like the request.
+  const onTimeline = f.hive.timeline.traceForTask(f.human, f.task.id).events.find(event => event.kind === "message" && event.messageId === underRule.id)!;
+  assert.equal(onTimeline.kind === "message" && onTimeline.authorization?.rule, "Rerun a flaky CI job");
+  assert.doesNotMatch(JSON.stringify(f.hive.timeline.exportTask(f.human, f.task.id)), /flaky/);
+  // An unrelated custom rule set to Brain approves gives the brain nothing: a request must name the rule it relies on.
+  assert.throws(() => f.ask({ action: "deploy_non_production", request: "Deploy the CI fix", approver: "brain" }),
+    { status: 400, message: /^Only a custom rule leaves "deploy to a non-production environment" to the assigning brain: name the one set to Brain approves/ });
+  // Stale orders: a rule read in another revision is refused until the worker rereads the rules, and so is one since removed.
+  f.hive.authorization.update(f.human, f.project.id, { expectedRevision: 1, rules: [...RULES.slice(0, 2), { action: "custom", decision: "brain", text: "Restart a stuck preview" }] });
+  assert.throws(() => f.ask({ action: "other", request: "Rerun the flaky CI job again", approver: "brain", rule: flaky }),
+    { status: 409, message: "The authorization rules changed since revision 1 (now 2): reread them (whoami with orders=true), then ask again" });
+  assert.throws(() => f.ask({ action: "other", request: "Rerun the flaky CI job again", approver: "brain", rule: { ...flaky, revision: 2 } }),
+    { status: 400, message: /No custom rule "Rerun a flaky CI job" set to Brain approves in revision 2/ });
+  f.hive.authorization.update(f.human, f.project.id, { expectedRevision: 2, rules: RULES });
   // Ask me always wins: the worker cannot send it to the brain.
   assert.throws(() => f.ask({ action: "merge_pull_request", request: "Merge it", approver: "brain" }),
     { status: 400, message: /The rules leave "merge a pull request" to Human \(Ask me\)/ });
@@ -245,6 +272,55 @@ test("an offline brain sends the request to Human: at once when it asks, and as 
   assert.ok(f.openForHuman().includes(asked.id));
 });
 
+test("the deadline holds at the decision itself: before the sweep comes by, and after a restart", t => {
+  const f = fixture(t);
+  const late = f.ask(push);
+  f.age(late.id);
+  // No sweep ran: deciding it now sends it to Human, and the brain is refused.
+  assert.throws(() => f.hive.questions.decide(f.agent(f.brain.agent.id), late.id, { decision: "approve" }),
+    { status: 409, message: "This authorization request went to Human: you did not decide it within 10 minutes" });
+  const set = f.hive.messageQueries.getMessageById(late.id).questionSet!;
+  assert.deepEqual([set.status, set.answers, set.approver!.escalated!.reason], ["open", undefined, "timeout"]);
+  assert.ok(f.openForHuman().includes(late.id), "it is Human's now");
+  assert.ok(f.notices().some(notice => notice.id === `question:${late.id}`));
+
+  // A request that passed its deadline while the server was stopped is refused the same way after the restart.
+  const asked = f.ask({ ...push, request: "Push the docs branch" });
+  f.restart();
+  f.age(asked.id, BRAIN_APPROVAL_TIMEOUT_MS + 60_000);
+  assert.throws(() => f.hive.questions.decide(f.agent(f.brain.agent.id), asked.id, { decision: "deny" }), { status: 409 });
+  assert.equal(f.hive.messageQueries.getMessageById(asked.id).questionSet!.approver!.escalated!.reason, "timeout");
+  // Just within the deadline, the brain still decides.
+  const inTime = f.ask({ ...push, request: "Push the fixtures branch" });
+  f.age(inTime.id, BRAIN_APPROVAL_TIMEOUT_MS - 60_000);
+  assert.equal(f.hive.questions.decide(f.agent(f.brain.agent.id), inTime.id, { decision: "approve" }).decision, "approved");
+});
+
+test("the server escalates at once when the brain goes offline, and at start what passed its deadline while it was stopped", { timeout: 15_000 }, async t => {
+  const f = fixture(t);
+  const overdue = f.ask(push), waiting = f.ask({ ...push, request: "Push the docs branch" });
+  f.age(overdue.id);
+  const server = startServer({ port: 0, hive: f.hive, shutdownGraceMs: 1_000 });
+  t.after(() => server.shutdown());
+  // At start, before any sweep: the overdue request is Human's, the other still the brain's.
+  assert.equal(f.hive.messageQueries.getMessageById(overdue.id).questionSet!.approver!.escalated!.reason, "timeout");
+  assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated, undefined);
+  const base = `http://127.0.0.1:${await server.ready}`;
+  const agentPost = async (token: string, url: string, body: unknown) => {
+    const response = await fetch(base + url, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+      body: JSON.stringify(body) });
+    return { status: response.status, data: await response.json() as Record<string, any> };
+  };
+  // The brain leaves Hivemind: its request goes to Human now, not at the next sweep, so coming back does not let it decide.
+  assert.equal((await agentPost(f.brain.token, "/api/agent/leave", {})).status, 200);
+  assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
+  const back = await agentPost(f.brain.token, `/api/agent/questions/${waiting.id}/decision`, { decision: "approve" });
+  assert.deepEqual([back.status, back.data.error], [409, "This authorization request went to Human: you were offline"]);
+  assert.equal(f.agent(f.brain.agent.id).online, true, "the brain is back online");
+  assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.answers, undefined, "nothing was decided");
+  await server.shutdown();
+});
+
 test("a request the brain decides stays bound to its task: reassignment closes it, and a closed one never escalates", t => {
   const f = fixture(t);
   const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" });
@@ -262,4 +338,27 @@ test("a request the brain decides stays bound to its task: reassignment closes i
     { status: 409, message: /this authorization request is closed/ });
   assert.equal(f.hive.questions.escalate(Date.now() + 2 * BRAIN_APPROVAL_TIMEOUT_MS), 0);
   assert.ok(!f.openForHuman().includes(asked.id));
+});
+
+test("a worker's request is bound to the contract it was asked under: a revision to the same worker closes it", t => {
+  const f = fixture(t);
+  const forBrain = f.ask(push), forHuman = f.ask({ action: "merge_pull_request", request: "Merge pull request 12" });
+  const own = f.hive.questions.ask(f.agent(f.brain.agent.id), { authorization: { action: "deploy_non_production", request: "Deploy to staging" },
+    channel: f.task.channelId, threadId: f.task.id });
+  // The brain replaces the contract and keeps the worker: what the worker asked under the old contract is closed.
+  const revised = f.hive.tasks.event(f.agent(f.brain.agent.id), f.task.id, { requestId: "revise-same", expectedRevision: f.task.revision,
+    action: { type: "revise", reason: "Narrow the scope", worker: f.worker.agent.name, contract: { ...contract, objective: "Ship the CSV importer" } } });
+  assert.equal(revised.task.contractVersion, 2);
+  for (const id of [forBrain.id, forHuman.id]) assert.equal(f.hive.messageQueries.getMessageById(id).questionSet!.status, "closed", id);
+  assert.throws(() => f.hive.questions.decide(f.agent(f.brain.agent.id), forBrain.id, { decision: "approve" }),
+    { status: 409, message: /this authorization request is closed/ });
+  assert.throws(() => f.hive.questions.answer(f.human, forHuman.id, { answers: [{ selected: ["Approve"] }] }), { status: 409 });
+  assert.equal(f.hive.questions.escalate(Date.now() + 2 * BRAIN_APPROVAL_TIMEOUT_MS), 0, "a closed request never escalates");
+  assert.ok(!f.openForHuman().includes(forHuman.id));
+  // The brain's own request stays open: the brain revised the contract itself.
+  assert.equal(f.hive.messageQueries.getMessageById(own.id).questionSet!.status, "open");
+  // Under the new contract the worker asks again, and that request is open, for the brain, with the new version.
+  const again = f.ask({ ...push, request: "Push the CSV importer branch" });
+  const set = f.hive.messageQueries.getMessageById(again.id).questionSet!;
+  assert.deepEqual([set.status, set.contractVersion, again.approver], ["open", 2, f.brain.agent.name]);
 });

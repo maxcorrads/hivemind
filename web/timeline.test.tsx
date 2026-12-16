@@ -82,6 +82,8 @@ test('timeline UI names the brain a request is for, its decision and reason, and
         reason: 'CI is red on the branch' } },
     { ...base, id: 'm3', at: 3, messageId: '44444444-4444-4444-8444-444444444444', seq: 3, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
       eventType: 'question', authorization: { ...push, approver: { name: 'Atlas', escalated: { at: escalatedAt, reason: 'timeout' } } } },
+    { ...base, id: 'm4', at: 4, messageId: '55555555-5555-4555-8555-555555555555', seq: 4, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
+      eventType: 'question', authorization: { action: 'other', request: 'Rerun the CI job', rule: 'Rerun a flaky CI job', approver: { name: 'Atlas' } } },
   ] };
   t.mock.method(api, 'taskTimeline', async () => ({ timeline: view }));
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
@@ -94,5 +96,8 @@ test('timeline UI names the brain a request is for, its decision and reason, and
     assert.match(items[1]!, /Reason: CI is red on the branch/);
     assert.match(items[2]!, /authorization requested: push_branch \(request #3\) · for Atlas/);
     assert.match(items[2]!, new RegExp(`${new Date(escalatedAt).toLocaleTimeString()} · escalated to Human: the brain did not answer in time`));
+    assert.doesNotMatch(items[0]!, /custom rule/);
+    // A request under a custom rule names that rule.
+    assert.match(items[3]!, /Rerun the CI jobUnder the custom rule: Rerun a flaky CI job/);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

@@ -84,20 +84,39 @@ test("a brain's text cannot forge the authorization section of a readable contra
 test("Brain approves: who decides a worker's request, by the action's own rule, approver, and Ask me winning (#467)", () => {
   const rules: AuthorizationRule[] = [{ action: "merge_pull_request", decision: "ask" }, { action: "push_branch", decision: "brain" },
     { action: "open_pull_request", decision: "allow" }, { action: "custom", decision: "brain", text: "Rerun a flaky CI job" }];
-  const route = (action: Parameters<typeof authorizationRoute>[1], wanted?: "brain" | "human", list = rules) =>
-    authorizationRoute(list, action, wanted);
+  const route = (action: Parameters<typeof authorizationRoute>[1], wanted?: "brain" | "human", list = rules,
+    reference?: { text: string; revision: number }) => authorizationRoute({ revision: 3, rules: list }, action, wanted, reference);
+  const refused = (result: ReturnType<typeof route>) => "refused" in result ? [result.status, result.refused] : ["routed", result];
   // Without approver: the action's own rule, Brain approves only.
   assert.deepEqual(route("push_branch"), { approver: "brain" });
   for (const action of ["merge_pull_request", "open_pull_request", "deploy_non_production", "other"] as const)
     assert.deepEqual(route(action), { approver: "human" }, action);
-  // approver human always goes to Human; approver brain needs a rule that leaves something like it to the brain.
+  // approver human always goes to Human; approver brain needs the action's own rule set to Brain approves, or the custom
+  // rule set to Brain approves the worker relies on, named by its text in the current revision.
   assert.deepEqual(route("push_branch", "human"), { approver: "human" });
+  assert.deepEqual(route("push_branch", "brain"), { approver: "brain" });
+  const flaky = { text: "Rerun a flaky CI job", revision: 3 };
   for (const action of ["push_branch", "open_pull_request", "deploy_non_production", "other"] as const)
-    assert.deepEqual(route(action, "brain"), { approver: "brain" }, action);
-  assert.match((route("merge_pull_request", "brain") as { refused: string }).refused, /leave "merge a pull request" to Human \(Ask me\)/);
-  assert.match((route("other", "brain", [{ action: "push_branch", decision: "brain" }]) as { refused: string }).refused,
+    assert.deepEqual(route(action, "brain", rules, flaky), { approver: "brain", rule: "Rerun a flaky CI job" }, action);
+  // The rule's text matches as the card shows it: case and runs of spaces tell nothing apart.
+  assert.deepEqual(route("other", "brain", rules, { text: "rerun a  FLAKY ci job", revision: 3 }), { approver: "brain", rule: "Rerun a flaky CI job" });
+  // An unrelated custom rule set to Brain approves grants nothing by itself: the worker must name the rule it relies on.
+  for (const action of ["open_pull_request", "deploy_non_production", "other"] as const) {
+    const [status, reason] = refused(route(action, "brain"));
+    assert.equal(status, 400, action);
+    assert.match(String(reason), /^Only a custom rule leaves ".+" to the assigning brain: name the one set to Brain approves that covers it as rule \{text, revision\}, as your orders give it$/);
+  }
+  // Stale orders: a reference to an older revision is refused, so the worker rereads the rules.
+  assert.deepEqual(refused(route("other", "brain", rules, { ...flaky, revision: 2 })),
+    [409, "The authorization rules changed since revision 2 (now 3): reread them (whoami with orders=true), then ask again"]);
+  // A rule that is gone, or is not Brain approves, is refused.
+  assert.deepEqual(refused(route("other", "brain", rules, { text: "Deploy on Fridays", revision: 3 })),
+    [400, 'No custom rule "Deploy on Fridays" set to Brain approves in revision 3: ask without approver, or with approver "human"']);
+  const asked = [...rules.slice(0, 3), { action: "custom", decision: "ask", text: "Rerun a flaky CI job" }] as AuthorizationRule[];
+  assert.equal(refused(route("other", "brain", asked, flaky))[0], 400);
+  assert.match(String(refused(route("merge_pull_request", "brain", rules, flaky))[1]), /leave "merge a pull request" to Human \(Ask me\)/);
+  assert.match(String(refused(route("other", "brain", [{ action: "push_branch", decision: "brain" }]))[1]),
     /No rule leaves "another action" to the assigning brain/);
-  assert.deepEqual(route("push_branch", "brain", [{ action: "push_branch", decision: "brain" }]), { approver: "brain" });
 
   // The rule reads as a sentence of the orders, keeps no merge conditions, and the decision takes one line.
   assert.equal(ruleSentence({ action: "push_branch", decision: "brain" }), "Ask the assigning brain first: push to a branch other than the default branch.");
@@ -110,7 +129,11 @@ test("Brain approves: who decides a worker's request, by the action's own rule, 
   assert.equal(decideAuthorizationSchema.safeParse({ decision: "deny", reason: "CI is red" }).success, true);
   for (const input of [{ decision: "maybe" }, { decision: "deny", reason: "two\nlines" }, { decision: "deny", reason: "x".repeat(401) },
     { decision: "approve", other: "Yes" }]) assert.equal(decideAuthorizationSchema.safeParse(input).success, false, JSON.stringify(input));
-  // ask_human takes approver only as brain or human.
-  const ask = (approver: unknown) => askHumanSchema.safeParse({ authorization: { action: "push_branch", request: "Push it", approver } }).success;
+  // ask_human takes approver only as brain or human, and a rule reference only with approver brain.
+  const ask = (approver: unknown, rule?: unknown) => askHumanSchema.safeParse({ authorization: { action: "push_branch", request: "Push it", approver,
+    ...(rule === undefined ? {} : { rule }) } }).success;
   assert.deepEqual([ask("brain"), ask("human"), ask("Atlas")], [true, true, false]);
+  assert.deepEqual([ask("brain", flaky), ask("human", flaky), ask(undefined, flaky), ask("brain", { text: "Rerun a flaky CI job" }),
+    ask("brain", { ...flaky, revision: 0 }), ask("brain", { ...flaky, text: "two\nlines" }), ask("brain", { ...flaky, extra: true })],
+    [true, false, false, false, false, false, false]);
 });

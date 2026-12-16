@@ -317,7 +317,7 @@ export async function runCli(argv: string[]): Promise<void> {
   // holds what the MCP tool ask_human takes.
   if (cmd === "ask") {
     const file = arg(argv, "--input");
-    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request, approver?}, channel?, threadId?, requestId?})");
+    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request, approver?, rule?: {text, revision}}, channel?, threadId?, requestId?})");
     const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
     // The key is printed before the call, so an uncertain outcome can be retried without a second card.
     const requestId = input.requestId ?? randomUUID();

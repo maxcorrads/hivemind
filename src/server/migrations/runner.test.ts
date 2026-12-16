@@ -636,7 +636,7 @@ test("brain_approvals marks no existing question set as the brain's: every one s
     const before = rowsOf(db);
     assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["brain_approvals"]);
     assert.deepEqual(rowsOf(db), { ...before, question_sets: before.question_sets!.map(row => ({ ...(row as object),
-      approver_id: null, escalated_at: null, escalation: null, decision_reason: null })) },
+      approver_id: null, escalated_at: null, escalation: null, decision_reason: null, contract_version: null })) },
       "an existing request stays Human's, and no other table changes");
     assert.throws(() => db.exec("UPDATE question_sets SET escalation = 'later'"), /CHECK constraint failed/);
     db.exec("UPDATE question_sets SET approver_id = 'w', escalated_at = 2, escalation = 'offline'");

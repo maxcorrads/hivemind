@@ -5,7 +5,7 @@ import type { Socket } from "node:net";
 import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { getRequestListener } from "@hono/node-server";
-import { DEFAULT_PORT, HiveError, type Message } from "../shared/types.ts";
+import { DEFAULT_PORT, HiveError, type Agent, type Message } from "../shared/types.ts";
 import { createRealtimeStream } from "../shared/realtime-client.ts";
 import { Hive } from "./hive.ts";
 import type { HiveEvents } from "./hive-events.ts";
@@ -30,6 +30,10 @@ type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "channel-archive"]);
 /** How long a burst of those events is gathered before one recomputation. */
 const NEEDS_YOU_COALESCE_MS = 200;
+
+/** A brain that can no longer decide the authorization requests left to it (docs/authorization-rules.md#brain-approves). */
+const isAwayBrain = (agent: Agent) =>
+  agent.role === "brain" && (!agent.online || agent.removedAt !== undefined || agent.archivedAt !== undefined);
 
 /** A JSON answer from the Node handler itself, before any gate or router runs. */
 function refuse(res: ServerResponse, status: number, error: string, headers: Record<string, string> = {}) {
@@ -146,6 +150,9 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       hive.bus.emit("agent-work", { agentWork: hive.tasks.workStatus() });
     // The Human's For you feed follows each committed message: `activity` goes out on the bus.
     if (type === "message") hive.reads.publishActivity(payload as Message);
+    // A request the rules leave to a brain goes to Human as soon as that brain goes offline or leaves the hive, not at
+    // the next sweep: a brain that comes back in between may no longer decide it.
+    if (type === "agent" && isAwayBrain(payload as Agent)) escalateRequests();
     if (NEEDS_YOU_INPUTS.has(type) || (type === "message" && (payload as Message).questionSet)) refreshNeedsYouSoon();
   }] as const);
   for (const [type, forward] of forwarders) hive.bus.on(type, forward);
@@ -156,6 +163,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.maxHeadersCount = 100;
     target.timeout = 0;
   }
+  // Requests that passed their deadline, or whose brain went offline, while the server was stopped go to Human now.
+  escalateRequests();
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period,
   // an authorization request its brain did not decide in time (or whose brain went offline) escalates to Human.
   const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
