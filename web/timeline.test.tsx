@@ -67,3 +67,32 @@ test('timeline UI names an authorization request and the decision Human gave, wi
     assert.doesNotMatch(items[3]!, /Human's words/);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });
+
+test('timeline UI names the brain a request is for, its decision and reason, and a request that escalated to Human', async t => {
+  const trace = '11111111-1111-4111-8111-111111111111';
+  const base = { kind: 'message' as const, traceId: trace, source: 'hive' as const, taskAction: null, relation: null, bodyBytes: 1, bodySha256: 'x',
+    references: { evidenceSeqs: [], artifactCount: 0, checkCount: 0 } };
+  const push = { action: 'push_branch' as const, request: 'Push the importer branch' };
+  const escalatedAt = new Date(2026, 11, 16, 9, 30).getTime();
+  const view: TimelineView = { traceId: trace, taskId: trace, truncated: false, warning: 'Observability only', events: [
+    { ...base, id: 'm1', at: 1, messageId: '22222222-2222-4222-8222-222222222222', seq: 1, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
+      eventType: 'question', authorization: { ...push, approver: { name: 'Atlas' } } },
+    { ...base, id: 'm2', at: 2, messageId: '33333333-3333-4333-8333-333333333333', seq: 2, authorId: 'brain', authorName: 'Atlas', authorRole: 'brain',
+      eventType: 'decision', authorization: { ...push, decision: 'denied', questionId: '22222222-2222-4222-8222-222222222222', questionSeq: 1,
+        reason: 'CI is red on the branch' } },
+    { ...base, id: 'm3', at: 3, messageId: '44444444-4444-4444-8444-444444444444', seq: 3, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
+      eventType: 'question', authorization: { ...push, approver: { name: 'Atlas', escalated: { at: escalatedAt, reason: 'timeout' } } } },
+  ] };
+  t.mock.method(api, 'taskTimeline', async () => ({ timeline: view }));
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<TimelinePanel taskId={trace} />));
+    const items = Array.from(host.querySelectorAll('.timeline-list li')).map(item => item.textContent);
+    assert.match(items[0]!, /Forge · question · authorization requested: push_branch \(request #1\) · for Atlas/);
+    assert.doesNotMatch(items[0]!, /escalated/);
+    assert.match(items[1]!, /Atlas · decision · authorization denied: push_branch \(request #1\)/);
+    assert.match(items[1]!, /Reason: CI is red on the branch/);
+    assert.match(items[2]!, /authorization requested: push_branch \(request #3\) · for Atlas/);
+    assert.match(items[2]!, new RegExp(`${new Date(escalatedAt).toLocaleTimeString()} · escalated to Human: the brain did not answer in time`));
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

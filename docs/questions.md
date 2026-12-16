@@ -67,7 +67,10 @@ Rules:
   task thread only its worker or assigning brain asks, and a worker with an unfinished task must ask in a task thread
   (see [Authorization rules](authorization-rules.md#authorization-requests)).
 - **Who is told.** Human is the only recipient. No agent is woken: other members of the channel read the set in its
-  history, as they read any message there. `ask_human` is the one way a worker addresses Human first.
+  history, as they read any message there. `ask_human` is the one way a worker addresses Human first. The exception
+  is an authorization request the rules leave to the brain that assigned the task: it is addressed to that brain, and
+  comes to Human only if that brain does not decide it in time or is offline
+  ([Brain approves](authorization-rules.md#brain-approves)).
 - **Retries.** The MCP tool and the CLI choose a `requestId` when none is given and return it. The same key with the
   same questions, channel and thread returns the set already posted, with `duplicate: true` and its current
   `status`; with anything else it is refused (409). A refusal (4xx) posted nothing. After a timeout or a server
@@ -157,7 +160,8 @@ worker blocked on a decision still reports with `task_event`.
 The answer to an [authorization request](authorization-rules.md#the-decision) names the decision in its first line
 (*Human approved authorization request #412*) and carries `questionAnswer.authorization: {action, request, decision}`,
 with `decision` `approved`, `denied` or `other` (Human answered in words, which authorize the action only if they
-plainly allow it, under the conditions they state).
+plainly allow it, under the conditions they state). A brain's decision on a request the rules leave to it reads the
+same, from the brain (*Atlas approved authorization request #413*), with its `reason` when it gave one.
 
 ## Status for the agent that asked
 
@@ -180,8 +184,10 @@ nothing:
   "project": "acme" } ], "hasMore": false }
 ```
 
-Live updates: a new set arrives as a `message` event whose message has `questionSet`. When Human answers, the stream
-sends the answer as a `message` and a `question` event, `{ seq, message }`, with the set's message and its answer.
+Live updates: a new set arrives as a `message` event whose message has `questionSet`. When Human (or, for a request
+the rules leave to a brain, that brain) answers, the stream sends the answer as a `message` and a `question` event,
+`{ seq, message }`, with the set's message and its answer. Such a request that escalates to Human sends a `question`
+event too, with its new state. Requests still with their brain are not in `GET /api/ui/questions`.
 The web UI replaces the set's message wherever it is loaded (the channel, the open thread, every loaded page of For
 you) and adds it nowhere: an older set answered in another window leaves the thread's pages and **Load earlier** as
 they were.
@@ -190,7 +196,8 @@ they were.
 
 A set is one row of `question_sets` (migration 54), keyed by its message: the validated questions, the agent that
 asked, the retry key and, once answered, the choices and the reply that carries them. Migration 56 adds its
-`authorization` column, the marker of an authorization request. The row is deleted with its
+`authorization` column, the marker of an authorization request, and migration 58 the brain a request is left to, its
+escalation and the brain's reason. The row is deleted with its
 message, for example when the project is deleted. Retention never deletes it. See
 [Storage, backup and restore](storage-and-backup.md).
 

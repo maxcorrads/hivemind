@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { AUTHORIZATION_ACTION_LABELS, authorizationOutcome, type AuthorizationOutcome } from "../src/shared/authorization.ts";
+import {
+  AUTHORIZATION_ACTION_LABELS, BRAIN_APPROVAL_TIMEOUT_MS, authorizationOutcome, type AuthorizationOutcome,
+} from "../src/shared/authorization.ts";
 import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
@@ -40,11 +42,40 @@ const DECISION: Record<AuthorizationOutcome, { tone: string; label: string }> = 
   other: { tone: "accent", label: "Answered in words" },
 };
 
-/** The chip of a set: its state, or for an answered authorization request, the decision. */
+/**
+ * The chip of a set: its state, or for an authorization request, who it waits for (the brain the rules leave it to,
+ * until it escalates to Human) and, once answered, the decision.
+ */
 function chip(set: QuestionSetView): { tone: string; label: string } {
   if (!set.authorization) return STATE[set.status];
-  if (set.status === "open") return { tone: "warn", label: "Needs your decision" };
+  if (set.status === "open") return set.approver && !set.approver.escalated ? { tone: "accent", label: `Waiting for ${set.approver.name}` }
+    : { tone: "warn", label: "Needs your decision" };
   return set.status === "answered" && set.answers?.[0] ? DECISION[authorizationOutcome(set.answers[0])] : STATE[set.status];
+}
+
+const MINUTES = BRAIN_APPROVAL_TIMEOUT_MS / 60_000;
+
+/**
+ * What became of a request the rules leave to the brain that assigned the task (docs/authorization-rules.md): it
+ * waits for that brain (Human may still decide it first), it escalated to Human and why, or that brain decided it, with
+ * its reason.
+ */
+function ApproverNote({ set }: { set: QuestionSetView }) {
+  const approver = set.approver;
+  if (!approver || set.status === "closed") return null;
+  if (approver.decided) return <p className="card-meta question-approver">
+    Decided by <bdi>{approver.name}</bdi>, the brain that assigned this task.
+    {approver.decided.reason !== undefined && <> Reason: <bdi>{approver.decided.reason}</bdi></>}
+  </p>;
+  if (set.status !== "open") return null;
+  if (approver.escalated) return <p className="card-meta question-approver" role="status">
+    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task, but it {approver.escalated.reason === "offline"
+      ? "was offline" : `did not answer within ${MINUTES} minutes`}: the decision is yours.
+  </p>;
+  return <p className="card-meta question-approver">
+    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task. It comes to you if that brain does
+    not answer within {MINUTES} minutes or goes offline; you can also decide it now.
+  </p>;
 }
 
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
@@ -107,6 +138,7 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
             <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!} authorization={authorization}
               disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
           ))}
+          <ApproverNote set={set} />
           {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
           {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
@@ -194,6 +226,8 @@ export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
         </div>
         {/* The agent's words are isolated, so right-to-left text in them cannot reorder the label around them. */}
         {answer.authorization && <p className="card-meta">{AUTHORIZATION_ACTION_LABELS[answer.authorization.action]}: <bdi>{answer.authorization.request}</bdi></p>}
+        {/* A brain's decision may give its reason. */}
+        {answer.authorization?.reason !== undefined && <p className="card-meta">Reason: <bdi>{answer.authorization.reason}</bdi></p>}
         <dl>
           {answer.answers.map(choice => (
             <div key={choice.header}>

@@ -21,6 +21,9 @@ test("a new row takes the first catalog action without a rule; a saved rule keep
   assert.deepEqual(nextRule(["merge_pull_request", "push_branch", "open_pull_request", "deploy_non_production"]
     .map(action => ({ action: action as "push_branch", decision: "allow" as const }))), { action: "custom", decision: "allow", text: "" });
   assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "ask", requireCiGreen: true }), { action: "merge_pull_request", decision: "ask" });
+  // The conditions belong to an allowed merge: a merge the brain approves drops them.
+  assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "brain", requireBrainAccepted: true }),
+    { action: "merge_pull_request", decision: "brain" });
   assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "allow", requireCiGreen: true }),
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false });
   assert.deepEqual(cleanRule({ action: "push_branch", decision: "allow", text: "left over", requireCiGreen: true }), { action: "push_branch", decision: "allow" });
@@ -80,19 +83,28 @@ test("Human adds rules from the catalog and in their own words, saves them, and 
   const f = await fixture(t);
   assert.match(f.host.textContent!, /No rules: agents ask you before they merge, push, open a pull request, deploy/);
   assert.match(f.host.textContent!, /not a sandbox/);
+  assert.match(f.host.textContent!, /Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place/);
+  assert.match(f.host.textContent!, /within 10 minutes or is offline\. A brain's own requests always come to you\./);
 
   await f.click("Add rule");
   assert.equal((f.row(0).querySelector("select") as unknown as HTMLSelectElement).value, "merge_pull_request");
+  // Each rule offers the three decisions, Allowed first.
+  const decisions = (index: number) => Array.from(f.row(index).querySelectorAll(".seg label")).map(label => [label.textContent?.trim(),
+    (label.querySelector("input") as unknown as HTMLInputElement).checked]);
+  assert.deepEqual(decisions(0), [["Allowed", true], ["Brain approves", false], ["Ask me", false]]);
   await f.tick(0, "Only when its CI checks are green");
   await f.click("Add rule");
-  await f.tick(1, "Ask first");
+  await f.tick(1, "Ask me");
   await f.click("Add rule");
   // A catalog action takes one rule: the third row cannot pick the merge or the push again.
   const options = Array.from(f.row(2).querySelectorAll("option")).map(option => (option as unknown as HTMLOptionElement).value);
   assert.deepEqual(options, ["open_pull_request", "deploy_non_production", "custom"]);
-  await f.choose(2, "custom");
+  await f.tick(2, "Brain approves");
+  assert.deepEqual(decisions(2), [["Allowed", false], ["Brain approves", true], ["Ask me", false]]);
+  await f.click("Add rule");
+  await f.choose(3, "custom");
   assert.equal(f.button("Save rules")!.disabled, true, "a custom rule needs its words");
-  await f.type(2, "Rerun a flaky CI job");
+  await f.type(3, "Rerun a flaky CI job");
   assert.equal(f.button("Save rules")!.disabled, false);
   await f.submit();
 
@@ -101,13 +113,18 @@ test("Human adds rules from the catalog and in their own words, saves them, and 
   assert.deepEqual(saved.rules, [
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
     { action: "push_branch", decision: "ask" },
+    { action: "open_pull_request", decision: "brain" },
     { action: "custom", decision: "allow", text: "Rerun a flaky CI job" },
   ]);
   assert.match(f.host.querySelector('[role="status"]')!.textContent!, /Running agents read the new rules the next time they read their standing orders/);
 
+  // The merge's conditions belong to Allowed: under Brain approves they are gone, and so they are from the saved rule.
+  await f.tick(0, "Brain approves");
+  assert.equal(Array.from(f.row(0).querySelectorAll("label")).some(label => /CI checks are green/.test(label.textContent ?? "")), false);
   await f.click("Remove rule 2");
   await f.submit();
-  assert.deepEqual(f.hive.authorization.get(f.project.id).rules.map(rule => rule.action), ["merge_pull_request", "custom"]);
+  assert.deepEqual(f.hive.authorization.get(f.project.id).rules, [{ action: "merge_pull_request", decision: "brain" },
+    { action: "open_pull_request", decision: "brain" }, { action: "custom", decision: "allow", text: "Rerun a flaky CI job" }]);
   assert.equal(f.hive.authorization.get(f.project.id).revision, 2);
   await f.click("Close");
   assert.equal(f.closed(), 1);

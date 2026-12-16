@@ -411,7 +411,7 @@
   "type": "table",
   "name": "question_sets",
   "tbl": "question_sets",
-  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, authorization TEXT, UNIQUE (asker_id, request_id) )"
+  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, authorization TEXT, approver_id TEXT, escalated_at INTEGER, escalation TEXT CHECK (escalation IN ('timeout', 'offline')), decision_reason TEXT, UNIQUE (asker_id, request_id) )"
  },
  {
   "type": "table",

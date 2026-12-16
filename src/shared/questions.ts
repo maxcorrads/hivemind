@@ -1,5 +1,7 @@
 import { z } from "zod";
-import { authorizationRequestSchema, type AuthorizationOutcome, type AuthorizationRequest } from "./authorization.ts";
+import {
+  authorizationAskSchema, type AuthorizationEscalation, type AuthorizationOutcome, type AuthorizationRequest,
+} from "./authorization.ts";
 import { referenceSchema } from "./api-contract.ts";
 import { requestIdSchema } from "./mutation.ts";
 import type { Message } from "./types.ts";
@@ -47,11 +49,12 @@ export const questionsSchema = z.array(questionSchema).min(1).max(QUESTION_LIMIT
 
 /**
  * What an agent sends to ask (MCP `ask_human`, `POST /api/agent/questions`): its own questions, or `authorization` for
- * one action it wants Human to authorize (docs/authorization-rules.md), for which the server builds the card.
+ * one action it wants authorized (docs/authorization-rules.md), for which the server builds the card. Human decides
+ * it, or the brain that assigned the worker's task when the rules leave the action to that brain.
  */
 export const askHumanSchema = z.object({
   questions: questionsSchema.optional(),
-  authorization: authorizationRequestSchema.optional(),
+  authorization: authorizationAskSchema.optional(),
   channel: referenceSchema.optional(),
   threadId: z.string().uuid().optional(),
   requestId: requestIdSchema.optional(),
@@ -77,10 +80,23 @@ export type QuestionChoice = { selected: string[]; other?: string };
 export type AnswerQuestionsInput = z.infer<typeof answerQuestionsSchema>;
 
 /**
- * `open`: waiting for Human. `answered`: Human answered, once. `closed`: never answered, and the agent that asked
- * was removed or archived, so no answer could reach it.
+ * `open`: waiting for Human (or, for an authorization request the rules leave to a brain, for that brain).
+ * `answered`: answered, once. `closed`: never answered, and the agent that asked was removed or archived, so no answer
+ * could reach it.
  */
 export type QuestionStatus = "open" | "answered" | "closed";
+
+/**
+ * The brain that decides an authorization request the rules leave to it (docs/authorization-rules.md): the brain that
+ * assigned the asking worker's task. `escalated` once the request went to Human instead, because that brain did not
+ * answer in time or was offline; `decided` once that brain decided, with its reason when it gave one.
+ */
+export type AuthorizationApprover = {
+  id: string;
+  name: string;
+  escalated?: { at: number; reason: AuthorizationEscalation };
+  decided?: { reason?: string };
+};
 
 /** A question set as its message carries it (`Message.questionSet`), for Human and for agents reading history. */
 export type QuestionSetView = {
@@ -92,8 +108,10 @@ export type QuestionSetView = {
   answeredAt?: number;
   /** The Human reply that carries the answer, in the same thread. */
   answerMessageId?: string;
-  /** Present when the set asks Human to authorize one action (docs/authorization-rules.md). */
+  /** Present when the set asks for one action to be authorized (docs/authorization-rules.md). */
   authorization?: AuthorizationRequest;
+  /** An authorization request the rules leave to the brain that assigned the task: that brain, and what became of it. */
+  approver?: AuthorizationApprover;
 };
 
 /** The answer as its message carries it (`Message.questionAnswer`): what the asking agent receives from `wait`. */
@@ -102,18 +120,31 @@ export type QuestionAnswerView = {
   questionId: string;
   questionSeq: number;
   answers: Array<QuestionChoice & { header: string }>;
-  /** The answer to an authorization request: what was asked and Human's decision. */
-  authorization?: AuthorizationRequest & { decision: AuthorizationOutcome };
+  /**
+   * The answer to an authorization request: what was asked and the decision, by Human or by the brain that assigned
+   * the task (the message's author), with that brain's reason when it gave one.
+   */
+  authorization?: AuthorizationRequest & { decision: AuthorizationOutcome; reason?: string };
 };
 
 /** One unanswered question set (`GET /api/ui/questions`): its message, with `questionSet`, and its project's slug. */
 export type OpenQuestionItem = { message: Message; project: string };
 export type OpenQuestionsPage = { items: OpenQuestionItem[]; hasMore: boolean };
 
-/** What `ask_human` answers: where the set was posted and its state. A retry with the same requestId answers the same. */
+/**
+ * What `ask_human` answers: where the set was posted and its state. A retry with the same requestId answers the same.
+ * An authorization request names who decides it now (`approver`): `Human`, or the name of the brain that assigned the
+ * task.
+ */
 export type AskHumanResult = {
   ok: true; id: string; seq: number; channelId: string; rootId: string; requestId: string; status: QuestionStatus;
-  duplicate?: true;
+  approver?: string; duplicate?: true;
+};
+
+/** What `decide_authorization` answers: the request, the decision and the reply that delivered it to the worker. */
+export type DecideAuthorizationResult = {
+  ok: true; questionId: string; questionSeq: number; decision: Exclude<AuthorizationOutcome, "other">;
+  id: string; seq: number; duplicate?: true;
 };
 
 /**
@@ -125,9 +156,22 @@ const quoted = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/
 const choiceText = (choice: QuestionChoice) =>
   [...choice.selected.map(quoted), ...(choice.other === undefined ? [] : [`${OTHER_LABEL}: ${quoted(choice.other)}`])].join(", ");
 
-/** The readable body of a question set: history, search and notifications show it where no card is drawn. */
-export function questionBody(questions: readonly Question[], authorization = false): string {
-  return [authorization ? "Authorization request for Human" : `Question${questions.length === 1 ? "" : "s"} for Human`, ...questions.flatMap((question, index) => [
+/**
+ * Who an authorization request is for, in its body: Human, the brain that assigned the task (`brain`), or Human because
+ * that brain is offline (`offline`).
+ */
+export type AuthorizationAudience = { to: "human" } | { to: "brain" | "offline"; brain: string };
+
+/**
+ * The readable body of a question set: history, search and notifications show it where no card is drawn. Its first
+ * line names who the set is for, as it was asked.
+ */
+export function questionBody(questions: readonly Question[], authorization?: AuthorizationAudience): string {
+  const head = !authorization ? `Question${questions.length === 1 ? "" : "s"} for Human`
+    : authorization.to === "brain" ? `Authorization request for ${authorization.brain}, the brain that assigned this task`
+      : authorization.to === "offline" ? `Authorization request for Human (${authorization.brain}, the brain that assigned this task, is offline)`
+        : "Authorization request for Human";
+  return [head, ...questions.flatMap((question, index) => [
     `${index + 1}. [${question.header}] ${question.question} (${question.multiSelect ? "choose any" : "choose one"})`,
     ...question.options.map(option => `   - ${option.label}: ${option.description}`),
   ])].join("\n");
@@ -136,15 +180,18 @@ export function questionBody(questions: readonly Question[], authorization = fal
 /**
  * The readable body of an answer: a first line, then one line per question with its header and the choices, every
  * one quoted (`"Scope": "Sign-in", "Export", Other: "Search can wait"`). The first line alone goes with the
- * structured answer in a compact wait.
+ * structured answer in a compact wait. A brain's decision on an authorization request names the brain (`by`) and ends
+ * with its reason, quoted, when it gave one.
  */
 export function answerBody(questionSeq: number, questions: readonly Question[], answers: readonly QuestionChoice[],
-  decision?: AuthorizationOutcome): string {
+  decision?: AuthorizationOutcome, brain?: { by: string; reason?: string }): string {
+  const by = brain?.by ?? "Human";
   const first = decision === undefined ? `Human answered question set #${questionSeq}`
-    : decision === "other" ? `Human answered authorization request #${questionSeq} in words`
-      : `Human ${decision} authorization request #${questionSeq}`;
+    : decision === "other" ? `${by} answered authorization request #${questionSeq} in words`
+      : `${by} ${decision} authorization request #${questionSeq}`;
   return [first,
-    ...questions.map((question, index) => `${quoted(question.header)}: ${choiceText(answers[index]!)}`)].join("\n");
+    ...questions.map((question, index) => `${quoted(question.header)}: ${choiceText(answers[index]!)}`),
+    ...(brain?.reason === undefined ? [] : [`Reason: ${quoted(brain.reason)}`])].join("\n");
 }
 
 /**

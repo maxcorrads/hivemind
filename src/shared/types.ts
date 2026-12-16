@@ -2,6 +2,7 @@ import type { StoredTaskEnvelope } from './tasks.ts';
 import type { AgentActivity } from './agent-activity.ts';
 import type { PermissionProfile } from './permission-profiles.ts';
 import type { QuestionAnswerView, QuestionSetView } from './questions.ts';
+import type { AuthorizationRequest } from './authorization.ts';
 
 export const PROTOCOL_VERSION = 3;
 export const DEFAULT_PORT = 7420;
@@ -214,8 +215,13 @@ export type WaitControlItem = {
 export type WaitMailItem = {
   recipientIds?: string[];
   taskEvent?: StoredTaskEnvelope;
-  /** Human's answer to a question set you asked: the chosen labels and any free text, per question. */
+  /** The answer to a question set you asked: the chosen labels and any free text, per question. */
   questionAnswer?: QuestionAnswerView;
+  /**
+   * A worker's authorization request the rules leave to you, the brain that assigned its task: decide it with
+   * decide_authorization, passing messageId as questionId (docs/authorization-rules.md).
+   */
+  authorizationRequest?: AuthorizationRequest;
   messageId: string;
   rootId: string;
   seq: number;

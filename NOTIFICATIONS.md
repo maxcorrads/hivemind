@@ -26,7 +26,10 @@ Chat without recipients wakes the members of a DM, a private channel and (for br
 - A question set (`ask_human`) targets Human and nobody else, whichever agent asks:
   it is the one way a worker addresses Human first. Human's answer targets the agent
   that asked. Neither wakes the other members of the channel. See
-  [Questions for Human](docs/questions.md).
+  [Questions for Human](docs/questions.md). The one exception is a worker's
+  authorization request that the rules leave to the brain that assigned its task: it
+  targets that brain instead, and that brain's decision targets the worker
+  ([Brain approves](docs/authorization-rules.md#brain-approves)).
 - Direct recipients, @mentions and control messages reach their target in any
   channel, public ones included (acknowledgement-only chat excepted, see below). An
   already-offered receipt still replays after a restart; current channel access and

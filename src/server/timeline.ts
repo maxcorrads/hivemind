@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { authorizationOutcome, type AuthorizationRequest } from '../shared/authorization.ts';
+import { authorizationOutcome, type AuthorizationEscalation, type AuthorizationRequest } from '../shared/authorization.ts';
 import type { QuestionChoice } from '../shared/questions.ts';
 import type { InboxDelivery, Agent, Channel } from '../shared/types.ts';
 import {
@@ -91,19 +91,27 @@ export class TimelineStore {
     return action.type === 'review' ? 'review:' + String(action.decision) : String(action.type);
   }
 
-  /** The authorization request a message asked, or the decision its answer gave (docs/authorization-rules.md). */
+  /**
+   * The authorization request a message asked, with the brain the rules leave it to and its escalation to Human, or the
+   * decision its answer gave (docs/authorization-rules.md).
+   */
   private authorization(row: Record<string, any>): TimelineMessageEvent['authorization'] {
     if (row.asked_authorization) {
       const asked = JSON.parse(String(row.asked_authorization)) as AuthorizationRequest;
-      return { action: asked.action, request: asked.request };
+      const escalated = row.asked_escalated_at == null ? {}
+        : { escalated: { at: Number(row.asked_escalated_at), reason: String(row.asked_escalation ?? 'timeout') as AuthorizationEscalation } };
+      return { action: asked.action, request: asked.request,
+        ...(row.asked_approver == null ? {} : { approver: { name: String(row.asked_approver), ...escalated } }) };
     }
     if (!row.answered_authorization || !row.answered_choices) return undefined;
     const asked = JSON.parse(String(row.answered_authorization)) as AuthorizationRequest;
     const [choice] = JSON.parse(String(row.answered_choices)) as QuestionChoice[];
-    // The decision names the request it answers, and keeps Human's words when Human answered in words.
+    // The decision names the request it answers, and keeps Human's words when Human answered in words, and the brain's
+    // reason when the brain gave one.
     return { action: asked.action, request: asked.request, decision: authorizationOutcome(choice!),
       questionId: String(row.answered_question_id), questionSeq: Number(row.answered_question_seq),
-      ...(choice!.other !== undefined ? { other: choice!.other } : {}) };
+      ...(choice!.other !== undefined ? { other: choice!.other } : {}),
+      ...(row.answered_reason == null ? {} : { reason: String(row.answered_reason) }) };
   }
 
   traceForTask(actor: Agent, taskId: string): TimelineView {
@@ -166,7 +174,9 @@ export class TimelineStore {
       ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined,
         ...(event.authorization ? { authorization:{ action:event.authorization.action,
           ...(event.authorization.decision ? { decision:event.authorization.decision, questionId:event.authorization.questionId,
-            questionSeq:event.authorization.questionSeq } : {}) } } : {}) } as unknown as RedactedTimelineEvent
+            questionSeq:event.authorization.questionSeq } : {}),
+          ...(event.authorization.approver ? { approver:event.authorization.approver.escalated
+            ? { escalated:event.authorization.approver.escalated } : {} } : {}) } } : {}) } as unknown as RedactedTimelineEvent
       : { ...event, actor:alias(event.agentRole,event.agentId), agentId:undefined, agentName:undefined, agentRole:undefined } as unknown as RedactedTimelineEvent);
     return { schemaVersion:1, mode:'fake-only', traceId:view.traceId, taskId:view.taskId, exportedAt:Date.now(), events,
       truncated:view.truncated, redaction:{ messageBodies:'sha256+byte-length-only', actorNames:'stable-role-aliases',

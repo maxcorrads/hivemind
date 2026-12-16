@@ -129,6 +129,10 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     // A failed pass (a busy database) is retried by the next event or sweep; it never stops the server.
     try { hive.needsYou.refresh(); } catch (error) { console.error(`hivemind needs-you refresh failed: ${String((error as Error)?.message ?? error)}`); }
   };
+  const escalateRequests = () => {
+    // A failed pass (a busy database) is retried by the next sweep.
+    try { hive.questions.escalate(); } catch (error) { console.error(`hivemind authorization escalation failed: ${String((error as Error)?.message ?? error)}`); }
+  };
   const refreshNeedsYouSoon = () => {
     if (needsYouTimer || closing) return;
     needsYouTimer = setTimeout(() => { needsYouTimer = null; refreshNeedsYou(); }, NEEDS_YOU_COALESCE_MS);
@@ -152,9 +156,10 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.maxHeadersCount = 100;
     target.timeout = 0;
   }
-  // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period.
+  // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period,
+  // an authorization request its brain did not decide in time (or whose brain went offline) escalates to Human.
   const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
-    refreshNeedsYou(); }, 15_000);
+    escalateRequests(); refreshNeedsYou(); }, 15_000);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();

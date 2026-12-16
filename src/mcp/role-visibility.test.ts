@@ -16,7 +16,7 @@ import type { ToolName } from './tool-text.ts';
 
 const BRAIN_ONLY = [
   'assign_task', 'job_event', 'worker_templates', 'request_worker', 'relaunch_worker', 'release_worker',
-  'create_channel', 'invite', 'clear_context',
+  'create_channel', 'invite', 'clear_context', 'decide_authorization',
 ].sort();
 
 const names = async (client: Client) => (await client.listTools()).tools.map(tool => tool.name).sort();
@@ -26,11 +26,12 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (26 628, 26 628 and
+ * the tool list"): every agent carries it in its context. About 2% above the size when it was set (26 628, 26 628 and
  * 18 400, after relaunch_worker, the block reason and ask_human; 26 900, 26 900 and 18 672 with ask_human's authorization
- * marker), so a new tool or a longer definition raises it on purpose, not unnoticed.
+ * marker; 27 610, 27 610 and 18 726 with decide_authorization and ask_human's approver), so a new tool or a longer
+ * definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 27_450, brain: 27_450, worker: 18_950 } as const;
+const BUDGET = { 'no role': 28_200, brain: 28_200, worker: 19_000 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

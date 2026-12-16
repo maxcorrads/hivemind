@@ -304,3 +304,38 @@ test("a closed authorization request says its task may have moved on", () => {
     /Forge can no longer receive an answer here: it left the hive or this conversation, or its task went to another agent or was cancelled\./);
   assert.match(closed(), /it left the hive or this conversation\.</);
 });
+
+test("a request the rules leave to the brain says who decides it, when it came to Human and why, and the brain's decision", () => {
+  const set = (questionSet: Partial<Message["questionSet"]> & { status: "open" | "answered" | "closed" }) =>
+    renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c", threadId: null, authorId: "w", authorName: "Forge", authorRole: "worker",
+      body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "w",
+        authorization: { action: "push_branch", request: "Push the importer branch" }, questions: [{ question: "Push to a branch other than the default branch: Push the importer branch",
+          header: "Authorize", multiSelect: false, options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }],
+        ...questionSet } }} />);
+  // Waiting for the brain: Human sees who decides, and may still decide first.
+  const waiting = set({ status: "open", approver: { id: "b", name: "Atlas" } });
+  assert.match(waiting, /tone-chip accent">Waiting for Atlas</);
+  assert.match(waiting, /The rules leave this to <bdi>Atlas<\/bdi>, the brain that assigned this task\. It comes to you if that brain does\s+not answer within 10 minutes or goes offline; you can also decide it now\./);
+  assert.match(waiting, /Submit decision/);
+  // Escalated: the decision is Human's, with the reason it came.
+  const late = set({ status: "open", approver: { id: "b", name: "Atlas", escalated: { at: 2, reason: "timeout" } } });
+  assert.match(late, /tone-chip warn">Needs your decision</);
+  assert.match(late, /but it did not answer within 10 minutes: the decision is yours\./);
+  const away = set({ status: "open", approver: { id: "b", name: "Atlas", escalated: { at: 2, reason: "offline" } } });
+  assert.match(away, /but it was offline: the decision is yours\./);
+  // Decided by the brain: the decision, who gave it and its reason, never as markup.
+  const denied = set({ status: "answered", answers: [{ selected: ["Deny"] }], answeredAt: 3, answerMessageId: "d",
+    approver: { id: "b", name: "Atlas", decided: { reason: "<b>CI</b> is red" } } });
+  assert.match(denied, /tone-chip bad">Denied</);
+  assert.match(denied, /Decided by <bdi>Atlas<\/bdi>, the brain that assigned this task\. Reason: <bdi>&lt;b&gt;CI&lt;\/b&gt; is red<\/bdi>/);
+  assert.doesNotMatch(denied, /Submit decision/);
+  // Human decided it before the brain did: nothing about the brain's decision.
+  const byHuman = set({ status: "answered", answers: [{ selected: ["Approve"] }], answeredAt: 3, answerMessageId: "d", approver: { id: "b", name: "Atlas" } });
+  assert.match(byHuman, /tone-chip ok">Approved</);
+  assert.doesNotMatch(byHuman, /Decided by|The rules leave this/);
+  // The brain's decision in the thread carries its reason.
+  const answer = renderToStaticMarkup(<QuestionAnswerCard answer={{ questionId: "q", questionSeq: 1, answers: [{ header: "Authorize", selected: ["Deny"] }],
+    authorization: { action: "push_branch", request: "Push the importer branch", decision: "denied", reason: "CI is red" } }} />);
+  assert.match(answer, /tone-chip bad">Denied</);
+  assert.match(answer, /Reason: <bdi>CI is red<\/bdi>/);
+});

@@ -1,8 +1,8 @@
 import { Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
-  AUTHORIZATION_ACTIONS, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS,
-  type AuthorizationRule, type AuthorizationRuleAction, type AuthorizationRules,
+  AUTHORIZATION_ACTIONS, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_DECISIONS, AUTHORIZATION_DECISION_LABELS, AUTHORIZATION_LIMITS,
+  BRAIN_APPROVAL_TIMEOUT_MS, type AuthorizationRule, type AuthorizationRuleAction, type AuthorizationRules,
 } from "../src/shared/authorization.ts";
 import type { Project } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
@@ -25,10 +25,10 @@ export function nextRule(rules: readonly AuthorizationRule[]): AuthorizationRule
 }
 
 /**
- * Project settings → Authorization rules: what the project's agents may do without asking Human. Nothing is allowed
- * by default. The whole list is saved at once, fenced by the revision it was read at. The sheet reads and saves by the
- * project's id, never its slug: a slug can name another project once this one is deleted, and a save meant for this one
- * must not reach it.
+ * Project settings → Authorization rules: what the project's agents may do without asking Human, and what the brain
+ * that assigned a task may approve in Human's place. Nothing is allowed by default. The whole list is saved at once,
+ * fenced by the revision it was read at. The sheet reads and saves by the project's id, never its slug: a slug can name
+ * another project once this one is deleted, and a save meant for this one must not reach it.
  */
 export function AuthorizationRulesSheet({ project, onClose }: { project: Project; onClose: () => void }) {
   const [saved, setSaved] = useState<AuthorizationRules | null>(null);
@@ -84,7 +84,7 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
           <div>
             <h2>{project.name} · Authorization rules</h2>
             <p>What this project's agents may do without asking you. Nothing is allowed by default: an action without a rule, or
-              set to Ask, comes to you as an authorization request, in its thread and in Needs you.</p>
+              set to Ask me, comes to you as an authorization request, in its thread and in Needs you.</p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
@@ -111,6 +111,9 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
               </button>
             </p>
           )}
+          <p className="help-p">Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place,
+            in the task's thread. It comes to you, in Needs you, if that brain does not answer
+            within {BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes or is offline. A brain's own requests always come to you.</p>
           <p className="help-p">Agents find these rules in their standing orders, and each task assignment carries the rules in force
             when it was sent. Rules are instructions with an audit trail, not a sandbox: what an agent runs in its terminal is limited
             only by its CLI's own permissions.</p>
@@ -160,11 +163,11 @@ function RuleRow({ index, rule, others, disabled, onChange, onRemove }: {
       <fieldset className="launch-seg" disabled={disabled}>
         <legend>Decision</legend>
         <div className="seg">
-          {([["allow", "Allowed"], ["ask", "Ask first"]] as const).map(([value, text]) => (
+          {AUTHORIZATION_DECISIONS.map(value => (
             <label key={value} className={rule.decision === value ? "on" : ""}>
               <input type="radio" className="sr-only" name={name} value={value} checked={rule.decision === value}
                 onChange={() => onChange({ decision: value })} />
-              {text}
+              {AUTHORIZATION_DECISION_LABELS[value]}
             </label>
           ))}
         </div>

@@ -9,6 +9,7 @@ import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
+import { decideAuthorizationSchema } from "../shared/authorization.ts";
 import { needsYouSettingsSchema } from "../shared/needs-you.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
@@ -58,6 +59,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/agent/workers/relaunch" && method === "POST") return relaunchWorkerSchema;
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
   if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
+  if (/^\/api\/agent\/questions\/[^/]+\/decision$/.test(path) && method === "POST") return decideAuthorizationSchema;
   if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;

@@ -22,6 +22,7 @@ import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-roo
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
 import { askHumanSchema } from "./shared/questions.ts";
+import { decideAuthorizationSchema } from "./shared/authorization.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -45,6 +46,7 @@ function help() {
   hivemind task get --id TASK_ID
   hivemind task event --id TASK_ID --input FILE.json
   hivemind ask --input FILE.json
+  hivemind decide-authorization --id QUESTION_ID --decision approve|deny [--reason TEXT]
   hivemind search --q TEXT [--channel NAME] [--before N]
   hivemind agents
   hivemind channels
@@ -315,12 +317,22 @@ export async function runCli(argv: string[]): Promise<void> {
   // holds what the MCP tool ask_human takes.
   if (cmd === "ask") {
     const file = arg(argv, "--input");
-    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request}, channel?, threadId?, requestId?})");
+    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request, approver?}, channel?, threadId?, requestId?})");
     const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
     // The key is printed before the call, so an uncertain outcome can be retried without a second card.
     const requestId = input.requestId ?? randomUUID();
     console.error(`Ask requestId: ${requestId}`);
     console.log(JSON.stringify(await agentRequest("POST", "/api/agent/questions", { ...input, requestId }, token), null, 2));
+    return;
+  }
+
+  // The brain's decision on a worker's authorization request the rules leave to it (docs/authorization-rules.md). The
+  // same decision again answers the same, so an uncertain outcome is retried as it is.
+  if (cmd === "decide-authorization") {
+    const id = arg(argv, "--id"), reason = argRest(argv, "--reason");
+    const input = validated(decideAuthorizationSchema, { decision: arg(argv, "--decision"), ...(reason ? { reason } : {}) });
+    if (!id) throw new Error("decide-authorization --id QUESTION_ID --decision approve|deny [--reason TEXT]");
+    console.log(JSON.stringify(await agentRequest("POST", `/api/agent/questions/${encodeURIComponent(id)}/decision`, input, token), null, 2));
     return;
   }
 

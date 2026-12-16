@@ -63,6 +63,9 @@ export function packWait(
     eventType: m.eventType,
     taskEvent: m.taskEvent,
     questionAnswer: m.questionAnswer,
+    // A request still for this brain to decide: not once it is answered, closed or gone to Human.
+    ...(m.questionSet?.authorization && m.questionSet.status === "open" && m.questionSet.approver?.id === actor.id
+      && !m.questionSet.approver.escalated ? { authorizationRequest: m.questionSet.authorization } : {}),
     recipientIds: m.recipientIds,
     // A task message's body is taskBody(taskEvent), and an answer's is answerBody: the header line is enough beside
     // the envelope or the structured answer.
