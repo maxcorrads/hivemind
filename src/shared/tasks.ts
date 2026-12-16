@@ -51,6 +51,16 @@ export const taskCheckpointInputSchema = z.object({
   evidenceSeqs: seqs,
 }).strict();
 export type TaskCheckpointInput = z.infer<typeof taskCheckpointInputSchema>;
+/**
+ * Why a worker is blocked (docs/worker-templates.md#statistics): Human must allow an action (`authorization`), the
+ * worker's CLI or sandbox refused one (`permission`), tools, network or credentials fail (`environment`), a choice is
+ * needed (`decision`), or anything else. Optional: older blocks have none.
+ */
+export const BLOCK_REASONS = ['authorization', 'permission', 'environment', 'decision', 'other'] as const;
+export type BlockReason = (typeof BLOCK_REASONS)[number];
+export const BLOCK_REASON_LABELS: Record<BlockReason, string> = {
+  authorization: 'Human authorization', permission: 'Permissions', environment: 'Environment', decision: 'Decision', other: 'Other',
+};
 export type TaskCheckpoint = {
   version: number; taskRevision: number; contractVersion: number;
   workerId: string; objective: string; worktree?: string; branch?: string;
@@ -61,7 +71,8 @@ export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('checkpoint'), checkpoint: taskCheckpointInputSchema }).strict(),
   z.object({ type: z.literal('accept') }).strict(),
   z.object({ type: z.literal('reject'), reason: text }).strict(),
-  z.object({ type: z.literal('block'), needed: text }).strict(),
+  z.object({ type: z.literal('block'), needed: text, reason: z.enum(BLOCK_REASONS).optional()
+    .describe('authorization: Human must allow an action; permission: your CLI or sandbox refused one; environment: tools, network, credentials.') }).strict(),
   z.object({ type: z.literal('result'), result: taskResultSchema }).strict(),
   z.object({ type: z.literal('review'), decision: z.enum(['accepted', 'changes_requested']),
     summary: text, evidenceSeqs: seqs }).strict(),
@@ -174,7 +185,7 @@ export function taskBody(envelope: TaskEnvelope): string {
   }
   if (a.type === 'accept') return `${header}\nWorker explicitly accepted the current contract.`;
   if (a.type === 'reject') return `${header}\nReason: ${a.reason}`;
-  if (a.type === 'block') return `${header}\nDecision/input needed: ${a.needed}`;
+  if (a.type === 'block') return `${header}\nDecision/input needed: ${a.needed}${a.reason ? `\nBlock reason: ${BLOCK_REASON_LABELS[a.reason]}` : ''}`;
   if (a.type === 'review') return `${header}\nReview: ${a.decision}\n${a.summary}\nEvidence seqs: ${a.evidenceSeqs.join(', ') || 'none'}`;
   if (a.type !== 'result') throw new Error('Unknown task action');
   const r = a.result;

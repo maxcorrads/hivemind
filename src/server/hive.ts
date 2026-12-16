@@ -11,6 +11,7 @@ import { AgentActivityService } from './services/agent-activity.ts';
 import { AgentLifecycleLog } from './services/agent-lifecycle-log.ts';
 import { AgentManagement } from './services/agent-management.ts';
 import { TaskViews } from './services/task-views.ts';
+import { TemplateStatistics } from './services/template-stats.ts';
 import { JobStore } from './services/jobs.ts';
 import { WorkerOrchestration } from "./services/worker-orchestration.ts";
 import { AgentTraffic } from "./agent-traffic.ts";
@@ -66,6 +67,7 @@ type ServiceRegistry = Core & {
   workerOrchestration: WorkerOrchestration;
   jobs: JobStore;
   taskViews: TaskViews;
+  templateStats: TemplateStatistics;
   activity: AgentActivityService;
   lifecycleLog: AgentLifecycleLog;
   management: AgentManagement;
@@ -135,6 +137,7 @@ export class Hive {
   readonly workerOrchestration!: WorkerOrchestration;
   readonly jobs!: JobStore;
   readonly taskViews!: TaskViews;
+  readonly templateStats!: TemplateStatistics;
   readonly activity!: AgentActivityService;
   readonly lifecycleLog!: AgentLifecycleLog;
   readonly management!: AgentManagement;
@@ -198,6 +201,7 @@ export class Hive {
       this.workerOrchestration = services.workerOrchestration = new WorkerOrchestration(services);
       this.jobs = services.jobs = new JobStore(services);
       this.taskViews = services.taskViews = new TaskViews(services);
+      this.templateStats = services.templateStats = new TemplateStatistics(services);
       this.archives = services.archives = new ChannelArchiveStore(services);
       this.timeline = services.timeline = new TimelineStore(services);
       this.inbox = services.inbox = new InboxDeliveryStore(this.db);

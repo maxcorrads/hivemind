@@ -272,3 +272,28 @@ test("the UI snapshot estimates each agent's inbox once", async (t) => {
   assert.equal(estimate.mock.callCount(), agents);
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
 });
+
+test("template statistics read a template's launches and their task events through indexes, in a fixed number of statements", (t) => {
+  const { hive, human } = setup(t);
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-stats-worktree-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = hive.projects.createProject(human, { name: "Stats", slug: "stats", worktree: dir });
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
+    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    maxConcurrent: 8, enabled: true } });
+  for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
+    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+  const observed = record(t, hive);
+  const view = hive.templateStats.forProject(human, project.id, "all");
+  const calls = [...observed.calls]; observed.restore();
+  assert.equal(view.templates[0]!.tasks, 3);
+  assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
+  assert.equal(calls.length, 3, "the templates, their launches and the tasks' events");
+  const launches = calls.find(call => /FROM launch_requests r/.test(call.sql))!;
+  const events = calls.find(call => /FROM task_events e/.test(call.sql))!;
+  assert.match(plan(hive, launches), /SEARCH r USING INDEX idx_launch_requests_template \(template_id=\? AND requested_at>\?\)/);
+  assert.doesNotMatch(plan(hive, launches), /SCAN r\b/);
+  assert.match(plan(hive, events), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
+  assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m)\b/);
+});

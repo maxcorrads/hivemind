@@ -1,5 +1,6 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
+import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/template-stats.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
@@ -109,6 +110,9 @@ export const api = {
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
+  /** Statistics per template over a window (docs/worker-templates.md#statistics). */
+  workerTemplateStats: (project: string, window: TemplateStatsWindow) =>
+    req<TemplateStatsView>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates/stats?window=${encodeURIComponent(window)}`),
   createWorkerTemplate: (project: string, body: { slug: string; spec: WorkerTemplateSpec }) =>
     req<WorkerTemplate>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkerTemplate: (id: string, body: { expectedRevision: number; slug?: string; spec: WorkerTemplateSpec }) =>

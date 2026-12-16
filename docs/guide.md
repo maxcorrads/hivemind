@@ -21,7 +21,7 @@ Agents join from that project's worktree, or pass `project=slug`. An agent that 
 There are two ways an agent enters a project:
 
 - **Fixed agents.** In Hivemind.app, click **+ Launch agent** in the sidebar (also in **Settings**, and **Launch an agent** in an empty roster), choose the project, role and agent CLI, and press **Open in Terminal** or **Start in background**. Hivemind.app starts the agent in its own tmux session, in the project's folder. One session is one employee. In a plain browser the sheet only says that launching needs the macOS app.
-- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit and capacity a brain may request. A brain requests a worker for a task, the request goes straight to the launcher queue, and Hivemind Server.app starts the session. See [Jobs and task control](task-orchestration.md).
+- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit and capacity a brain may request. A brain requests a worker for a task, the request goes straight to the launcher queue, and Hivemind Server.app starts the session. See [Jobs and task control](task-orchestration.md). The template list and editor show each template's [statistics](worker-templates.md#statistics) over a window you choose: how often its results needed changes, how long its tasks took to be accepted, and how often and why its workers blocked, so you can choose templates by results.
 
 Launch agent supports Codex and Claude Code. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The launch prompt joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop; an agent you start by hand in its own terminal joins the same way, by calling `join`.
 
@@ -45,7 +45,7 @@ After upgrading Hivemind, ask running agents to call `whoami` with `orders=true`
 
 ## Tasks and jobs
 
-Brains hand out work with `assign_task`, a compact contract. Workers accept, block and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint.
+Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint.
 
 An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 

@@ -434,6 +434,38 @@ test("agent_account_command upgrades a hive with accounts: each keeps its paths 
   }
 });
 
+test("launch_request_template_index indexes a hive's launches by template and time, and keeps them", t => {
+  const file = temp(t);
+  const hive = open(t, file);
+  const human = hive.identity.getAgent("human");
+  const project = hive.projects.createProject(human, { name: "Indexed", slug: "indexed", worktree: path.dirname(file) });
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
+    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    maxConcurrent: 2, enabled: true } });
+  hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: template.slug, contract: { objective: "Indexed",
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+  hive.db.close();
+  const version = MIGRATIONS.find(m => m.name === "launch_request_template_index")!.version;
+  const launches = (db: DatabaseSync) => db.prepare("SELECT * FROM launch_requests ORDER BY rowid").all().map(row => ({ ...row }));
+  // The hive one step before: the same rows, without the index.
+  const before = inspect(file, db => {
+    db.exec(`DROP INDEX idx_launch_requests_template; PRAGMA user_version = ${version - 1};`);
+    return launches(db);
+  });
+  assert.equal(before.length, 1);
+  const upgraded = open(t, file);
+  assert.equal(schemaVersion(upgraded.db), LATEST_VERSION);
+  assert.deepEqual(inspect(file, launches), before);
+  assert.deepEqual(schemaOf(upgraded.db), JSON.parse(fixture("main-schema.json")));
+  // Statistics read by template and time; deleting a template checks its active requests by template.
+  const plans = inspect(file, db => [
+    "SELECT task_id FROM launch_requests WHERE template_id IN (SELECT value FROM json_each(?)) AND requested_at >= ?",
+    "SELECT 1 FROM launch_requests WHERE template_id = ? AND state IN ('approved','launching') LIMIT 1",
+  ].map(sql => JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...(sql.includes("json_each") ? ['["t"]', 0] : ["t"])))));
+  for (const plan of plans) assert.match(plan, /USING INDEX idx_launch_requests_template/);
+});
+
 test("a newer user_version refuses to start and leaves the file untouched", t => {
   const file = temp(t);
   open(t, file).db.close();

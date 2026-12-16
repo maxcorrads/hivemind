@@ -122,7 +122,11 @@ Assignment (optional `channel` omitted for the ordinary worker DM):
 
 Worker: `task_event` with `taskId`, a new `requestId`, `expectedRevision: 1` and
 `action: {"type":"accept"}`. On a blocker, use `{"type":"block","needed":"Which
-encoding must we support?"}`. Submit `{"type":"result","result":{"summary":"Fixed
+encoding must we support?","reason":"decision"}`. The optional `reason` says why:
+`authorization` (Human must allow an action), `permission` (the worker's CLI or
+sandbox refused one), `environment` (tools, network or credentials), `decision` or
+`other`; [worker template statistics](docs/worker-templates.md#statistics) count
+blocks by it. Submit `{"type":"result","result":{"summary":"Fixed
 empty input","artifacts":["src/parser.ts"],"checks":[{"name":"unit tests",
 "outcome":"passed","evidenceSeqs":[]}],"gaps":["No production run"],"evidenceSeqs":[]}}`
 with the current revision. The assigning brain reviews with

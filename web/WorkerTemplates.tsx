@@ -6,11 +6,14 @@ import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/l
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsView, type TemplateStatsWindow }
+  from "../src/shared/template-stats.ts";
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { templateSecretValueProblem } from "./native-bridge.ts";
 import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
+import { blockSummary, formatDuration, formatRate, formatShare, revisionLabel, statsSummary } from "./template-stats.ts";
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
   return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
@@ -65,6 +68,9 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<WorkerTemplate | null>(null);
   const [reload, setReload] = useState(0);
+  const [statsWindow, setStatsWindow] = useState<TemplateStatsWindow>("30d");
+  const [stats, setStats] = useState<TemplateStatsView | null>(null);
+  const [statsError, setStatsError] = useState("");
   useEffect(() => {
     let active = true;
     setError("");
@@ -73,6 +79,17 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       .catch(failure => { if (active) setError(String(failure.message || failure)); });
     return () => { active = false; };
   }, [project.slug, reload]);
+  // Statistics load apart: the list and the editor work without them.
+  useEffect(() => {
+    let active = true;
+    setStatsError("");
+    api.workerTemplateStats(project.slug, statsWindow)
+      .then(view => { if (active) setStats(view); })
+      .catch(failure => { if (active) { setStats(null); setStatsError(String(failure.message || failure)); } });
+    return () => { active = false; };
+  }, [project.slug, statsWindow, reload]);
+  const statsOf = (template: WorkerTemplate) => stats?.window === statsWindow
+    ? stats.templates.find(entry => entry.templateId === template.id) ?? null : null;
 
   const remove = async () => {
     if (!deleting) return;
@@ -112,6 +129,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
           {error && <p className="err" role="alert">{error}</p>}
           {editing ? (
             <TemplateEditor project={project} editing={editing} busy={busy} onBusy={setBusy}
+              statistics={editing.template ? { stats: statsOf(editing.template), view: stats, error: statsError, window: statsWindow,
+                onWindow: setStatsWindow } : null}
               onCancel={() => setEditing(null)}
               onSaved={() => { setEditing(null); setReload(value => value + 1); }} />
           ) : <>
@@ -119,6 +138,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
             {templates?.length === 0 && (
               <p className="help-p">No templates yet. Add one for each kind of worker brains should be able to launch.</p>
             )}
+            {Boolean(templates?.length) && <StatsWindowSelect value={statsWindow} onChange={setStatsWindow} />}
+            {statsError && <p className="err" role="alert">Statistics: {statsError}</p>}
             {templates?.map(template => (
               <section key={template.id} className="settings-card" aria-label={template.spec.label}>
                 <div className="settings-heading">
@@ -140,6 +161,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                   </button>
                 </div>
                 <p className="help-p">{template.spec.description}</p>
+                <TemplateStatsLine stats={statsOf(template)} window={statsWindow} />
                 <LaunchProblem spec={template.spec} project={project} />
                 {template.spec.secretNames.length > 0 && (
                   <p className="help-p">Secrets: {template.spec.secretNames.join(", ")}</p>
@@ -174,6 +196,76 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
         </Modal>
       )}
     </Modal>
+  );
+}
+
+function StatsWindowSelect({ value, onChange }: { value: TemplateStatsWindow; onChange: (window: TemplateStatsWindow) => void }) {
+  return (
+    <label className="template-stats-window">
+      Statistics
+      <select value={value} onChange={event => onChange(event.target.value as TemplateStatsWindow)}>
+        {TEMPLATE_STATS_WINDOWS.map(window => <option key={window} value={window}>{TEMPLATE_STATS_WINDOW_LABELS[window]}</option>)}
+      </select>
+    </label>
+  );
+}
+
+/** The template list's compact statistics: tasks, acceptance, rework, time to acceptance and blocks in the window. */
+function TemplateStatsLine({ stats, window }: { stats: TemplateStats | null; window: TemplateStatsWindow }) {
+  if (!stats) return null;
+  return <p className="help-p template-stats-line">{statsSummary(stats, window)}</p>;
+}
+
+type Statistics = { stats: TemplateStats | null; view: TemplateStatsView | null; error: string; window: TemplateStatsWindow;
+  onWindow: (window: TemplateStatsWindow) => void };
+
+/** The editor's statistics (docs/worker-templates.md#statistics): every metric, for all launches and per template revision. */
+function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Statistics; currentRevision: number }) {
+  const { stats, view, error, window } = statistics;
+  const cell = (value: number | null, format: (value: number) => string) => value === null ? "–" : format(value);
+  const row = (label: string, metrics: TemplateStats | TemplateStats["revisions"][number]) => (
+    <tr key={label}>
+      <th scope="row">{label}</th>
+      <td>{metrics.tasks}</td>
+      <td>{metrics.accepted}</td>
+      <td>{cell(metrics.reworkShare, formatShare)}</td>
+      <td>{cell(metrics.reviewRounds, formatRate)}</td>
+      <td>{cell(metrics.medianAcceptMs, formatDuration)}</td>
+      <td>{cell(metrics.blocks.perTask, formatRate)}</td>
+    </tr>
+  );
+  return (
+    <section className="template-stats" aria-label="Statistics">
+      <header>
+        <span>Statistics</span>
+        <StatsWindowSelect value={window} onChange={statistics.onWindow} />
+      </header>
+      {error && <p className="err" role="alert">{error}</p>}
+      {!stats && !error && <p className="help-p" role="status">Loading…</p>}
+      {stats && stats.tasks === 0 && <p className="help-p">{statsSummary(stats, window)}</p>}
+      {stats && stats.tasks > 0 && <>
+        <div className="template-stats-scroll">
+          <table className="template-stats-table">
+            <thead>
+              <tr><th scope="col">Launched with</th><th scope="col">Tasks</th><th scope="col">Accepted</th><th scope="col">Rework</th>
+                <th scope="col">Review rounds</th><th scope="col">Median to acceptance</th><th scope="col">Blocks per task</th></tr>
+            </thead>
+            <tbody>
+              {row("All revisions", stats)}
+              {stats.revisions.map(group => row(revisionLabel(group, currentRevision), group))}
+            </tbody>
+          </table>
+        </div>
+        <p className="help-p">{stats.open} open, {stats.closed} ended without acceptance. Blocks: {blockSummary(stats)}</p>
+        {stats.revisions.some(group => !group.recorded) && (
+          <p className="help-p">Earlier launches did not record the template revision they ran; they are shown with the current
+            settings.</p>
+        )}
+      </>}
+      {view && <p className="help-p">Account usage: {view.accountUsage.reason}</p>}
+      <p className="help-p">Rework is the share of reviewed tasks with at least one change request; time to acceptance runs from the
+        request that assigned the task.</p>
+    </section>
   );
 }
 
@@ -272,11 +364,13 @@ function SecretValues({ template }: { template: WorkerTemplate }) {
   );
 }
 
-function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
+function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, onSaved }: {
   project: Project;
   editing: Editing;
   busy: boolean;
   onBusy: (busy: boolean) => void;
+  /** The saved template's statistics; null for a new one. */
+  statistics: Statistics | null;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -436,6 +530,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
         {commandNote && <p className="help-p">{commandNote}</p>}
         <p className="help-p">Hivemind adds the prompt that joins the worker to its task when a brain launches it.</p>
       </section>
+      {statistics && editing.template && <TemplateStatsDetails statistics={statistics} currentRevision={editing.template.revision} />}
       {error && <p className="err" role="alert">{error}</p>}
       <div className="row">
         <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>

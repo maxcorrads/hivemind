@@ -355,3 +355,78 @@ test("the Host select shows only with hosts, saves the host, and This Mac leaves
   const remote = f.hive.workerTemplates.list(f.project.id).find(template => template.slug === "remote-worker");
   assert.equal(remote?.spec.hostId, buildMac.id);
 });
+
+test("each template shows its statistics in the list and, per revision, in the editor, for the chosen window", async t => {
+  const worktree = mkdtempSync(path.join(os.tmpdir(), "worker-templates-stats-"));
+  t.after(() => rmSync(worktree, { recursive: true, force: true }));
+  let templateId = "";
+  const f = await fixture(t, (hive, projectId) => {
+    const human = hive.identity.getAgent("human");
+    const project = hive.projects.updateProject(human, hive.projects.getProject(projectId).slug, { worktree });
+    const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+    const template = hive.workerTemplates.create(human, projectId, { slug: "codex", spec: { ...emptyTemplateSpec(),
+      label: "Codex", description: "Tasks.", model: "gpt-6-sol", effort: "high" } });
+    templateId = template.id;
+    // One task: reworked once, then accepted; one block with its reason.
+    const { task } = hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex",
+      contract: { objective: "Stats", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+    const launch = hive.launcherQueue.next("http://127.0.0.1:7520");
+    assert.ok(launch && launch.kind === "launch");
+    hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+    const worker = hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] }).agent;
+    const event = (actor: typeof brain, action: unknown) => hive.tasks.event(actor, task.id,
+      { requestId: crypto.randomUUID(), expectedRevision: hive.tasks.get(human, task.id).revision, action });
+    const result = { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] };
+    event(worker, { type: "accept" });
+    event(worker, { type: "block", needed: "Allow writes to the cache", reason: "permission" });
+    event(worker, { type: "result", result });
+    event(brain, { type: "review", decision: "changes_requested", summary: "Fix it", evidenceSeqs: [] });
+    event(worker, { type: "result", result });
+    event(brain, { type: "review", decision: "accepted", summary: "Good", evidenceSeqs: [] });
+  });
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.ok(check());
+  };
+  const windowSelect = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Statistics")?.querySelector("select") ?? null;
+  const chooseWindow = async (value: string) => {
+    const select = windowSelect();
+    assert.ok(select, "the window select");
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    });
+  };
+
+  await until(() => Boolean(f.host.querySelector(".template-stats-line")));
+  assert.equal(windowSelect()!.value, "30d", "the last 30 days by default");
+  assert.match(f.host.querySelector(".template-stats-line")!.textContent!,
+    /^1 task · 1 accepted · rework 100% · median \d+ s to acceptance · 1 block per task\.$/);
+
+  await f.click("Edit Codex");
+  const section = () => f.host.querySelector('section[aria-label="Statistics"]');
+  await until(() => Boolean(section()?.querySelector("table")));
+  const rows = () => Array.from(section()!.querySelectorAll("tbody tr")).map(row =>
+    Array.from(row.children).map(cell => cell.textContent));
+  assert.deepEqual(rows().map(row => row.slice(0, 5)), [
+    ["All revisions", "1", "1", "100%", "2"],
+    ["Revision 1 (current) · codex · gpt-6-sol · high", "1", "1", "100%", "2"],
+  ]);
+  assert.match(section()!.textContent!, /Blocks: Permissions 1\./);
+  assert.match(section()!.textContent!, /Account usage: Not available: Hivemind keeps only the latest usage reading/);
+
+  // Saving a change makes a new revision; the task stays with the revision it ran.
+  await f.type("Name", "Codex light");
+  await f.submit();
+  assert.equal(f.hive.workerTemplates.get(templateId).revision, 2);
+  await f.click("Edit Codex light");
+  await until(() => Boolean(section()?.querySelector("table")));
+  assert.equal(rows()[1]![0], "Revision 1 · codex · gpt-6-sol · high");
+
+  await chooseWindow("7d");
+  await until(() => windowSelect()!.value === "7d" && Boolean(section()?.querySelector("table")));
+  await f.click("Cancel");
+  await chooseWindow("all");
+  await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("1 task"));
+});

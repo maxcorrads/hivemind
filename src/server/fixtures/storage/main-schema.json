@@ -91,6 +91,12 @@
  },
  {
   "type": "index",
+  "name": "idx_launch_requests_template",
+  "tbl": "launch_requests",
+  "sql": "CREATE INDEX idx_launch_requests_template ON launch_requests(template_id, requested_at)"
+ },
+ {
+  "type": "index",
   "name": "idx_launch_task_worker",
   "tbl": "launch_requests",
   "sql": "CREATE INDEX idx_launch_task_worker ON launch_requests(task_id,agent_id,requested_at DESC)"
