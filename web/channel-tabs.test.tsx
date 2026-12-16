@@ -176,7 +176,7 @@ test('a DM behind its Terminal tab acknowledges nothing; showing Messages again 
   t.after(() => resetTerminalHub());
   const { host, hive, brain, dm, project } = await mountHive(t, ({ dm }) => `/c/${dm}`, { native: true });
   const human = hive.identity.getAgent('human');
-  const forYou = () => hive.reads.readSnapshot(human).forYou[dm.id] ?? 0;
+  const forYou = () => hive.reads.readSnapshot(human).forYou?.[dm.id] ?? 0;
   const fromApp = (detail: object) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
   // Hivemind.app started with this window: receipts may flow.
   await act(async () => { window.dispatchEvent(new window.CustomEvent(NATIVE_EVENT, { detail: { command: 'start' } })); });
@@ -195,7 +195,7 @@ test('a DM behind its Terminal tab acknowledges nothing; showing Messages again 
 
   // Behind the Terminal tab the stream stays mounted and takes new messages, but none is read.
   await act(async () => tab('Terminal')!.click());
-  await until(() => host.querySelector<HTMLElement>('main .channel-messages')!.hidden, 'Terminal hides the messages');
+  await until(() => host.querySelector<HTMLElement>('main .channel-messages')!.hidden === true, 'Terminal hides the messages');
   await act(async () => { hive.messages.postMessage(brain, { channel: dm.id, body: 'Posted while the terminal shows' }); });
   await until(() => text().includes('Posted while the terminal shows'), 'the hidden stream takes the message');
   for (let i = 0; i < 10; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
