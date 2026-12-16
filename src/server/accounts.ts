@@ -74,7 +74,7 @@ export class AccountStore {
 
   /**
    * Label unique per driver, one account per driver and home: 409 each. An edit that keeps the account's home
-   * (`keptHome`) is not refused for it: migration 60 gave a former shadow its shadow's folder, which an older catalog
+   * (`keptHome`) is not refused for it: migration 73 gave a former shadow its shadow's folder, which an older catalog
    * let a primary of the same driver use too (docs/accounts.md#decisions). Both keep their IDs and pins, and such an
    * account can be edited until Human moves one of them to a folder of its own.
    */

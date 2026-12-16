@@ -224,7 +224,7 @@ struct LaunchAccountTests {
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     #expect(String(decoding: try encoder.encode(decoded), as: UTF8.self) == json)
     // A sender before #475 adds a shadow path: empty, the account is its home's; naming a folder, that folder is the
-    // account's home, as migration 60 made the catalog's (a launch queued before the upgrade still carries it).
+    // account's home, as migration 73 made the catalog's (a launch queued before the upgrade still carries it).
     let older = #"{"driver":"claude","homePath":"~/.claude-work","id":"a1","label":"Claude work","shadowPath":""}"#
     #expect(try JSONDecoder().decode(LaunchAccount.self, from: Data(older.utf8)) == decoded)
     let shadow = #"{"driver":"claude","homePath":"","id":"a1","label":"Claude work","shadowPath":"~/.claude-work"}"#

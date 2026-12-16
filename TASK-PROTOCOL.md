@@ -184,7 +184,7 @@ Task dependencies were removed too (#474): no schema lists a contract's
 field, which was required (as `[]` nearly always): the server takes it and drops it, in
 a `revise` and `request_worker`, and hashes the request as before so a retry across the
 upgrade still matches. Contracts stored before keep it in their task events, where
-nothing reads it; migration 59 removes it from each task's current contract. The
+nothing reads it; migration 72 removes it from each task's current contract. The
 `reject` action is gone as well: a worker blocks instead.
 
 ## Evaluation: do not mistake protocol tests for productivity measurements
@@ -212,7 +212,7 @@ the lease a task snapshot carried.
 The worker's `reject` and Human's `pause`, `resume` and the hard stop that followed a
 hard pause (`hard_stop_requested`, `hard_stopped`) were removed (#474). Their events
 stay readable in a task's thread; the server accepts none of them any more, and
-migration 59 puts a task Human had paused back in the state its pause held, or cancels it
+migration 72 puts a task Human had paused back in the state its pause held, or cancels it
 where the pause held a stop. An unread pause, resume or hard-stop event arrives as history,
 pointing to `get_task`. Human's one task control is `cancel`
 ([Jobs and task control](docs/task-orchestration.md)).

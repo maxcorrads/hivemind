@@ -76,7 +76,7 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
   /// The four fields are required strings; `command` may be absent, and is
   /// a string when it is there. `shadowPath` is what a release before #475
   /// sent: a string when it is there, and when it names a folder that folder
-  /// is the account's home, as migration 60 made it in the catalog
+  /// is the account's home, as migration 73 made it in the catalog
   /// (`legacyHome`). A launch the server queued before the upgrade still
   /// carries it.
   public init(from decoder: any Decoder) throws {

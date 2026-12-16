@@ -217,7 +217,7 @@ struct ClaudeLiveSessionsTests {
       == [Directory(path: "/Users/a/.claude-work", label: "Work")])
   }
 
-  /// A former shadow account (#475): its folder's `projects` links to its tree's, and migration 60 left the link.
+  /// A former shadow account (#475): its folder's `projects` links to its tree's, and migration 73 left the link.
   private func link(_ folder: String, to tree: String) throws {
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(atPath: folder + "/projects", withDestinationPath: tree + "/projects")

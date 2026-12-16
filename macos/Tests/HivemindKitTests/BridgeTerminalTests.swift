@@ -71,7 +71,7 @@ struct BridgeTerminalMessageTests {
 
   @Test func anOlderPagesShadowIsTheAccountsHome() {
     // A page before #475 sends shadowPath: empty, the account is as sent; naming a folder, that folder is its home, as
-    // migration 60 made the catalog's, never the default login.
+    // migration 73 made the catalog's, never the default login.
     let shadow = accountFields(["homePath": "", "shadowPath": "~/.codex_personal"])
     let parsed = launchMessage([launchItem(["account": accountFields(["shadowPath": ""])]), launchItem(["account": shadow])])
     guard case .terminalLaunch(_, let launches, _) = parsed else { Issue.record("dropped"); return }

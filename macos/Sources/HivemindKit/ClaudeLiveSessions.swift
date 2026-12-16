@@ -89,7 +89,7 @@ public struct ClaudeLiveSessions {
   /// `directories`, then every other config folder on this Mac whose transcripts are the same real folder as one of
   /// theirs, named by its path: each `~/.claude*` folder of `home` whose `projects` resolves to that folder, then the
   /// folder a `projects` link leads into when it is none of them. A shadow account of a release before #475 linked its
-  /// `projects` to its tree's and kept its own `sessions/`; migration 60 made it an account in its own folder and left
+  /// `projects` to its tree's and kept its own `sessions/`; migration 73 made it an account in its own folder and left
   /// the links, so a session live under the tree or under another such folder holds the same transcripts. A remote
   /// host finds the same folders in its facts (RemoteHostScripts.factsProgram).
   public static func sharingTranscripts(with directories: [Directory], home: String) -> [Directory] {

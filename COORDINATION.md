@@ -31,12 +31,12 @@ capability cards and matching, and advisory task claims are gone: they stayed
 unused in long-running hives while every session paid for their tools. Migration 48
 drops their tables. Channel archives stay ([Archived channels](docs/channel-archive.md)).
 Task dependencies and their gate, the worker's `reject`, and Human's pause, resume and
-hard stop went later (#474), for the same reason; migration 59 cleans what they left
+hard stop went later (#474), for the same reason; migration 72 cleans what they left
 ([Task protocol](TASK-PROTOCOL.md#removed-actions)).
 
 Two things survive the upgrade. A stop that a room recorded stays on the task: a
 stop the worker had confirmed cancels the task, and a stop that was only requested
-soft-paused it, until migration 59 cancelled it, keeping the stop
+soft-paused it, until migration 72 cancelled it, keeping the stop
 ([Storage and backup](docs/storage-and-backup.md)). And a notice these features
 posted that an agent had not yet acknowledged (a room change, a source report, a
 capability edit) is delivered as history: it names no removed tool, and the
