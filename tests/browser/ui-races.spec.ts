@@ -442,16 +442,21 @@ async function installSocketHarness(page: Page) {
 for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
   test(`unread badge jumps to the exact latest unread page (thread=${inThread}, open=${alreadyOpen})`, async ({ page }, testInfo) => {
     const p = project('alpha', 'Alpha Hive');
-    const a = { ...channel('a', 'Anvil · Human', p), type: 'dm' as const }, b = channel('b', 'Beta', p);
-    const snap = { ...snapshot([p], [a, b]), unread: { a: 3 } };
+    const anvil: Agent = { ...human, id: 'anvil', name: 'Anvil', role: 'worker', seniority: 'mid', projectId: p.id, project: p.slug };
+    const a = { ...channel('a', 'Anvil · Human', p), type: 'dm' as const, memberIds: ['human', anvil.id] }, b = channel('b', 'Beta', p);
+    // As the server counts a Human DM (#461): every unread message in it is For you, so its badge is a number.
+    const snap = { ...snapshot([p], [a, b]), agents: [human, anvil], unread: { a: 3 }, forYou: { a: 3 }, mentionCounts: { alpha: 3 } };
     const root = message('root', 1, a.id, 'An old thread root');
     const thread = inThread ? root.id : null;
     const target = message('target', 240, a.id, 'The latest unread message', thread,
       { authorId: 'anvil', authorName: 'Anvil', authorRole: 'worker' });
     const context = Array.from({ length: 20 }, (_, i) => message(`context-${i}`, 220 + i, a.id, `Context ${i}. ${'Older content. '.repeat(80)}`, thread));
-    const requests: string[] = [];
+    const requests: string[] = [], lookups: string[] = [];
     await installSnapshot(page, () => snap); await installSocketHarness(page);
-    await page.route('**/api/ui/channels/a/last-unread', route => fulfillJson(route, { target: { channelId: a.id, threadId: thread, seq: target.seq } }));
+    await page.route('**/api/ui/channels/a/last-unread*', route => {
+      lookups.push(new URL(route.request().url()).search);
+      return fulfillJson(route, { target: { channelId: a.id, threadId: thread, seq: target.seq } });
+    });
     await installMessages(page, async (route, id, threadId) => {
       const url = new URL(route.request().url()); requests.push(url.search);
       if (id === b.id) return fulfillJson(route, payload(b, []));
@@ -463,14 +468,15 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
     });
     await page.goto(`/#/c/${alreadyOpen ? a.id : b.id}`);
     if (alreadyOpen) await expect(page.getByText('Ordinary channel view', { exact: true })).toBeVisible();
-    const badge = page.getByRole('button', { name: '3 unread in Anvil · Human: jump to last unread message', exact: true });
-    await expect(badge).toBeVisible();
+    const badge = page.getByRole('button', { name: '3 for you in Anvil · Human: jump to the latest message for you', exact: true });
+    await expect(badge).toHaveText('3');
     expect(await page.locator('button button').count()).toBe(0);
     if (inThread) { await badge.focus(); await page.keyboard.press(alreadyOpen ? 'Space' : 'Enter'); } else await badge.click();
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     const row = scope.locator('[data-message-seq="240"]');
     await expect(row).toHaveClass(/unread-target/); await expect(row).toBeInViewport(); await expect(row).toBeFocused();
     expect(requests.some(q => q.includes('beforeSeq=241'))).toBe(true);
+    expect(lookups).toEqual(['?forYou=1'], 'the number asks for the newest For you message');
     await expect.poll(() => harnesses.get(page)!.receipts.flat().includes(240)).toBe(true);
     expect(harnesses.get(page)!.receipts.flat().includes(219)).toBe(false);
     if (inThread) await expect(page).toHaveURL(/\/t\/root$/);
