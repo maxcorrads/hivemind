@@ -58,9 +58,10 @@ const settledTask = (root: string) => sql`EXISTS (SELECT 1 FROM task_records t I
  * archived, and not in a settled task thread. There only a message that names the reader, or one that asks something
  * and is not the task's own lifecycle event (its result, review or cancellation), still counts. The channel counts
  * (bold and dot), For you, the Unread tab, "Mark all read", Activity's read flags, the jump to the latest unread and
- * the "New messages" divider all use it. Never NULL, so it and its negation always disagree.
+ * the "New messages" divider all use it. Never NULL, so it and its negation always disagree. Its cursor test is no
+ * index range (unary `+`): `scope` seeks each channel from the cursor, or from a later seq, itself.
  */
-const unread = (actorId: string) => sql`m.author_id != ${actorId} AND m.seq > COALESCE(r.last_read_seq, 0)
+const unread = (actorId: string) => sql`m.author_id != ${actorId} AND +m.seq > COALESCE(r.last_read_seq, 0)
   AND seen.message_id IS NULL AND a.channel_id IS NULL
   AND (NOT ${settledTask("COALESCE(m.thread_id, m.id)")} OR ${names(actorId)}
     OR (${asks} AND NOT EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id)))`;
@@ -68,13 +69,14 @@ const unread = (actorId: string) => sql`m.author_id != ${actorId} AND m.seq > CO
 /**
  * The visible channels' messages with the reader's cursor, archive state and receipts. Channels first, so each
  * channel's messages are read from its cursor on (`idx_messages_unread_cover`, which carries every column the
- * predicates ask).
+ * predicates ask), or from seq `after` on when that is later.
  */
-const scope = (actorId: string, channelIds: readonly string[], fromCursor = true) => sql`FROM channels c
+const scope = (actorId: string, channelIds: readonly string[], fromCursor = true, after?: number) => sql`FROM channels c
   LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
   LEFT JOIN channel_archives a ON a.channel_id = c.id
   JOIN messages m ON m.channel_id = c.id
-    ${fromCursor ? raw("AND m.seq > COALESCE(r.last_read_seq, 0)") : raw("")}
+    ${!fromCursor ? raw("") : after === undefined ? raw("AND m.seq > COALESCE(r.last_read_seq, 0)")
+      : sql`AND m.seq > MAX(COALESCE(r.last_read_seq, 0), ${after})`}
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
   WHERE c.id IN (${inList(channelIds)})`;
 
@@ -96,9 +98,24 @@ const recentScope = (actorId: string, channelIds: readonly string[], floor: numb
 export type RecentWindow = { window: number; history: number };
 const RECENT: RecentWindow = { window: 20_000, history: 1_000 };
 
+/** Per-channel unread and For you counts, the newest For you seqs (newest first) and how many For you rows there are. */
+type Summary = { unread: Record<string, number>; forYou: Record<string, number>; newest: number[]; total: number };
+/** `walk` of later rows added to a summary of the earlier ones (the same channels and limit). */
+function addSummary(earlier: Summary, later: Summary, limit: number): Summary {
+  const unread = { ...earlier.unread }, forYou = { ...earlier.forYou };
+  for (const [id, n] of Object.entries(later.unread)) unread[id] = (unread[id] ?? 0) + n;
+  for (const [id, n] of Object.entries(later.forYou)) forYou[id] = (forYou[id] ?? 0) + n;
+  return { unread, forYou, newest: [...later.newest, ...earlier.newest].sort((a, b) => b - a).slice(0, limit),
+    total: earlier.total + later.total };
+}
+/** The longest a kept summary only takes new rows in before it is walked whole again (see `unreadSummary`). */
+const SUMMARY_MAX_AGE_MS = 60_000;
+
 /** Explicit seen-message receipts complement, but never reinterpret, legacy reads. */
 export class ReadState {
   private readonly instance = randomUUID();
+  /** The last `unreadSummary`: its arguments, the read revision and newest seq it saw, and when it was walked whole. */
+  private summary: { key: string; revision: number; seq: number; at: number; summary: Summary } | null = null;
   constructor(private readonly db: DatabaseSync, private readonly recent: RecentWindow = RECENT) {}
 
   /** Writes read receipts atomically (IMMEDIATE when outermost). */
@@ -240,13 +257,35 @@ export class ReadState {
    * the unread rows: the channels' bold and dot, the numbers beside them (whose sum per project is the For you badge)
    * and the first page of the Unread tab (`page` with the same channels: newest first, `limit` of them). Every channel
    * id is in `unread`; `forYou` holds only the channels that have some.
+   *
+   * The last summary is kept with the read revision and the newest seq it saw. While the revision stays (no receipt,
+   * cursor, archive, mute or settlement changed what was read) an older row keeps its state, so a later call walks
+   * only the messages that arrived since and adds them in; any other change, or `SUMMARY_MAX_AGE_MS`, walks it all
+   * again. Whatever changes an existing message's unread or For you state without a new message must move the
+   * read revision (see the triggers of migration 58 and `MessageService.moveTaskThread`).
    */
   unreadSummary(actorId: string, channelIds: string[], limit = 30) {
+    const key = JSON.stringify([actorId, limit, channelIds]);
+    const { readRevision: revision, readSeq: seq } = this.stamp();
+    const kept = this.summary, now = Date.now();
+    const next = kept && kept.key === key && kept.revision === revision && seq >= kept.seq && now - kept.at < SUMMARY_MAX_AGE_MS
+      ? { ...kept, seq, summary: seq === kept.seq ? kept.summary : addSummary(kept.summary, this.walk(actorId, channelIds, limit, kept.seq), limit) }
+      : { key, revision, seq, at: now, summary: this.walk(actorId, channelIds, limit) };
+    // Kept only once committed: inside a transaction that rolls back, the rows it saw never existed.
+    Storage.for(this.db).afterCommit(() => { this.summary = next; });
+    const summary = next.summary;
+    const ids = summary.newest.length
+      ? this.all<{ id: string }>(sql`SELECT id FROM messages WHERE seq IN (${inList(summary.newest)}) ORDER BY seq DESC`).map((row) => row.id) : [];
+    return { unread: { ...summary.unread }, forYou: { ...summary.forYou }, ids, hasMore: summary.total > limit };
+  }
+
+  /** The unread rows' summary (above seq `after` only, when given): per-channel counts and the newest For you seqs. */
+  private walk(actorId: string, channelIds: string[], limit: number, after?: number): Summary {
     // group_concat skips NULL, so each channel lists the seqs of its For you rows; the reason is written once, since
     // SQLite would evaluate a second copy of it (a COUNT beside the list) again for every unread row.
     const rows = this.all<{ id: string; unread: number; forYou: string | null }>(sql`SELECT c.id AS id, COUNT(*) AS unread,
         group_concat(CASE WHEN ${this.reason(actorId)} IS NOT NULL THEN m.seq END) AS forYou
-      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
+      ${scope(actorId, channelIds, true, after)} AND ${unread(actorId)} GROUP BY c.id`);
     const unreadCounts: Record<string, number> = Object.fromEntries(channelIds.map((id) => [id, 0]));
     const forYou: Record<string, number> = {};
     const seqs: number[] = [];
@@ -257,10 +296,7 @@ export class ReadState {
       forYou[row.id] = channelSeqs.length;
       seqs.push(...channelSeqs);
     }
-    const newest = seqs.sort((a, b) => b - a).slice(0, limit);
-    const ids = newest.length ? this.all<{ id: string }>(sql`SELECT id FROM messages WHERE seq IN (${inList(newest)}) ORDER BY seq DESC`)
-      .map((row) => row.id) : [];
-    return { unread: unreadCounts, forYou, ids, hasMore: seqs.length > limit };
+    return { unread: unreadCounts, forYou, newest: seqs.sort((a, b) => b - a).slice(0, limit), total: seqs.length };
   }
 
   counts(actorId: string, channelIds: string[]) {

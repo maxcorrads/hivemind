@@ -28,7 +28,14 @@ The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
 some), `mentionCounts` (For you per project slug, the sum of its channels) and
 `mutedChannelIds`. One walk over the unread rows computes both per-channel
 counts and finds the newest unread For you messages (the first page of the
-Unread tab); the snapshot lists the channels once. Activity's every-entry page
+Unread tab); the snapshot lists the channels once. The server keeps the last
+result with the read revision and the newest message it saw: while the
+revision stays, the next read state walks only the messages that arrived
+since and adds them in (a receipt, a cursor, "Mark unread", "Mark all read",
+a mute, an archive, a settled task or a moved task thread moves the revision
+and walks everything again, as does a result older than a minute). Anything
+that changes an existing message's unread or For you state without a new
+message must move the read revision. Activity's every-entry page
 in a project with a long history reads the latest 20,000 messages first, and
 every channel only when they do not hold the page: the result is the same.
 
