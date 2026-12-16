@@ -147,6 +147,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
       openTerminals: { [weak self] launches in
         guard let self else { return }
         self.app.openTerminals(launches, from: self.window)
+      },
+      // A copy in an in-app terminal (docs/terminal-broker.md#copying). The
+      // page cannot write the clipboard itself: WebKit allows that only in a
+      // user gesture, and tmux's copy arrives after the mouse-up.
+      copy: { text in
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
       }))
   }
 
