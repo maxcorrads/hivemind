@@ -83,7 +83,7 @@ test("picking another project shows everything again, and a kind that left the v
   const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
   t.after(async () => { api.needsYou = original; await act(async () => root.unmount()); });
   const render = (current: string, revision: string) => act(async () => root.render(createElement(NeedsYou, { revision, current, agents: [],
-    projects: [], onOpenThread() {}, onMessageBrain() {}, onResume() {}, onOpenAgent() {}, onOpenTasks() {}, onRules() {}, onProjectSettings() {} })));
+    projects: [], onOpenThread() {}, onMessageBrain() {}, onResume() {}, onOpenAgent() {}, onOpenTasks() {}, onRules() {}, onProjectSettings() {}, onSupervision() {} })));
   const chip = (label: string) => Array.from(document.querySelectorAll('[aria-label="Item type"] button'))
     .find(item => item.textContent === label) as unknown as HTMLButtonElement | undefined;
   const pressed = () => Array.from(document.querySelectorAll('[aria-label="Item type"] button[aria-pressed="true"]')).map(item => item.textContent);
@@ -563,9 +563,12 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.until(() => new RegExp(`Could not wake ${f.atlas.name}: hm-acme-atlas is no longer`).test(card().textContent!), "the refusal is shown");
 
   // Typed and sent: the card says so, and Wake up pauses so one click sends one line.
+  const clicked = Date.now();
   await ui.click("Wake up", card());
   await ui.until(() => wakesOf(ui.posted).length === 3, "the third wake is sent");
   assert.notEqual(wakesOf(ui.posted)[2]!.token, wakesOf(ui.posted)[1]!.token, "each click is a request of its own");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const answered = Date.now();
   await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[2]!.id, session: "hm-acme-atlas", outcome: "sent" });
   await ui.until(() => /Typed the wake-up line into hm-acme-atlas and pressed Return/.test(card().textContent!), "the card says it was sent");
   assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
@@ -573,6 +576,12 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.click("All, oldest first", ui.host.querySelector('main.desk [aria-label="Order"]')!);
   assert.equal(ui.button("Woken", card())!.disabled, true, "still paused in the other order");
   await ui.click("By project", ui.host.querySelector('main.desk [aria-label="Order"]')!);
+  // Each click and what it came to, for supervision statistics: two refused with nothing typed, then one sent.
+  await ui.until(() => listRows(f.hive, "needs_you_wake_ups").length === 3, "the wake-ups are recorded");
+  assert.deepEqual(listRows(f.hive, "needs_you_wake_ups", { orderBy: "seq" }).map(row => row.outcome), ["refused", "refused", "sent"]);
+  assert.ok(listRows(f.hive, "needs_you_wake_ups").every(row => String(row.episode_id).startsWith(`stalled:${f.atlas.id}:`)));
+  const sent = Number(listRows(f.hive, "needs_you_wake_ups", { orderBy: "seq" })[2]!.at);
+  assert.ok(sent >= clicked && sent < answered, "recorded at the click, not when the broker answered");
 
   // Listening again, the agent leaves the view.
   f.hive.activity.waitStarted(f.atlas.id, "session-1");
@@ -581,6 +590,15 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.until(() => !card(), "the agent that listens again leaves Needs you");
   assert.equal(ui.host.querySelector("main.desk h1 + p")!.textContent, "Nothing needs you.");
   assert.equal(/Nothing (waits|needs)/.test(ui.host.querySelector(".needs-you-stream")!.textContent!), false, "said once, in the header");
+
+  // Statistics opens the supervision view: the episode ended within minutes of the line that was sent.
+  await ui.click("Statistics");
+  const row = (label: string) => Array.from(ui.host.querySelectorAll('main.desk section[aria-label="Not listening"] tbody tr'))
+    .find(entry => entry.querySelector("th")?.textContent === label);
+  await ui.until(() => Boolean(row("Ended after a wake-up")), "the supervision view loads");
+  assert.equal(location.hash, "#/supervision");
+  assert.equal(row("Ended after a wake-up")!.querySelector("td")!.textContent, "1 (100%)");
+  assert.equal(row("Wake-ups")!.querySelector("td")!.textContent, "3");
 });
 
 test("mounted app: Resume stops a stalled agent's session before Launch agent, and Open terminal shows that session", async t => {

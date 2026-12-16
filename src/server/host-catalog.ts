@@ -17,9 +17,22 @@ export class HostCatalog {
     this.reported = true;
   }
 
-  /** True once Server.app sent a catalog to this server (it sends none while it has no host). */
+  /**
+   * True once Server.app sent a catalog to this server, or once the server knows there is none to send
+   * (`noneConfigured`). Server.app sends none while it has no host.
+   */
   get known(): boolean {
     return this.reported;
+  }
+
+  /**
+   * The empty catalog is the real one: this server runs no agent listener, which Server.app turns on while it has a host
+   * and restarts the server for when it adds the first or removes the last (docs/remote-hosts.md#agent-listener). Without
+   * it Needs you could not tell a removed last host from a catalog still on its way, and would wait for it forever. A
+   * catalog sent later still replaces it.
+   */
+  noneConfigured(): void {
+    this.reported = true;
   }
 
   list(): HostCatalogEntry[] {

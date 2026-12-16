@@ -10,6 +10,7 @@ import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
+import { Supervision } from "./Supervision.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
@@ -18,7 +19,7 @@ import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, pr
   saveTaskChannel, unreadWaiting, type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
-import { SupervisionContext, type RulePrefill, type RuleProject, type Supervision } from "./RuleShortcuts.tsx";
+import { SupervisionContext, type RulePrefill, type RuleProject, type Supervision as RuleSupervision } from "./RuleShortcuts.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
@@ -155,7 +156,7 @@ export function App() {
   useEffect(() => { if (rulesGone) setRulesSheet(null); }, [rulesGone]);
   // Question cards act on their project's authorization rules (rule shortcuts), in threads and in Needs you. One value
   // per channel list, so the cards re-render only when what they read changes.
-  const supervision = useMemo<Supervision>(() => ({
+  const supervision = useMemo<RuleSupervision>(() => ({
     projectOf: channelId => {
       const projectId = channels.find(channel => channel.id === channelId)?.projectId;
       return projects.find(project => project.id === projectId);
@@ -263,8 +264,8 @@ export function App() {
   useEffect(() => {
     if (!knownProject || !settled) return;
     saveSelectedProject(selectedProject);
-    // All tasks and Needs you span every project: neither is a project's last view.
-    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
+    // All tasks, Needs you and Supervision span every project: none is a project's last view.
+    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you' && sel.kind !== 'supervision')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
     // A project's Tasks entry opens the channel filter its Tasks view showed last.
     if (sel.kind === 'tasks' && sel.project) saveTaskChannel(sel.project, sel.channel ?? null);
@@ -371,7 +372,10 @@ export function App() {
             onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
             onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)}
             onOpenTasks={slug => navigate({ kind: "tasks", project: slug })}
-            onRules={openRules} onProjectSettings={project => projectSheets.editProject(project)} />
+            onRules={openRules} onProjectSettings={project => projectSheets.editProject(project)}
+            onSupervision={() => navigate({ kind: "supervision", project: null })} />
+        ) : sel.kind === "supervision" && !search.searching ? (
+          <Supervision onOpenTemplates={setTemplatesProject} onNeedsYou={() => navigate({ kind: "needs-you", project: null })} />
         ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
@@ -429,7 +433,7 @@ export function App() {
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
-        ) : sel.kind === "home" || sel.kind === "needs-you" ? null : (
+        ) : sel.kind === "home" || sel.kind === "needs-you" || sel.kind === "supervision" ? null : (
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             agentWork={snap.agentWork ?? {}}
             unreadTarget={unreadTarget}

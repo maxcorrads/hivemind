@@ -60,7 +60,7 @@ const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_record
 
 /**
  * SQL over a set `q`, its message `m`, that message's channel `c` and the asking agent `a`: true while an answer can
- * still reach the agent. It has not left the hive and it can read the channel the set is in now, by the rule of
+ * still reach the agent (supervision statistics read it too, to tell a set that waits from one that closed). It has not left the hive and it can read the channel the set is in now, by the rule of
  * ChannelService.canSeeChannel, which `wait` delivers by. A task thread that moved to a channel the agent is not a
  * member of (a replacement worker's) takes its sets along, out of the agent's reach. An authorization request also
  * stays bound to its task (BOUND).

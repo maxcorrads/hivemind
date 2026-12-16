@@ -32,6 +32,7 @@ test("parseHash defaults to #general and reads every route", () => {
   assert.deepEqual(parseHash("#/routing-log"), { kind: "inbox", project: "", box: "unread" });
   assert.deepEqual(parseHash("#/home/alpha"), { kind: "home", project: "alpha" });
   assert.deepEqual(parseHash("#/dms"), { kind: "dms", project: "" });
+  assert.deepEqual(parseHash("#/supervision"), { kind: "supervision", project: null });
 });
 
 test("hashFor round-trips through parseHash", () => {
@@ -48,6 +49,7 @@ test("hashFor round-trips through parseHash", () => {
     { kind: "dms", project: "alpha" },
     { kind: "channel", id: "ch/1", thread: undefined },
     { kind: "channel", id: "ch", thread: "root 1" },
+    { kind: "supervision", project: null },
   ];
   for (const sel of selections) assert.deepEqual(parseHash(`#${hashFor(sel)}`), sel);
   assert.equal(hashFor({ kind: "home", project: "" }), "/home");
@@ -64,6 +66,7 @@ test("repairSel keeps valid selections and falls back to the first project", () 
   assert.equal(repairSel({ kind: "channel", id: "general" }, snap), null);
   assert.equal(repairSel({ kind: "inbox", project: "beta" }, snap), null);
   assert.equal(repairSel({ kind: "tasks", project: null }, snap), null);
+  assert.equal(repairSel({ kind: "supervision", project: null }, snap), null, "supervision spans every project");
   assert.equal(repairSel({ kind: "tasks", project: "beta" }, snap), null);
   assert.deepEqual(repairSel({ kind: "tasks", project: "gone" }, snap), { kind: "tasks", project: "alpha" });
   assert.deepEqual(repairSel({ kind: "inbox", project: "", box: "all" }, snap), { kind: "inbox", project: "alpha", box: "all" });

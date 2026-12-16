@@ -1,0 +1,25 @@
+/* Supervision statistics (docs/supervision.md): the Needs you page vocabulary, with the template statistics' tables. */
+.supervision-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--mute); font-size: 12px; }
+.supervision-tools select { margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface);
+  color: var(--ink); font: inherit; }
+.supervision-stream { padding: 18px clamp(12px, 3vw, 28px) 28px; }
+.supervision-section { display: flex; flex-direction: column; gap: 8px; max-width: 1080px; margin-bottom: 24px; }
+.supervision-section h2 { margin: 0; padding-bottom: 8px; border-bottom: 1px solid var(--line); font-size: 15px; letter-spacing: -0.015em; }
+.supervision-table td { vertical-align: top; }
+.supervision-table tbody th { color: var(--ink); }
+.supervision-sub th { padding-left: 18px; color: var(--mute); }
+.supervision-main { display: block; }
+.supervision-detail { display: block; color: var(--mute); font-size: 11.5px; }
+.supervision-table td.supervision-unavailable { color: var(--mute); text-align: left; white-space: normal; }
+.supervision-section .help-p { font-size: 12px; }
+.supervision-foot { max-width: 1080px; margin: 8px 0 0; color: var(--mute); font-size: 12px; }
+/* The windows line up from one section to the next; on a phone each table scrolls on its own instead. */
+@media (min-width: 961px) {
+  .supervision-table { table-layout: fixed; }
+  .supervision-table thead th:first-child { width: 31%; }
+}
+@media (max-width: 960px) {
+  .desk-h.supervision-head { flex-wrap: wrap; }
+  .desk-h.supervision-head > div { flex: 1 1 100%; }
+  .supervision-stream { padding: 12px 12px 22px; }
+}

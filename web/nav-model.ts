@@ -60,7 +60,7 @@ export function projectLanding(slug: string, snap: Pick<Snapshot, "channels"> & 
   // A Tasks view keeps its channel filter only while that channel is still in the project.
   if (view?.kind === "tasks" && view.channel && !snap.channels.some(channel => channel.id === view.channel && channel.project === slug))
     return { kind: "tasks", project: slug };
-  if (view && view.kind !== "channel" && view.kind !== "needs-you") return { ...view, project: slug };
+  if (view && view.kind !== "channel" && view.kind !== "needs-you" && view.kind !== "supervision") return { ...view, project: slug };
   return { kind: "inbox", project: slug };
 }
 

@@ -16,8 +16,8 @@ export type MobileScreen = MobileTab | "search" | "channel";
 
 export function mobileScreen(sel: Sel, searching: boolean): MobileScreen {
   if (searching) return "search";
-  // Needs you has no tab of its own on a phone: it sits with For you under Activity.
-  if (sel.kind === "inbox" || sel.kind === "needs-you") return "activity";
+  // Needs you and Supervision have no tab of their own on a phone: they sit with For you under Activity.
+  if (sel.kind === "inbox" || sel.kind === "needs-you" || sel.kind === "supervision") return "activity";
   return sel.kind;
 }
 
