@@ -12,12 +12,12 @@ import type { TaskSnapshot } from "../src/shared/tasks.ts";
 import type { Message } from "../src/shared/types.ts";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
-import { markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
+import { findRow, listRows, markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
 import { App } from "./App.tsx";
 import { appLinks, TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
 import { api } from "./api.ts";
-import { NeedsYou, needsYouGroups, needsYouHeadline, oldestFirst, presentKinds, queuedMail, runningBrief, runningLine, waitedFor,
-  WAKE_PAUSE_MS, withLoaded } from "./NeedsYou.tsx";
+import { NeedsYou, needsYouGroups, needsYouHeadline, oldestFirst, presentKinds, queueEntries, queuedMail, runningBrief, runningLine,
+  waitedFor, WAKE_PAUSE_MS, withLoaded } from "./NeedsYou.tsx";
 import { resetTerminalHub } from "./use-terminal.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -33,6 +33,7 @@ const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 
 const group = (slug: string, patch: Partial<NeedsYouProject> = {}): NeedsYouProject => ({
   project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0,
+  rules: { revision: 0, count: 0 },
   running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
 
 test("projects with something waiting get a group, the sidebar's first; those with only running work are named; quiet ones are left out", () => {
@@ -82,7 +83,7 @@ test("picking another project shows everything again, and a kind that left the v
   const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
   t.after(async () => { api.needsYou = original; await act(async () => root.unmount()); });
   const render = (current: string, revision: string) => act(async () => root.render(createElement(NeedsYou, { revision, current, agents: [],
-    projects: [], onOpenThread() {}, onMessageBrain() {}, onResume() {}, onOpenAgent() {}, onOpenTasks() {} })));
+    projects: [], onOpenThread() {}, onMessageBrain() {}, onResume() {}, onOpenAgent() {}, onOpenTasks() {}, onRules() {}, onProjectSettings() {} })));
   const chip = (label: string) => Array.from(document.querySelectorAll('[aria-label="Item type"] button'))
     .find(item => item.textContent === label) as unknown as HTMLButtonElement | undefined;
   const pressed = () => Array.from(document.querySelectorAll('[aria-label="Item type"] button[aria-pressed="true"]')).map(item => item.textContent);
@@ -163,7 +164,7 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
   resetTerminalHub();
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   const pending: Array<[string, unknown]> = [];
-  const forward = (["message", "question", "needs-you", "agent"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
+  const forward = (["message", "question", "needs-you", "agent", "project"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
   for (const [type, listener] of forward) hive.bus.on(type, listener);
   t.after(async () => {
     for (const [type, listener] of forward) hive.bus.off(type, listener);
@@ -456,11 +457,10 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   assert.equal(card.querySelector(".needs-you-card-top .tone-chip")!.textContent, "Authorization");
   assert.match(card.querySelector("section.question-card .tone-chip")!.textContent!, /Needs your decision/);
   assert.match(card.textContent!, /Push to a branch other than the default branch: Push the importer branch/);
-  const approve = Array.from(card.querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Approve")!
-    .querySelector("input") as unknown as HTMLInputElement;
-  await act(async () => approve.click());
-  await act(async () => card.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event));
-  await ui.settle();
+  // What it is about: the task it was asked in, which opens the thread, and the brain the task is from.
+  assert.equal(card.querySelector(".needs-you-task")!.textContent, `Task Ship the importer · task from ${brain.name}`);
+  assert.match(card.querySelector(".authorization-why")!.textContent!, /^No rule for pushes in acme$/);
+  await ui.click("Approve", card);
   const answered = hive.messageQueries.getMessageById(asked.id).questionSet!;
   assert.deepEqual([answered.status, answered.answers], ["answered", [{ selected: ["Approve"] }]]);
   assert.equal(hive.messageQueries.getMessageById(answered.answerMessageId!).questionAnswer!.authorization!.decision, "approved");
@@ -752,4 +752,411 @@ test("mounted app: with nothing waiting, a start stays where it is", async t => 
   await ui.settle();
   assert.equal(location.hash, before);
   assert.equal(document.title, "hivemind");
+});
+
+const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
+
+/**
+ * A project whose queue has two merge requests from one worker's task, a task blocked on a permission and one blocked on
+ * an authorization, each from its own worker, and no authorization rules.
+ */
+function queueSeed() {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-queue-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 }), human = hive.identity.getAgent("human");
+  const brain = hive.identity.join({ role: "brain" }).agent;
+  const [forge, quill, nova] = [0, 1, 2].map(() => hive.identity.join({ role: "worker", seniority: "mid" }).agent);
+  const start = (worker: typeof forge, objective: string) => {
+    const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker!.name, contract: contract(objective) }).task as TaskSnapshot;
+    hive.tasks.event(worker!, task.id, { requestId: randomUUID(), expectedRevision: hive.tasks.get(human, task.id).revision, action: { type: "accept" } });
+    return task;
+  };
+  const block = (worker: typeof forge, task: TaskSnapshot, action: unknown) => hive.tasks.event(worker!, task.id, { requestId: randomUUID(),
+    expectedRevision: hive.tasks.get(human, task.id).revision, action });
+  const importer = start(forge, "Ship the importer");
+  const merge = (request: string) => hive.questions.ask(forge!, { authorization: { action: "merge_pull_request", request },
+    channel: importer.channelId, threadId: importer.id });
+  const first = merge("Merge pull request 12 into main"), second = merge("Merge pull request 13 into main");
+  const docs = start(quill, "Write the docs");
+  block(quill, docs, { type: "block", needed: "Codex refused to run npm install", reason: "permission" });
+  const deploy = start(nova, "Deploy the preview");
+  block(nova, deploy, { type: "block", needed: "Allow a deploy to staging", reason: "authorization" });
+  markInboxRead(hive);
+  return { dir, hive, human, brain, forge: forge!, quill: quill!, nova: nova!, importer, docs, deploy, first, second };
+}
+
+test("Needs you's queue lists open requests about one action together, under one Approve all", () => {
+  const request = (id: string, action: "merge_pull_request" | "push_branch", status: "open" | "answered" = "open") => ({ kind: "question" as const,
+    id, since: 1, message: { id, questionSet: { status, authorization: { action, request: id } } } as never });
+  const blocked = { kind: "blocked", id: "b" } as never;
+  const entries = queueEntries([request("m1", "merge_pull_request"), blocked, request("p1", "push_branch"), request("m2", "merge_pull_request")]);
+  assert.deepEqual(entries.map(entry => entry.kind === "batch" ? `batch:${entry.action}:${entry.items.length}` : entry.item.id),
+    ["batch:merge_pull_request:2", "m1", "m2", "b", "p1"], "the merges move up to the first one, a lone push stays alone");
+  assert.deepEqual(queueEntries([request("m1", "merge_pull_request"), request("m2", "merge_pull_request", "answered")])
+    .map(entry => entry.kind), ["item", "item"], "only open requests count");
+});
+
+test("mounted app: the keyboard queue moves between cards, approves and denies the focused request, and hands the focus on", async t => {
+  const f = queueSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  await ui.until(() => desk().querySelectorAll("[data-card]").length === 4, "the view loads");
+  assert.match(desk().querySelector(".needs-you-keys")!.textContent!, /j k move between cards · a approve · d deny · o open its thread/);
+  const cards = () => Array.from(desk().querySelectorAll<HTMLElement>("[data-card]"));
+  const key = async (name: string) => {
+    await act(async () => { (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true,
+      cancelable: true }) as unknown as Event); });
+    await ui.settle();
+  };
+  await key("j");
+  assert.equal(document.activeElement, cards()[0], "j starts at the first card");
+  await key("j");
+  assert.equal(document.activeElement, cards()[1]);
+  await key("k");
+  assert.equal(document.activeElement, cards()[0]);
+  await key("k");
+  assert.equal(document.activeElement, cards()[0], "k stops at the first card");
+
+  // a approves the focused request, and the focus goes to the next card instead of the page.
+  const merges = cards().filter(card => card.getAttribute("aria-label") === `Authorization from ${f.forge.name}`);
+  assert.equal(merges.length, 2);
+  const answers = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.answers;
+  // The two were asked in the same moment, so either may come first: each card is known by its request.
+  const [upper, lower] = merges.map(card => card.dataset.card!.slice("question:".length));
+  await act(async () => merges[0]!.focus());
+  await key("a");
+  await ui.until(() => answers(upper!) !== undefined, "a approves");
+  assert.deepEqual(answers(upper!), [{ selected: ["Approve"] }]);
+  assert.equal(document.activeElement, merges[1], "the next card takes the focus");
+  await key("d");
+  await ui.until(() => answers(lower!) !== undefined, "d denies");
+  assert.deepEqual(answers(lower!), [{ selected: ["Deny"] }]);
+  assert.equal(document.activeElement, cards()[cards().indexOf(merges[1]!) + 1]);
+
+  // Typing in a field is typing, not the queue.
+  const reply = desk().querySelector(".needs-you-reply input") as unknown as HTMLInputElement;
+  await act(async () => reply.focus());
+  await key("j");
+  assert.equal(document.activeElement, reply);
+
+  // The answered cards leave with the next revision; the focus that was on one of them does not drop to the page.
+  await act(async () => merges[1]!.focus());
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => cards().length === 2, "the decided requests leave");
+  assert.equal(document.activeElement, cards()[1], "the card now in its place has the focus");
+
+  // o opens the focused card's thread.
+  const blocked = cards().find(card => card.getAttribute("aria-label") === "Blocked task: Write the docs")!;
+  await act(async () => blocked.focus());
+  await key("o");
+  assert.equal(location.hash, `#/c/${encodeURIComponent(f.docs.channelId)}/t/${encodeURIComponent(f.docs.id)}`);
+});
+
+test("mounted app: two merge requests of a project are approved together, each as its own decision", async t => {
+  const f = queueSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-batch")), "the view loads");
+  const batch = desk().querySelector(".needs-you-batch")!;
+  assert.equal(batch.getAttribute("aria-label"), "2 merge requests");
+  assert.match(batch.textContent!, /^2 merge requests · Approve all/);
+  // The two requests follow the bar.
+  const next = [batch.nextElementSibling, batch.nextElementSibling?.nextElementSibling].map(item => item?.getAttribute("aria-label"));
+  assert.deepEqual(next, [`Authorization from ${f.forge.name}`, `Authorization from ${f.forge.name}`]);
+  await ui.click("Approve all", batch);
+  const notice = () => desk().querySelector(".needs-you-notice");
+  await ui.until(() => (notice()?.textContent ?? "").startsWith("Approved 2 merge requests in acme."), "both are approved, and it says so at the top");
+  await ui.until(() => !desk().querySelector(".needs-you-batch"), "the requests and their bar leave the view");
+  for (const id of [f.first.id, f.second.id]) {
+    const set = f.hive.messageQueries.getMessageById(id).questionSet!;
+    assert.deepEqual(set.answers, [{ selected: ["Approve"] }]);
+    assert.equal(f.hive.messageQueries.getMessageById(set.answerMessageId!).questionAnswer!.authorization!.decision, "approved");
+  }
+  assert.equal(new Set([f.first.id, f.second.id].map(id => f.hive.messageQueries.getMessageById(id).questionSet!.answerMessageId)).size, 2,
+    "two decisions, one per request");
+});
+
+test("mounted app: a blocked card says why, with the matching fix, a reply to its worker, and Ask <brain>", async t => {
+  const f = queueSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const card = (objective: string) => desk().querySelector(`article[aria-label="Blocked task: ${objective}"]`)!;
+  await ui.until(() => Boolean(card("Write the docs")), "the view loads");
+  assert.equal(desk().querySelector(".needs-you-rules-hint")!.textContent, "acme asks you for every merge, push and PR · Set up rules");
+
+  assert.equal(card("Write the docs").querySelector(".tone-chip")!.textContent, "Blocked · Permissions");
+  assert.equal(card("Write the docs").querySelector(".needs-you-fix")!.textContent, "Permission maximum in acme: Read-only · Change…");
+  assert.equal(card("Deploy the preview").querySelector(".tone-chip")!.textContent, "Blocked · Human authorization");
+  assert.equal(card("Deploy the preview").querySelector(".needs-you-fix")!.textContent, "No authorization rules in acme · Authorization rules");
+  assert.ok(ui.button(`Ask ${f.brain.name}`, card("Write the docs")), "Message brain is Ask <brain>");
+
+  // Change… opens the project's settings at its permission maximum; Authorization rules opens the rules.
+  await ui.click("Change…", card("Write the docs"));
+  await ui.until(() => Boolean(ui.host.querySelector(".modal form.sheet")), "Project settings opens");
+  assert.match(ui.host.querySelector(".modal form.sheet")!.textContent!, /Permission maximum/);
+  await ui.click("Cancel", ui.host.querySelector(".modal")!);
+  await ui.click("Authorization rules", card("Deploy the preview"));
+  await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Authorization rules for acme"]')), "the rules open");
+  await ui.click("Close", ui.host.querySelector('[role="dialog"]')!);
+
+  // A reply goes into the task thread, addressed to the worker; the brain reads it there.
+  const reply = card("Write the docs").querySelector(".needs-you-reply input") as unknown as HTMLInputElement;
+  assert.equal(reply.getAttribute("placeholder"), `Reply to ${f.quill.name}…`);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(reply, "Use npm ci instead, it is allowed");
+    reply.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  });
+  await ui.click("Send", card("Write the docs"));
+  await ui.until(() => /Sent to .* in the task thread/.test(card("Write the docs").textContent!), "the reply is sent");
+  const sent = f.hive.messageQueries.loadMessagesByIds([String(findRow(f.hive, "messages", { body: "Use npm ci instead, it is allowed" }, "id")!.id)],
+    f.human.id)[0]!;
+  assert.deepEqual([sent.channelId, sent.threadId, sent.recipientIds], [f.docs.channelId, f.docs.id, [f.quill.id]]);
+  assert.equal(f.hive.delivery.isFor(f.quill, sent), true, "it wakes the worker");
+});
+
+test("mounted app: a block without a word says so, and Approve and always allow from Needs you keeps its notice after the card leaves", async t => {
+  const f = queueSeed();
+  // A block recorded without its words, as older task history has.
+  const block = listRows(f.hive, "task_events", { where: { task_id: f.docs.id } })
+    .find(row => (JSON.parse(String(row.envelope)) as { action: { type: string } }).action.type === "block")!;
+  const envelope = JSON.parse(String(block.envelope)) as { action: Record<string, unknown> };
+  updateRows(f.hive, "task_events", { envelope: JSON.stringify({ ...envelope, action: { type: "block", needed: "" } }) },
+    { message_id: String(block.message_id) });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  await ui.until(() => Boolean(desk().querySelector('article[aria-label="Blocked task: Write the docs"]')), "the view loads");
+  assert.equal(desk().querySelector('article[aria-label="Blocked task: Write the docs"] .needs-you-needed')!.textContent,
+    `${f.quill.name} blocked without saying why. Open the thread to see what it was doing.`);
+
+  const request = () => desk().querySelector(`article[aria-label="Authorization from ${f.forge.name}"]`)!;
+  await ui.click("Approve and always allow in acme", request());
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-notice")), "the notice is shown");
+  const project = f.hive.projects.listProjects()[0]!;
+  assert.deepEqual(f.hive.authorization.get(project.id).rules, [{ action: "merge_pull_request", decision: "allow", requireCiGreen: true,
+    requireBrainAccepted: true }]);
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !desk().querySelector(".needs-you-rules-hint"), "the project has a rule now");
+  assert.match(desk().querySelector(".needs-you-notice")!.textContent!, /^Rule added in acme: merges allowed when CI is green/,
+    "the notice stays at the top after its card left");
+  await act(async () => (desk().querySelector('.needs-you-notice button[aria-label="Dismiss"]') as HTMLButtonElement).click());
+  assert.equal(desk().querySelector(".needs-you-notice"), null);
+});
+
+/** The keyboard and the cards of a mounted Needs you. */
+function queueKeys(ui: Awaited<ReturnType<typeof mount>>) {
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const cards = () => Array.from(desk().querySelectorAll<HTMLElement>("[data-card]"));
+  const key = async (name: string, repeat = false) => {
+    await act(async () => { (document.activeElement ?? document.body).dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true,
+      cancelable: true, repeat }) as unknown as Event); });
+    await ui.settle();
+  };
+  return { desk, cards, key };
+}
+
+test("mounted app: a key held down decides one request, never the next card's; only j and k repeat", async t => {
+  const f = queueSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const { cards, key } = queueKeys(ui);
+  await ui.until(() => cards().length === 4, "the view loads");
+  const answers = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.answers;
+  const merges = cards().filter(card => card.getAttribute("aria-label") === `Authorization from ${f.forge.name}`);
+  const [upper, lower] = merges.map(card => card.dataset.card!.slice("question:".length));
+  await act(async () => merges[0]!.focus());
+  await key("a");
+  await ui.until(() => answers(upper!) !== undefined, "a approves");
+  assert.equal(document.activeElement, merges[1], "the focus moved on to the next request");
+  // The key is still down: its repeats reach the next card, which they must not decide.
+  await key("a", true);
+  await key("d", true);
+  await key("o", true);
+  assert.equal(answers(lower!), undefined, "a repeat decides nothing");
+  assert.equal(location.hash, "#/needs-you", "nor opens anything");
+  await key("j", true);
+  assert.equal(document.activeElement, cards()[cards().indexOf(merges[1]!) + 1], "j repeats");
+});
+
+test("mounted app: a decision that lands while Human types elsewhere leaves the focus there, and a field that leaves the view takes no key with it", async t => {
+  const f = queueSeed();
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => url.startsWith("/api/ui/questions/") && url.endsWith("/answer") ? held : null);
+  const { desk, cards, key } = queueKeys(ui);
+  await ui.until(() => cards().length === 4, "the view loads");
+  const card = (label: string) => desk().querySelector<HTMLElement>(`article[aria-label="${label}"]`)!;
+  const merges = cards().filter(entry => entry.getAttribute("aria-label") === `Authorization from ${f.forge.name}`);
+  // The two were asked in the same moment, so either may come first: each card is known by its request.
+  const lower = merges[1]!.dataset.card!.slice("question:".length);
+  await act(async () => merges[0]!.focus());
+  await key("a");
+  // While the approval is on its way, Human starts a reply to a blocked worker.
+  const reply = card("Blocked task: Deploy the preview").querySelector(".needs-you-reply input") as unknown as HTMLInputElement;
+  await act(async () => reply.focus());
+  release();
+  await ui.until(() => merges[0]!.querySelector("section.question-card .tone-chip")?.textContent === "Approved", "the approval lands");
+  assert.equal(document.activeElement, reply, "the focus stays in the field Human is typing in");
+  await key("a");
+  assert.equal(f.hive.messageQueries.getMessageById(lower).questionSet!.answers, undefined, "typing a is typing");
+
+  // The blocked card leaves while Human types in it (its worker went on): the focus goes to the view, not to a card.
+  f.hive.tasks.event(f.nova, f.deploy.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, f.deploy.id).revision,
+    action: { type: "accept" } });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card("Blocked task: Deploy the preview"), "the block is resolved");
+  assert.equal(document.activeElement, desk().querySelector(".needs-you-stream"), "no card has the focus");
+  await key("a");
+  await key("d");
+  assert.equal(f.hive.messageQueries.getMessageById(lower).questionSet!.answers, undefined, "the next a decides nothing");
+  await key("j");
+  assert.equal(document.activeElement, cards()[0], "j starts the queue again");
+});
+
+test("mounted app: Approve all approves exactly the requests it shows: a change of them makes it a new bar, for a new click", async t => {
+  const f = queueSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const { desk } = queueKeys(ui);
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-batch")), "the view loads");
+  const bar = () => desk().querySelector(".needs-you-batch")!;
+  const old = ui.button("Approve all", bar())!;
+  await act(async () => old.focus());
+  // The first request is answered elsewhere, and a third one comes: still two, but not the same two.
+  f.hive.questions.answer(f.human, f.first.id, { answers: [{ selected: ["Deny"] }] });
+  const third = f.hive.questions.ask(f.forge, { authorization: { action: "merge_pull_request", request: "Merge pull request 14 into main" },
+    channel: f.importer.channelId, threadId: f.importer.id });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !desk().querySelector(`[data-card="question:${f.first.id}"]`), "the answered request leaves");
+  assert.match(bar().textContent!, /^2 merge requests · Approve all/);
+  assert.equal(old.isConnected, false, "the bar Human focused is gone");
+  assert.notEqual(document.activeElement, ui.button("Approve all", bar()), "the new bar waits for its own click");
+  await ui.click("Approve all", bar());
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "").startsWith("Approved 2 merge requests in acme."), "both are approved");
+  const decision = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.answers;
+  assert.deepEqual([decision(f.first.id), decision(f.second.id), decision(third.id)],
+    [[{ selected: ["Deny"] }], [{ selected: ["Approve"] }], [{ selected: ["Approve"] }]], "the denial elsewhere stands");
+});
+
+test("mounted app: Approve all and a card never decide one request twice", async t => {
+  const f = queueSeed();
+  const third = f.hive.questions.ask(f.forge, { authorization: { action: "merge_pull_request", request: "Merge pull request 14 into main" },
+    channel: f.importer.channelId, threadId: f.importer.id });
+  let release = () => {}, holding = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => holding && url.endsWith("/answer") ? held : null);
+  const { desk, key } = queueKeys(ui);
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-batch")), "the view loads");
+  const card = (id: string) => desk().querySelector<HTMLElement>(`[data-card="question:${id}"]`)!;
+  const bar = () => desk().querySelector(".needs-you-batch")!;
+  assert.match(bar().textContent!, /^3 merge requests/);
+  // Approved on its card, a request leaves the bar at once, before the next revision.
+  await ui.click("Approve", card(f.first.id));
+  assert.match(bar().textContent!, /^2 merge requests · Approve all/);
+  // While Approve all decides the other two (the first of them on its way), their cards decide nothing, by click or by key.
+  holding = true;
+  await act(async () => ui.button("Approve all", bar())!.click());
+  await ui.settle();
+  for (const id of [f.second.id, third.id]) assert.equal(ui.button("Deny", card(id))!.disabled, true, id);
+  for (const id of [f.second.id, third.id]) {
+    await act(async () => card(id).focus());
+    await key("d");
+  }
+  release();
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "").startsWith("Approved 2 merge requests in acme."),
+    "Approve all is done");
+  assert.equal(desk().querySelector(".needs-you-notice .inline-err"), null, "nothing was refused");
+  for (const id of [f.first.id, f.second.id, third.id])
+    assert.deepEqual(f.hive.messageQueries.getMessageById(id).questionSet!.answers, [{ selected: ["Approve"] }], id);
+});
+
+test("mounted app: requests loaded with Show more join the inline ones, under one bar and the keys, also while the list moves", async t => {
+  const f = queueSeed();
+  // 22 open push requests, more than the 20 listed inline: the merges go first, so the pushes are the newest sets.
+  f.hive.questions.answer(f.human, f.first.id, { answers: [{ selected: ["Approve"] }] });
+  f.hive.questions.answer(f.human, f.second.id, { answers: [{ selected: ["Approve"] }] });
+  const push = (agent: typeof f.forge, n: number) => f.hive.questions.ask(agent, { authorization: { action: "push_branch", request: `Push branch ${n}` },
+    ...(agent === f.forge ? { channel: f.importer.channelId, threadId: f.importer.id } : {}) });
+  const pushes = Array.from({ length: 22 }, (_, n) => push(n < 11 ? f.forge : f.brain, n + 1));
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const { desk, key } = queueKeys(ui);
+  const requests = () => desk().querySelectorAll('article[aria-label^="Authorization from"]').length;
+  await ui.until(() => requests() === 20, "the view lists 20 inline");
+  const bar = () => desk().querySelector(".needs-you-batch")!;
+  assert.match(bar().textContent!, /^20 push requests/);
+  await ui.click("Show more");
+  await ui.until(() => requests() === 22, "Show more loads the rest");
+  assert.match(bar().textContent!, /^22 push requests/, "one bar over every loaded request");
+  assert.equal(new Set(Array.from(desk().querySelectorAll("[data-card]")).map(card => card.getAttribute("data-card"))).size,
+    desk().querySelectorAll("[data-card]").length, "each card once");
+
+  // The first is answered elsewhere: the 21st moves into the inline list while the loaded page still holds it.
+  f.hive.questions.answer(f.human, pushes[0]!.id, { answers: [{ selected: ["Deny"] }] });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => requests() === 21 && bar().textContent!.startsWith("21 push requests"), "the answered one leaves, the rest stay once");
+  const moved = desk().querySelector<HTMLElement>(`[data-card="question:${pushes[20]!.id}"]`)!;
+  await act(async () => moved.focus());
+  await key("a");
+  await ui.until(() => f.hive.messageQueries.getMessageById(pushes[20]!.id).questionSet!.answers !== undefined, "a approves the moved card");
+  assert.deepEqual(f.hive.messageQueries.getMessageById(pushes[20]!.id).questionSet!.answers, [{ selected: ["Approve"] }]);
+});
+
+test("mounted app: a rule drafted for a project that is then deleted never shows in another project's rules", async t => {
+  const f = queueSeed();
+  const gamma = f.hive.projects.createProject(f.human, { name: "Gamma", slug: "gamma" });
+  const asker = f.hive.identity.join({ role: "brain", project: "gamma" }).agent;
+  f.hive.questions.ask(asker, { authorization: { action: "other", request: "Rotate the Gamma deploy key" } });
+  markInboxRead(f.hive);
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const group = () => desk().querySelector('section[aria-label="Gamma"]');
+  const sheet = (name: string) => ui.host.querySelector(`[role="dialog"][aria-label="Authorization rules for ${name}"]`);
+  const drafted = (scope: Element | null) => Array.from(scope?.querySelectorAll("input") ?? [])
+    .some(input => (input as unknown as HTMLInputElement).value === "Rotate the Gamma deploy key");
+  await ui.until(() => Boolean(group()?.querySelector("section.question-card")), "the view loads");
+  await ui.click("Approve and add a rule…", group()!);
+  await ui.until(() => drafted(sheet("Gamma")), "Gamma's rules open with the request drafted");
+
+  // Gamma is deleted in another window while its sheet is open: the sheet goes, and its draft with it.
+  updateRows(f.hive, "agents", { online: 0 }, { id: asker.id });
+  f.hive.projects.deleteProject(f.human, gamma.slug);
+  await ui.deliver();
+  await ui.until(() => !sheet("Gamma"), "the sheet goes with its project");
+
+  // acme's rules, opened from its settings, hold nothing of Gamma's.
+  await ui.click("Change…", desk().querySelector('article[aria-label="Blocked task: Write the docs"]')!);
+  await ui.until(() => Boolean(ui.host.querySelector(".modal form.sheet")), "Project settings opens");
+  // The summary row ("Authorization rules · No rules…") opens them, once it has read them.
+  const rulesRow = () => Array.from(ui.host.querySelectorAll("button.settings-summary"))
+    .find(item => item.textContent?.startsWith("Authorization rules")) as unknown as HTMLButtonElement | undefined;
+  await ui.until(() => Boolean(rulesRow()), "the rules row shows");
+  await act(async () => rulesRow()!.click());
+  await ui.settle();
+  await ui.until(() => Boolean(sheet("acme")?.querySelector('[role="status"], .help-p')) && !sheet("acme")!.textContent!.includes("Loading"),
+    "acme's rules open");
+  assert.equal(drafted(sheet("acme")), false, "no draft from Gamma");
+  assert.equal(sheet("acme")!.querySelectorAll(".authorization-rule").length, 0);
+});
+
+test("mounted app: a reply sent again after its answer was lost is posted once", async t => {
+  const f = queueSeed();
+  let lose = true;
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => {
+    if (!lose || url !== `/api/ui/channels/${encodeURIComponent(f.docs.channelId)}/messages`) return null;
+    lose = false;
+    return Promise.reject(new TypeError("Load failed"));
+  });
+  const card = () => ui.host.querySelector('main.desk article[aria-label="Blocked task: Write the docs"]')!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  const reply = card().querySelector(".needs-you-reply input") as unknown as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(reply, "Use npm ci instead");
+    reply.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  });
+  await ui.click("Send", card());
+  await ui.until(() => /Not sent: Load failed/.test(card().textContent!), "the answer is lost, though the reply was posted");
+  await ui.click("Send", card());
+  await ui.until(() => /Sent to .* in the task thread/.test(card().textContent!), "sent again");
+  assert.equal(listRows(f.hive, "messages", { where: { body: "Use npm ci instead" } }).length, 1, "posted once");
 });

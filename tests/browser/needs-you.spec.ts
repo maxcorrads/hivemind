@@ -29,6 +29,7 @@ const view = (revision: string, withQuestion = true): NeedsYouView => ({
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0, moreAuthorizations: 0,
+    rules: { revision: 1, count: 2 },
     running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
       objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true,
       task: "Ship the settings page" } },
@@ -131,4 +132,49 @@ test("Needs you is reachable with no project, for a host problem", async ({ page
   await expect(page.getByRole("listitem", { name: "Host Build Mac" })).toContainText("cannot be reached");
   await expect(page.getByRole("button", { name: /Needs you/ })).toContainText("1");
   await expectNoAxeViolations(page, "needs you without projects");
+});
+
+test("Needs you is a keyboard queue: j and k move between cards, a approves the focused request in one key, and the focus moves on", async ({ page }) => {
+  const state = await install(page);
+  const request = (id: string, seq: number, text: string): Message => ({ ...question, id, seq, authorId: forge.id, authorName: forge.name,
+    authorRole: forge.role, body: "Authorization request for Human", threadId: "t1", questionSet: { askerId: forge.id, status: "open",
+      authorization: { action: "merge_pull_request", request: text }, ruleState: { revision: 0, decision: "none" },
+      questions: [{ header: "Authorize", multiSelect: false, question: `Merge a pull request: ${text}`,
+        options: [{ label: "Approve", description: "Allow this once, exactly as requested" }, { label: "Deny", description: "Do not do it" }] }] } });
+  const first = request("q2", 3, "Merge pull request 12 into main"), second = request("q3", 4, "Merge pull request 13 into main");
+  const base = view("r.1", false);
+  const task = { id: "t1", channelId: room.id, objective: "Ship the settings page", brain: { id: atlas.id, name: atlas.name } };
+  state.current = { ...base, count: base.count + 2, projects: [{ ...base.projects[0]!, rules: { revision: 0, count: 0 }, items: [...base.projects[0]!.items,
+    { kind: "question", id: "question:q2", since: now - 50_000, message: first, task },
+    { kind: "question", id: "question:q3", since: now - 40_000, message: second, task }] }] };
+  const answered: Array<{ id: string; answers: unknown }> = [];
+  await page.route("**/api/ui/questions/*/answer", route => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+    const answers = (route.request().postDataJSON() as { answers: unknown }).answers;
+    answered.push({ id, answers });
+    const asked = id === first.id ? first : second;
+    return json(route, { message: { ...asked, questionSet: { ...asked.questionSet!, status: "answered", answers, answeredAt: Date.now(),
+      answerMessageId: `a-${id}` } }, answer: { ...asked, id: `a-${id}`, seq: 9 } });
+  });
+  await page.goto("/#/needs-you");
+  const requests = page.getByRole("article", { name: `Authorization from ${forge.name}` });
+  await expect(requests).toHaveCount(2);
+  await expect(page.getByRole("group", { name: "2 merge requests" })).toContainText("Approve all");
+  await expect(page.locator(".needs-you-rules-hint")).toHaveText("Alpha asks you for every merge, push and PR · Set up rules");
+  await expect(requests.first()).toContainText("No rule for merges in Alpha");
+  await expect(requests.first()).toContainText(`Task Ship the settings page · task from ${atlas.name}`);
+  await expectNoAxeViolations(page, "needs you with authorization requests");
+
+  // j from nowhere focuses the first card of the queue.
+  await page.keyboard.press("j");
+  await expect(page.locator("[data-card]").first()).toBeFocused();
+  await requests.first().focus();
+  await page.keyboard.press("a");
+  await expect.poll(() => answered).toEqual([{ id: first.id, answers: [{ selected: ["Approve"] }] }]);
+  await expect(requests.last()).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(requests.first()).toBeFocused();
+  // Deny is one click too.
+  await requests.last().getByRole("button", { name: "Deny" }).click();
+  await expect.poll(() => answered.at(-1)).toEqual({ id: second.id, answers: [{ selected: ["Deny"] }] });
 });

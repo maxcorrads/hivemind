@@ -676,3 +676,34 @@ test("mail behind a full scan window of others' chatter still makes a stall, and
   assert.ok(stalled[0]!.since < start + 30 * 60_000, "stalled since before the snapshot, not again after it");
   assert.equal(f.hive.activity.forAgent(f.hive.identity.getAgent(f.workerA.id), undefined, start + HOUR).state, "stalled");
 });
+
+test("Needs you gives each card its context: the block reason, the task a question set was asked in, and the project's rules", t => {
+  const f = fixture(t);
+  const task = f.assign(f.brainA, f.workerA, "Ship the settings page");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "npm install was refused by the sandbox", reason: "permission" });
+  const request = f.hive.questions.ask(f.workerA, { authorization: { action: "push_branch", request: "Push the settings branch" },
+    channel: task.channelId, threadId: task.id });
+  const loose = f.hive.questions.ask(f.brainB, { questions: [question] });
+
+  const alpha = f.group(f.view(), "alpha"), beta = f.group(f.view(), "beta");
+  const blocked = alpha.items.find(item => item.kind === "blocked");
+  assert.equal(blocked?.kind === "blocked" && blocked.reason, "permission");
+  const asked = alpha.items.find(item => item.kind === "question");
+  assert.deepEqual(asked?.kind === "question" && asked.task, { id: task.id, channelId: task.channelId, objective: "Ship the settings page",
+    brain: { id: f.brainA.id, name: f.brainA.name } }, "a set in a task thread names its task and the brain it is from");
+  const plain = beta.items.find(item => item.kind === "question");
+  assert.equal(plain?.kind === "question" && plain.task, undefined, "a set asked outside a task names none");
+  assert.equal(plain?.kind === "question" && plain.message.id, loose.id);
+  // The same context when the questions are paged on demand.
+  assert.deepEqual(f.hive.questions.open(f.human, { projectId: f.alpha.id }).items.map(item => [item.message.id, item.task?.id]),
+    [[request.id, task.id]]);
+
+  // A project without rules says so; a save changes the view.
+  assert.deepEqual(alpha.rules, { revision: 0, count: 0 });
+  const before = f.hive.needsYou.refresh();
+  f.hive.authorization.update(f.human, f.alpha.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "allow" },
+    { action: "custom", decision: "ask", text: "Touch the billing schema" }] });
+  assert.deepEqual(f.group(f.view(), "alpha").rules, { revision: 1, count: 2 });
+  assert.notEqual(f.hive.needsYou.refresh().revision, before.revision);
+});

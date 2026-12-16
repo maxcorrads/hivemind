@@ -8,7 +8,7 @@ import type { TaskContract, TaskEnvelope, TaskSnapshot } from "../shared/tasks.t
 import { WAIT_MAX_BYTES, type Message, type WaitMailItem } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { countRows, markInboxRead } from "./test-fixtures.ts";
+import { countRows, listRows, markInboxRead } from "./test-fixtures.ts";
 import { waitWireBytes } from "./wait-format.ts";
 
 const contract: TaskContract = { objective: "Ship the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Tests pass"],
@@ -256,7 +256,8 @@ test("an authorization request is a one-question card Human approves or denies; 
   const asked = f.hive.questions.ask(worker(), { authorization, channel: task.channelId, threadId: task.id, requestId: "merge-12" });
   assert.equal(asked.rootId, task.id, "asked in the task thread");
   const message = f.hive.messageQueries.getMessageById(asked.id);
-  assert.deepEqual(message.questionSet, { askerId: f.worker.agent.id, status: "open", authorization, questions: [{
+  // The project had no rules when it came: the card says why it came (docs/authorization-rules.md#why-a-request-came).
+  assert.deepEqual(message.questionSet, { askerId: f.worker.agent.id, status: "open", authorization, ruleState: { revision: 0, decision: "none" }, questions: [{
     header: "Authorize", multiSelect: false, question: "Merge a pull request: Merge pull request 12 (importer) into main: CI is green",
     options: [{ label: "Approve", description: "Allow this once, exactly as requested" }, { label: "Deny", description: "Do not do it" }] }] });
   assert.match(message.body, /^Authorization request for Human\n1\. \[Authorize\] Merge a pull request: Merge pull request 12/);
@@ -422,4 +423,135 @@ test("deleting a project deletes its rules", t => {
   f.hive.projects.deleteProject(f.human, "other");
   assert.equal(countRows(f.hive, "authorization_rules"), 1);
   assert.equal(countRows(f.hive, "authorization_rules", { project_id: f.project().id }), 1);
+});
+
+test("why a request came: the project's rule for its action when it arrived is kept with the request", t => {
+  const f = fixture(t), id = f.project().id;
+  const ask = (action: "merge_pull_request" | "push_branch" | "deploy_non_production" | "other", request: string) => {
+    const asked = f.hive.questions.ask(f.brain.agent, { authorization: { action, request } });
+    return () => f.hive.messageQueries.getMessageById(asked.id).questionSet!.ruleState;
+  };
+  const none = ask("merge_pull_request", "Merge pull request 12");
+  f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules: [merge, { action: "push_branch", decision: "ask" },
+    { action: "deploy_non_production", decision: "allow" }, { action: "custom", decision: "allow", text: "Rotate the staging key" }] });
+  const allowed = ask("merge_pull_request", "Merge pull request 13"), asked = ask("push_branch", "Push the importer branch");
+  const plain = ask("deploy_non_production", "Deploy to staging"), other = ask("other", "Rotate the staging key");
+  // A later change does not rewrite why an earlier request came.
+  f.hive.authorization.update(f.human, id, { expectedRevision: 1, rules: [] });
+  assert.deepEqual(none(), { revision: 0, decision: "none" });
+  assert.deepEqual(allowed(), { revision: 1, decision: "allow", requireCiGreen: true }, "only the conditions that hold are named");
+  assert.deepEqual(asked(), { revision: 1, decision: "ask" });
+  assert.deepEqual(plain(), { revision: 1, decision: "allow" });
+  assert.equal(other(), undefined, "no catalog rule speaks for another action");
+  // Ordinary question sets carry none.
+  const set = f.hive.questions.ask(f.brain.agent, { questions: [{ question: "Ship?", header: "Ship",
+    options: [{ label: "Yes", description: "Now" }, { label: "No", description: "Later" }] }] });
+  assert.equal(f.hive.messageQueries.getMessageById(set.id).questionSet!.ruleState, undefined);
+});
+
+test("after a change, the running agents that hold older rules are named, and one message asks those shown to reread", async t => {
+  const f = fixture(t), app = createApp(f.hive), id = f.project().id;
+  const request = async (method: string, url: string, body?: unknown, token?: string) => {
+    const response = await app.request(url, { method, headers: { "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, any> };
+  };
+  const reads = () => Object.fromEntries(listRows(f.hive, "authorization_rule_reads", { columns: ["agent_id", "revision"] })
+    .map(row => [row.agent_id, row.revision]));
+  // The fixture's agents joined without the orders being sent: nothing is recorded for them, so they hold older rules.
+  assert.deepEqual(reads(), {});
+  const empty = await request("GET", `/api/ui/projects/${id}/authorization-rules`);
+  assert.deepEqual(empty.data.holders, [], "with revision 0 nobody can hold an older one");
+  const saved = await request("PUT", `/api/ui/projects/${id}/authorization-rules`, { expectedRevision: 0, rules: [merge] });
+  const names = [f.brain.agent.name, f.worker.agent.name].sort((a, b) => a.localeCompare(b));
+  assert.deepEqual(saved.data.holders.map((holder: { name: string }) => holder.name), names);
+  assert.ok(saved.data.holders.every((holder: { revision: number | null }) => holder.revision === null));
+
+  // Orders read on a whoami with orders, or with a first join, record the revision they held.
+  await request("GET", "/api/agent/me?orders=1", undefined, f.worker.token);
+  await request("GET", "/api/agent/me", undefined, f.brain.token);
+  const joined = await request("POST", "/api/agent/join", { role: "worker", seniority: "junior", project: "acme" });
+  assert.deepEqual(reads(), { [f.worker.agent.id]: 1, [joined.data.agent.id]: 1 }, "a whoami without orders reads none");
+  const now = await request("GET", `/api/ui/projects/${id}/authorization-rules`);
+  assert.deepEqual(now.data.holders, [{ id: f.brain.agent.id, name: f.brain.agent.name, revision: null }]);
+
+  // The next change: the worker and the new one hold revision 1, the brain none.
+  f.hive.authorization.update(f.human, id, { expectedRevision: 1, rules: [] });
+  assert.deepEqual(f.hive.authorization.holders(id).map(holder => [holder.name, holder.revision]).sort(),
+    [[f.brain.agent.name, null], [f.worker.agent.name, 1], [joined.data.agent.name, 1]].sort());
+  // An agent that is offline, or left, is not running.
+  f.hive.identity.removeAgent(f.human, joined.data.agent.name);
+  assert.equal(f.hive.authorization.holders(id).length, 2);
+
+  // Ask them to reread: one message in #general, addressed to each of them; Human only. The request names the revision
+  // Human was shown and the agents named to Human.
+  const ask = (body: unknown, token?: string) => request("POST", `/api/ui/projects/${id}/authorization-rules/reread`, body, token);
+  const both = [f.brain.agent.id, f.worker.agent.id];
+  assert.equal((await ask({ revision: 2, agents: both, requestId: "reread-1" }, f.brain.token)).status, 403);
+  assert.equal((await ask(undefined)).status, 400, "the revision and the agents are required");
+  const stale = await ask({ revision: 1, agents: both, requestId: "reread-0" });
+  assert.deepEqual([stale.status, stale.data.error], [409,
+    "The rules of acme changed again (now revision 2), so nobody was asked: ask from the newest change"]);
+  const asked = await ask({ revision: 2, agents: both, requestId: "reread-1" });
+  assert.equal(asked.status, 200);
+  assert.deepEqual(asked.data.agents.map((agent: { name: string }) => agent.name), names);
+  assert.deepEqual(asked.data.skipped, []);
+  assert.equal(asked.data.messages.length, 1);
+  const message = f.hive.messageQueries.getMessageById(asked.data.messages[0].id);
+  assert.equal(message.channelId, f.hive.channels.generalChannelId(id));
+  assert.deepEqual([...message.recipientIds!].sort(), [f.brain.agent.id, f.worker.agent.id].sort());
+  assert.equal(message.eventType, "action_required");
+  assert.equal(message.body, "Human changed the authorization rules of acme: they are now at revision 2. Reread your standing orders now "
+    + "(whoami with orders=true, or hivemind standing-orders) and follow revision 2 from here on.");
+  for (const agent of [f.brain.agent, f.worker.agent]) assert.equal(f.hive.delivery.isFor(f.hive.identity.getAgent(agent.id), message), true);
+  // A retry after a lost answer sends nothing again, even once some of them reread.
+  await request("GET", "/api/agent/me?orders=1", undefined, f.worker.token);
+  const retried = await ask({ revision: 2, agents: both, requestId: "reread-1" });
+  assert.deepEqual([retried.status, retried.data.messages.map((entry: { id: string }) => entry.id)], [200, [message.id]]);
+  assert.equal(listRows(f.hive, "messages", { where: { event_type: "action_required" } }).length, 1, "one message");
+  // Only those named, and only while they hold older rules: the worker reread, so the brain alone is asked.
+  const again = await ask({ revision: 2, agents: both, requestId: "reread-2" });
+  assert.deepEqual(again.data.agents.map((agent: { id: string }) => agent.id), [f.brain.agent.id]);
+  assert.deepEqual(again.data.skipped, [{ id: f.worker.agent.id, name: f.worker.agent.name }]);
+  assert.deepEqual(f.hive.messageQueries.getMessageById(again.data.messages[0].id).recipientIds, [f.brain.agent.id]);
+
+  // Once they reread, nobody is left to ask.
+  for (const token of [f.brain.token, f.worker.token]) await request("GET", "/api/agent/me?orders=1", undefined, token);
+  assert.deepEqual(f.hive.authorization.holders(id), []);
+  const nobody = await ask({ revision: 2, agents: both, requestId: "reread-3" });
+  assert.deepEqual([nobody.status, nobody.data.error], [409, "None of them holds older rules any more: there is nobody to ask"]);
+  // A stale read never moves an agent back.
+  f.hive.authorization.recordRead(f.hive.identity.getAgent(f.worker.agent.id), 1);
+  assert.equal(reads()[f.worker.agent.id], 2);
+});
+
+test("asking more agents than one message addresses sends one message per 32 of them, and asks each", async t => {
+  const f = fixture(t), id = f.project().id;
+  f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules: [merge] });
+  for (let i = 0; i < 33; i++) f.hive.identity.join({ role: "worker", seniority: "junior", project: "acme" });
+  const holders = f.hive.authorization.holders(id);
+  assert.equal(holders.length, 35, "the fixture's brain and worker, and the 33 new workers");
+  const result = f.hive.authorization.askToReread(f.human, id, { revision: 1, agents: holders.map(holder => holder.id), requestId: "many" });
+  assert.deepEqual(result.messages.map(message => message.recipientIds!.length), [32, 3]);
+  assert.deepEqual(result.messages.flatMap(message => message.recipientIds!).sort(), holders.map(holder => holder.id).sort(), "nobody is left out");
+  assert.equal(result.agents.length, 35);
+  // The retry returns both messages, and sends neither again.
+  const retried = f.hive.authorization.askToReread(f.human, id, { revision: 1, agents: holders.map(holder => holder.id), requestId: "many" });
+  assert.deepEqual(retried.messages.map(message => message.id), result.messages.map(message => message.id));
+  assert.equal(retried.agents.length, 35);
+});
+
+test("a save that committed is answered as saved even when what follows it fails", async t => {
+  const f = fixture(t), app = createApp(f.hive), id = f.project().id;
+  t.mock.method(f.hive.needsYou, "refresh", () => { throw new Error("Needs you failed"); });
+  t.mock.method(f.hive.authorization, "holders", () => { throw new Error("Holders failed"); });
+  const logged: unknown[] = [];
+  t.mock.method(console, "error", (...args: unknown[]) => { logged.push(args); });
+  const response = await app.request(`/api/ui/projects/${id}/authorization-rules`, { method: "PUT",
+    headers: { "content-type": "application/json" }, body: JSON.stringify({ expectedRevision: 0, rules: [merge] }) });
+  assert.equal(response.status, 200);
+  const data = await response.json() as { rules: { revision: number }; holders: unknown[] };
+  assert.deepEqual([data.rules.revision, data.holders], [1, []], "the save, with nobody named");
+  assert.equal(f.hive.authorization.get(id).revision, 1);
+  assert.equal(logged.length, 2, "both failures are logged");
 });

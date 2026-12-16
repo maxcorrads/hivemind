@@ -324,9 +324,13 @@ start it again with a wider permission profile ([Worker templates](worker-templa
 task-bound worker and closes its terminal.
 
 One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
-`online`) and its activity and traffic counters, which live in memory. A read-only tool does that and nothing else.
-`src/mcp/tool-annotations.test.ts` calls every read-only tool against a real server and compares the whole database
-before and after.
+`online`) and its activity and traffic counters, which live in memory. A `whoami` that asks for the standing orders
+(`orders=true`) also records, in the caller's own row of `authorization_rule_reads`, the revision of the
+[authorization rules](authorization-rules.md#telling-running-agents) those orders hold, so Human can see who still runs
+on older rules. A read-only tool does that and nothing else: it changes nothing another agent reads, and no other
+agent's row. `src/mcp/tool-annotations.test.ts` calls every read-only tool against a real server and compares the whole
+database before and after; for `whoami` with its orders it allows only the caller's own read, at the revision it was
+given.
 
 Adding a tool means adding its entry: `ToolName` is the key type, `src/mcp/tool-annotations.unit.test.ts` names the
 destructive and open-world tools, and `src/mcp/role-visibility.test.ts` checks the annotations as a client receives

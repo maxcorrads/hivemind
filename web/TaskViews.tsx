@@ -231,7 +231,7 @@ function TaskOverviewCard({ item, project, traffic, runtime, pending, actionDisa
       {onOpenWorker && <button type="button" className="btn" onClick={onOpenWorker}>View worker</button>}
       <button type="button" className="btn" disabled={brain.removedAt !== undefined || brain.archivedAt !== undefined}
         title={brain.removedAt !== undefined || brain.archivedAt !== undefined ? 'This brain is no longer available for direct messages' : undefined}
-        onClick={onMessageBrain}>Message brain</button>
+        onClick={onMessageBrain}>Ask {brain.name}</button>
       {controls.pauseSoft && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'soft' })}>Pause soft</button>}
       {controls.pauseHard && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'hard' })}>Pause hard</button>}
       {controls.retryClose && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'hard' })}>Retry close</button>}

@@ -139,7 +139,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // needs_you_stalled's column) and authorization_rules (#425) a fourth.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes"];
+    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes",
+    "authorization_rule_reads"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -165,6 +166,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
   assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
   assert.deepEqual(after.rows.channel_mutes, [], "no channel is muted");
+  assert.deepEqual(after.rows.authorization_rule_reads, [], "no agent has read rules yet");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -654,6 +656,43 @@ test("attachment_positions numbers each message's files in the order they were u
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.deepEqual(hive.messageQueries.getMessageById("m1").attachments!.map(file => file.id), ["f9", "f5", "f3"]);
+});
+
+test("authorization_request_context records nothing for existing requests and starts with no rule reads", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "authorization_request_context")!.version;
+  assert.equal(version, 60);
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p'),
+        ('w','Worker','worker','hw',1,1,'p');
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('m1','c','b','Merge?','chat','[]',1);
+      INSERT INTO question_sets(message_id,asker_id,request_id,request_hash,questions,created_at,authorization)
+        VALUES('m1','b','r1','h','[]',1,'{"action":"merge_pull_request","request":"Merge 12"}');`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["authorization_request_context"]);
+    assert.deepEqual(rowsOf(db), { ...before, authorization_rule_reads: [],
+      question_sets: before.question_sets!.map(row => ({ ...(row as object), rule_state: null })) },
+      "an existing request records no rule state, and no agent has read rules yet");
+    const read = db.prepare("INSERT INTO authorization_rule_reads(agent_id, revision, read_at) VALUES (?, ?, 1)");
+    read.run("b", 3);
+    assert.throws(() => read.run("b", 4), /UNIQUE constraint failed: authorization_rule_reads\.agent_id/, "one row per agent");
+    assert.throws(() => read.run("w", -1), /CHECK constraint failed/);
+    assert.throws(() => read.run("missing", 1), /FOREIGN KEY constraint failed/, "a read needs its agent");
+    read.run("w", 1);
+    db.exec("DELETE FROM agents WHERE id = 'w'");
+    assert.deepEqual(db.prepare("SELECT agent_id FROM authorization_rule_reads").all().map(row => row.agent_id), ["b"], "the read goes with its agent");
+    rerunMigration(db, "authorization_request_context");
+    assert.deepEqual(db.prepare("SELECT agent_id, revision FROM authorization_rule_reads").all().map(row => ({ ...row })),
+      [{ agent_id: "b", revision: 3 }], "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.ruleState, undefined, "the card says nothing it cannot know");
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

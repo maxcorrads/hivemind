@@ -34,6 +34,10 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const task = hive.tasks.assign(brain.agent, { requestId: 'read-only-fixture', worker: worker.agent.name,
     contract: { objective: 'Read the fixture', scope: [], nonGoals: [], acceptanceCriteria: ['Read'], dependencies: [], evidenceSeqs: [] } }).task;
   const message = hive.messages.postMessage(brain.agent, { channel: task.channelId, body: 'Something to read' });
+  // Rules at revision 1, which the worker has read in its orders: a row a read by another agent must leave alone.
+  hive.authorization.update(hive.identity.getAgent('human'), brain.agent.projectId!, { expectedRevision: 0,
+    rules: [{ action: 'push_branch', decision: 'allow' }] });
+  hive.authorization.recordRead(worker.agent, 1);
 
   transport = new StdioClientTransport({ command: process.execPath,
     args: ['--import', path.join(root, 'node_modules/tsx/dist/loader.mjs'), path.join(root, 'src/cli.ts'), 'mcp'],
@@ -66,18 +70,29 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
 
   const tables = tableNames(hive);
   assert.ok(tables.includes('agents') && tables.includes('messages'));
-  // Every request records its caller's presence (last seen, online); a read-only call may change nothing else.
+  // Every request records its caller's presence (last seen, online); a read-only call may change nothing else, except
+  // that whoami with its orders records, for its caller alone, the revision of the rules those orders hold
+  // (docs/agent-connection.md#tool-annotations).
   const state = () => {
     const rows = snapshotTables(hive, tables);
     rows.agents = rows.agents!.map(({ last_seen_at: _seen, online: _online, ...agent }) => agent);
     return rows;
   };
+  const caller = (rows: Array<Record<string, unknown>>) => rows.filter(row => row.agent_id === brain.agent.id);
+  const others = (rows: Array<Record<string, unknown>>) => rows.filter(row => row.agent_id !== brain.agent.id);
   for (const [name, variants] of Object.entries(reads)) {
     for (const args of variants) {
       const before = state();
       await call(name, args);
       const after = state();
-      for (const table of tables) assert.deepEqual(after[table], before[table], `${name} ${JSON.stringify(args)} changed ${table}`);
+      for (const table of tables) {
+        if (table === 'authorization_rule_reads' && name === 'whoami' && args.orders === true) {
+          assert.deepEqual(others(after[table]!), others(before[table]!), `${name} ${JSON.stringify(args)} changed another agent's read`);
+          assert.deepEqual(caller(after[table]!).map(row => row.revision), [1], 'the caller read revision 1 in its orders');
+          continue;
+        }
+        assert.deepEqual(after[table], before[table], `${name} ${JSON.stringify(args)} changed ${table}`);
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { authorizationRequestSchema, type AuthorizationOutcome, type AuthorizationRequest } from "./authorization.ts";
+import { authorizationRequestSchema, type AuthorizationOutcome, type AuthorizationRequest, type AuthorizationRuleState } from "./authorization.ts";
 import { referenceSchema } from "./api-contract.ts";
 import { requestIdSchema } from "./mutation.ts";
 import { FILES_PER_MESSAGE, type AttachmentMeta, type Message } from "./types.ts";
@@ -120,6 +120,11 @@ export type QuestionSetView = {
   answerAttachments?: AttachmentMeta[];
   /** Present when the set asks Human to authorize one action (docs/authorization-rules.md). */
   authorization?: AuthorizationRequest;
+  /**
+   * For a request about a catalog action, the project's rule for it when the request arrived: why it came
+   * (docs/authorization-rules.md#why-a-request-came). Absent for `other` and for requests asked before it was recorded.
+   */
+  ruleState?: AuthorizationRuleState;
 };
 
 /** The answer as its message carries it (`Message.questionAnswer`): what the asking agent receives from `wait`. */
@@ -132,8 +137,17 @@ export type QuestionAnswerView = {
   authorization?: AuthorizationRequest & { decision: AuthorizationOutcome };
 };
 
-/** One unanswered question set (`GET /api/ui/questions`): its message, with `questionSet`, and its project's slug. */
-export type OpenQuestionItem = { message: Message; project: string };
+/**
+ * The task a question set was asked in, when its thread is a task's: the objective (linked to the thread) and the
+ * brain that assigned it, so Human sees what the question is about without opening the thread.
+ */
+export type QuestionTask = { id: string; channelId: string; objective: string; brain: { id: string; name: string } };
+
+/**
+ * One unanswered question set (`GET /api/ui/questions`): its message, with `questionSet`, its project's slug and, when
+ * it was asked in a task thread, that task.
+ */
+export type OpenQuestionItem = { message: Message; project: string; task?: QuestionTask };
 export type OpenQuestionsPage = { items: OpenQuestionItem[]; hasMore: boolean };
 
 /** What `ask_human` answers: where the set was posted and its state. A retry with the same requestId answers the same. */

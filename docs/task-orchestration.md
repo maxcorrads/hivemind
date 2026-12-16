@@ -86,7 +86,7 @@ opens this view filtered to the DM. An old link to a channel's Tasks tab (`#/c/<
 filtered to that channel, and Back skips the old link. A route naming a channel of another project moves to that
 project and is never remembered as the first project's view.
 
-**Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
+**Open thread** opens the task conversation. **Ask <brain>** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.
 
 A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each
