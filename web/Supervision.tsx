@@ -93,9 +93,11 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
   const estimated = stats["90d"].tasks.blocks.estimated;
   return <>
     <Section title="Resolved by you" note={<>Median and 90th percentile (p90) of the time from when an item appeared in Needs you to
-      when an action of yours resolved it: your answer to a question or authorization request, your pause or cancellation of a
-      blocked task, a Wake up whose line was sent at most {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes before the agent listened
-      again. Each item counts in the window it appeared in; one still waiting is counted, not timed.</>}>
+      when an action of yours resolved it: your answer to a question or authorization request, your cancellation of a blocked
+      task, a Wake up whose line was sent at most {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes before the agent listened
+      again. An authorization request the rules leave to a brain reaches you only if it escalates, and is timed from then;
+      one the brain decided is not here. Each item counts in the window it appeared in; one still waiting is counted, not
+      timed.</>}>
       {BY_YOU_KINDS.map(kind => <ResolutionRow key={kind} kind={kind} group="byYou" stats={stats} />)}
     </Section>
     <Section title="Left Needs you otherwise" note={<>How long items stayed in Needs you when they left with their problem over but
@@ -105,19 +107,26 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
       restart that could not see the end, a question closed unanswered) are counted, not timed.</>}>
       {otherwise.map(kind => <ResolutionRow key={kind} kind={kind} group="otherwise" stats={stats} />)}
     </Section>
-    <Section title="Authorization requests" note={<>A request answered in words counts as answered. {view.unavailable.allowedByRule}{" "}
-      {view.unavailable.approvedByBrain}</>}>
+    <Section title="Authorization requests" note={<>Each decision counts for whoever made it. A request answered in words counts as
+      answered. A request the rules leave to the brain that assigned the task (Brain approves) is that brain's to decide; it
+      escalates to you when the brain does not decide in time or is offline, and counts as yours from then on, as does one you
+      decide before the brain does. {view.unavailable.allowedByRule}</>}>
       <Row label="Asked" stats={stats} value={m => String(m.authorizations.asked)} />
       <Row label="Answered by you" stats={stats} value={m => {
         const { approved, denied, inWords } = m.authorizations;
         return `${approved + denied + inWords} (${approved} approved, ${denied} denied${inWords ? `, ${inWords} in words` : ""})`;
       }} />
-      <Row label="Still waiting" stats={stats} value={m => String(m.authorizations.waiting)} />
+      <Row label="Decided by a brain" stats={stats} value={m => {
+        const { approved, denied } = m.authorizations.brain;
+        return `${approved + denied} (${approved} approved, ${denied} denied)`;
+      }} />
+      <Row label="Still waiting for you" stats={stats} value={m => String(m.authorizations.waiting)} />
+      <Row label="Waiting for a brain" stats={stats} value={m => String(m.authorizations.brain.waiting)} />
       <Row label="Closed unanswered" stats={stats} value={m => String(m.authorizations.closed)} />
+      <Row label="Left to a brain" stats={stats} value={m => String(m.authorizations.brain.asked)} />
+      <Row label="Escalated to you" sub stats={stats} value={m => countWithShare(m.authorizations.brain.escalated, m.authorizations.brain.asked)} />
       <tr><th scope="row">Allowed by a rule</th><td colSpan={SUPERVISION_WINDOWS.length} className="supervision-unavailable"
         title={view.unavailable.allowedByRule}>Not recorded</td></tr>
-      <tr><th scope="row">Approved by a brain</th><td colSpan={SUPERVISION_WINDOWS.length} className="supervision-unavailable"
-        title={view.unavailable.approvedByBrain}>Not available</td></tr>
     </Section>
     <Section title="Questions" note="Multiple-choice question sets from agents, authorization requests apart. A set closes unanswered when its agent can no longer receive the answer.">
       <Row label="Asked" stats={stats} value={m => String(m.questions.asked)} />

@@ -12,7 +12,7 @@ import { HiveError, type Agent } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { insertRows, markInboxRead, queryPlan, storedSnapshot } from "./test-fixtures.ts";
+import { deleteRows, findRow, insertRows, markInboxRead, queryPlan, storedSnapshot } from "./test-fixtures.ts";
 
 const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
   extraFlags: "", seniority: "mid", focus: "implementation", maxConcurrent: 4, enabled: true };
@@ -53,8 +53,8 @@ function fixture(t: TestContext) {
     return hive.jobs.attach(brain.agent, task.id, jobId);
   };
   /** A template worker launched for a task of the job: reserved until its launch joins. */
-  const launch = (objective: string, job: { id: string } | { title: string }) => {
-    const requested = hive.workerOrchestration.request(brain.agent, { requestId: randomUUID(), template: "codex",
+  const launch = (objective: string, job: { id: string } | { title: string }, template = "codex") => {
+    const requested = hive.workerOrchestration.request(brain.agent, { requestId: randomUUID(), template,
       contract: contract(objective), job });
     return { ...requested, join: () => {
       const command = hive.launcherQueue.next(LAUNCHER);
@@ -118,23 +118,22 @@ test("each open job lists its open tasks: the worker, the phase and since when, 
   const review = f.task(jobId, forms.id);
   assert.deepEqual([review.phase, review.note, review.since], ["review", "The settings page ships", submittedAt]);
 
-  // Accepted, the task leaves the open ones and counts; a paused one stays, paused since its pause.
+  // Accepted, the task leaves the open ones and counts; one still at work stays, working since its worker accepted it.
   f.tick();
   f.event(f.brain, forms, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] });
   const docs = f.assign(f.quill, "Write the docs", jobId);
+  const docsAcceptedAt = f.tick();
   f.event(f.quill, docs, { type: "accept" });
-  const pausedAt = f.tick();
-  f.control(docs, { type: "pause", mode: "soft" });
   const now = f.job(jobId)!;
   assert.deepEqual(now.counts, { accepted: 1, cancelled: 0, total: 3 });
   assert.deepEqual(now.tasks.map(task => [task.objective, task.phase, task.since]),
-    [["Write the migration", "launching", started], ["Write the docs", "paused", pausedAt]]);
+    [["Write the migration", "launching", started], ["Write the docs", "working", docsAcceptedAt]]);
   assert.deepEqual(now.finished.map(task => task.outcome), ["accepted"]);
   assert.equal(now.seq, Math.max(...now.tasks.map(task => task.seq), ...now.finished.map(task => task.seq)),
     "the newest change of any of its tasks, finished ones too");
 });
 
-test("the phases: launch, acceptance, work, block, review and pause, and a hard pause's resume waiting for its launch", () => {
+test("the phases: launch, acceptance, work, block and review", () => {
   assert.equal(jobTaskPhase("sent", true), "launching");
   assert.equal(jobTaskPhase("delivered", false), "assigned");
   assert.equal(jobTaskPhase("accepted", false), "working");
@@ -249,6 +248,65 @@ test("a change no task event carries moves the job too: a reserved worker joinin
   assert.equal(storedSnapshot<TaskSnapshot>(f.hive, "task_records", docs.id).state, "cancelled");
 });
 
+test("the time in a phase starts at the change that entered it: a relaunch that fails and one that starts, and a task read from its history", async t => {
+  const f = fixture(t);
+  f.hive.projects.updateProject(f.human, f.alpha.slug, { maxPermissionProfile: "development" });
+  f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: "managed", spec: { ...spec, permissionProfile: "read-only" } });
+  const launched = f.launch("Write the migration", { title: "Ship the settings page" }, "managed");
+  const jobId = launched.task.jobId!, worker = launched.join();
+  f.event(worker, launched.task, { type: "accept" });
+  const since = () => f.task(jobId, launched.task.id);
+  const next = (kind: "launch" | "kill") => {
+    const command = f.hive.launcherQueue.next(LAUNCHER);
+    assert.equal(command?.kind, kind);
+    return command!;
+  };
+  const relaunch = () => f.hive.workerOrchestration.relaunch(f.hive.identity.getAgent(f.brain.id),
+    { requestId: randomUUID(), worker: worker.name, permissionProfile: "development" }, async () => ({}));
+
+  // A permission block, answered by a relaunch whose launch fails: blocked since the block, not since the failure.
+  const blockedAt = f.tick();
+  f.event(worker, launched.task, { type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
+  f.tick();
+  await relaunch();
+  f.hive.launcherQueue.result(next("kill").id, { status: "killed" });
+  assert.deepEqual([since().phase, since().since], ["blocked", blockedAt], "a relaunch on its way changes no phase");
+  f.tick();
+  f.hive.launcherQueue.result(next("launch").id, { status: "failed" });
+  assert.equal(f.hive.tasks.get(f.human, launched.task.id).state, "blocked");
+  assert.deepEqual([since().phase, since().since], ["blocked", blockedAt], "blocked since the block, not since the failed relaunch");
+
+  // The failed launch's session closed, the brain relaunches again and it starts: still the same wait.
+  f.hive.launcherQueue.result(next("kill").id, { status: "killed" });
+  f.tick();
+  await relaunch();
+  const started = next("launch");
+  f.hive.launcherQueue.result(started.id, { status: "launched", session: started.session });
+  f.hive.identity.join({ role: "worker", resumeName: worker.name });
+  assert.deepEqual([since().phase, since().since], ["blocked", blockedAt], "blocked since the block, not since the relaunch");
+
+  // A task the status has not followed yet (opened before migration 64) is read from its history, the same: neither
+  // relaunch outcome ends its wait.
+  deleteRows(f.hive, "job_task_status", { task_id: launched.task.id });
+  assert.deepEqual([since().phase, since().since, since().seq], ["blocked", blockedAt, 0]);
+  const forms = f.assign(f.forge, "Wire the form", jobId);
+  f.event(f.forge, forms, { type: "accept" });
+  const formsBlockedAt = f.tick();
+  f.event(f.forge, forms, { type: "block", needed: "Which library?" });
+  f.tick();
+  f.event(f.forge, forms, { type: "block", needed: "Which library, and which version?" });
+  deleteRows(f.hive, "job_task_status", { task_id: forms.id });
+  assert.deepEqual([f.task(jobId, forms.id).phase, f.task(jobId, forms.id).since], ["blocked", formsBlockedAt], "from its first block");
+  // Its next change starts following it, from the same time.
+  f.tick();
+  f.event(f.forge, forms, { type: "checkpoint", checkpoint: checkpoint("Wait for Human") });
+  assert.equal(findRow(f.hive, "job_task_status", { task_id: forms.id }, "since")?.since, formsBlockedAt);
+  // The relaunched worker goes on: working since then.
+  const workingAt = f.tick();
+  f.event(worker, launched.task, { type: "accept" });
+  assert.deepEqual([since().phase, since().since], ["working", workingAt]);
+});
+
 test("finished since is counted by each task's own change: a task reopened since is open again, another cancelled since counts", t => {
   const f = fixture(t);
   const job = f.hive.jobs.resolve(f.brain, { title: "Ship the settings page" }, randomUUID());
@@ -347,7 +405,7 @@ test("measured on a large database: a long job's finished history is counted by 
   insertRows(f.hive, "job_task_status", history.map(task => ({ task_id: task.id, job_id: job.id, shown: JSON.stringify([task.outcome]),
     phase: task.outcome, since: at, seq: task.seq })));
   insertRows(f.hive, "jobs", Array.from({ length: 4_000 }, (_, i) => ({ id: randomUUID(), project_id: f.alpha.id, brain_id: f.brain.id,
-    title: `Old job ${i}`, state: "done", created_at: at, updated_at: at, closed_at: i % 2 ? at : null })));
+    title: `Old job ${i}`, state: "done", created_at: at, updated_at: at })));
   insertRows(f.hive, "task_records", Array.from({ length: 20_000 }, (_, i) => ({ id: randomUUID(), channel_id: forms.channelId,
     worker_id: f.quill.id, dispatch_seq: i, received_at: null, job_id: null,
     snapshot: JSON.stringify({ state: i % 3 ? "accepted_complete" : "cancelled", lastEventSeq: i, updatedAt: at }) })));
@@ -368,7 +426,7 @@ test("measured on a large database: a long job's finished history is counted by 
     assert.ok(touched.length >= 3, "the job, task and status reads were seen");
     for (const call of touched) {
       const plan = queryPlan(f.hive, call.sql, call.args);
-      // idx_jobs_finished (#464) is partial too: it holds only the finished jobs Needs you lists, not closed and not seen.
+      // idx_jobs_finished (#464) is partial too: it holds only the finished jobs Needs you lists, not seen yet.
       assert.doesNotMatch(plan, /\bSCAN (?:t|j|e|s|task_records|jobs|task_events|job_task_status)\b(?! USING (?:COVERING )?INDEX idx_(?:task_open|jobs_open|jobs_finished|job_task_status))/,
         `no full scan:\n${call.sql}\n${plan}`);
       assert.ok(call.rows <= JOB_FINISHED_LIMIT || !/\b(?:task_records|job_task_status)\b/.test(call.sql),

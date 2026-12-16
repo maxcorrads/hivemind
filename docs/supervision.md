@@ -42,21 +42,25 @@ many items of the kind fell in each group:
 | Kind | Appears | Resolved by you | Left otherwise | Unresolved | Recorded in |
 | --- | --- | --- | --- | --- | --- |
 | Questions | The agent asks a [question set](questions.md) | You answer it | | Closed unanswered: its agent left, or its task went to another agent or ended | `question_sets` (`created_at`, `answered_at`) |
-| Authorization requests | The agent asks for [authorization](authorization-rules.md) | You approve, deny or answer in words | | Closed unanswered, as a question | `question_sets` |
-| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | You pause or cancel it | The worker accepts again or submits a result, or the brain revises it | Old history: the task left blocked without a task event | `task_events` |
+| Authorization requests | The agent asks you for [authorization](authorization-rules.md); for a request the rules leave to a brain ([Brain approves](authorization-rules.md#brain-approves)), when it escalates to you | You approve, deny or answer in words | | Closed unanswered, as a question | `question_sets` (`created_at`, `escalated_at`, `answered_at`, and the answer's author) |
+| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | You cancel it | The worker accepts again or submits a result, or the brain revises it | Old history: the task left blocked without a task event | `task_events` |
 | Not listening | Needs you lists the agent (its threshold passed) | It listens again (or its mail is read) within 5 minutes of a Wake up whose line was sent | It listens again (or its mail is read) otherwise | It went offline, was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
 | Disconnected sessions | Needs you lists the session (its threshold passed) | | The agent reconnects or the session ends | The agent was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
 | Host problems | Needs you lists the host (after its grace period) | | The host is fine again | You removed the host; a restart | `needs_you_episodes`, over all projects only |
 
-Questions and authorization requests wait for you alone, so they are in the first table only. Disconnected sessions and
-host problems are resolved outside Hivemind (a session stopped in its terminal, a host repaired), so nothing attributes
-them to you, and they are in the second only.
+Questions and the authorization requests that reach you wait for you alone, so they are in the first table only. An
+authorization request the rules leave to a brain is that brain's until it escalates: one the brain decided, or that
+still waits for it, never reached Needs you, and is counted under [Authorization requests](#authorization-requests)
+only. One that escalated is timed from its escalation; one you decided in its thread before the brain did, from when it
+was asked. Disconnected sessions and host problems are resolved outside Hivemind (a session stopped in its terminal, a
+host repaired), so nothing attributes them to you, and they are in the second only.
 
-A block while the task is already blocked starts nothing: the wait runs from the first block. A pause takes the task out
-of Needs you, but a resume that puts it back to blocked (at once after a soft pause, once the worker relaunched after a
-hard one) continues the same wait, as Needs you lists it again under the same block: the wait then ends with whoever took
-it out of blocked for good, and its time includes the pause. A pause that stays (and a relaunch that failed leaves the
-task paused) ends it as yours.
+A block while the task is already blocked starts nothing: the wait runs from the first block. A relaunch of the
+worker (a brain's `relaunch_worker` with a wider permission profile or another model) leaves the task blocked, so the
+wait goes on under the same block, whether the relaunch starts or fails: it ends with whoever takes the task out of
+blocked. History from before task pause was removed may hold your pauses: a pause took the task out of Needs you, a
+resume that put it back to blocked continued the same wait (its time includes the pause), and a pause that stayed ended
+it as yours.
 
 A not-listening episode that left Needs you only because you raised the threshold, or because its agent went offline, is
 unresolved: the agent did not start listening, whatever Wake up did before. Any other request from the agent (reading its
@@ -65,11 +69,18 @@ the agent calls `wait` or its mail is read, and ends then (or unresolved, as abo
 
 ### Authorization requests
 
-Asked in the window; **answered by you** (approved, denied, answered in words); still waiting; closed unanswered.
+Asked in the window, and each decision counted for whoever made it, by the author of the answer in the thread:
 
+- **Answered by you**: approved, denied or answered in words. A request the rules left to a brain counts here when you
+  decided it: once it escalated to you, or in its thread before the brain did.
+- **Decided by a brain**: approved or denied by the brain the rules left it to ([Brain approves](authorization-rules.md#brain-approves)).
+- **Still waiting for you**: asked of you, or escalated to you, and not answered yet.
+- **Waiting for a brain**: left to a brain that has neither decided it nor escalated it yet.
+- **Closed unanswered**: its agent left, or its task went to another agent or ended, whoever it waited for.
+- **Left to a brain**: the requests of the window the rules left to a brain, and of those, how many **escalated to
+  you** (the brain did not decide within 10 minutes, or was offline): they count as yours from then on.
 - **Allowed by a rule** is *not recorded*: an agent that a rule allows goes ahead without asking, so Hivemind sees no
   request and no decision to count.
-- **Approved by a brain** is *not available*: in this version only Human decides authorization requests.
 
 ### Questions
 
@@ -156,7 +167,7 @@ Human UI (Human only; agents get 403):
 
   ```json
   { "computedAt": 1765900000000, "episodesSince": 1765000000000,
-    "unavailable": { "allowedByRule": "Not recorded: …", "approvedByBrain": "Not available: …" },
+    "unavailable": { "allowedByRule": "Not recorded: …" },
     "overall": { "7d": { "…": "metrics" }, "30d": { "…": "metrics" }, "90d": { "…": "metrics" } },
     "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "stats": { "7d": {}, "30d": {}, "90d": {} } } ] }
   ```
@@ -167,7 +178,8 @@ Human UI (Human only; agents get 403):
   { "resolution": { "question": { "appeared": 5, "waiting": 1, "untimed": 1,
         "byYou": { "count": 3, "medianMs": 1200000, "p90Ms": 7200000 }, "otherwise": { "count": 0, "medianMs": null, "p90Ms": null } },
       "authorization": {}, "blocked": {}, "stalled": {}, "disconnected": {}, "host": {} },
-    "authorizations": { "asked": 5, "approved": 3, "denied": 1, "inWords": 0, "waiting": 1, "closed": 0 },
+    "authorizations": { "asked": 7, "approved": 3, "denied": 1, "inWords": 0, "waiting": 1, "closed": 0,
+      "brain": { "asked": 3, "approved": 1, "denied": 0, "waiting": 1, "escalated": 1 } },
     "questions": { "asked": 4, "answered": 3, "waiting": 1, "closed": 0 },
     "statusChecks": { "messages": 40, "statusChecks": 3, "share": 0.075 },
     "tasks": { "tasks": 12, "reviewed": 10, "reworked": 3, "reworkShare": 0.25,
@@ -177,7 +189,10 @@ Human UI (Human only; agents get 403):
   ```
 
   `medianMs`, `p90Ms`, `share` and `reworkShare` are null without values. A kind's `appeared` is `waiting` plus
-  `byYou.count`, `otherwise.count` and `untimed`. `episodesSince` is when Needs you listed its
+  `byYou.count`, `otherwise.count` and `untimed`. `authorizations.asked` is Human's decisions (`approved`, `denied`,
+  `inWords`) plus `waiting` and `closed` plus the brains' decisions and waits (`brain.approved`, `brain.denied`,
+  `brain.waiting`); `brain.asked` counts every request left to a brain, `brain.escalated` those that went to Human and
+  count under Human's figures since. `episodesSince` is when Needs you listed its
   first recorded episode, null before.
 - `POST /api/ui/needs-you/wake-ups` with `{ "itemId": "stalled:<agent id>:<since ms>", "outcome": "sent", "at": <ms> }`
   (`sent`, `not-sent`, `unknown` or `refused`; `at` when you clicked) records one click of Wake up; 404 for an item Needs
@@ -187,9 +202,13 @@ Human UI (Human only; agents get 403):
 ## Verification
 
 - `src/server/supervision.test.ts`: questions and authorization requests (answered with their times, waiting, closed
-  when the agent leaves or the task is cancelled, each in the window it was asked), blocks by reason and their waits (a
-  block while blocked, one that began before the window, one still waiting, one ended by Human or by the worker), a
-  blocked task paused and resumed (soft, hard relaunched, hard relaunch failed), tasks and rework, status checks per
+  when the agent leaves or the task is cancelled, each in the window it was asked), each authorization decision counted
+  for whoever made it (the brain's approval and denial, one still with the brain, one escalated and decided by Human and
+  timed from its escalation, one escalated and waiting, one Human decided before the brain; the open ones closed by a
+  cancel), blocks by reason and their waits (a block while blocked, one that began before the window, one still waiting,
+  one ended by Human or by the worker), a blocked task whose worker is relaunched (started, or failed) waiting on under
+  its block until the worker takes it up or Human cancels it, a pause and resume from before #474 in its history, tasks
+  and rework, status checks per
   project (join notices and answers apart; untargeted public chat, a mention in a public channel, a private channel with
   and without agents), not-listening episodes with their wake-ups, one closed as interrupted by a restart, and ones left
   unresolved (a threshold raised, an agent gone offline), wake-ups counted by when they were clicked (a report that
@@ -203,7 +222,7 @@ Human UI (Human only; agents get 403):
   not count), the 90th percentile, and the wake-up record's contract.
 - `src/server/migrations/runner.test.ts`: migration 61 adds its tables and indexes and changes no row; an episode that
   left says how, and one listed has not left.
-- `web/supervision.test.tsx`: the view on a real hive (each window, a project's scope without host problems, the link to
-  the template statistics, Refresh); `web/needs-you.test.tsx`: each click of Wake up recorded with its outcome and
+- `web/supervision.test.tsx`: the view on a real hive (each window, a brain's decision apart from yours, a project's
+  scope without host problems, the link to the template statistics, Refresh); `web/needs-you.test.tsx`: each click of Wake up recorded with its outcome and
   the time of the click, and Statistics opening the view.
 - `tests/browser/needs-you.spec.ts`: the view in a browser, its project scope and accessibility checks.

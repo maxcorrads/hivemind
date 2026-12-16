@@ -265,7 +265,8 @@ const metrics = (): SupervisionMetrics => ({
   resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, kind === "question"
     ? { appeared: 2, waiting: 1, byYou: { count: 1, medianMs: 3_600_000, p90Ms: 3_600_000 }, otherwise: none, untimed: 0 }
     : { appeared: 0, waiting: 0, byYou: none, otherwise: none, untimed: 0 }])) as SupervisionMetrics["resolution"],
-  authorizations: { asked: 1, approved: 1, denied: 0, inWords: 0, waiting: 0, closed: 0 },
+  authorizations: { asked: 2, approved: 1, denied: 0, inWords: 0, waiting: 0, closed: 0,
+    brain: { asked: 1, approved: 1, denied: 0, waiting: 0, escalated: 0 } },
   questions: { asked: 2, answered: 1, waiting: 1, closed: 0 },
   statusChecks: { messages: 4, statusChecks: 1, share: 0.25 },
   tasks: { tasks: 3, reviewed: 2, reworked: 1, reworkShare: 1 / 3,
@@ -275,8 +276,7 @@ const metrics = (): SupervisionMetrics => ({
 const stats = () => ({ "7d": metrics(), "30d": metrics(), "90d": metrics() });
 const supervision: SupervisionView = { computedAt: now, overall: stats(), episodesSince: now - 86_400_000,
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, stats: stats() }],
-  unavailable: { allowedByRule: "Not recorded: an agent that a rule allows goes ahead without asking.",
-    approvedByBrain: "Not available: only Human decides authorization requests in this version." } };
+  unavailable: { allowedByRule: "Not recorded: an agent that a rule allows goes ahead without asking." } };
 
 test("Statistics opens supervision statistics, over all projects or one, and they pass accessibility checks", async ({ page }) => {
   await install(page);
@@ -289,6 +289,7 @@ test("Statistics opens supervision statistics, over all projects or one, and the
   await expect(page.getByRole("region", { name: "Resolved by you" })).toContainText("1 h · p90 1 h");
   await expect(page.getByRole("region", { name: "Left Needs you otherwise" })).toContainText("Host problems");
   await expect(page.getByRole("region", { name: "Authorization requests" })).toContainText("Not recorded");
+  await expect(page.getByRole("region", { name: "Authorization requests" })).toContainText("Decided by a brain");
   await expectNoAxeViolations(page, "supervision");
   await page.getByRole("combobox", { name: /Projects/ }).selectOption({ label: "Alpha" });
   await expect(page.getByRole("region", { name: "Left Needs you otherwise" })).not.toContainText("Host problems");
