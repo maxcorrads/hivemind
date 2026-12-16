@@ -132,6 +132,7 @@ export const AGENT_RULES = [
   { id: "task.revision", roles: both, rule: "get_task is authoritative; pass its revision as expectedRevision." },
   { id: "task.receipt-vs-done", roles: both, rule: "Receipt is not acceptance; a submitted result is not accepted-complete until reviewed." },
   { id: "task.checks-unverified", roles: both, rule: "Reported checks are claims Hivemind does not verify." },
+  { id: "task.watch-pr", roles: both, rule: "Wait for a pull request's checks and reviews with watch_pr and the wait loop, never by blocking a turn on gh pr checks --watch or polling CI." },
   { id: "task.action-type", roles: both, rule: "task_event action is an object with a literal type field; never omit it or serialize JSON into it." },
   { id: "task.dependencies", roles: both, rule: "accept/result/accepted review need immediate dependencies accepted-complete." },
   { id: "task.evidence-visible", roles: both, rule: "Evidence must already be readable by the other party; use [] if unsure; references never grant access." },

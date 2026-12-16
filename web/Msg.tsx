@@ -4,6 +4,7 @@ import type { Message } from "../src/shared/types.ts";
 import { Attachments } from "./Attachments.tsx";
 import { Avatar } from "./Avatar.tsx";
 import { Markdown } from "./markdown.tsx";
+import { PullRequestNotice } from "./PullRequestNotice.tsx";
 import { formatTime } from "./message-stream.ts";
 import { QuestionAnswerCard, QuestionCard } from "./QuestionCard.tsx";
 import { hashFor } from "./selection.ts";
@@ -19,7 +20,8 @@ export function messageLink(m: Pick<Message, "id" | "channelId" | "threadId">): 
 
 /**
  * One message row. `grouped` hides the header of a follow-up from the same author (time on hover);
- * system messages render as a centered line, task events as compact cards, a question set as the card Human answers
+ * system messages render as a centered line (a watched pull request's report with its icon and link), task events as
+ * compact cards, a question set as the card Human answers
  * and its answer as a summary of the choices. `threadOpen` highlights the reply
  * summary while that thread is open beside the stream. Reactions (added by agents) show read-only.
  * Memoized: a row re-renders only when its message, counts or (stable) handlers change, so keep props
@@ -76,7 +78,7 @@ export const Msg = memo(function Msg({
     return (
       <article className="msg sys kind-system" tabIndex={-1} data-message-seq={m.seq}>
         <p>
-          <span>{m.body}</span>
+          {m.pullRequest ? <PullRequestNotice event={m.pullRequest} body={m.body} /> : <span>{m.body}</span>}
           <time dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{time}</time>
         </p>
       </article>

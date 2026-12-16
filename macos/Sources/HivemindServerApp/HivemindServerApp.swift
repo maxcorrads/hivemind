@@ -43,6 +43,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.sessionReport.serverChanged()
     model.backups.start()
     model.promptWatch.start()
+    model.pullRequests.serverChanged()
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
@@ -73,6 +74,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYou.stop()
     model.sessionReport.stop()
     model.promptWatch.stop()
+    model.pullRequests.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild || model.backups.isRunning else {

@@ -85,6 +85,8 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       get_task: [["taskId"], { taskId: "string" }],
       get_handoffs: [[], { taskId: "string", beforeTask: "string" }],
       task_event: [["taskId", "requestId", "expectedRevision", "action"], { taskId: "string", requestId: "string", expectedRevision: "integer", action: "union" }],
+      // The server checks repo and number in full (docs/pull-requests.md); number is a plain number to keep the list short.
+      watch_pr: [["taskId", "repo", "number"], { taskId: "string", repo: "string", number: "number" }],
     };
     assert.deepEqual(tools.map((tool) => tool.name).sort(), Object.keys(expected).sort());
     for (const tool of tools) {
@@ -236,6 +238,10 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["ask_human", { authorization: { action: "delete_repository", request: "Delete the repository" } }],
     ["ask_human", { authorization: { action: "push_branch" } }],
     ["ask_human", { authorization: { action: "push_branch", request: "Push feature-x", reason: "Ready" } }],
+    ["watch_pr", { taskId: "invalid", repo: "Alpha/atlas", number: 12 }],
+    ["watch_pr", { taskId: "00000000-0000-4000-8000-000000000001", repo: "Alpha/atlas" }],
+    ["watch_pr", { taskId: "00000000-0000-4000-8000-000000000001", repo: 12, number: 12 }],
+    ["watch_pr", { taskId: "00000000-0000-4000-8000-000000000001", repo: "Alpha/atlas", number: "12" }],
   ];
   const count = () => countTables(database, ["agents", "messages", "channels"]);
   const before = count();

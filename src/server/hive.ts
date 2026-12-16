@@ -44,6 +44,7 @@ import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
 import { QuestionService } from "./services/questions.ts";
+import { PullRequestService } from "./services/pull-requests.ts";
 import { NeedsYouService } from "./services/needs-you.ts";
 import { SupervisionStatistics } from "./services/supervision.ts";
 import { JobStatusService } from "./services/job-status.ts";
@@ -92,6 +93,7 @@ type ServiceRegistry = Core & {
   delivery: DeliveryService;
   messages: MessageService;
   questions: QuestionService;
+  pullRequests: PullRequestService;
   readState: ReadState;
   sendRequests: SendRequests;
   inbox: InboxDeliveryStore;
@@ -144,6 +146,8 @@ export class Hive {
   readonly reads!: ReadService;
   /** Multiple-choice questions from agents to Human (docs/questions.md). */
   readonly questions!: QuestionService;
+  /** Pull requests of tasks that Hivemind Server.app reads with gh (docs/pull-requests.md). */
+  readonly pullRequests!: PullRequestService;
   /** What waits for Human, per project (docs/needs-you.md). */
   readonly needsYou!: NeedsYouService;
   /** Whether Human's supervision is getting lighter (docs/supervision.md). */
@@ -239,6 +243,7 @@ export class Hive {
       this.templateStats = services.templateStats = new TemplateStatistics(services);
       this.archives = services.archives = new ChannelArchiveStore(services);
       this.timeline = services.timeline = new TimelineStore(services);
+      this.pullRequests = services.pullRequests = new PullRequestService(services);
       this.inbox = services.inbox = new InboxDeliveryStore(this.db);
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);
       this.management = services.management = new AgentManagement(services);

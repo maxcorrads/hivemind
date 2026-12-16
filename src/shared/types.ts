@@ -2,6 +2,7 @@ import type { StoredTaskEnvelope } from './tasks.ts';
 import type { AgentActivity } from './agent-activity.ts';
 import type { PermissionProfile } from './permission-profiles.ts';
 import type { QuestionAnswerView, QuestionSetView } from './questions.ts';
+import type { PullRequestEvent } from './pull-requests.ts';
 
 export const PROTOCOL_VERSION = 3;
 export const DEFAULT_PORT = 7420;
@@ -164,6 +165,8 @@ export type Message = {
   questionSet?: QuestionSetView;
   /** Human's answer to a question set, on the reply that delivers it. */
   questionAnswer?: QuestionAnswerView;
+  /** What a watched pull request did, on the system notice that reports it (docs/pull-requests.md). */
+  pullRequest?: PullRequestEvent;
   id: string;
   seq: number;
   channelId: string;
@@ -214,6 +217,8 @@ export type WaitMailItem = {
   taskEvent?: StoredTaskEnvelope;
   /** Human's answer to a question set you asked: the chosen labels and any free text, per question. */
   questionAnswer?: QuestionAnswerView;
+  /** What a pull request your task watches did: checks finished, a conflict, a review, a merge or a close. */
+  pullRequest?: PullRequestEvent;
   messageId: string;
   rootId: string;
   seq: number;

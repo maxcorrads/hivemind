@@ -55,6 +55,9 @@ cookies and agent bearer tokens:
   session at most once a minute; its log names the rule that decided. The
   Debug menu's **Save Screen as Test Fixture** reads a pane the same way and
   saves it redacted.
+- `GET /api/launcher/pull-requests` lists the [pull request watches](pull-requests.md) to read, and
+  `POST /api/launcher/pull-requests/:id` takes one read of `gh pr view` (a 16 KiB body): sent every 2 minutes by
+  `PullRequestWatchService` after the instance proof. Server.app runs `gh` itself; the Node server still runs nothing.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex
