@@ -52,14 +52,34 @@ export const replies = [
 const snapshot = { readInstance: 'readme-demo', readRevision: 1, readSeq: 120, mentionCounts: {},
   you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {} };
 const templates = [
-  ['implementation', 'Implementation', 'codex', 'gpt-6-sol', 'xhigh', 'senior', 2, 'Build scoped features and fix bugs. Work on an isolated branch, verify the changed paths, and report a reviewable result.'],
-  ['review', 'Independent review', 'claude', 'claude-opus-5-5', 'xhigh', 'senior', 1, 'Review a completed change independently. Report concrete correctness and regression risks with evidence.'],
-  ['verification', 'Focused verification', 'claude', 'claude-sonnet-5-5', 'medium', 'mid', 2, 'Check a well-defined set of acceptance criteria. Record outcomes and flag any gaps before the task is closed.'],
-].map(([slug, label, software, model, effort, seniority, maxConcurrent, description], i) => ({
+  ['implementation', 'Implementation', 'codex', 'gpt-6-sol', 'xhigh', 'senior', 2, 'development', 'Build scoped features and fix bugs. Work on an isolated branch, verify the changed paths, and report a reviewable result.'],
+  ['review', 'Independent review', 'claude', 'claude-opus-5-5', 'xhigh', 'senior', 1, 'read-only', 'Review a completed change independently. Report concrete correctness and regression risks with evidence.'],
+  ['verification', 'Focused verification', 'claude', 'claude-sonnet-5-5', 'medium', 'mid', 2, 'read-only', 'Check a well-defined set of acceptance criteria. Record outcomes and flag any gaps before the task is closed.'],
+].map(([slug, label, software, model, effort, seniority, maxConcurrent, permissionProfile, description], i) => ({
   id: id(40 + i), projectId: project.id, slug, revision: 1, createdAt: now, updatedAt: now,
   spec: { label, description, software, model, effort, extraFlags: '', seniority,
-    focus: slug, maxConcurrent, enabled: true },
+    focus: slug, maxConcurrent, enabled: true, permissionProfile },
 }));
+/** Each template's statistics (docs/worker-templates.md#statistics), the same in every window: all on revision 1. */
+const templateStats = [
+  { tasks: 14, accepted: 11, open: 1, reviewed: 13, reworked: 3, reviewRounds: 1.3, medianMinutes: 46, blocks: { permission: 1, environment: 1 } },
+  { tasks: 12, accepted: 11, open: 1, reviewed: 11, reworked: 1, reviewRounds: 1.1, medianMinutes: 18, blocks: { decision: 1 } },
+  { tasks: 9, accepted: 7, open: 1, reviewed: 8, reworked: 2, reviewRounds: 1.2, medianMinutes: 24, blocks: { environment: 2 } },
+].map(({ tasks, accepted, open, reviewed, reworked, reviewRounds, medianMinutes, blocks }, i) => {
+  const byReason = Object.fromEntries(['authorization', 'permission', 'environment', 'decision', 'other'].map(reason => [reason, blocks[reason] ?? 0]));
+  const total = Object.values(byReason).reduce((sum, count) => sum + count, 0);
+  const metrics = { tasks, accepted, open, closed: tasks - accepted - open, reviewed, reworked, reworkShare: reworked / tasks,
+    reviewRounds, medianAcceptMs: medianMinutes * 60000, blocks: { total, perTask: total / tasks, byReason, estimated: 0 } };
+  const { software, model, effort } = templates[i].spec;
+  return { templateId: templates[i].id, ...metrics, revisions: [{ revision: 1, recorded: true, software, model, effort, ...metrics }], mixed: null };
+});
+const statsWindowDays = { '7d': 7, '30d': 30, '90d': 90, all: null };
+function templateStatsView(window) {
+  const days = statsWindowDays[window] ?? 30;
+  return { projectId: project.id, window: window in statsWindowDays ? window : '30d', since: days === null ? null : now - days * 86400000,
+    computedAt: now, accountUsage: { available: false, reason: 'Hivemind keeps only the latest usage reading of each account, not a history.' },
+    templates: templateStats };
+}
 const jobId = id(50);
 const taskRows = [
   [forge, 'accepted_complete', 'Build saved reading lists and stable ordering', 0],
@@ -97,7 +117,9 @@ function fixture(url, request) {
   if (endpoint === '/api/ui/usage') return { recorded: 0 };
   if (endpoint === '/api/ui/activity') return { readInstance: snapshot.readInstance, readRevision: 1, readSeq: 120, items: [], hasMore: false };
   if (endpoint === '/api/ui/tasks') return taskPage;
+  if (endpoint.endsWith('/worker-templates/stats')) return templateStatsView(url.searchParams.get('window'));
   if (endpoint.endsWith('/worker-templates')) return { templates };
+  if (endpoint.endsWith('/authorization-rules')) return { rules: { projectId: project.id, revision: 0, updatedAt: null, rules: [] } };
   if (endpoint.endsWith('/tasks')) return { items: taskItems.map(item => item.task), hasMore: false };
   if (endpoint.endsWith('/messages') && request.method() === 'GET') {
     const threadId = url.searchParams.get('threadId');

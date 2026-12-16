@@ -140,6 +140,10 @@ export async function installTerminalDemo(page, { agents = [], project = 'paperp
             return;
           case 'sessions-unsubscribe':
             return;
+          // No restart took a session (docs/terminal-broker.md#restart-recovery).
+          case 'recovery-list':
+            queueMicrotask(() => emit({ type: 'recovery', id: message.id ?? null, items: [] }));
+            return;
           case 'terminal-attach': {
             const demo = demos[message.session];
             if (!demo || typeof message.id !== 'string') {
