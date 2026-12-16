@@ -1,4 +1,5 @@
 import type { Hive } from "./hive.ts";
+import { runWork } from "./diagnostics.ts";
 
 /** Default retention window of the operational logs, in days (`HIVEMIND_RETENTION_DAYS`). */
 export const DEFAULT_RETENTION_DAYS = 30;
@@ -49,7 +50,7 @@ export function startMaintenance(hive: Hive, options: {
   retentionDays: number; firstRunMs?: number; intervalMs?: number; onResult?: (result: MaintenanceResult) => void;
 }): () => void {
   let interval: ReturnType<typeof setInterval> | undefined;
-  const run = () => {
+  const run = () => runWork("maintenance", () => {
     try {
       const result = runMaintenance(hive, { retentionDays: options.retentionDays });
       options.onResult?.(result);
@@ -57,7 +58,7 @@ export function startMaintenance(hive: Hive, options: {
       // A failed pass (e.g. a busy database) is retried on the next interval; it never stops the server.
       console.error(`hivemind maintenance failed: ${error instanceof Error ? error.message : String(error)}`);
     }
-  };
+  });
   const first = setTimeout(() => {
     run();
     interval = setInterval(run, options.intervalMs ?? MAINTENANCE_INTERVAL_MS);
