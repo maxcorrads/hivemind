@@ -6,10 +6,13 @@ import { checkpointFreshness, type HandoffSummary } from '../shared/handoffs.ts'
 import { createHash, randomUUID } from 'node:crypto';
 import type { TaskStoreDeps } from './services/ports.ts';
 import { agentLabel, BODY_MAX, HiveError, HUMAN_ID, type Agent, type Channel } from '../shared/types.ts';
-import { assignTaskSchema, taskEventSchema, taskBody, type AgentWork, type ChannelTaskPage, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
+import { assignTaskSchema, taskEventSchema, taskBody, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
 
 type Row = { id: string; channel_id: string; worker_id: string; dispatch_seq: number; received_at: number | null; snapshot: string };
 type StoredEvent = { message_id: string; task_id: string; request_hash: string };
+
+const blockReason = (value: unknown): BlockReason | null =>
+  typeof value === 'string' && (BLOCK_REASONS as readonly string[]).includes(value) ? value as BlockReason : null;
 
 export class TaskStore {
   private coordination: TaskCoordination;
@@ -449,6 +452,40 @@ export class TaskStore {
       });
     });
   }
+  /**
+   * A relaunch with a wider permission profile (docs/worker-templates.md#permissions) enters the task thread like any
+   * launch outcome. The task keeps its state: the worker continues it once it has rejoined.
+   */
+  relaunchOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
+    this.transaction(() => {
+      const task = JSON.parse(this.row(taskId).snapshot) as TaskSnapshot;
+      const eventId = `${requestId}.relaunch.${state}`;
+      if (task.workerId !== workerId || this.db.prepare('SELECT 1 FROM task_events WHERE actor_id=? AND request_id=?').get(HUMAN_ID, eventId)) return;
+      task.revision++;
+      const id = this.write(this.deps.identity.getAgent(HUMAN_ID), task, { taskId, channelId: task.channelId,
+        revision: task.revision, contractVersion: task.contractVersion, actorId: HUMAN_ID, actorRole: 'human',
+        assignerId: task.assignerId, workerId, action: { type: 'launch', state, requestId } },
+      eventId, this.hash({ requestId, state }), false);
+      this.deps.storage.afterCommit(() => {
+        this.deps.messages.publishTaskMessage(this.deps.messageQueries.getMessageById(id));
+        this.deps.bus.emit('task', this.view(this.deps.identity.getAgent(HUMAN_ID), taskId));
+      });
+    });
+  }
+  /**
+   * Why the worker last blocked the task, while it is blocked, when it said and while no relaunch with a wider profile
+   * has started since (docs/worker-templates.md#permissions): each permission block allows one relaunch, and the
+   * worker blocks again if it still lacks something.
+   */
+  pendingBlockReason(taskId: string): BlockReason | null {
+    const row = this.db.prepare(`SELECT json_extract(t.snapshot,'$.state') AS state,
+      (SELECT CASE WHEN json_extract(e.envelope,'$.action.type')='block' THEN json_extract(e.envelope,'$.action.reason') END
+        FROM task_events e WHERE e.task_id=t.id AND (json_extract(e.envelope,'$.action.type')='block'
+          OR (e.actor_id=? AND e.request_id LIKE '%.relaunch.launched'))
+        ORDER BY e.rowid DESC LIMIT 1) AS reason
+      FROM task_records t WHERE t.id=?`).get(HUMAN_ID, taskId) as { state: string; reason: unknown } | undefined;
+    return row?.state === 'blocked' ? blockReason(row.reason) : null;
+  }
   /** True when the task is assigned to the worker and not finished (accepted-complete, rejected or cancelled). */
   isOpenFor(taskId: string, workerId: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM task_records t WHERE t.id=? AND t.worker_id=?
@@ -466,7 +503,10 @@ export class TaskStore {
         json_extract(t.snapshot,'$.contract.objective') AS objective,
         CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_extract(e.envelope,'$.action.needed')
           FROM task_events e WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
-          ORDER BY e.rowid DESC LIMIT 1) END AS needed
+          ORDER BY e.rowid DESC LIMIT 1) END AS needed,
+        CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_extract(e.envelope,'$.action.reason')
+          FROM task_events e WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
+          ORDER BY e.rowid DESC LIMIT 1) END AS block_reason
       FROM task_records t
       WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')
       ORDER BY CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER) DESC`).all() as Array<Record<string, unknown>>;
@@ -476,7 +516,8 @@ export class TaskStore {
       const worker = of(String(row.worker_id)), assigner = of(String(row.assigner_id));
       worker.assigned++;
       worker.task ??= { id: String(row.id), channelId: String(row.channel_id), state: row.state as TaskState,
-        objective: String(row.objective ?? ''), needed: row.needed == null ? null : String(row.needed) };
+        objective: String(row.objective ?? ''), needed: row.needed == null ? null : String(row.needed),
+        ...(blockReason(row.block_reason) ? { blockReason: blockReason(row.block_reason) } : {}) };
       assigner.delegated++;
       if (row.state === 'result_submitted') assigner.toReview++;
     }

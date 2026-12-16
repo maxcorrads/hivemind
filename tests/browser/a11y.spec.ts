@@ -231,3 +231,16 @@ test("worker template statistics: the list's line, the editor's table and the wi
   await expect(stats).toContainText("Environment 1 (1 estimated from their text).");
   await axe("template editor statistics", [".template-stats"]);
 });
+
+test("project settings: the Permission maximum is a labelled select with its explanation, without axe violations", async ({ page }) => {
+  await install(page);
+  await page.goto("/#/c/general");
+  await expect(page.getByText("Starting the worker")).toBeVisible();
+  await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
+  const maximum = page.getByRole("combobox", { name: "Permission maximum" });
+  await expect(maximum).toHaveValue("read-only");
+  await expect(page.locator("#project-permission-help")).toContainText("its brain asks you");
+  await maximum.selectOption("full");
+  await expect(page.locator("#project-permission-help")).toContainText("Full included, without asking you");
+  await expectNoAxeViolations(page, "project settings");
+});

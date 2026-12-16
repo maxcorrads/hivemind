@@ -23,7 +23,7 @@ test("every tool states each hint that applies to it, and nothing else", () => {
 
 test("the tools a client asks about before running are named here, so adding one is a decision", () => {
   // Codex asks the person before a call that is destructive or reaches outside, unless its configuration says otherwise.
-  assert.deepEqual(where("destructiveHint"), ["clear_context", "join", "release_worker", "task_event"]);
+  assert.deepEqual(where("destructiveHint"), ["clear_context", "join", "relaunch_worker", "release_worker", "task_event"]);
   assert.deepEqual(where("openWorldHint"), []);
 });
 

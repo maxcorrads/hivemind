@@ -459,3 +459,64 @@ test("each template shows its statistics in the list and, per revision, in the e
   await chooseWindow("all");
   await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("2 tasks · 1 accepted"));
 });
+
+test("the Permissions select starts new templates at Development, describes each profile for the CLI, and saves the choice", async t => {
+  // A template saved before profiles has none in its spec: the upgrade gives it Unmanaged, which the editor keeps.
+  const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-before", project_id: projectId,
+    slug: "before", revision: 1, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(), permissionProfile: undefined,
+      label: "Before profiles", description: "Saved earlier.", software: "codex", extraFlags: "--dangerously-bypass-approvals-and-sandbox" }) }));
+  const select = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Permissions")!.querySelector("select")!;
+  const help = () => f.host.querySelector("#template-permission-help")!.textContent!;
+  const preview = () => f.host.querySelector('[aria-label="Command preview"] .launch-pre')!.textContent!;
+  const choose = async (value: string) => {
+    const control = select();
+    await act(async () => {
+      control.value = value;
+      control.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    });
+  };
+  assert.match(f.host.textContent!, /Before profiles.*Unmanaged permissions/);
+
+  await f.click("New template");
+  assert.deepEqual(Array.from(select().options).map(option => [option.value, option.textContent]),
+    [["read-only", "Read-only"], ["development", "Development"], ["full", "Full"], ["unmanaged", "Unmanaged"]]);
+  assert.equal(select().value, "development", "a new template starts at Development");
+  assert.equal(select().getAttribute("aria-describedby"), "template-permission-help");
+  assert.match(help(), /^Changes files and runs commands without asking/);
+  assert.match(help(), /Codex runs in its workspace-write sandbox, with the network and the project's \.git folder writable, and never asks\.$/);
+  assert.match(preview(), /codex -s workspace-write .* -a never /);
+  await choose("read-only");
+  assert.match(help(), /^Reads and searches the workspace.* Codex runs in its read-only sandbox and never asks\.$/);
+  assert.match(preview(), /codex -s read-only -a never /);
+  assert.equal(f.host.querySelector('[aria-label="Claude\'s permission rules"]'), null, "only Claude gets a settings file");
+
+  // Claude: the rules the settings file will hold.
+  await f.type("Software", "claude");
+  assert.match(help(), /Claude gets a settings file on top of your own settings: the read tools and a few git commands, in the dontAsk mode\.$/);
+  const rules = f.host.querySelector('[aria-label="Claude\'s permission rules"] .launch-pre')!.textContent!;
+  assert.match(rules, /"defaultMode": "dontAsk"/);
+  assert.match(rules, /"Edit",/);
+  assert.match(preview(), /hivemind_claude_settings="\$\(hivemind claude-settings read-only\)" && HIVEMIND_ROLE='worker' claude --settings/);
+
+  // A flag that sets permissions itself goes only with Unmanaged.
+  await f.type("CLI flags", "--dangerously-skip-permissions");
+  assert.match(f.host.querySelector('[aria-label="Command preview"] .err')!.textContent!, /CLI flags set permissions themselves \(--dangerously-skip-permissions\)/);
+  assert.equal(f.button("Save template")!.disabled, true);
+  await f.type("CLI flags", "");
+  await f.type("Name", "Claude reviewer");
+  await f.type("Slug", "claude-reviewer");
+  await f.type("When to use it", "Reviews without changing files.");
+  await f.submit();
+  assert.equal(f.hive.workerTemplates.list(f.project.id).find(item => item.slug === "claude-reviewer")!.spec.permissionProfile, "read-only");
+  assert.match(f.host.textContent!, /Claude reviewer.*Read-only permissions/);
+
+  await f.click("Edit Before profiles");
+  assert.equal(select().value, "unmanaged");
+  assert.match(help(), /^Hivemind passes nothing: .* Nothing is passed to the CLI\.$/);
+  assert.match(preview(), /codex --dangerously-bypass-approvals-and-sandbox '/);
+  await f.type("Focus", "backend");
+  await f.submit();
+  assert.deepEqual([f.hive.workerTemplates.get("t-before").spec.permissionProfile, f.hive.workerTemplates.get("t-before").spec.focus],
+    ["unmanaged", "backend"], "an edit keeps the template's flags working");
+});

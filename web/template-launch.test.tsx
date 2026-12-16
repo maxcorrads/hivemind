@@ -11,6 +11,7 @@ import type { NativeMessage } from "./native-bridge.ts";
 import type { WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import { autoCommandNote, type AccountSpec } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
+import { permissionProfileFlags } from "../src/shared/permission-profiles.ts";
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, localStorage: window.localStorage, CustomEvent: window.CustomEvent,
@@ -26,6 +27,9 @@ const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   environment: { TOOL_DISABLE_CACHE: "1" }, secretNames: ["GITHUB_TOKEN"], seniority: "mid", focus: "frontend",
   maxConcurrent: 2, enabled: true, ...patch,
 });
+
+/** The flags of the Development profile a template saved without one gets (docs/worker-templates.md#permissions). */
+const DEVELOPMENT = permissionProfileFlags("codex", "development").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const account = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", shadowPath: "", ...patch });
 
@@ -92,8 +96,9 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
 test("the preview stands in for the name and the ticket, and only launching is offered", async t => {
   const f = await fixture(t);
   const preview = f.host.querySelector(".launch-pre")!.textContent!;
-  assert.match(preview, /^cd -- '\/Users\/me\/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} --auto '`));
   assert.match(preview, /claim=hmc_0{48}/, "the preview stands in for the ticket");
+  assert.match(f.host.textContent!, /running\. Development permissions\./, "the template's profile is named");
   assert.deepEqual(Array.from(f.host.querySelectorAll(".launch-footer button")).map(button => button.textContent?.trim()),
     ["Close", "Start in background", "Open in Terminal"]);
   assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "nothing is reserved until Start");
@@ -114,7 +119,7 @@ test("Start launches the reserved worker, named after the task, in tmux with its
   assert.equal(item.template, f.template.id);
   assert.deepEqual(item.environment, { TOOL_DISABLE_CACHE: "1" });
   assert.equal(item.cwd, "/Users/me/acme");
-  assert.match(item.command, /^HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(item.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} --auto '`), "the template's permission profile");
   assert.match(item.command, new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
   assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
   assert.doesNotMatch(item.command, /claim=hmc_0{48}/);

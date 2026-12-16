@@ -706,6 +706,10 @@ says why. The file holds:
 - `hooks.StopFailure`: one entry with matcher `rate_limit` that runs `/bin/sh <tap> limit-error <account folder>`. Claude
   merges it with the other hooks.
 
+A worker template with a [permission profile](worker-templates.md#permissions) passes Claude one settings file of its
+own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`: written in the session from the tap's file and the profile's
+permissions, so the tap keeps working.
+
 **The tap.** `status` saves its input as `statusline.json`, then reads only `statusLine.command` from the own settings
 (`plutil`, each time) and runs it with `/bin/sh -c` on the same input, in Claude's folder and environment. It prints that
 command's output and exits with its status, so the account's own status line shows as before. With no such command it

@@ -18,7 +18,7 @@ import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSessi
   startCursorIdleServer } from "./cursor-idle.ts";
 import { digestExpansionSchema } from "../shared/digest.ts";
 import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
-import { requestWorkerSchema, releaseWorkerSchema } from '../shared/worker-orchestration.ts';
+import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { leanToolList } from "./lean-schema.ts";
@@ -300,6 +300,8 @@ export async function startMcp() {
     async () => text(await agentRequest('GET', '/api/agent/worker-templates', undefined, token()))));
   brainTools.push(server.registerTool("request_worker", { ...declared("request_worker"), inputSchema: requestWorkerSchema.shape },
     async args => text(await agentRequest('POST', '/api/agent/workers/request', requestWorkerSchema.parse(args), token()))));
+  brainTools.push(server.registerTool("relaunch_worker", { ...declared("relaunch_worker"), inputSchema: relaunchWorkerSchema.shape },
+    async args => text(await agentRequest('POST', '/api/agent/workers/relaunch', args, token()))));
   brainTools.push(server.registerTool("release_worker", { ...declared("release_worker"), inputSchema: releaseWorkerSchema.shape },
     async args => text(await agentRequest('POST', '/api/agent/workers/release', args, token()))));
   server.registerTool("get_handoffs",

@@ -6,6 +6,7 @@ import { test, type TestContext } from "node:test";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { HiveError } from "../shared/types.ts";
+import { updateRows } from "./test-fixtures.ts";
 import { WORKER_TEMPLATE_LIMITS, type WorkerTemplate, type WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 // Worker templates (Phase A1, #276): Human-only CRUD over HTTP. In-process only: no server or socket is started.
@@ -39,7 +40,7 @@ test("Human creates, lists, edits and deletes a project's templates, with revisi
   const template = created.json as WorkerTemplate;
   assert.equal(template.revision, 1);
   assert.equal(template.projectId, project.id);
-  assert.deepEqual(template.spec, spec());
+  assert.deepEqual(template.spec, { ...spec(), permissionProfile: "development" }, "a new template gets the Development profile");
 
   const listed = await call("GET", `/api/ui/projects/${project.id}/worker-templates`);
   assert.deepEqual(listed.json.templates, [template]);
@@ -134,7 +135,8 @@ test("a template saved without accountId reads back unchanged, and a cleared pin
   const human = hive.identity.getAgent("human");
   const codex = hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
   const created = hive.workerTemplates.create(human, project.id, { slug: "policy", spec: spec({ software: "codex", model: "", effort: "", environment: {} }) });
-  assert.deepEqual(hive.workerTemplates.get(created.id).spec, spec({ software: "codex", model: "", effort: "", environment: {} }));
+  assert.deepEqual(hive.workerTemplates.get(created.id).spec,
+    spec({ software: "codex", model: "", effort: "", environment: {}, permissionProfile: "development" }));
   const pinned = await call("PUT", `/api/ui/worker-templates/${created.id}`,
     { expectedRevision: 1, spec: spec({ software: "codex", model: "", effort: "", environment: {}, accountId: codex.id }) });
   assert.equal(pinned.status, 200, JSON.stringify(pinned.json));
@@ -142,4 +144,60 @@ test("a template saved without accountId reads back unchanged, and a cleared pin
     { expectedRevision: 2, spec: spec({ software: "codex", model: "", effort: "", environment: {}, accountId: null }) });
   assert.equal(cleared.status, 200, JSON.stringify(cleared.json));
   assert.equal(cleared.json.spec.accountId, null);
+});
+
+test("a template keeps the permission profile it is saved with, and one saved before profiles is unmanaged", async t => {
+  const { hive, call, project } = fixture(t);
+  const url = `/api/ui/projects/${project.slug}/worker-templates`;
+  for (const permissionProfile of ["read-only", "development", "full", "unmanaged"] as const) {
+    const created = await call("POST", url, { slug: permissionProfile, spec: spec({ permissionProfile }) });
+    assert.equal(created.status, 201, JSON.stringify(created.json));
+    assert.equal(created.json.spec.permissionProfile, permissionProfile);
+  }
+  const refused = await call("POST", url, { slug: "wide", spec: { ...spec(), permissionProfile: "everything" } });
+  assert.equal(refused.status, 400);
+  assert.match(refused.json.error, /spec\.permissionProfile/);
+
+  // An edit that leaves the profile out keeps it; one that names it changes it.
+  const full = (await call("GET", url)).json.templates.find((template: WorkerTemplate) => template.slug === "full") as WorkerTemplate;
+  const kept = await call("PUT", `/api/ui/worker-templates/${full.id}`, { expectedRevision: 1, spec: spec({ maxConcurrent: 3 }) });
+  assert.equal(kept.json.spec.permissionProfile, "full");
+  const narrowed = await call("PUT", `/api/ui/worker-templates/${full.id}`, { expectedRevision: 2, spec: spec({ permissionProfile: "read-only" }) });
+  assert.equal(narrowed.json.spec.permissionProfile, "read-only");
+
+  // A spec stored before profiles has no field: it reads as unmanaged, and an edit that says nothing keeps it so.
+  const before = hive.workerTemplates.create(hive.identity.getAgent("human"), project.id, { slug: "before", spec: spec() });
+  const { permissionProfile: _profile, ...stored } = before.spec;
+  updateRows(hive.db, "worker_templates", { spec: JSON.stringify(stored) }, { id: before.id });
+  assert.equal(hive.workerTemplates.get(before.id).spec.permissionProfile, "unmanaged");
+  const edited = await call("PUT", `/api/ui/worker-templates/${before.id}`, { expectedRevision: 1, spec: spec({ focus: "api" }) });
+  assert.equal(edited.json.spec.permissionProfile, "unmanaged");
+});
+
+test("a managed profile refuses CLI flags that set permissions themselves; an unmanaged template may pass them", async t => {
+  const { call, project } = fixture(t);
+  const url = `/api/ui/projects/${project.slug}/worker-templates`;
+  const cases: Array<[Partial<WorkerTemplateSpec>, RegExp]> = [
+    [{ software: "codex", extraFlags: "--sandbox danger-full-access" }, /CLI flags set permissions themselves \(--sandbox\)/],
+    [{ software: "codex", extraFlags: "-a never" }, /\(-a\)/],
+    [{ software: "codex", extraFlags: "--dangerously-bypass-approvals-and-sandbox" }, /--dangerously-bypass-approvals-and-sandbox/],
+    [{ software: "claude", model: "", effort: "", extraFlags: "--dangerously-skip-permissions" }, /--dangerously-skip-permissions/],
+    [{ software: "claude", model: "", effort: "", extraFlags: "--permission-mode=plan" }, /\(--permission-mode\)/],
+    [{ software: "agent", model: "", effort: "", extraFlags: "--force" }, /\(--force\)/],
+  ];
+  for (const [patch, message] of cases) {
+    const refused = await call("POST", url, { slug: "flags", spec: spec({ ...patch, permissionProfile: "development" }) });
+    assert.equal(refused.status, 400, JSON.stringify(refused.json));
+    assert.match(refused.json.error, message);
+    assert.match(refused.json.error, /choose the Unmanaged permission profile/);
+    const allowed = await call("POST", url, { slug: "flags", spec: spec({ ...patch, permissionProfile: "unmanaged" }) });
+    assert.equal(allowed.status, 201, JSON.stringify(allowed.json));
+    assert.equal((await call("DELETE", `/api/ui/worker-templates/${allowed.json.id}?revision=1`)).status, 200);
+  }
+  // Keeping a managed profile while adding such a flag is refused too.
+  const created = await call("POST", url, { slug: "kept", spec: spec({ software: "codex", permissionProfile: "full" }) });
+  const { permissionProfile: _profile, ...withoutProfile } = spec({ software: "codex", extraFlags: "--full-auto" });
+  const refused = await call("PUT", `/api/ui/worker-templates/${created.json.id}`, { expectedRevision: 1, spec: withoutProfile });
+  assert.equal(refused.status, 400, JSON.stringify(refused.json));
+  assert.match(refused.json.error, /--full-auto/);
 });

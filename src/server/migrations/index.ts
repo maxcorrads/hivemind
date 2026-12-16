@@ -29,6 +29,7 @@ import { messageUnreadCoverIndex } from './message-unread-cover-index.ts';
 import { launchRequestHost } from './launch-request-host.ts';
 import { agentAccountCommand } from './agent-account-command.ts';
 import { templateStatistics } from './template-statistics.ts';
+import { permissionProfiles } from './permission-profiles.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -113,6 +114,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 50, name: "drop_launch_approval_and_name_aliases", up: dropLaunchApprovalAndNameAliases },
   { version: 51, name: "agent_account_command", up: agentAccountCommand },
   { version: 52, name: "template_statistics", up: templateStatistics },
+  { version: 53, name: "permission_profiles", up: permissionProfiles },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

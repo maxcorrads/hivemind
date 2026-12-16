@@ -1,4 +1,4 @@
-import type { AgentWork, TaskState } from "../src/shared/tasks.ts";
+import { blockReasonLabel, type AgentWork, type TaskState } from "../src/shared/tasks.ts";
 import type { Agent } from "../src/shared/types.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import type { TerminalSessionInfo } from "./native-bridge.ts";
@@ -49,9 +49,10 @@ function statusLine(agent: Agent, work?: AgentWork): string | null {
   if (agent.pending) return "starting…";
   let detail: string | null = null;
   if (work?.task) {
-    const { state, needed, objective } = work.task;
+    const { state, needed, objective, blockReason } = work.task;
     const more = work.assigned > 1 ? ` (+${work.assigned - 1} more)` : "";
-    detail = `${STATE_LABEL[state]}: ${state === "blocked" && needed ? needed : objective}${more}`;
+    const why = state === "blocked" && blockReason ? ` (${blockReasonLabel(blockReason)})` : "";
+    detail = `${STATE_LABEL[state]}${why}: ${state === "blocked" && needed ? needed : objective}${more}`;
   } else if (work?.toReview) detail = `reviewing ${plural(work.toReview, "result")}`;
   else if (work?.delegated) detail = `coordinating ${plural(work.delegated, "task")}`;
 

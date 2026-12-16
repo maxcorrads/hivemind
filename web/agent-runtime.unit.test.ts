@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { AgentWork } from "../src/shared/tasks.ts";
+import type { AgentWork, BlockReason } from "../src/shared/tasks.ts";
 import type { Agent } from "../src/shared/types.ts";
 import { agentRuntime } from "./agent-runtime.ts";
 import type { TerminalSessionInfo } from "./native-bridge.ts";
@@ -52,4 +52,14 @@ test("server activity supplies a stalled hint independently of a live terminal a
   assert.equal(agentRuntime(agent("Bea", { activity: { state: "offline", since: 50 } }), null,
     terminals([]), work).statusLine, "offline · working: Draft API");
   assert.equal(agentRuntime(agent("Cy"), null, terminals([])).statusLine, "idle", "legacy fixture fallback");
+});
+
+test("a blocked worker's status line names why it is blocked when it said", () => {
+  const blocked = (blockReason?: BlockReason): AgentWork =>
+    ({ task: { id: "t", channelId: "c", state: "blocked", objective: "Draft API", needed: "git push was refused",
+      ...(blockReason ? { blockReason } : {}) }, assigned: 1, delegated: 0, toReview: 0 });
+  const status = (work: AgentWork) => agentRuntime(agent("Dee"), null, terminals([]), work).statusLine;
+  assert.equal(status(blocked("permission")), "blocked (permission): git push was refused");
+  assert.equal(status(blocked("authorization")), "blocked (human authorization): git push was refused");
+  assert.equal(status(blocked()), "blocked: git push was refused", "a block without a reason reads as before");
 });

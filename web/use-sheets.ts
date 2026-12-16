@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { Project } from "../src/shared/types.ts";
+import { DEFAULT_PROJECT_MAXIMUM, type PermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, type Snapshot } from "./api.ts";
 
 // Sheet form state lives above the sheets so a cancelled draft is still there
@@ -34,6 +35,7 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectSlug, setNewProjectSlug] = useState("");
   const [newProjectTree, setNewProjectTree] = useState("");
+  const [projectMaximum, setProjectMaximum] = useState<PermissionProfile>(DEFAULT_PROJECT_MAXIMUM);
   const [projectDeleteConfirm, setProjectDeleteConfirm] = useState("");
   const [deletingProject, setDeletingProject] = useState(false);
 
@@ -51,12 +53,14 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
     setEditingProject(project.slug);
     setNewProjectName(project.name);
     setNewProjectTree(project.worktree ?? "");
+    setProjectMaximum(project.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM);
     setProjectDeleteConfirm("");
   };
 
   return {
     creatingProject, setCreatingProject, editingProject, setEditingProject,
     newProjectName, setNewProjectName, newProjectSlug, setNewProjectSlug, newProjectTree, setNewProjectTree,
+    projectMaximum, setProjectMaximum,
     projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject, editProject,
   };
 }

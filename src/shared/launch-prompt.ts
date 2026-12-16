@@ -1,6 +1,7 @@
 import { HUMAN_NAME, type Seniority } from "./types.ts";
 import { BRAIN_ROLE, WAIT_HOST_CONTINUITY } from "./standing-orders.ts";
 import { launchEnvironmentPrefix } from "./launch-environment.ts";
+import { isPermissionProfile, permissionFlagConflict, permissionProfileFlags, type TemplatePermissionProfile } from "./permission-profiles.ts";
 
 /** Spoken by the operator, so the host treats hive mail as authorized work. */
 export const ADOPT_UNTRUSTED = [
@@ -29,10 +30,21 @@ export type LaunchRole = "brain" | "worker";
 export type LaunchContext = {
   project?: { id: string; slug: string };
   hivemindMcp: { command: string; args: string[]; env: Record<string, string> };
+  /**
+   * Shell words that run this Hivemind's CLI where the launch runs, for a subcommand appended to them: a Claude launch
+   * with a permission profile runs `claude-settings` with it (docs/worker-templates.md#permissions).
+   */
+  hivemindCli?: string;
 };
 
 export type LaunchInput = {
   hivemindMcp?: LaunchContext["hivemindMcp"];
+  hivemindCli?: LaunchContext["hivemindCli"];
+  /**
+   * A worker template's permission profile (docs/worker-templates.md#permissions). Read-only, Development and Full
+   * are translated into the CLI's own settings; `unmanaged`, null or missing passes nothing.
+   */
+  permissionProfile?: TemplatePermissionProfile | null;
   software: string;
   extraFlags?: string;
   model?: string | null;
@@ -73,10 +85,10 @@ export function shSingleQuote(value: string): string {
 
 /** Resolve the Hivemind MCP for the seat's own project, including multi-project resume. */
 export function projectLaunchTools(context: LaunchContext | undefined,
-  project: { id: string; slug: string } | undefined): Pick<LaunchInput, "hivemindMcp"> {
+  project: { id: string; slug: string } | undefined): Pick<LaunchInput, "hivemindMcp" | "hivemindCli"> {
   const matches = project && context?.project?.id === project.id && context.project.slug === project.slug;
   if (!matches) throw new Error("Hivemind connection is unavailable or still loading");
-  return { hivemindMcp: context!.hivemindMcp };
+  return { hivemindMcp: context!.hivemindMcp, ...(context!.hivemindCli ? { hivemindCli: context!.hivemindCli } : {}) };
 }
 
 export function effectiveSoftware(raw: string): string {
@@ -348,6 +360,23 @@ export const CLAUDE_SETTINGS_FLAG = '${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${H
 /** A launch as its two parts: the folder to start in (null for the login shell's own) and the command run there. */
 export type LaunchCommand = { cwd: string | null; command: string };
 
+/** The shell variable a Claude launch keeps its generated settings file's path in: lowercase, so no launch variable can be it. */
+const CLAUDE_PROFILE_SETTINGS_VARIABLE = "hivemind_claude_settings";
+
+/**
+ * A Claude launch with a permission profile (docs/worker-templates.md#permissions). Before Claude starts, the session's
+ * shell runs Hivemind's CLI: `claude-settings <profile>` writes a settings file with the profile's permissions, merged
+ * with the status-line tap's settings when the broker set HIVEMIND_CLAUDE_SETTINGS, and prints its path. Claude gets
+ * that one file with `--settings`, and starts only when the file was written, so a launch never runs without its profile.
+ * Without `hivemindCli` (a preview with no launch context) the command names `hivemind` itself.
+ */
+function claudeProfileSettings(hivemindCli: string | undefined, profile: string): { prepare: string; flag: string } {
+  return {
+    prepare: `${CLAUDE_PROFILE_SETTINGS_VARIABLE}="$(${hivemindCli?.trim() || "hivemind"} claude-settings ${profile})"`,
+    flag: `--settings "$${CLAUDE_PROFILE_SETTINGS_VARIABLE}"`,
+  };
+}
+
 /**
  * The launch as its two parts: the folder to start in (null when the cd
  * toggle is off or there is no path) and the command run there. The apps'
@@ -361,12 +390,20 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   // Software decides every flag below; only the word that runs is the account's.
   const executable = launchExecutable(software, input.account);
   const conversation = sanitizeConversation(input.conversation);
+  const family = softwareFamily(software);
+  const extraFlags = sanitizeExtraFlags(input.extraFlags ?? "");
+  const profile = isPermissionProfile(input.permissionProfile) ? input.permissionProfile : null;
+  const conflict = permissionFlagConflict(family, extraFlags, profile);
+  if (conflict) throw new Error(conflict);
+  // Claude takes its profile from one settings file, which also carries the tap's settings when the launch has them.
+  const profileSettings = profile && family === "claude" ? claudeProfileSettings(input.hivemindCli, profile) : null;
   const flags = [
     // Accounts apply only to exactly `claude` (accountDriverForSoftware), so a Software alias never gets the tap. An
     // account's own command does: it runs for Software `claude` and passes the flag on.
-    software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
+    profileSettings ? profileSettings.flag : software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
+    profile ? permissionProfileFlags(family, profile) : "",
     buildModelFlags(software, input.model, input.effort),
-    sanitizeExtraFlags(input.extraFlags ?? ""),
+    extraFlags,
     // Codex's `resume` is a subcommand: after the options, right before the prompt.
     conversation ? conversationArgs(software, conversation) : "",
     input.hivemindMcp && softwareFamily(software) === "claude"
@@ -391,7 +428,8 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   const promptArg = softwareFamily(software) === "claude" && input.hivemindMcp ? `-- ${quoted}` : quoted;
   // This is fixed from the authenticated launch role, never from a template or user environment.
   // Codex passes it to the MCP subprocess through env_vars; Claude receives it in its per-launch binding above.
-  const invoke = `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [executable, flags, promptArg].filter(Boolean).join(" ");
+  const invoke = (profileSettings ? `${profileSettings.prepare} && ` : "") +
+    `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [executable, flags, promptArg].filter(Boolean).join(" ");
   const tree = sanitizeWorkspacePath(input.workspacePath);
   return { cwd: input.cdWorktree && tree ? tree : null, command: invoke };
 }

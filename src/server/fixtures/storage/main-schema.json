@@ -351,7 +351,7 @@
   "type": "table",
   "name": "launch_requests",
   "tbl": "launch_requests",
-  "sql": "CREATE TABLE launch_requests ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id), template_id TEXT REFERENCES worker_templates(id) ON DELETE SET NULL, template_snapshot TEXT NOT NULL, task_id TEXT, job_id TEXT, agent_id TEXT NOT NULL REFERENCES agents(id), ticket_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_approval','approved','launching','launched','failed','rejected','cancelled','expired')), reason TEXT, requested_at INTEGER NOT NULL, session TEXT, error TEXT , request_hash TEXT, launch_kind TEXT NOT NULL DEFAULT 'claim' CHECK(launch_kind IN ('claim','resume')), host_id TEXT)"
+  "sql": "CREATE TABLE launch_requests ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id), template_id TEXT REFERENCES worker_templates(id) ON DELETE SET NULL, template_snapshot TEXT NOT NULL, task_id TEXT, job_id TEXT, agent_id TEXT NOT NULL REFERENCES agents(id), ticket_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_approval','approved','launching','launched','failed','rejected','cancelled','expired')), reason TEXT, requested_at INTEGER NOT NULL, session TEXT, error TEXT , request_hash TEXT, launch_kind TEXT NOT NULL DEFAULT 'claim' CHECK(launch_kind IN ('claim','resume')), host_id TEXT, permission_profile TEXT CHECK(permission_profile IS NULL OR permission_profile IN ('read-only','development','full')), launched_profile TEXT CHECK(launched_profile IS NULL OR launched_profile IN ('read-only','development','full','unmanaged')))"
  },
  {
   "type": "table",
@@ -381,7 +381,7 @@
   "type": "table",
   "name": "projects",
   "tbl": "projects",
-  "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL )"
+  "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL , max_permission_profile TEXT NOT NULL DEFAULT 'read-only' CHECK(max_permission_profile IN ('read-only','development','full')))"
  },
  {
   "type": "table",

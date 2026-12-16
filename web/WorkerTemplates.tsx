@@ -1,13 +1,16 @@
-import { Copy, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ChevronRight, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
-import { buildLaunchCommand } from "../src/shared/launch-prompt.ts";
+import { buildLaunchCommand, softwareFamily } from "../src/shared/launch-prompt.ts";
 import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView,
   type TemplateStatsWindow } from "../src/shared/template-stats.ts";
+import { DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES,
+  claudePermissions, isPermissionProfile, permissionProfileEffect, templatePermissionProfile,
+  type TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
@@ -18,7 +21,7 @@ import { blockSummary, formatDuration, formatRate, formatShare, MIXED_REVISIONS_
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
   return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
-    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true };
+    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
 }
 
 /**
@@ -47,7 +50,7 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
     const { command } = buildLaunchCommand({ software: spec.software, model: spec.model, effort: spec.effort,
       extraFlags: spec.extraFlags, workspacePath: project.worktree, cdWorktree: Boolean(project.worktree),
       projectSlug: project.slug, passProject: true, role: "worker", seniority: spec.seniority, focus: spec.focus || null,
-      adoptUntrusted: true, account });
+      adoptUntrusted: true, account, permissionProfile: spec.permissionProfile });
     const prefix = launchEnvironmentPrefix(spec.environment);
     return { ok: true, text: prefix ? `${prefix} ${command}` : command };
   } catch (error) {
@@ -57,7 +60,7 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
 
 const describe = (spec: WorkerTemplateSpec) =>
   [spec.software, spec.model && (spec.effort ? `${spec.model} · ${spec.effort}` : spec.model), spec.seniority,
-    `up to ${spec.maxConcurrent} at once`].filter(Boolean).join(" · ");
+    `up to ${spec.maxConcurrent} at once`, `${PERMISSION_PROFILE_LABELS[templatePermissionProfile(spec)]} permissions`].filter(Boolean).join(" · ");
 
 type Editing = { template: WorkerTemplate | null; slug: string; spec: WorkerTemplateSpec };
 
@@ -420,6 +423,8 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
     return { ...old, software, ...(moved ? { accountId: null } : {}) };
   });
   const canSave = !busy && slug.trim() && spec.label.trim() && spec.description.trim() && parsedEnv.errors.length === 0 && preview.ok;
+  // A template saved before profiles reads as Unmanaged, which stays on offer; a new one starts with Development.
+  const profile = templatePermissionProfile(spec);
 
   const save = async () => {
     onBusy(true);
@@ -488,6 +493,24 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
         <input className="mono" value={spec.extraFlags} onChange={event => set({ extraFlags: event.target.value })}
           placeholder="optional, e.g. --auto" autoComplete="off" spellCheck={false} />
       </label>
+      <label>
+        Permissions
+        <select value={profile} aria-describedby="template-permission-help"
+          onChange={event => set({ permissionProfile: event.target.value as TemplatePermissionProfile })}>
+          {TEMPLATE_PERMISSION_PROFILES.map(value => <option key={value} value={value}>{PERMISSION_PROFILE_LABELS[value]}</option>)}
+        </select>
+      </label>
+      <p className="help-p" id="template-permission-help">
+        {PERMISSION_PROFILE_DESCRIPTIONS[profile]} {permissionProfileEffect(softwareFamily(spec.software), profile)}
+      </p>
+      {isPermissionProfile(profile) && softwareFamily(spec.software) === "claude" && (
+        <details className="settings-disclosure sheet-disclosure">
+          <summary><ChevronRight size={14} aria-hidden="true" /><span>Claude's permission rules</span></summary>
+          <section className="launch-preview" aria-label="Claude's permission rules">
+            <pre className="launch-pre">{JSON.stringify({ permissions: claudePermissions(profile) }, null, 2)}</pre>
+          </section>
+        </details>
+      )}
       <fieldset className="launch-seg">
         <legend>Seniority</legend>
         <div className="seg">

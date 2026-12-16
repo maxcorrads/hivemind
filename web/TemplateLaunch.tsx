@@ -7,6 +7,7 @@ import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, 
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import { PERMISSION_PROFILE_LABELS, templatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, ApiError } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { terminalSessionLaunchProblem } from "./native-bridge.ts";
@@ -57,7 +58,7 @@ export function templateLaunch(template: WorkerTemplate, project: Project, conte
     software: template.spec.software, model: template.spec.model, effort: template.spec.effort, extraFlags: template.spec.extraFlags,
     ...projectLaunchTools(context, project), workspacePath, cdWorktree: Boolean(workspacePath.trim()), projectSlug: project.slug,
     hiveName: project.name, passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
-    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name, account,
+    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name, account, permissionProfile: template.spec.permissionProfile,
   });
 }
 
@@ -235,6 +236,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
               {template.spec.description} {running} of at most {template.spec.maxConcurrent} running.
               {full ? " Wait for one to finish, or raise the limit in the template." : ""}
               {host ? ` Runs on ${host.label}.` : ""}
+              {` ${PERMISSION_PROFILE_LABELS[templatePermissionProfile(template.spec)]} permissions.`}
             </p>
           )}
           {hostProblem && <p className="err" role="alert">{hostProblem}</p>}

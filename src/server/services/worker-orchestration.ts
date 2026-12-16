@@ -1,6 +1,14 @@
 import { createHash } from "node:crypto";
+import os from "node:os";
 import { HiveError, type Agent } from "../../shared/types.ts";
-import { requestWorkerSchema, releaseWorkerSchema } from "../../shared/worker-orchestration.ts";
+import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../../shared/worker-orchestration.ts";
+import { effectiveSoftware, softwareFamily } from "../../shared/launch-prompt.ts";
+import { accountDriverForSoftware } from "../../shared/accounts.ts";
+import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, effectivePermissionProfile, permissionProfileApplication, permissionProfileRank,
+  templatePermissionProfile, type PermissionProfile } from "../../shared/permission-profiles.ts";
+import type { WorkerTemplate } from "../../shared/worker-templates.ts";
+import type { CliConversation } from "../../shared/cli-conversations.ts";
+import { lastConversations } from "../cli-conversations.ts";
 import type { LauncherQueue } from "../launcher-queue.ts";
 import type { TaskStore } from "../tasks.ts";
 import type { WorkerTemplateStore } from "../worker-templates.ts";
@@ -11,7 +19,12 @@ import type { MessageService } from "./messages.ts";
 import type { JobStore } from "./jobs.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 
+/** An agent's last CLI conversation on this Mac, by agent id (cli-conversations.ts); a test passes its own. */
+export type ConversationFinder = (agents: readonly { id: string; name: string; worktree: string | null }[]) => Promise<Record<string, CliConversation>>;
+const transcriptConversations: ConversationFinder = agents => lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents);
+
 type Deps = Core & {
+  readonly projects: { getProject(id: string): { worktree: string | null; maxPermissionProfile?: PermissionProfile } };
   readonly identity: IdentityService;
   readonly workerTemplates: WorkerTemplateStore;
   readonly launcherQueue: LauncherQueue;
@@ -33,7 +46,14 @@ export class WorkerOrchestration {
       id: template.id, slug: template.slug, label: template.spec.label, description: template.spec.description,
       seniority: template.spec.seniority, maxConcurrent: template.spec.maxConcurrent,
       instancesInUse: this.deps.identity.templateWorkerCount(template.id),
-    })) };
+      permissionProfile: templatePermissionProfile(template.spec),
+    })),
+    // How far relaunch_worker may widen a worker's profile without asking Human.
+    maxPermissionProfile: this.maximum(brain.projectId) };
+  }
+
+  private maximum(projectId: string): PermissionProfile {
+    return this.deps.projects.getProject(projectId).maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
   }
 
   roster(brain: Agent): Agent[] {
@@ -115,6 +135,97 @@ export class WorkerOrchestration {
       }
       this.deps.launcherQueue.kill(row.id);
       return { worker: this.deps.identity.getAgent(worker.id), archived: true as const, request: this.deps.launcherQueue.get(row.id) };
+    });
+  }
+
+  /**
+   * What a brain's relaunch needs, checked before anything is read or written and again inside the transaction: its
+   * own joined task-bound worker, on a task blocked with reason `permission`, to a profile wider than the worker has
+   * and within the project's maximum. Above the maximum the answer is to ask Human, who raises it or declines.
+   */
+  private relaunchable(brain: Agent, input: { worker: string; permissionProfile: PermissionProfile }) {
+    const worker = this.deps.identity.findAgentByName(input.worker);
+    if (!worker || worker.projectId !== brain.projectId || !worker.templateId || worker.role !== "worker")
+      throw new HiveError(404, "Task-bound worker not found in this project");
+    if (worker.archivedAt !== undefined || worker.removedAt !== undefined || worker.pending)
+      throw new HiveError(409, "Only a joined task-bound worker can be relaunched");
+    const row = this.db.prepare("SELECT brain_id, task_id, host_id FROM launch_requests WHERE agent_id=? ORDER BY requested_at DESC, rowid DESC LIMIT 1")
+      .get(worker.id) as { brain_id: string; task_id: string | null; host_id: string | null } | undefined;
+    if (!row || row.brain_id !== brain.id || !row.task_id) throw new HiveError(403, "This task-bound worker belongs to another brain");
+    const task = this.deps.tasks.get(brain, row.task_id);
+    if (task.assignerId !== brain.id || task.workerId !== worker.id) throw new HiveError(403, "This task belongs to another brain or worker");
+    if (this.deps.launcherQueue.launchInProgress(worker.id)) throw new HiveError(409, "A launch of this worker is still in progress");
+    if (task.state !== "blocked" || this.deps.tasks.pendingBlockReason(task.id) !== "permission")
+      throw new HiveError(409, "A relaunch needs the worker's task blocked with reason permission");
+    const template = this.deps.workerTemplates.get(worker.templateId);
+    // What its session runs with; Human may have edited the template since it started.
+    const current = this.deps.launcherQueue.runningProfile(worker.id) ?? this.deps.launcherQueue.workerProfile(worker.id, template);
+    const wanted = PERMISSION_PROFILE_LABELS[input.permissionProfile];
+    if (current === UNMANAGED_PROFILE || templatePermissionProfile(template.spec) === UNMANAGED_PROFILE)
+      throw new HiveError(409, `${worker.name} has the ${PERMISSION_PROFILE_LABELS.unmanaged} permission profile: Hivemind passes it no permissions to widen. Ask Human.`);
+    if (permissionProfileApplication(softwareFamily(template.spec.software), input.permissionProfile) === "none")
+      throw new HiveError(409, `The ${wanted} profile is not applied to ${effectiveSoftware(template.spec.software)}: a relaunch would change nothing. Ask Human.`);
+    if (permissionProfileRank(input.permissionProfile) <= permissionProfileRank(current))
+      throw new HiveError(409, `${worker.name} already runs with the ${PERMISSION_PROFILE_LABELS[current]} profile`);
+    const maximum = this.maximum(brain.projectId!);
+    if (permissionProfileRank(input.permissionProfile) > permissionProfileRank(maximum))
+      throw new HiveError(403, `The ${wanted} profile is above this project's maximum (${PERMISSION_PROFILE_LABELS[maximum]}): ask Human.`);
+    return { worker, task, template, current, hostId: row.host_id };
+  }
+
+  /**
+   * The CLI conversation a relaunch continues, or null for a new one (the worker then rereads its handoff): the
+   * worker's newest transcript on this Mac, when it is of the template's CLI and of a home its command reaches. A
+   * worker on a remote host has its transcripts there, where this server cannot read them.
+   */
+  private async relaunchConversation(worker: Agent, template: WorkerTemplate, hostId: string | null,
+    find: ConversationFinder): Promise<string | null> {
+    if (hostId !== null) return null;
+    const worktree = this.deps.projects.getProject(template.projectId).worktree;
+    const found = (await find([{ id: worker.id, name: worker.name, worktree }]).catch(() => ({} as Record<string, CliConversation>)))[worker.id];
+    if (!found || found.cli !== softwareFamily(template.spec.software)) return null;
+    // An account's home is named after the account, not the command; any other command reaches only its own home.
+    const software = effectiveSoftware(template.spec.software);
+    return accountDriverForSoftware(software) || found.software === software ? found.id : null;
+  }
+
+  /**
+   * `relaunch_worker` (docs/worker-templates.md#permissions): the brain's own worker blocked on a permission starts
+   * again with a wider profile, as the same identity and in the same CLI conversation when one is found. Retrying the
+   * same request returns it.
+   */
+  async relaunch(brain: Agent, raw: unknown, find: ConversationFinder = transcriptConversations) {
+    if (brain.role !== "brain" || !brain.projectId) throw new HiveError(403, "Only a project brain relaunches workers");
+    const parsed = relaunchWorkerSchema.safeParse(raw);
+    if (!parsed.success) throw new HiveError(400, `Invalid relaunch_worker: ${parsed.error.message}`);
+    const input = parsed.data;
+    const retried = () => {
+      const row = this.db.prepare("SELECT brain_id, agent_id, task_id, permission_profile FROM launch_requests WHERE id=?")
+        .get(input.requestId) as { brain_id: string; agent_id: string; task_id: string | null; permission_profile: string | null } | undefined;
+      if (!row) return null;
+      const worker = this.deps.identity.getAgent(row.agent_id);
+      if (row.brain_id !== brain.id || !row.task_id || row.permission_profile !== input.permissionProfile ||
+        worker.name.toLowerCase() !== input.worker.toLowerCase())
+        throw new HiveError(409, "requestId was already used for a different request");
+      // The queue returns the request, and asks again for a close that failed.
+      const request = this.deps.launcherQueue.createRelaunch({ requestId: input.requestId, brain, taskId: row.task_id, agent: worker,
+        permissionProfile: input.permissionProfile });
+      return { worker, task: this.deps.tasks.view(brain, row.task_id), request, permissionProfile: input.permissionProfile };
+    };
+    const before = this.deps.storage.transaction(() => retried() ?? this.relaunchable(brain, input));
+    if ("request" in before) return before;
+    const conversation = await this.relaunchConversation(before.worker, before.template, before.hostId, find);
+    return this.deps.storage.transaction(() => {
+      const again = retried();
+      if (again) return again;
+      const { worker, task, template, current } = this.relaunchable(brain, input);
+      const request = this.deps.launcherQueue.createRelaunch({ requestId: input.requestId, brain, taskId: task.id, agent: worker,
+        permissionProfile: input.permissionProfile, conversation });
+      // A template Human widened since the worker started gives the wider profile.
+      const next = effectivePermissionProfile(templatePermissionProfile(template.spec), input.permissionProfile);
+      this.deps.messages.postMessage(brain, { channel: task.channelId, threadId: task.id, eventType: "decision",
+        body: `${worker.name} relaunches with the ${PERMISSION_PROFILE_LABELS[next]} permission profile (it had ${PERMISSION_PROFILE_LABELS[current]}).` });
+      return { worker, task: this.deps.tasks.view(brain, task.id), request, permissionProfile: input.permissionProfile };
     });
   }
 

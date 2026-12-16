@@ -138,7 +138,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.patch("/projects/:slug", async c => {
     const body = await requestJson(c.req.raw);
-    return c.json({ project: hive.projects.updateProject(hive.identity.getAgent('human'), c.req.param('slug'), { name: body.name, worktree: body.worktree }) });
+    return c.json({ project: hive.projects.updateProject(hive.identity.getAgent('human'), c.req.param('slug'), { name: body.name, worktree: body.worktree,
+      maxPermissionProfile: body.maxPermissionProfile }) });
   });
   ui.delete("/agents/:name", (c) => {
     const human = hive.identity.getAgent("human");
@@ -383,6 +384,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/jobs/events', async c => c.json({ job: hive.jobs.event(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/worker-templates', c => c.json(hive.workerOrchestration.templates(c.get('me'))));
   agent.post('/workers/request', async c => c.json(hive.workerOrchestration.request(c.get('me'), await requestJson(c.req.raw))));
+  agent.post('/workers/relaunch', async c => c.json(await hive.workerOrchestration.relaunch(c.get('me'), await requestJson(c.req.raw))));
   agent.post('/workers/release', async c => c.json(hive.workerOrchestration.release(c.get('me'), await requestJson(c.req.raw))));
   agent.get('/search', c => {
     const me = c.get('me');

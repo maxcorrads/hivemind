@@ -47,6 +47,7 @@ export type ProjectRow = {
   name: string;
   worktree: string | null;
   created_at: number;
+  max_permission_profile: string;
 };
 
 export type MessageRow = {

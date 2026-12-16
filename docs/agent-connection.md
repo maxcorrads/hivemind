@@ -263,11 +263,13 @@ orders and docs name tools by their `name`.
 | `send`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
 | `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
-| `release_worker`, `task_event` | no | yes | yes | no |
+| `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 
-No tool reaches outside the hive. Why the four destructive ones: `join` with `resume` cuts off the earlier session of
-that name; `clear_context` tells a worker to discard its task memory; `release_worker` archives a worker and closes its
-terminal; an accepted review sent with `task_event` archives a task-bound worker and closes its terminal.
+No tool reaches outside the hive. Why the five destructive ones: `join` with `resume` cuts off the earlier session of
+that name; `clear_context` tells a worker to discard its task memory; `relaunch_worker` closes a worker's terminal to
+start it again with a wider permission profile ([Worker templates](worker-templates.md#permissions));
+`release_worker` archives a worker and closes its terminal; an accepted review sent with `task_event` archives a
+task-bound worker and closes its terminal.
 
 One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
 `online`) and its activity and traffic counters, which live in memory. A read-only tool does that and nothing else.
@@ -293,23 +295,26 @@ The annotations can only remove a question: no call that ran unasked before need
 Hivemind does not approve tools for a host: the Human decides. In Codex that is
 `mcp_servers.hivemind.default_tools_approval_mode` (`auto`, `prompt`, `writes` or `approve`) and, for one tool,
 `mcp_servers.hivemind.tools.<tool>.approval_mode` ([Codex MCP docs](https://developers.openai.com/codex/mcp)). A Codex
-agent that must cancel tasks or release workers with nobody to ask needs one of those settings, as it did before.
+agent that must cancel tasks or release workers with nobody to ask needs one of those settings, as it did before. The
+one exception is a worker launched from a template with a permission profile, which Human picks in the template: its
+launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, since it never asks anyone
+([Worker templates](worker-templates.md#permissions)).
 
 ## Size of the tool list
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 263 with no role or for a brain, 1 469 for a
+which are for the client; the same test reports their bytes apart (2 367 with no role or for a brain, 1 469 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
-sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project
-bots were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason` (252 bytes).
+sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
+were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason` and `relaunch_worker` was added.
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | 2026-12-15 | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 26 tools, 24 417 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 26 tools, 24 417 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 982 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 036 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 036 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 842 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.
 
