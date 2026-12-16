@@ -50,10 +50,13 @@ function planOf(hive: Hive, calls: Call[], fragment: string): string {
 }
 
 /**
- * How the plan names an index on expressions that covers the query: SQLite says COVERING from 3.48, only INDEX before.
+ * How the plan names an index on expressions that covers the query. SQLite reports it as such from 3.48 ("Improved
+ * EXPLAIN QUERY PLAN output for covering indexes"), and says only INDEX before for the same use of the same index: from
+ * 3.48 a plan that also reads the table (USING INDEX) fails.
  */
 function coveringExpressionIndex(index: string): string {
-  return `USING (?:COVERING )?INDEX ${index}`;
+  const [major, minor] = (process.versions.sqlite ?? "0.0").split(".").map(Number);
+  return `USING ${major! > 3 || minor! >= 48 ? "COVERING " : "(?:COVERING )?"}INDEX ${index}`;
 }
 
 test("open-task reads walk the task_open index: work status and Needs you", t => {
