@@ -81,10 +81,10 @@ export function ProjectSettingsSheet({ form, project, projectId, name, agents, r
     setEditingProject(null);
     setProjectDeleteConfirm("");
   };
-  // Rules by the project's id, as their sheet reads them; templates by its slug, as theirs does.
+  // Both by the project's id, as their sheets read them: a slug may name another project once this one is deleted.
   const rules = useLoaded(() => api.authorizationRules(projectId).then(({ rules }) => rules.rules.length), [projectId, revisit]);
-  const templates = useLoaded(() => api.workerTemplates(project).then(({ templates }): Templates => ({ templates: templates.length,
-    unmanaged: templates.filter(template => templatePermissionProfile(template.spec) === UNMANAGED_PROFILE).length })), [project, revisit]);
+  const templates = useLoaded(() => api.workerTemplates(projectId).then(({ templates }): Templates => ({ templates: templates.length,
+    unmanaged: templates.filter(template => templatePermissionProfile(template.spec) === UNMANAGED_PROFILE).length })), [projectId, revisit]);
 
   return (
     <Modal onClose={close}>
