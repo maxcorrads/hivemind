@@ -113,7 +113,7 @@ export class TimelineStore {
       const messageEvent: TimelineMessageEvent = {
         kind:'message', id:'message:'+row.id, at:Number(row.created_at), traceId, messageId:String(row.id), seq:Number(row.seq),
         authorId:String(row.author_id), authorName:String(row.author_name ?? 'unknown'),
-        authorRole:String(row.author_role ?? 'unknown'), source:(provenance?.source ?? (this.deps.messageQueries.postedByBot(String(row.id)) ? 'bot' : 'hive')) as any,
+        authorRole:String(row.author_role ?? 'unknown'), source:provenance?.source ?? 'hive',
         eventType:row.event_type ? String(row.event_type) : null, taskAction:this.taskAction(envelope),
         relation:cause ? { kind:'explicit', messageId:cause } : parent ? { kind:'inferred', messageId:parent } : null,
         bodyBytes:Buffer.byteLength(body), bodySha256:createHash('sha256').update(body).digest('hex'), references:this.references(envelope),

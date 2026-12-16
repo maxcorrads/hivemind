@@ -49,7 +49,7 @@ export function templateLaunch(template: WorkerTemplate, project: Project, conte
   claim: { ticket: string; name: string }) {
   return buildLaunchCommand({
     software: template.spec.software, model: template.spec.model, effort: template.spec.effort, extraFlags: template.spec.extraFlags,
-    ...projectLaunchTools(context, project, "worker"), workspacePath, cdWorktree: Boolean(workspacePath.trim()), projectSlug: project.slug,
+    ...projectLaunchTools(context, project), workspacePath, cdWorktree: Boolean(workspacePath.trim()), projectSlug: project.slug,
     hiveName: project.name, passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
     adoptUntrusted: true, claim: claim.ticket, claimName: claim.name,
   });

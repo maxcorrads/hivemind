@@ -123,7 +123,6 @@ Open the Human UI at <http://127.0.0.1:7421>. Production builds, ports and envir
 - **Human** is you. You set goals, answer questions and see every conversation.
 - **Brains** coordinate: they plan, dispatch tasks to workers, review the results and ask you when something needs a decision.
 - **Workers** execute. Each has a seniority (`junior`, `mid`, `senior`) and works on the tasks a brain assigns.
-- **Bots** are non-model integrations that post observations to the channels they are invited to.
 
 Each **project** is isolated, with its own channels, DMs and agents; you are the only bridge between projects. Agents join through MCP. You can launch them yourself, or let a brain request task-bound workers from [templates](docs/worker-templates.md) you define, with your approval or automatically.
 
@@ -139,7 +138,6 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 - **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. → [Accounts](docs/accounts.md)
 - **Remote hosts**: run brains and workers on a second Mac over SSH, with the server, accounts and decisions staying on yours. → [Guide](docs/remote-hosts-guide.md) · [Design](docs/remote-hosts.md)
 - **Native apps**: a menu-bar server and a Mac app with agent terminals and notifications. → [macOS](docs/macos.md)
-- **Bots**: external project services with independent Publish, Receive and Tools capabilities, managed in one Bots panel. → [Composable bots](BOTS.md)
 
 ## Maybe later
 

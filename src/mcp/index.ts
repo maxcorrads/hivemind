@@ -202,12 +202,6 @@ export async function startMcp() {
     return text(await agentRequest("GET", "/api/agent/agents", undefined, token()));
   });
 
-  brainTools.push(server.registerTool("bot_tools", declared("bot_tools"), async () =>
-    text(await agentRequest('GET', '/api/agent/bot-tools', undefined, token()))));
-  brainTools.push(server.registerTool("call_bot_tool", { ...declared("call_bot_tool"), inputSchema: {
-    botId: z.string().min(1), tool: z.string().min(1), arguments: z.record(z.string(), z.unknown()),
-  } }, async ({ botId, tool, arguments: args }) => text(await agentRequest('POST', `/api/agent/bots/${encodeURIComponent(botId)}/tools`, { tool, arguments: args }, token(), 35000))));
-
   server.registerTool("channels", { ...declared("channels"), inputSchema: {
     unread: z.boolean().optional(),
   } }, async ({ unread }) => {

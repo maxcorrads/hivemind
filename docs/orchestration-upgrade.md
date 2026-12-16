@@ -39,7 +39,8 @@ This fork previously used version 32 for Bot grants, while upstream uses it for 
 Version 39 converges both layouts without lowering `user_version`: existing Bot grants and revisions,
 terminal labels and worker templates are preserved. The older fork's missing worker-template table is
 created before startup validation. A database upgraded to 39 requires this matching build; do not open it
-with upstream 38 or an older fork build. Keep the complete stopped-home backup for rollback.
+with upstream 38 or an older fork build. Keep the complete stopped-home backup for rollback. Project bots were removed
+later: migration 49 (`drop_project_bots`) drops these grants with the other bot tables.
 
 The migration runner applies pending versions when the new server opens the database. Do not open a migrated home with
 an older build; restore its matching backup instead. See [Storage and backup](storage-and-backup.md).

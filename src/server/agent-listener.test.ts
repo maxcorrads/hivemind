@@ -129,12 +129,11 @@ test("the agent listener serves the agent API, its join and claim, through the c
   assert.equal((await raw(port, "GET", "/api/agent/me", { authorization: `Bearer ${joined.token}` })).status, 200);
 });
 
-test("every Human, launcher, bot, UI and WebSocket route answers 404 on the agent listener", async t => {
-  const { hive, port, agent, human, agentOrigin } = await serve(t, 0, true);
+test("every Human, launcher, UI and WebSocket route answers 404 on the agent listener", async t => {
+  const { port, agent, human, agentOrigin } = await serve(t, 0, true);
   const session = await raw(port, "POST", "/api/ui/session", { origin: human, "content-type": "application/json" }, "{}");
   const cookie = String(session.headers["set-cookie"]).split(";")[0]!;
   const secret = cookie.split("=")[1]!;
-  const brain = hive.identity.join({ role: "brain", project: "project" });
   const nonce = "c".repeat(64);
   let counter = 0;
   const launcher = (method: string, target: string) => signed(method, target, (counter++).toString(16).padStart(64, "0"));
@@ -147,7 +146,6 @@ test("every Human, launcher, bot, UI and WebSocket route answers 404 on the agen
     ["GET", "/api/health/instance?nonce=" + nonce, {}],
     ["GET", "/api/launcher/approvals", launcher("GET", "/api/launcher/approvals")],
     ["GET", "/api/launcher/accounts", launcher("GET", "/api/launcher/accounts")],
-    ["GET", "/api/bot/channels/general/messages", { authorization: `Bearer ${brain.token}` }],
   ];
   for (const [method, target, headers] of humanRoutes) {
     const there = await raw(port, method, target, headers);

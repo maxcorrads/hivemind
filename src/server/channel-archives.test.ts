@@ -86,15 +86,11 @@ test('archive cancels every unfinished task and keeps finished work; unarchive o
   assert.throws(() => f.hive.messages.postMessage(f.brain.agent, { channel: f.channel.id, body: 'New root work' }), /Archived channel/);
   assert.ok(f.hive.messages.postMessage(f.brain.agent, { channel: f.channel.id, threadId: accepted.id, body: 'Closing note in the task thread' }).seq);
   assert.ok(f.hive.messages.postMessage(f.human, { channel: f.channel.id, body: 'Human may still post' }).seq);
-  const bot = f.hive.bots.createBot(f.human, f.channel.projectId, { name: 'FixtureFeed' }).bot;
-  f.hive.channels.invite(f.human, f.channel.id, [bot.name]);
-  assert.throws(() => f.hive.bots.postBotMessage(bot, f.channel.id, { eventId: 'late', body: 'Late observation' }), /archived/);
   f.reopen(); assert.deepEqual(f.archivedIds(), [f.channel.id]);
   f.archive(false);
   assert.deepEqual(f.archivedIds(), []);
   assert.equal(f.hive.tasks.get(f.worker.agent, accepted.id).state, 'cancelled', 'cancelled tasks stay cancelled');
   assert.equal(f.assign().state, 'sent', 'new work starts again');
-  assert.equal(f.hive.bots.postBotMessage(bot, f.channel.id, { eventId: 'late', body: 'Late observation' }).duplicate, false);
 });
 
 test('archive and unarchive are Human-only and idempotent', async t => {

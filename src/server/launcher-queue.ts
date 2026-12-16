@@ -5,7 +5,7 @@ import { terminalSessionName } from "../shared/terminal-session.ts";
 import type { WorkerTemplate } from "../shared/worker-templates.ts";
 import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
 import type { AccountStore } from "./accounts.ts";
-import { launchContext } from "./bot-definitions.ts";
+import { launchContext } from "./launch-context.ts";
 import type { HostCatalog } from "./host-catalog.ts";
 import type { Core } from "./services/ports.ts";
 import { LauncherQueueCipher } from "./launcher-queue-crypto.ts";
@@ -436,10 +436,9 @@ export class LauncherQueue {
         if (!resuming && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
           throw new HiveError(500, "Launch ticket integrity failed");
         const context = launchContext(this.deps.home, serverUrl, project, row.host_id);
-        if (context.botError) throw new HiveError(503, "Project launch context is unavailable");
         const built = buildLaunchCommand({ software: template.spec.software, model: template.spec.model,
           effort: template.spec.effort, extraFlags: template.spec.extraFlags,
-          ...projectLaunchTools(context, project, "worker"), workspacePath: project.worktree,
+          ...projectLaunchTools(context, project), workspacePath: project.worktree,
           cdWorktree: Boolean(project.worktree), projectSlug: project.slug, hiveName: project.name,
           passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
           adoptUntrusted: true, claim: ticket, claimName: agent.name,

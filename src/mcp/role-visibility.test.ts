@@ -15,7 +15,6 @@ import { TOOL_ANNOTATIONS } from './tool-annotations.ts';
 import type { ToolName } from './tool-text.ts';
 
 const BRAIN_ONLY = [
-  'bot_tools', 'call_bot_tool',
   'assign_task', 'job_event', 'worker_templates', 'request_worker', 'release_worker',
   'create_channel', 'invite', 'clear_context',
 ].sort();
@@ -27,10 +26,10 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (25 116, 25 116 and
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (24 165, 24 165 and
  * 16 730), so a new tool or a longer definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 25_900, brain: 25_900, worker: 17_250 } as const;
+const BUDGET = { 'no role': 24_900, brain: 24_900, worker: 17_250 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

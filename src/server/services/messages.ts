@@ -69,7 +69,7 @@ export class MessageService implements MessagePoster {
     if (recipientNames.length > 32 || recipientNames.some(name => typeof name !== 'string')) throw new HiveError(400, 'Provide 1–32 recipient names');
     const recipients = [...new Set(recipientNames.map(name => {
       const target = this.deps.identity.getAgentByName(name);
-      if (!target || target.role === 'bot' || !this.deps.channels.canSeeChannel(target, ch) ||
+      if (!target || !this.deps.channels.canSeeChannel(target, ch) ||
         (actor.role === 'worker' && target.role === 'human')) throw new HiveError(403, 'Recipient must be an accessible permitted person');
       return target.id;
     }))];
@@ -192,7 +192,6 @@ export class MessageService implements MessagePoster {
 
   setThreadStatus(actor: Agent, threadId: string, status: ThreadStatus | null): Thread {
     if (this.deps.tasks.has(threadId)) throw new HiveError(409, 'Use structured task events; generic thread status cannot change a task');
-    if (actor.role === "bot") throw new HiveError(403, "Bots cannot change thread status");
     const row = this.db.prepare(
       `SELECT m.id, m.channel_id FROM messages m WHERE m.id = ?`,
     ).get(threadId) as { id: string; channel_id: string } | undefined;

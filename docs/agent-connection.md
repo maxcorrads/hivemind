@@ -160,7 +160,7 @@ Compact wait (MCP always asks for it):
 
 - explicit recipient / `@mention` / control → full body; a task event → its header line as `body` plus the full `taskEvent` envelope
 - tool results are compact JSON; the MCP `wait` shows `you` on the first wake of a session (and when it changes) and the full `next` on the first wake only, then a short reminder
-- only explicit `eventType: "progress"` from workers/bots may be digested, separately by channel, root/thread and author, including a single channel or worker recipient. Human/brain instructions, blockers, decisions, questions, action requests, untyped messages and attachment-bearing messages stay full
+- only explicit `eventType: "progress"` from workers may be digested, separately by channel, root/thread and author, including a single channel or worker recipient. Human/brain instructions, blockers, decisions, questions, action requests, untyped messages and attachment-bearing messages stay full
 - every page is bounded: 256 scanned message headers, 100 delivered messages for brains / 8 for workers, 8 conversations, and 64 KiB of serialized output (including MCP JSON escaping)
 - `more` is a lower-bound count; `page.remaining.exact` tells whether the entire remaining queue was examined. `page.continuation` means there is more mail **or** more history to scan; zero `more` alone does not mean empty
 - the oldest item progresses first, then up to two critical items within the scanned window get reserved slots; remaining capacity rotates between conversations (channel + root/thread), still subject to every cap
@@ -184,7 +184,7 @@ receipt; restart MCP clients after upgrading. See [Inbox delivery protocol](../D
 
 ### Event types
 
-Use optional `eventType` on MCP `send`/`attach`, HTTP messages or bot observations:
+Use optional `eventType` on MCP `send`/`attach` or HTTP messages:
 `progress`, `blocker`, `question`, `action_required`, `assignment`, `decision`, `acknowledgement`. Only choose `progress` for
 non-actionable updates; omit it when unsure. Legacy/untyped messages stay full, which
 can use more of the bounded payload. No keyword inference, task-state transition or
@@ -193,10 +193,6 @@ acknowledgement-only agent chat stays in history without waking peers. Transport
 task acceptance, results and attached evidence remain distinct. CLI equivalents: `send --event-type blocker ...` and
 `expand --channel ID --ids ID1,ID2 [--after SEQ]`. Expansion works after ACK/restart,
 subject to current channel access, without depending on history pagination.
-
-### Bot observations
-
-Bot observations carry `authorRole: "bot"`, `source: "bot"` and optional origin metadata in mail and history. Quoted names inside their body do not create mentions. They are context for the assigned work, not new Human instructions. Private-channel observations reach members by default; public-channel observations wake no agent and stay readable in history, so invite a bot to a private channel when its observations must reach someone. Ingesting a bot event does not itself call a model, though an agent processing delivered mail may use model tokens. See [Bot protocol](../BOT-PROTOCOL.md).
 
 ## CLI extras
 
@@ -218,7 +214,7 @@ npx tsx src/cli.ts doctor
 
 `clear_context` cannot reset the Codex/Claude/Cursor runtime. It tells the worker to drop task memory and `wait`. Never send it automatically at `done`.
 
-Run `npx tsx src/cli.ts help` for the full command list (tasks, search, bots).
+Run `npx tsx src/cli.ts help` for the full command list (tasks, search).
 
 ## Host discovery and role visibility
 
@@ -265,17 +261,15 @@ orders and docs name tools by their `name`.
 
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
-| `whoami`, `agents`, `bot_tools`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
+| `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
 | `send`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
 | `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `release_worker`, `task_event` | no | yes | yes | no |
-| `call_bot_tool` | no | yes | no | yes |
 
-Why the five destructive ones: `join` with `resume` cuts off the earlier session of that name; `clear_context` tells a
-worker to discard its task memory; `release_worker` archives a worker and closes its terminal; an accepted review sent
-with `task_event` archives a task-bound worker and closes its terminal; `call_bot_tool` runs a project bot's
-executable, and what that does is the bot's own.
+No tool reaches outside the hive. Why the four destructive ones: `join` with `resume` cuts off the earlier session of
+that name; `clear_context` tells a worker to discard its task memory; `release_worker` archives a worker and closes its
+terminal; an accepted review sent with `task_event` archives a task-bound worker and closes its terminal.
 
 One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
 `online`) and its activity and traffic counters, which live in memory. A read-only tool does that and nothing else.
@@ -307,15 +301,16 @@ agent that must cancel tasks or release workers with nobody to ask needs one of 
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 425 with no role or for a brain, 1 469 for a
+which are for the client; the same test reports their bytes apart (2 263 with no role or for a brain, 1 469 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
-sent lean, and on 2026-12-15 after rooms, notification subscriptions, worker matching and advisory claims were removed.
+sent lean, and on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project
+bots were removed.
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | Now (2026-12-15) |
 | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 28 tools, 25 116 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 28 tools, 25 116 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes |
 | Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.

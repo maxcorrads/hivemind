@@ -57,7 +57,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       const address = server.address();
       if (!address || typeof address === 'string') throw new HiveError(503, 'Server is not listening');
       // The listener is loopback-only. The actual port also covers port:0 in embedded/test servers.
-      // Always the Human listener's: bot settings and local MCP clients use it, also for agent-listener calls.
+      // Always the Human listener's: local MCP clients use it, also for agent-listener calls.
       return `http://127.0.0.1:${address.port}`;
     },
     instanceSecret,

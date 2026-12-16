@@ -975,7 +975,7 @@ test("a session on a remote host shows its host and opens here, in Terminal.app 
 test("the roster marks agents running in a live session, inside the app only", async () => {
   const agents = [agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" }), agent("a2", "Bea", { role: "worker", seniority: "mid" }),
     agent("a3", "Cleo", { terminalSession: "hm-acme-cleo" })];
-  const render = () => <AgentList agents={agents} projectName="Acme" onCreateBot={() => {}} queued={{}} onOpen={() => {}}
+  const render = () => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
     onAskClear={() => {}} onAskRemove={() => {}} />;
   const browser = await mount(render);
   assert.equal(browser.host.querySelectorAll(".person-term").length, 0);

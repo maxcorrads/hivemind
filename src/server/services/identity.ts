@@ -17,7 +17,6 @@ export function newToken(): string {
 
 export function describeAgent(agent: Agent): string {
   if (agent.role === "human") return "Human";
-  if (agent.role === "bot") return "bot (context only)";
   if (agent.role === "brain") return agent.focus ? `brain (${agent.focus})` : "brain";
   const sen = agent.seniority ?? "mid";
   return agent.focus ? `${sen} worker (${agent.focus})` : `${sen} worker`;
@@ -144,9 +143,6 @@ export class IdentityService implements AgentDirectory {
       .get(name, exceptAgentId ?? '', name, exceptAgentId ?? ''));
   }
 
-  /** Allocation-only check; old aliases never become addressable people. */
-  isNameReserved(name: string): boolean { return this.nameTaken(name); }
-
   private reservedNames(): Set<string> {
     return new Set((this.db.prepare(`SELECT lower(name) AS name FROM agents
       UNION SELECT lower(name) AS name FROM agent_name_aliases`).all() as { name: string }[]).map(row => row.name));
@@ -191,7 +187,7 @@ export class IdentityService implements AgentDirectory {
     });
   }
 
-  /** The current session-key hash: it changes when the agent resumes or a bot credential rotates. */
+  /** The current session-key hash: it changes when the agent resumes. */
   sessionFingerprint(agentId: string): string | undefined {
     return (this.db.prepare("SELECT token_hash FROM agents WHERE id=?").get(agentId) as { token_hash: string } | undefined)?.token_hash;
   }

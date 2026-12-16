@@ -4,7 +4,6 @@ import type { Message, ThreadStatus } from "../src/shared/types.ts";
 import { EXTRA_REACTION_EMOJIS, REACTION_EMOJIS } from "../src/shared/types.ts";
 import { Attachments } from "./Attachments.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { BotOrigin } from "./Bots.tsx";
 import { EmojiPicker } from "./EmojiPicker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { formatTime } from "./message-stream.ts";
@@ -122,7 +121,6 @@ export const Msg = memo(function Msg({
         )}
         {m.taskEvent ? <TaskEventCard envelope={m.taskEvent} route={taskRoute} body={m.body} onOpen={open} />
           : m.body && <Markdown body={m.body} />}
-        <BotOrigin event={m.botEvent} />
         {(m.attachments?.length ?? 0) > 0 && <Attachments items={m.attachments!} />}
         {m.kind === "chat" && placed.length > 0 && (
           <div className="reacts">

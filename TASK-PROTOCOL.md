@@ -16,8 +16,8 @@ channel to change workers without moving a thread or silently inviting anyone.
 
 The root message UUID is the canonical task ID. Assignment, actor, role, worker IDs,
 revision and contract version are produced by the authenticated server, not parsed
-from prose. Bots cannot create or transition tasks. Only the assigning brain can
-revise/review; only the current worker can accept/reject/block/submit a result.
+from prose. Only the assigning brain can revise/review; only the current worker can
+accept/reject/block/submit a result.
 Evidence messages must be visible to their sender; assignment evidence must also
 be visible to the worker, and result evidence to the assigning brain. A review
 requesting changes also requires its evidence to be readable by the **current**

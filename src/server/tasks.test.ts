@@ -325,7 +325,7 @@ test('structured actions stay full and canonical inside bounded compact batches'
   assert.deepEqual(seen.sort(), expected.map(m => m.id).sort());
 });
 
-test('HTTP exposes authenticated tasks and read-only UI state; bots and forged fields are rejected', async t => {
+test('HTTP exposes authenticated tasks and read-only UI state; forged fields are rejected', async t => {
   const f = fixture(t); const app = createApp(f.hive);
   const post = (url: string, token: string, body: unknown) => app.request(url, { method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
@@ -337,8 +337,6 @@ test('HTTP exposes authenticated tasks and read-only UI state; bots and forged f
   assert.equal(accepted.status, 200);
   const ui = await app.request(`/api/ui/channels/${task.channelId}/messages?threadId=${task.id}`);
   assert.equal(((await ui.json()) as { task: TaskSnapshot }).task.state, 'accepted');
-  const bot = f.hive.bots.createBot(f.hive.identity.getAgent('human'), f.brain.agent.projectId!, { name: 'NonWorker' });
-  assert.equal((await post('/api/agent/tasks', bot.token, {})).status, 403);
 });
 
 test('UI lists a channel\'s tasks newest first and redirects a thread opened under another channel', async t => {

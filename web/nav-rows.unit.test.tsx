@@ -24,15 +24,13 @@ test("a channel row draws its icon but still reads as \"# name\"; a DM shows its
   assert.match(dm, /<span>Atlas<\/span><\/button>/);
 });
 
-test("roster rows put role and status on the name line, and a bot shows where it posts", () => {
-  const html = renderToStaticMarkup(<AgentList projectName="Example" queued={{}} onCreateBot={noop} onOpen={noop} onAskClear={noop} onAskRemove={noop}
-    agents={[agent({}), agent({ id: "w", name: "Forge", role: "worker", seniority: "senior", focus: "frontend", online: false }),
-      agent({ id: "b", name: "Feed", role: "bot" })]} botChannels={{ b: "#general" }}
+test("roster rows put role and status on the name line", () => {
+  const html = renderToStaticMarkup(<AgentList projectName="Example" queued={{}} onOpen={noop} onAskClear={noop} onAskRemove={noop}
+    agents={[agent({}), agent({ id: "w", name: "Forge", role: "worker", seniority: "senior", focus: "frontend", online: false })]}
     work={{ w: { assigned: 1, delegated: 0, toReview: 0, task: { state: "blocked", needed: "API contract", objective: "UI" } } as never }} />);
   assert.match(html, /<span class="pn" title="Atlas">Atlas<\/span><span class="person-role">brain<\/span><span class="person-status "/);
   assert.match(html, /<i class="sdot " aria-hidden="true"><\/i>.*Forge.*<span class="person-role">senior<\/span><span class="person-status blocked"[^>]*>blocked: API contract</);
   assert.match(html, /<span class="person-meta"><span class="focus" title="frontend">frontend<\/span><\/span>/);
-  assert.match(html, /lucide-bot.*Feed.*<span class="person-status "[^>]*>#general</);
 });
 
 test("the project rail holds Help, Settings and the Human only when it is given the settings", () => {

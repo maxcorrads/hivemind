@@ -190,7 +190,7 @@ test('a session on a remote host shows its host, and Stop ends it through the sa
 
 test('targeted fixed resume selects exactly one agent and requires an explicit software choice', async () => {
   const originalContext = api.launchContext;
-  api.launchContext = async () => ({ project: { id: 'p1', slug: 'acme' }, botDefinitions: [], botInstructions: '',
+  api.launchContext = async () => ({ project: { id: 'p1', slug: 'acme' },
     hivemindMcp: { command: 'hivemind', args: ['mcp'], env: {} } });
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host as unknown as Element);

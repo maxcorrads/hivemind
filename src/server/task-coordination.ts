@@ -13,7 +13,7 @@ export class TaskCoordination {
     return JSON.parse(row.snapshot) as TaskSnapshot;
   }
   private visible(actor: Agent, task: TaskSnapshot | undefined): task is TaskSnapshot {
-    return !!task && actor.role !== 'bot' && this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(task.channelId));
+    return !!task && this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(task.channelId));
   }
   /** Walk only a bounded same-project graph, never expose invisible ancestor content. */
   validateDependencies(actor: Agent, contract: TaskContract, targetId?: string) {

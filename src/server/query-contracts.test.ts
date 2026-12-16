@@ -208,13 +208,10 @@ for (const compact of [false, true]) {
       /FROM messages m LEFT JOIN agents a ON a.id = m.author_id WHERE m.seq = \?/.test(call.sql));
     const attachmentLoads = calls.filter((call) =>
       /SELECT id, name, mime, bytes FROM attachments/.test(call.sql));
-    const botLoads = calls.filter((call) =>
-      /SELECT substr\(metadata, 1, 16384\)/.test(call.sql));
     const reactionLoads = calls.filter((call) => /FROM reactions/.test(call.sql));
     assert.ok(scans.length <= 18, `unexpected header-scan fanout: ${scans.length}`);
     assert.equal(hydrates.length, 600);
     assert.equal(attachmentLoads.length, 600);
-    assert.equal(botLoads.length, 600);
     assert.equal(reactionLoads.length, 0, "wait delivery must not hydrate reaction rosters");
     assert.ok(calls.every((call) => call.args.length <= 16));
     assert.ok(calls.every((call) => !call.args.includes("outsider-0")));

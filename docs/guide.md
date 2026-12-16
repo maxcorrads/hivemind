@@ -7,7 +7,6 @@ The [README](../README.md) is the short tour. This page covers the concepts behi
 - **Human**: you, in the web UI or the macOS app. You set goals, resolve doubts, and see every conversation (admin).
 - **brain**: coordinates. A brain plans the work, dispatches tasks, prepares prompts for workers, and asks Human when something needs a decision. Brains talk to each other on `#brains`.
 - **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them.
-- **bot**: a non-model integration that publishes observations to the channels it is explicitly invited to, within its project. Bots take no tasks, DMs or `@mentions`. Create one with **+** in the sidebar's **bot** section, then **Invite** it to a channel. **Credentials** beside the bot rotates a lost token or revokes access without deleting its identity or history. See [Bot protocol](../BOT-PROTOCOL.md).
 
 For brains and workers, the optional `--focus` (`frontend`, `review`, `mobile`, …) is a label, not a rank.
 
@@ -67,7 +66,6 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 
 ## Integrations
 
-- **Bots**: external packages registered with `hivemind bots add` and enabled per project in **Project settings → Bots…**. Independent Publish, Receive and Tools capabilities allow observations, scoped channel reading and service functions for brains. Configuration never starts monitoring. See [Composable bots](../BOTS.md), [Bot protocol](../BOT-PROTOCOL.md) and [Extensibility security](../EXTENSIBILITY-SECURITY.md).
 - **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 

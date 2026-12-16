@@ -87,9 +87,9 @@ test("post-baseline migrations are idempotent on the current schema", t => {
   t.after(() => db.close());
   applyMigrations(db);
   const before = { schema: schemaOf(db), rows: rowsOf(db) };
-  // These wrote to tables that drop_jev or drop_unused_coordination removes: each runs once, before the drop, and
-  // cannot run on the current schema.
-  const once = ["jev_advisory", "performance_retention", "agent_management", "channel_archives"];
+  // These wrote to tables that drop_jev, drop_unused_coordination or drop_project_bots removes (bot_capabilities
+  // created the bot access table): each runs once, before the drop, and cannot run on the current schema.
+  const once = ["jev_advisory", "performance_retention", "agent_management", "channel_archives", "bot_capabilities"];
   for (const migration of MIGRATIONS.filter(m => m.version > BASELINE_VERSION && !once.includes(m.name))) rerunMigration(db, migration.name);
   assert.deepEqual({ schema: schemaOf(db), rows: rowsOf(db) }, before);
 });
@@ -117,6 +117,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   const after = inspect(file, db => ({ schema: schemaOf(db), rows: rowsOf(db) }));
   // drop_jev removes every table of the removed Jev advice, drop_telegram every table of the removed Telegram bridge,
   // drop_unused_coordination those of rooms, source links, notification subscriptions and worker matching,
+  // drop_project_bots every table of the removed project bots (the fixture has no bot identity to retire),
   // #215 (agent_tombstones) adds agents.removed_at
   // and replaces the constant Human token hash, drop_decision_requests removes the Human decision queue (its
   // messages stay) and agent_terminal_session adds agents.terminal_session (empty); every other row and object is untouched.
@@ -126,11 +127,11 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
     "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
     "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
-    "worker_capabilities"];
+    "worker_capabilities", "bot_events", "bot_credentials", "bot_access"];
   const rewritten = ["agents", "task_records"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table.
-  const added = ["inbox_receipts", "bot_access", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
+  const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "agent_name_aliases", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
     "agent_account_usage"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
@@ -162,6 +163,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.ok(before.rows.rooms!.length > 0 && before.rows.notification_subscriptions!.length > 0 && before.rows.worker_capabilities!.length > 0,
     "rooms, subscriptions and capability cards existed before the upgrade");
   assert.deepEqual(after.rows.task_events, before.rows.task_events, "task history is kept");
+  assert.ok(before.rows.bot_events!.length > 0 && before.rows.bot_credentials!.length > 0, "the bot history existed before the upgrade");
   type Delivery = { agent_id: string; seqs: string; acknowledged_at: number | null };
   const receipts = new Map<string, number | null>();
   for (const row of before.rows.inbox_deliveries as Delivery[]) for (const seq of JSON.parse(row.seqs) as number[]) {
@@ -448,11 +450,15 @@ test("a real SQLite failure inside a legacy step rolls back its data changes; a 
 
   assert.throws(() => new Hive(file), /injected project seed failure/);
   assert.equal(inspect(file, schemaVersion), MIGRATIONS.find(m => m.name === "project_storage")!.version - 1);
-  assert.deepEqual(inspect(file, db => rowsOf(db)), before, "no row of the failed step survives");
+  // The baseline steps before it committed: they recreate, empty, the bot tables drop_project_bots removes later.
+  const { bot_events: events, bot_credentials: credentials, ...rows } = inspect(file, db => rowsOf(db));
+  assert.deepEqual({ events, credentials }, { events: [], credentials: [] });
+  assert.deepEqual(rows, before, "no row of the failed step survives");
 
   restore();
   saboteur.close();
   const upgraded = open(t, file);
   assert.equal(schemaVersion(upgraded.db), LATEST_VERSION);
   assert.equal(upgraded.identity.getAgent(brain.id).projectId, upgraded.projects.listProjects()[0]!.id);
+  assert.equal(upgraded.db.prepare("SELECT 1 FROM sqlite_master WHERE name LIKE 'bot\\_%' ESCAPE '\\'").get(), undefined);
 });

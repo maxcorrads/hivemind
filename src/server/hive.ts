@@ -31,7 +31,6 @@ import { TaskStore } from "./tasks.ts";
 import { TimelineStore } from "./timeline.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
-import { BotService } from "./services/bots.ts";
 import { ChannelService } from "./services/channels.ts";
 import { DeliveryService } from "./services/delivery.ts";
 import { FileService } from "./services/files.ts";
@@ -78,7 +77,6 @@ type ServiceRegistry = Core & {
   messageQueries: MessageQueries;
   delivery: DeliveryService;
   messages: MessageService;
-  bots: BotService;
   readState: ReadState;
   sendRequests: SendRequests;
   inbox: InboxDeliveryStore;
@@ -126,7 +124,6 @@ export class Hive {
   readonly messages!: MessageService;
   readonly delivery!: DeliveryService;
   readonly reads!: ReadService;
-  readonly bots!: BotService;
 
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
@@ -147,7 +144,7 @@ export class Hive {
   readonly timeline!: TimelineStore;
 
   /**
-   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`, `bots bind`). It applies
+   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`). It applies
    * pending migrations only while it owns the home: an older server still running on it would query tables a
    * migration dropped or changed. While such a server holds the home it throws InstanceLockError instead, with the
    * database unmodified. With nothing pending it never takes the lock, so it still runs beside a current server.
@@ -193,7 +190,6 @@ export class Hive {
       this.delivery = services.delivery = new DeliveryService(services);
       this.messages = services.messages = new MessageService(services);
       this.reads = new ReadService(services);
-      this.bots = services.bots = new BotService(services);
       this.storage.transaction(() => this.bootstrap());
       services.readState = new ReadState(this.db);
       services.sendRequests = new SendRequests(this.db);

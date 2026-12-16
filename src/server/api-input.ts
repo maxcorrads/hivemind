@@ -56,9 +56,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
     return z.object({ templateId: z.string().uuid().optional() }).strict();
   if (/^\/api\/launcher\/requests\/[^/]+\/reject$/.test(path) && method === "POST") return empty;
   if (path.endsWith('/api/agent/join')) return join;
-  if (/\/channels\/[^/]+\/messages$/.test(path)) {
-    return path.startsWith('/api/bot/') ? undefined : sendInputSchema;
-  }
+  if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;
   if (/\/messages\/[^/]+\/reactions$/.test(path)) return reactionInputSchema;
   if (/\/(?:dms|clear-context)$/.test(path)) return destination;
@@ -84,7 +82,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/ui/accounts/resolve' && method === 'POST') return accountResolve;
   if (/^\/api\/ui\/accounts\/[^/]+$/.test(path) && method === 'PUT') return accountEditEnvelope;
   if (/\/(?:ping|leave)$/.test(path) || /\/(?:retry|discard)$/.test(path)) return empty;
-  // Bot/configuration/recovery schemas have their own narrower ingress readers.
+  // Configuration and recovery routes have their own narrower ingress readers.
   return undefined;
 }
 /** Agent coordination routes where older clients may still send the removed `executionId` (#211, #218). */

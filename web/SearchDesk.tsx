@@ -1,7 +1,6 @@
 import { X } from "lucide-react";
 import type { SearchHit } from "../src/shared/types.ts";
 import { Avatar } from "./Avatar.tsx";
-import { BotOrigin } from "./Bots.tsx";
 import { renderSearchBody } from "./search-highlight.tsx";
 
 function SearchHitMsg({ hit, q }: { hit: SearchHit; q: string }) {
@@ -89,7 +88,6 @@ export function SearchDesk({
                   {hit.threadId ? " · open thread" : " · open conversation"}
                 </span>
               </button>
-              <BotOrigin event={hit.botEvent} />
             </div>
           );
         })}

@@ -344,7 +344,7 @@ export function LaunchSheet({
       if (contextError) throw new Error(contextError);
       const launch = buildLaunchCommand({
         ...shared,
-        ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug), role),
+        ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug)),
         workspacePath,
         projectSlug: project?.slug ?? projectSlug,
         hiveName,
@@ -385,7 +385,7 @@ export function LaunchSheet({
           software: seatSoftware,
           extraFlags: sameFamily ? extraFlags : "",
           conversation: tunes[agent.name]?.conversation,
-          ...projectLaunchTools(contexts[hive?.slug ?? ""], hive, agent.role),
+          ...projectLaunchTools(contexts[hive?.slug ?? ""], hive),
           model: seat.model,
           effort: seat.effort,
           workspacePath: path,
@@ -1031,9 +1031,7 @@ export function LaunchSheet({
             </summary>
           <p className="help-p" role="status">
             {contextError ? "Cannot load Hivemind connection: " + contextError : !launchContext ? "Loading Hivemind connection…" :
-              role === "worker" ? "Hivemind connection ready. Workers do not need project bot instructions." :
-              launchContext.botError ? "Cannot load project tools: " + launchContext.botError :
-              "Project bots: " + (launchContext.botDefinitions.map((p) => p.name).join(", ") || "none enabled") + ". Instructions are included; no tool is started here."}
+              "Hivemind connection ready."}
           </p>
           {launchContext && softwareFamily(software) !== "claude" && <p className="help-p">
             Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers.

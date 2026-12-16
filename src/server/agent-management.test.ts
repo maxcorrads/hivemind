@@ -45,9 +45,9 @@ test('Human identity edit reserves old names for resume, updates live labels and
   assert.equal(renamed.json.identityRevision, 2);
   assert.equal(f.hive.identity.getAgentByName(old), null, 'former names are not addresses');
   assert.equal(f.hive.identity.getAgentByName('PanelWorker')?.id, f.worker.agent.id);
-  assert.equal(f.hive.identity.isNameReserved(old), true);
   assert.throws(() => f.hive.channels.openDm(f.brain.agent, old), status(404));
-  assert.throws(() => f.hive.bots.createBot(f.human, f.project.slug, { name: old }), status(409));
+  assert.throws(() => f.hive.identity.editIdentity(f.human, f.brain.agent.id, { expectedRevision: 1, name: old }), status(409),
+    'a former name stays reserved');
   assert.equal(f.hive.channels.openDm(f.brain.agent, 'PanelWorker').id, dm.id);
   assert.match(f.hive.channels.getChannel(dm.id).name, /PanelWorker/);
   assert.equal(f.hive.messageQueries.getMessageById(historic.id).body, `Hello ${old}`, 'stored messages are not rewritten');
@@ -83,7 +83,7 @@ test('alias promotion preserves every former name and case-insensitive collision
   assert.deepEqual(f.hive.management.overview(f.human, id).resumeAliases, ['PanelB', 'PanelC']);
   for (const alias of ['panelb', 'panelc']) {
     assert.equal(f.hive.identity.join({ role: 'worker', resumeName: alias }).agent.id, id);
-    assert.throws(() => f.hive.bots.createBot(f.human, f.project.slug, { name: alias }), status(409));
+    assert.throws(() => f.hive.identity.editIdentity(f.human, f.brain.agent.id, { expectedRevision: 1, name: alias }), status(409));
   }
 });
 

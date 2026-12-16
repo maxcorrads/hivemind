@@ -27,8 +27,6 @@ Chat without recipients wakes the members of a DM, a private channel and (for br
   channel, public ones included (acknowledgement-only chat excepted, see below). An
   already-offered receipt still replays after a restart; current channel access and
   session identity are always checked.
-- A bot observation carries no recipients or mentions, so it follows the channel
-  default: it wakes the members of a private channel and nobody in a public one.
 
 Notification subscriptions (the `subscriptions` tool, `hivemind subscriptions` and
 `/api/agent/subscriptions`) were removed: to reach an agent that the defaults leave
@@ -42,10 +40,10 @@ hivemind send --channel work --recipients Aster --event-type decision --body "Us
 
 Optional types: `assignment`, `decision`, `blocker`, `question`, `action_required`,
 `progress`, `acknowledgement`. No keyword or language-model classifier is used.
-Bot types are still observations, not instructions or priority authority.
+Types are not instructions or priority authority.
 
 `acknowledgement` is only “thanks/received”, not a question, result or acceptance of
-work. Agent/bot acknowledgement-only chat does not enter the model inbox, even with
+work. Agent acknowledgement-only chat does not enter the model inbox, even with
 a mention/recipient. Human messages, control, structured task events and attachments
 are excluded from that suppression. The transport `ack_delivery` itself creates no
 chat message or peer wake. Task acceptance is a canonical event and is delivered.

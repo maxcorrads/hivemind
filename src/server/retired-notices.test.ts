@@ -23,9 +23,9 @@ function fixture(t: TestContext) {
   t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const human = hive.identity.getAgent('human');
   const brain = hive.identity.join({ role: 'brain' }).agent, worker = hive.identity.join({ role: 'worker', seniority: 'mid' }).agent;
-  const bot = hive.bots.createBot(human, brain.projectId!, { name: 'Feed' }).bot;
-  const channel = hive.channels.createChannel(brain, { name: 'work', type: 'private', memberNames: [worker.name] });
-  hive.channels.invite(human, channel.id, [bot.name]);
+  // The project bot that wrote a source report: drop_project_bots retired it as a removed worker.
+  const bot = hive.identity.join({ role: 'worker', seniority: 'mid' }).agent;
+  const channel = hive.channels.createChannel(brain, { name: 'work', type: 'private', memberNames: [worker.name, bot.name] });
   markInboxRead(hive);
   const coordination = (author: Agent, body: string, targets: Agent[]) => {
     const id = crypto.randomUUID(), recipients = JSON.stringify(targets.map(target => target.id));
@@ -56,7 +56,7 @@ test('only the notices the removed features wrote are shown as history, never lo
       { body: "Room stopped · revision 2 / contract 1\nRooms were removed; get_task has each task's state. stopped" }],
     [message({ authorRole: 'human', body: roomBody('reopen', 'Channel unarchived by Human') }),
       { body: "Room reopen · revision 2 / contract 1\nRooms were removed; get_task has each task's state. Channel unarchived by Human" }],
-    [message({ authorRole: 'bot', body: sourceBody }), { body: 'Source lifecycle report · sensor · generation 2\n' +
+    [message({ authorRole: 'worker', body: sourceBody }), { body: 'Source lifecycle report · sensor · generation 2\n' +
       'Requested paused; bot reports failed.\nSource links were removed; this old report needs no action.' }],
     [message({ authorRole: 'human', kind: 'control', eventType: undefined, body: capabilityBody(worker) }),
       { kind: 'system', body: 'Capability cards were removed; this old notice needs no action.' }],

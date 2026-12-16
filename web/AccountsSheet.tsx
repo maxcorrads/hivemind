@@ -150,8 +150,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
             const accounts = view.accounts.filter(account => account.driver === driver);
             const policy = view.policies[driver];
             return (
-              <section key={driver} className="bot-settings-card" aria-label={`${DRIVER_NAMES[driver]} accounts`}>
-                <div className="bot-settings-heading">
+              <section key={driver} className="settings-card" aria-label={`${DRIVER_NAMES[driver]} accounts`}>
+                <div className="settings-heading">
                   <strong>{DRIVER_NAMES[driver]}</strong>
                   <span>{accounts.length} of {ACCOUNT_LIMITS.perDriver}</span>
                 </div>
@@ -183,7 +183,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                             refetch();
                           })} />
                       ) : (<>
-                        <div className="bot-settings-heading">
+                        <div className="settings-heading">
                           <strong>{account.label}</strong>
                           <span>Home path <code>{account.homePath || "default"}</code></span>
                           <span>Shadow path <code>{account.shadowPath || "none"}</code></span>

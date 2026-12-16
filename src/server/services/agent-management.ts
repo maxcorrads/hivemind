@@ -34,7 +34,7 @@ export class AgentManagement {
   private target(actor: Agent, id: string): Agent {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human manages agents');
     const agent = this.deps.identity.getAgent(id);
-    if (agent.role === 'human' || agent.role === 'bot') throw new HiveError(404, 'Agent panel is for brains and workers');
+    if (agent.role !== 'brain' && agent.role !== 'worker') throw new HiveError(404, 'Agent panel is for brains and workers');
     return agent;
   }
 

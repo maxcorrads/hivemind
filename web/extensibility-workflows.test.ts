@@ -1,19 +1,17 @@
 import assert from "node:assert/strict";
 import { after, test, type TestContext } from "node:test";
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
-import { registerBotDefinition } from "../src/server/bot-definitions.ts";
-import { ProjectBots } from './ProjectBots.tsx';
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import { api } from "./api.ts";
 import { App } from "./App.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
-import { countRows, hasRow, listRows, seedMessages } from "../src/server/test-fixtures.ts";
+import { hasRow, listRows, seedMessages } from "../src/server/test-fixtures.ts";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, location: window.location,
@@ -42,16 +40,13 @@ async function fixture(t: TestContext) {
   const brainA = hive.identity.join({ role: "brain", project: a.slug }).agent;
   const worker = hive.identity.join({ role: "worker", seniority: "senior", project: a.slug }).agent;
   const brainB = hive.identity.join({ role: "brain", project: b.slug }).agent;
-  const botA = hive.bots.createBot(human, a.id, { name: "FeedA" });
-  const botB = hive.bots.createBot(human, b.id, { name: "FeedB" });
   const channel = hive.channels.createChannel(human, { project: a.slug, name: "observations", type: "private" });
-  hive.channels.invite(human, channel.id, [botA.bot.name]);
   window.happyDOM.setURL(`http://localhost/#/c/${channel.id}`);
   const app = createApp(hive), requests: string[] = [], copies: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     // Mounted component fixture uses the internal Hono router, not a network
-    // adapter. Model only bootstrap here; real cookies/transport rejection and
-    // exactly-once mutations are exercised in extensibility-session.test.ts.
+    // adapter. Model only bootstrap here; real cookies and transport rejection
+    // are exercised in src/server/browser-security.test.ts.
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     requests.push(url); return app.request(url, init);
   });
@@ -93,86 +88,43 @@ async function fixture(t: TestContext) {
   };
   const context = (slug: string): LaunchContext => {
     const project = [a, b].find(p => p.slug === slug)!;
-    return { project: { id: project.id, slug }, botDefinitions: [{ id: "feed", name: `Feed for ${slug}` }],
-      botInstructions: `ONLY_PROJECT_${slug.toUpperCase()}_TOOLS`,
+    return { project: { id: project.id, slug },
       hivemindMcp: { command: "node", args: ["/fixture/hive.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7421" } } };
   };
-  return { home: dir, hive, human, a, b, brainA, brainB, worker, botA, botB, channel, host, root,
+  return { home: dir, hive, human, a, b, brainA, brainB, worker, channel, host, root,
     requests, copies, button, click, change, field, renderLaunch, context, closed: () => closed };
 }
 
-test("App routes project bot creation, one-time credentials and bot settings through the real scoped API", async t => {
+test("App renders a live message once under duplicate delivery", async t => {
   const f = await fixture(t);
+  f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
   await act(async () => f.root.render(createElement(App)));
-  const socket = SocketFixture.instances[0]!;
-  await act(async () => { socket.onopen?.(); });
-  assert.ok(f.host.querySelector('[title="live"]'));
-  await f.click(f.host.querySelector<HTMLButtonElement>(`[aria-label="Manage bots in ${f.a.name}"]`)!);
-  let dialog = f.host.querySelector(`[aria-label="Bots for ${f.a.name}"]`)!;
-  await f.click(f.button('Add bot', dialog));
-  await f.change(dialog.querySelector("input")!, "CreatedFeed");
-  await f.click(f.button("Create bot", dialog));
-  const created = f.hive.identity.listAgents(f.human).find(agent => agent.name === "CreatedFeed")!;
-  assert.equal(created.project, f.a.slug);
-  const secret = dialog.querySelector<HTMLInputElement>('[aria-label="Bot token"]')!.value;
-  assert.equal(f.hive.identity.agentByToken(secret).id, created.id);
-  assert.equal(f.hive.identity.agentByToken(f.botB.token).id, f.botB.bot.id);
-  await f.click(f.button("Close", dialog));
-  assert.equal(f.host.querySelector(`[aria-label="Bots for ${f.a.name}"]`), null);
-  await f.click(f.host.querySelector<HTMLButtonElement>('[aria-label="Actions for CreatedFeed"]')!);
-  await f.click(f.host.querySelector<HTMLButtonElement>('[aria-label="Manage bot CreatedFeed"]')!);
-  dialog = f.host.querySelector(`[aria-label="Bots for ${f.a.name}"]`)!;
-  assert.match(dialog.textContent!, /Capabilities/);
-  assert.equal(dialog.querySelector('[aria-label="New bot token"]'), null);
-  await f.click(f.button("Close", dialog));
-  await f.click(f.host.querySelector<HTMLButtonElement>('[title="Project settings"]')!);
-  await f.click(f.button("Bots…"));
-  assert.match(f.host.textContent!, /Add bot/);
-  assert.ok(f.requests.includes(`/api/ui/projects/${f.a.id}/bots`));
-  assert.ok(!f.requests.includes(`/api/ui/projects/${f.b.id}/bots`));
-  await f.click(f.button("Close"));
-  await f.click(f.host.querySelector<HTMLButtonElement>('[title="Dark"]')!);
-  assert.equal(window.localStorage.getItem("hivemind-theme"), "dark");
-  for (let i = 0; i < window.localStorage.length; i++) {
-    assert.ok(!window.localStorage.getItem(window.localStorage.key(i)!)!.includes(secret));
-  }
-  await f.click(f.host.querySelector<HTMLButtonElement>('[title="Launch agent"]')!);
-  assert.match(f.host.textContent!, /Workers|Launch/);
-  await f.click(f.button("Close"));
-});
-
-test("App renders a bot observation once under duplicate delivery and keeps its source intact", async t => {
-  const f = await fixture(t);
-  await act(async () => f.root.render(createElement(App)));
-  const message = f.hive.bots.postBotMessage(f.botA.bot, f.channel.id, {
-    eventId: "ui-dedup", body: "Unique observation from FeedA", origin: { label: "External feed", url: "https://example.com/event" },
-  }).message;
+  const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Unique update from the brain" });
   await act(async () => {
     SocketFixture.instances[0]!.emit("message", message);
     SocketFixture.instances[0]!.emit("message", message);
   });
   const bodies = Array.from(f.host.querySelectorAll(".msg-b"));
   assert.equal(bodies.filter(el => el.textContent?.includes(message.body)).length, 1);
-  assert.ok(f.host.querySelector('a[href="https://example.com/event"]'));
-  assert.equal(countRows(f.hive, "bot_events"), 1);
   await act(async () => { SocketFixture.instances[0]!.emit("queued", { agentId: f.brainA.id, n: 3 }); });
   assert.ok(f.host.querySelector('[title="3 waiting"]'));
 });
 
-test("mounted launch switches project tools safely, excludes bot seats and only copies scoped commands", async t => {
+test("mounted launch switches projects safely and only copies scoped commands", async t => {
   const f = await fixture(t);
+  const scoped = (slug: string) => new RegExp(`project=${slug}\\b`);
   t.mock.method(api, "launchContext", async (slug: string) => f.context(slug));
   await f.renderLaunch();
-  assert.match(f.host.querySelector("pre")!.textContent!, new RegExp(f.context(f.a.slug).botInstructions));
+  assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
   await f.click(f.field("worker"));
-  assert.doesNotMatch(f.host.querySelector("pre")!.textContent!, /ONLY_PROJECT/);
-  assert.match(f.host.textContent!, /Workers do not need project bot instructions/);
+  assert.match(f.host.querySelector("pre")!.textContent!, /role=worker/);
+  assert.match(f.host.textContent!, /Hivemind connection ready/);
   await f.click(f.field("junior"));
   assert.match(f.host.querySelector("pre")!.textContent!, /junior/);
   await f.click(f.field("brain"));
   await f.change(f.field("Project"), f.b.slug);
-  assert.match(f.host.querySelector("pre")!.textContent!, /ONLY_PROJECT_OTHER_TOOLS/);
-  assert.doesNotMatch(f.host.querySelector("pre")!.textContent!, new RegExp(f.context(f.a.slug).botInstructions));
+  assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.b.slug));
+  assert.doesNotMatch(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
   await f.change(f.field("CLI flags"), "; untrusted-command");
   assert.ok(f.button("Copy command").disabled);
   assert.match(f.host.textContent!, /metacharacters/);
@@ -185,19 +137,14 @@ test("mounted launch switches project tools safely, excludes bot seats and only 
   for (const card of cards) {
     const name = card.querySelector("strong")!.textContent;
     const prompt = card.querySelector("pre")!.textContent!;
-    if (name === f.worker.name) assert.doesNotMatch(prompt, /ONLY_PROJECT/);
-    else {
-      const slug = name === f.brainA.name ? f.a.slug : f.b.slug;
-      assert.match(prompt, new RegExp(f.context(slug).botInstructions));
-      assert.doesNotMatch(prompt, new RegExp(f.context(slug === f.a.slug ? f.b.slug : f.a.slug).botInstructions));
-    }
+    const slug = name === f.brainB.name ? f.b.slug : f.a.slug;
+    assert.match(prompt, scoped(slug));
+    assert.doesNotMatch(prompt, scoped(slug === f.a.slug ? f.b.slug : f.a.slug));
   }
   await f.click(f.button("Copy all"));
   assert.equal(f.copies.length, 1);
   assert.match(f.copies[0]!, /#!\/bin\/zsh/);
-  assert.doesNotMatch(f.copies[0]!, /FeedA|FeedB/);
-  assert.ok(!f.copies[0]!.includes(f.botA.token));
-  assert.ok(!window.localStorage.getItem("hivemind-launch")!.includes("ONLY_PROJECT"));
+  assert.ok(!window.localStorage.getItem("hivemind-launch")!.includes("/fixture/hive.ts"));
   await act(async () => {
     f.field("Project").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event);
   });
@@ -219,38 +166,36 @@ test("launch discards obsolete project context responses and disables copying wh
   assert.match(f.host.textContent!, /Connection unavailable/);
   assert.ok(f.button("Copy command").disabled);
   assert.equal(f.host.querySelector("pre"), null);
-  assert.doesNotMatch(f.host.textContent!, /ONLY_PROJECT/);
   assert.equal(f.copies.length, 0);
 });
 
-test("private-channel UI grants a bot access only after an explicit same-project invitation", async t => {
+test("private-channel UI grants access only by an explicit same-project invitation", async t => {
   const f = await fixture(t);
   await act(async () => f.root.render(createElement(App)));
   await f.click(f.host.querySelector<HTMLButtonElement>('[title="New channel"]')!);
-  await f.change(f.field("Name"), "bot-private");
-  await f.change(f.field("Topic"), "Selected observations");
+  await f.change(f.field("Name"), "selected-private");
+  await f.change(f.field("Topic"), "Selected updates");
   await f.change(f.field("Visibility"), "private");
   const form = f.host.querySelector(".modal form")!;
-  assert.doesNotMatch(form.textContent!, new RegExp(f.botB.bot.name));
+  assert.doesNotMatch(form.textContent!, new RegExp(f.brainB.name));
   await f.click(f.field(f.worker.name));
   await f.click(f.field(f.worker.name));
   await f.click(f.field(f.worker.name));
   await f.click(f.button("Create", form));
-  const channel = f.hive.channels.listChannels(f.human).find(ch => ch.name === "bot-private")!;
+  const channel = f.hive.channels.listChannels(f.human).find(ch => ch.name === "selected-private")!;
   assert.equal(channel.project, f.a.slug);
   assert.ok(channel.memberIds.includes(f.worker.id));
-  const input = { eventId: "invite-required", body: "New channel observation" };
-  assert.throws(() => f.hive.bots.postBotMessage(f.botA.bot, channel.id, input), /channel|Channel|access/);
+  assert.ok(!channel.memberIds.includes(f.brainA.id));
   await f.click(f.button("Invite"));
   const invite = f.host.querySelector(".modal form")!;
-  assert.doesNotMatch(invite.textContent!, new RegExp(f.botB.bot.name));
-  await f.click(f.field(f.botA.bot.name));
-  await f.click(f.field(f.botA.bot.name));
-  await f.click(f.field(f.botA.bot.name));
+  assert.doesNotMatch(invite.textContent!, new RegExp(f.brainB.name));
+  await f.click(f.field(f.brainA.name));
+  await f.click(f.field(f.brainA.name));
+  await f.click(f.field(f.brainA.name));
   await f.click(f.button("Invite", invite));
-  assert.ok(f.hive.channels.listChannels(f.human).find(ch => ch.id === channel.id)!.memberIds.includes(f.botA.bot.id));
-  assert.equal(f.hive.bots.postBotMessage(f.botA.bot, channel.id, input).duplicate, false);
-  assert.throws(() => f.hive.bots.postBotMessage(f.botB.bot, channel.id, input), /channel|Channel|access/);
+  const members = f.hive.channels.listChannels(f.human).find(ch => ch.id === channel.id)!.memberIds;
+  assert.ok(members.includes(f.brainA.id));
+  assert.ok(!members.includes(f.brainB.id));
 });
 
 test("brain DMs have no routing selector and post only the Human message (#211)", async t => {
@@ -271,14 +216,11 @@ test("brain DMs have no routing selector and post only the Human message (#211)"
   assert.deepEqual(sent.map(row => row.body), ["Handle this directly"]);
 });
 
-test("observation threads support Human replies and reactions without granting bot workflow authority", async t => {
+test("threads support Human replies, reactions, thread status and mentions", async t => {
   const f = await fixture(t);
-  const message = f.hive.bots.postBotMessage(f.botA.bot, f.channel.id, {
-    eventId: "discussion", body: "Review this observation", origin: { url: "https://example.com/review" },
-  }).message;
+  f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
+  const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Review this update" });
   await act(async () => f.root.render(createElement(App)));
-  await f.click(f.button("Copy link"));
-  assert.deepEqual(f.copies, ["https://example.com/review"]);
   await f.click(f.host.querySelector<HTMLButtonElement>(".react-pick button")!);
   assert.match(f.host.querySelector(".reacts")!.textContent!, /1/);
   await f.click(f.host.querySelector<HTMLButtonElement>('button[aria-label="Reply in thread"]')!);
@@ -294,8 +236,8 @@ test("observation threads support Human replies and reactions without granting b
   await f.click(thread.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]')!);
   assert.equal(f.host.querySelector("aside.thread"), null);
   const composer = f.host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
-  await f.change(composer, "@Feed");
-  assert.equal(f.host.querySelector(".hints"), null, "bots cannot be assigned as workers by autocomplete");
+  await f.change(composer, "@Nobody");
+  assert.equal(f.host.querySelector(".hints"), null, "no one matches an unknown name");
   await f.change(composer, "@" + f.brainA.name.slice(0, 2));
   assert.ok(f.host.querySelector(".hints"));
   await f.click(f.host.querySelector<HTMLButtonElement>(".hints button")!);
@@ -308,60 +250,7 @@ test("observation threads support Human replies and reactions without granting b
   assert.ok(hasRow(f.hive, "messages", { body: "Human channel update", author_id: "human" }));
 });
 
-test("mounted bot configuration persists typed fields privately and availability remains project-scoped", async t => {
-  const f = await fixture(t), pkg = path.join(f.home, "fixture-bot");
-  mkdirSync(pkg);
-  writeFileSync(path.join(pkg, "hivemind-bot.json"), JSON.stringify({
-    version: 1, kind: 'bot', capabilities: ['publish'], tools: [], id: "typed-feed", name: "Typed Feed", instructions: "TOOLS.md", settings: "settings.json", command: "tool",
-  }));
-  writeFileSync(path.join(pkg, "TOOLS.md"), "Use {{command}} only when asked.");
-  writeFileSync(path.join(pkg, "settings.json"), JSON.stringify({ version: 1, fields: [
-    { key: "host", label: "Host", type: "string", required: true },
-    { key: "count", label: "Count", type: "integer", minimum: 1 },
-    { key: "mode", label: "Mode", type: "string", choices: ["new", "all"] },
-    { key: "tags", label: "Tags", type: "strings" },
-    { key: "active", label: "Active", type: "boolean" },
-  ] }));
-  writeFileSync(path.join(pkg, "tool"), `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');let input='';process.stdin.on('data',chunk=>input+=chunk);process.stdin.on('end',()=>{const request=JSON.parse(input);fs.writeFileSync(path.join(process.argv[4],'config.json'),JSON.stringify(request.config),{mode:0o600});console.log(JSON.stringify({configured:true}));});\n`, { mode: 0o700 });
-  await act(async () => f.root.render(createElement(ProjectBots, { project: f.a, onClose: () => {}, onChanged: () => {} })));
-  await f.click(f.button('Add bot'));
-  assert.match(f.host.textContent!, /Bots are installed as external packages/);
-  assert.deepEqual(Array.from((f.field('Service') as HTMLSelectElement).options).map(option => option.value), ['']);
-  registerBotDefinition(f.home, path.join(pkg, "hivemind-bot.json"));
-  await f.click(f.button('Refresh'));
-  assert.deepEqual(Array.from((f.field('Service') as HTMLSelectElement).options).map(option => option.value), ['', 'typed-feed']);
-  await f.change(f.field('Service'), 'typed-feed');
-  await f.click(f.button("Configure"));
-  await f.change(f.field("Host"), "example.invalid");
-  await f.change(f.field("Count"), "2");
-  await f.change(f.field("Count"), "");
-  await f.change(f.field("Count"), "3");
-  await f.change(f.field("Mode"), "all");
-  await f.change(f.field("Tags"), " alpha \n\nalpha");
-  await f.click(f.field("Active"));
-  await f.click(f.field("Enable service for this project"));
-  // Wait on the real API operation, not a timer: React act alone does not wait for a child process.
-  let saved!: Promise<{ configuration: Awaited<ReturnType<typeof api.projectBotConfigurations>>["configurations"][number] }>;
-  const save = api.saveProjectBotConfiguration;
-  t.mock.method(api, "saveProjectBotConfiguration", (...args: Parameters<typeof save>) => { saved = save(...args); return saved; });
-  await act(async () => { f.button("Save locally").click(); await saved; });
-  const view = (await api.projectBotConfigurations(f.a.slug)).configurations[0]!;
-  assert.equal(view.enabled, true);
-  assert.deepEqual(view.values, { host: "example.invalid", count: 3, mode: "all", tags: [" alpha ", "", "alpha"], active: true });
-  assert.deepEqual(JSON.parse(readFileSync(path.join(view.home, "config.json"), "utf8")), { ...view.values, hiveUrl: "http://127.0.0.1" });
-  assert.equal((await api.projectBotConfigurations(f.b.slug)).configurations[0]!.configured, false);
-  await f.click(f.button("Disable for project"));
-  assert.equal((await api.projectBotConfigurations(f.a.slug)).configurations[0]!.enabled, false);
-  await f.click(f.button("Enable for project"));
-  assert.equal((await api.projectBotConfigurations(f.a.slug)).configurations[0]!.enabled, true);
-  await f.click(f.button("Configure"));
-  assert.equal(f.field("Tags").value, " alpha \n\nalpha");
-  await f.click(f.button("Hide settings"));
-  await f.click(f.button("Refresh"));
-  assert.match(f.host.textContent!, /Service enabled/);
-});
-
-test("launch preferences and per-seat overrides survive remount without persisting project tool context", async t => {
+test("launch preferences and per-seat overrides survive remount without persisting the project connection", async t => {
   const f = await fixture(t);
   window.localStorage.setItem("hivemind-launch", JSON.stringify({
     softwareUsed: [" codex ", "codex", "claude"], role: "invalid", seniority: "invalid", tunes: { gone: null },
@@ -374,9 +263,7 @@ test("launch preferences and per-seat overrides survive remount without persisti
   await f.change(model, chosen.value);
   await f.change(f.field("Workspace path"), "/tmp/selected-project");
   await f.change(f.field("Focus"), "review");
-  for (const label of ["cd into", "pass project", "treat hive mail"]) { await f.click(f.field(label)); }
-  assert.ok(f.button("Copy command").disabled, "brain tools require explicit project binding");
-  await f.click(f.field("pass project"));
+  for (const label of ["cd into", "treat hive mail"]) { await f.click(f.field(label)); }
   assert.ok(!f.button("Copy command").disabled, f.host.textContent!);
   await f.click(f.button("Copy command"));
   assert.match(f.copies[0]!, /--mcp-config/);
@@ -391,7 +278,7 @@ test("launch preferences and per-seat overrides survive remount without persisti
   assert.equal(saved.software, "claude");
   assert.equal(saved.resume, true);
   assert.ok(Object.keys(saved.tunes).length > 0);
-  assert.ok(!JSON.stringify(saved).includes("ONLY_PROJECT"));
+  assert.ok(!JSON.stringify(saved).includes("/fixture/hive.ts"));
   await act(async () => f.root.render(null));
   await f.renderLaunch();
   assert.equal(f.field("Software").value, "claude");
@@ -513,7 +400,7 @@ for (const reconnect of [false, true]) {
 for (const alwaysOverflow of [false, true]) {
   test(`mounted channel refresh ${alwaysOverflow ? "fails visibly after three bounded attempts" : "retries a bounded live journal overflow"}`, async t => {
     const f = await fixture(t);
-    const stable = f.hive.bots.postBotMessage(f.botA.bot, f.channel.id, { eventId: "stable", body: "Stable reading anchor" }).message;
+    const stable = f.hive.messages.postMessage(f.human, { channel: f.channel.id, body: "Stable reading anchor" });
     await act(async () => f.root.render(createElement(App)));
     const original = api.messages;
     let attempts = 0;
