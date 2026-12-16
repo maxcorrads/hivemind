@@ -393,7 +393,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await next();
     const bytes = await jsonBytes(c.res);
     if (bytes !== null) hive.traffic.record(me.id, c.req.routePath, bytes);
-    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session"].includes(c.req.path)) hive.activity.action(me.id);
+    // A prompt report is the CLI's, not the agent's: it says the agent waits, so it must not count as its action.
+    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session", "/api/agent/prompt"].includes(c.req.path))
+      hive.activity.action(me.id);
   });
   agent.post('/join', async c => {
     const body = await requestJson(c.req.raw);
@@ -516,6 +518,15 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json(hive.delivery.acknowledgeInbox(c.get('me'), body.sessionId, body.deliveryId));
   });
   agent.post('/ping', c => c.json({ ok: true, name: c.get('me').name, online: true }));
+  // Claude Code's Notification hook saw a permission prompt in this agent's session, and its MCP process says so
+  // (docs/needs-you.md#waiting-at-its-terminal): Needs you lists the agent as waiting at its terminal.
+  agent.post('/prompt', async c => {
+    // The words come plain and trimmed (promptReportSchema in api-input.ts).
+    const { text } = await requestJson(c.req.raw) as { text: string };
+    hive.activity.promptReported(c.get('me').id, text);
+    hive.needsYou.refresh();
+    return c.json({ ok: true });
+  });
   agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
   app.route('/api/ui', ui); app.route('/api/agent', agent);

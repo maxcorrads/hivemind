@@ -1,0 +1,16 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.do-you-trust",
+    "text": "Do you trust the files in this folder?\n› 1. Yes, allow Codex to work in this folder\n2. No, quit"
+  },
+  "fixture": 1,
+  "note": "Codex asks whether to trust the folder.",
+  "patterns": 1,
+  "screen": [
+    "Do you trust the files in this folder?",
+    "",
+    "› 1. Yes, allow Codex to work in this folder",
+    "  2. No, quit"
+  ]
+}

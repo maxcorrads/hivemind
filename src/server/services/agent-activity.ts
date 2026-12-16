@@ -7,6 +7,7 @@ import {
   ACTIVITY_WAIT_GRACE_MS,
   type AgentActivity,
 } from "../../shared/agent-activity.ts";
+import type { PromptSource } from "../../shared/needs-you.ts";
 import { PRESENCE_IDLE_MS, type Agent } from "../../shared/types.ts";
 import type { AgentLifecycleLog } from './agent-lifecycle-log.ts';
 
@@ -20,7 +21,18 @@ export type AgentActivityDeps = {
   readonly lifecycleLog?: Pick<AgentLifecycleLog, 'record'>;
 };
 
+/** A prompt the agent's CLI showed: its words, when Hivemind first learned of it, and when it last heard of it. */
+type PromptSeen = { text: string; since: number; at: number };
+
 type Observation = {
+  /** When this server started observing the agent: its quiet time counts from here after a restart. */
+  createdAt: number;
+  /** A prompt Claude Code's hook reported through the agent's MCP process, since the agent last did anything. */
+  hookPrompt: PromptSeen | null;
+  /** A prompt the broker read on the agent's pane, since the agent last did anything. */
+  screenPrompt: PromptSeen | null;
+  /** When the broker last read the agent's pane for a prompt. */
+  checkedAt: number | null;
   nextWaitToken: number;
   activeWaitToken: number | null;
   superseded: boolean;
@@ -44,10 +56,11 @@ export class AgentActivityService {
 
   constructor(private readonly deps: AgentActivityDeps) {}
 
-  private observation(id: string): Observation {
+  private observation(id: string, at = Date.now()): Observation {
     let value = this.observations.get(id);
     if (!value) {
-      value = { nextWaitToken: 0, activeWaitToken: null, superseded: false,
+      value = { createdAt: at, hookPrompt: null, screenPrompt: null, checkedAt: null,
+        nextWaitToken: 0, activeWaitToken: null, superseded: false,
         lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null,
         queueSince: null, queued: 0, current: null, lastLoggedState: null };
       this.observations.set(id, value);
@@ -57,11 +70,12 @@ export class AgentActivityService {
 
   /** A validated, admitted wait. The token fences late cleanup from an older overlapping wait. */
   waitStarted(id: string, _sessionId: string, at = Date.now()): number {
-    const entry = this.observation(id);
+    const entry = this.observation(id, at);
     const token = ++entry.nextWaitToken;
     entry.activeWaitToken = token;
     entry.superseded = false;
     entry.lastProgressAt = at;
+    forgetPrompt(entry);
     this.refresh(id, at);
     return token;
   }
@@ -73,6 +87,7 @@ export class AgentActivityService {
     if (reason === "superseded") entry.superseded = true;
     if (reason === "mail" || reason === "idle") {
       entry.lastProgressAt = at;
+      forgetPrompt(entry);
       if (reason === "mail") { entry.lastWorkAt = at; entry.lastIdleWaitAt = null; }
       else entry.lastIdleWaitAt = at;
     }
@@ -81,18 +96,79 @@ export class AgentActivityService {
 
   /** Only an actual inbox-session replacement marks superseded; replacing one HTTP wait does not. */
   sessionSuperseded(id: string, at = Date.now()): void {
-    const entry = this.observation(id);
+    const entry = this.observation(id, at);
     entry.superseded = true;
+    forgetPrompt(entry);
     this.refresh(id, at);
   }
 
   /** A successful authenticated agent operation, excluding heartbeat and wait transport. */
   action(id: string, at = Date.now()): void {
-    const entry = this.observation(id);
+    const entry = this.observation(id, at);
     entry.lastWorkAt = at;
     entry.lastProgressAt = at;
     entry.superseded = false;
+    forgetPrompt(entry);
     this.refresh(id, at);
+  }
+
+  /**
+   * Claude Code's Notification hook saw a permission prompt in the agent's session, and its MCP process said so
+   * (docs/needs-you.md#waiting-at-its-terminal). It stands until the agent next does anything Hivemind sees, or the
+   * broker reads its pane after this and finds no prompt. Another prompt meanwhile keeps the first one's `since`.
+   */
+  promptReported(id: string, text: string, at = Date.now()): void {
+    const entry = this.observation(id, at);
+    entry.hookPrompt = { text, since: entry.hookPrompt?.since ?? at, at };
+  }
+
+  /**
+   * What the broker read on the agent's pane at `at` (docs/needs-you.md#waiting-at-its-terminal): a prompt with its
+   * words, or `clear` (no prompt: the CLI waits at its composer, runs a turn, or exited), which also ends a prompt the
+   * hook reported before that read; `unknown` proves nothing either way, so only the screen's own prompt goes. A read
+   * from before the agent's last progress is out of date and kept only as the time of the check.
+   */
+  screenChecked(id: string, state: "prompt" | "clear" | "unknown", text: string | undefined, at: number): void {
+    const entry = this.observation(id, at);
+    entry.checkedAt = Math.max(entry.checkedAt ?? at, at);
+    if (entry.lastProgressAt !== null && at <= entry.lastProgressAt) return;
+    if (state === "prompt" && text) entry.screenPrompt = { text, since: entry.screenPrompt?.since ?? at, at };
+    else entry.screenPrompt = null;
+    if (state === "clear" && entry.hookPrompt && entry.hookPrompt.at <= at) entry.hookPrompt = null;
+  }
+
+  /**
+   * Whether `agent` looks busy, as Needs you's prompt check asks (docs/needs-you.md#waiting-at-its-terminal): a brain or
+   * worker online (its MCP process heard from), not reserved, its inbox session current, with no wait in flight. Gives
+   * since when this server has seen nothing from it (its last request, or when it started observing it), and when its
+   * pane was last read, and since when a prompt the hook reported stands. Null otherwise.
+   */
+  quiet(agent: Agent, at = Date.now()): { quietSince: number; checkedAt: number | null; hookPromptSince: number | null } | null {
+    if (!this.looksBusy(agent, at)) return null;
+    const entry = this.observation(agent.id, at);
+    return { quietSince: entry.lastProgressAt ?? entry.createdAt, checkedAt: entry.checkedAt,
+      hookPromptSince: entry.hookPrompt?.since ?? null };
+  }
+
+  /**
+   * The prompt `agent` waits at, while it looks busy: its words (the screen's when the broker read them, else the
+   * hook's), where they come from, since when, the mail queued meanwhile, and since when the agent has been quiet.
+   * Null when no prompt is known since its last progress.
+   */
+  prompt(agent: Agent, at = Date.now()): { text: string; source: PromptSource; since: number; queued: number; quietSince: number } | null {
+    const entry = this.observations.get(agent.id);
+    if (!entry || (!entry.hookPrompt && !entry.screenPrompt) || !this.looksBusy(agent, at)) return null;
+    const shown = entry.screenPrompt ?? entry.hookPrompt!;
+    const since = Math.min(entry.hookPrompt?.since ?? Infinity, entry.screenPrompt?.since ?? Infinity);
+    return { text: shown.text, source: entry.screenPrompt ? "screen" : "hook", since, queued: entry.queued,
+      quietSince: entry.lastProgressAt ?? entry.createdAt };
+  }
+
+  private looksBusy(agent: Agent, at: number): boolean {
+    if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || agent.removedAt !== undefined ||
+      agent.archivedAt !== undefined || !agent.online || at - agent.lastSeenAt >= PRESENCE_IDLE_MS) return false;
+    const entry = this.observations.get(agent.id);
+    return !entry || (!entry.superseded && entry.activeWaitToken === null);
   }
 
   /**
@@ -143,7 +219,7 @@ export class AgentActivityService {
 
   /** Current projection. `queued` may come from a snapshot to avoid rescanning the inbox. */
   forAgent(agent: Agent, queued = this.observation(agent.id).queued, at = Date.now()): AgentActivity {
-    const entry = this.observation(agent.id);
+    const entry = this.observation(agent.id, at);
     const count = Number.isFinite(queued) ? Math.max(0, queued) : 0;
     if (count > 0 && entry.queued === 0) entry.queueSince = at;
     if (count === 0) entry.queueSince = null;
@@ -158,7 +234,7 @@ export class AgentActivityService {
   private refresh(id: string, at: number, queued?: number): void {
     const agent = this.deps.identity.getAgent(id);
     if (agent.role !== "brain" && agent.role !== "worker") return;
-    const entry = this.observation(id);
+    const entry = this.observation(id, at);
     const before = entry.current;
     const after = this.forAgent(agent, queued ?? entry.queued, at);
     if (entry.lastLoggedState !== null && entry.lastLoggedState !== after.state) {
@@ -184,4 +260,10 @@ export class AgentActivityService {
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }
+}
+
+/** The agent did something Hivemind saw (or listens again): whatever prompt held it is behind it. */
+function forgetPrompt(entry: Observation): void {
+  entry.hookPrompt = null;
+  entry.screenPrompt = null;
 }

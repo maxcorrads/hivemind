@@ -57,8 +57,9 @@ function help() {
   hivemind mcp
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind cursor-stop-hook
+  hivemind prompt-hook
   hivemind conversations < agents.json
-  hivemind claude-settings read-only|development|full
+  hivemind claude-settings [read-only|development|full]
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -144,6 +145,19 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (cmd === "prompt-hook") {
+    // Claude Code's Notification hook (docs/needs-you.md#waiting-at-its-terminal): stdin is the notification; it prints
+    // nothing and always succeeds, so it is never in Claude's way.
+    const { promptHook, PROMPT_HOOK_INPUT_MAX } = await import("./mcp/prompt-hook.ts");
+    let input = "";
+    for await (const chunk of process.stdin) {
+      input += String(chunk);
+      if (input.length > PROMPT_HOOK_INPUT_MAX) return;
+    }
+    await promptHook(input).catch(() => undefined);
+    return;
+  }
+
   if (cmd === "conversations") {
     // Find last conversations on a remote host (docs/remote-hosts.md#conversations): Hivemind Server.app runs this with
     // the host's runtime, the agents on stdin, and reads the answer of the server's own scan from stdout.
@@ -155,10 +169,10 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "claude-settings") {
-    // A Claude launch with a permission profile (docs/worker-templates.md#permissions): its command runs this before
-    // Claude starts and passes the printed file to `--settings`.
-    const { writeClaudeProfileSettings } = await import("./client/claude-settings.ts");
-    console.log(writeClaudeProfileSettings(argv[1]));
+    // Every Claude launch with Hivemind's MCP (docs/worker-templates.md#permissions, docs/needs-you.md#waiting-at-its-terminal):
+    // its command runs this before Claude starts and passes the printed file to `--settings`.
+    const { writeClaudeSettings } = await import("./client/claude-settings.ts");
+    console.log(writeClaudeSettings(argv[1]));
     return;
   }
 

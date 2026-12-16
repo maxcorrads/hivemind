@@ -107,6 +107,19 @@ The hook does nothing outside a Hivemind session, after an interrupted or failed
 listens for that session, so other Cursor sessions on the machine are not affected. Without the hook, a Cursor session
 keeps the ordinary `wait` loop and its 60-second limit.
 
+### Claude Code's prompt hook
+
+A Claude session that shows a permission prompt waits until someone answers it, and Hivemind would not know why it does
+not move. So every Claude launch with Hivemind's MCP gets [Hivemind's settings file](needs-you.md#the-hivemind-settings-file),
+with a `Notification` hook (matcher `permission_prompt`) that runs `hivemind prompt-hook`. The hook hands the prompt's
+words to the session's MCP process over a private Unix socket (`/tmp/hivemind-idle-<uid>/<digest>.prompt.sock`, beside
+Cursor's), keyed by `HIVEMIND_TMUX_SESSION` as Cursor's stop hook is; the MCP process, which holds the session key,
+reports it (`POST /api/agent/prompt`), and [Needs you](needs-you.md#waiting-at-its-terminal) lists the agent as waiting at
+its terminal until it does anything again. Every MCP process in a Hivemind session listens once it has joined. The hook
+holds no credential, prints nothing, always exits 0, and does nothing outside a Hivemind session or for any other
+notification. A Claude started outside Hivemind's launches has no such hook: the broker's screen check finds its
+prompts, as it does Codex's.
+
 ### Tool set changes (#218)
 
 Near-duplicate tools were merged; the old names no longer exist, so restart every agent's MCP client after upgrading:

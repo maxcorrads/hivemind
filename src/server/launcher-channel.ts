@@ -15,13 +15,17 @@ const USAGE_PATH = "/api/launcher/usage";
 const HOSTS_PATH = "/api/launcher/hosts";
 const SESSIONS_PATH = "/api/launcher/sessions";
 const NEEDS_YOU_PATH = "/api/launcher/needs-you";
+const PROMPT_CHECKS_PATH = "/api/launcher/prompt-checks";
+const PROMPTS_PATH = "/api/launcher/prompts";
 /**
- * Only the usage post, the host catalog and the session list may be larger: up to 16 snapshots, each a few kilobytes
- * at most, 16 hosts, and 512 sessions with their labels.
+ * Only the usage post, the host catalog, the session list and the prompt checks' results may be larger: up to 16
+ * snapshots, each a few kilobytes at most, 16 hosts, 512 sessions with their labels, and 32 results with a prompt's
+ * words each.
  */
 const USAGE_BODY = 64 * 1024;
 const HOSTS_BODY = 32 * 1024;
 const SESSIONS_BODY = 256 * 1024;
+const PROMPTS_BODY = 128 * 1024;
 const SKEW_SECONDS = 60;
 const usageInput = z.object({ snapshots: z.array(usageSnapshotSchema).max(16) }).strict();
 
@@ -81,7 +85,8 @@ export class LauncherVerifier {
     if (!Number.isSafeInteger(at) || Math.abs(now - at) > SKEW_SECONDS) throw new HiveError(401, "Invalid launcher proof");
     const url = new URL(request.url), pathAndQuery = url.pathname + url.search;
     const body = await boundedBody(request.clone(), url.pathname === USAGE_PATH ? USAGE_BODY
-      : url.pathname === HOSTS_PATH ? HOSTS_BODY : url.pathname === SESSIONS_PATH ? SESSIONS_BODY : MAX_BODY);
+      : url.pathname === HOSTS_PATH ? HOSTS_BODY : url.pathname === SESSIONS_PATH ? SESSIONS_BODY
+      : url.pathname === PROMPTS_PATH ? PROMPTS_BODY : MAX_BODY);
     if (request.method === "GET" && body.byteLength !== 0) throw new HiveError(400, "GET launcher request has a body");
     const expected = launcherSignature(this.secret, request.method, pathAndQuery, timestamp, nonce, body);
     if (!timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex")))
@@ -158,6 +163,13 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
   app.put(SESSIONS_PATH, async c => {
     hive.terminalSessions.replace(await readLimitedJson(c.req.raw, SESSIONS_BODY));
     hive.needsYou.refresh();
+    return c.json({ ok: true });
+  });
+  // Needs you's prompt check (docs/needs-you.md#waiting-at-its-terminal): the agents whose panes the broker should read,
+  // then what it read there.
+  app.get(PROMPT_CHECKS_PATH, c => c.json(hive.needsYou.promptChecks()));
+  app.put(PROMPTS_PATH, async c => {
+    hive.needsYou.recordPromptChecks(await readLimitedJson(c.req.raw, PROMPTS_BODY));
     return c.json({ ok: true });
   });
   // What Server.app notifies of (docs/needs-you.md#notifications). With `after` the revision it holds, the answer waits

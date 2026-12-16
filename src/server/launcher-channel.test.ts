@@ -11,8 +11,8 @@ import { startServer } from "./serve.ts";
 import { deleteRows, findRow, readValue, setAgentPresence, updateRows } from "./test-fixtures.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { toLaunchAccount, type AccountUsage } from "../shared/accounts.ts";
-import { remoteHivemindMcp } from "../shared/hosts.ts";
-import { CLAUDE_SETTINGS_FLAG, type LaunchContext } from "../shared/launch-prompt.ts";
+import { remoteHivemindCli, remoteHivemindMcp } from "../shared/hosts.ts";
+import { hivemindClaudeSettings, type LaunchContext } from "../shared/launch-prompt.ts";
 import { packageVersion } from "../shared/package-root.ts";
 
 const SECRET = Buffer.alloc(32, 0x61);
@@ -421,8 +421,10 @@ test("a queued launch runs the command its account names, for a template, a brai
     contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
   assert.equal(claim.host, host.id);
-  assert.ok(String(claim.command).startsWith(`HIVEMIND_ROLE='worker' /opt/tools/claude-work ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --mcp-config '`),
-    String(claim.command).slice(0, 160));
+  // Hivemind's settings file, written by the host's own CLI (docs/needs-you.md#waiting-at-its-terminal), then the account's command.
+  const settings = hivemindClaudeSettings(remoteHivemindCli(packageVersion()), null);
+  assert.ok(String(claim.command).startsWith(`${settings.prepare} && HIVEMIND_ROLE='worker' /opt/tools/claude-work ${settings.flag} --model opus --effort high --mcp-config '`),
+    String(claim.command).slice(0, 400));
   assert.deepEqual(claim.account, { ...toLaunchAccount(claude), command: "/opt/tools/claude-work" });
   assert.match(String(claim.command), /\$support\/remote\//, "the host's MCP");
   const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
@@ -443,7 +445,7 @@ test("a queued launch runs the command its account names, for a template, a brai
   const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
   assert.equal(resume.kind, "launch");
   assert.equal(resume.host, host.id);
-  assert.ok(String(resume.command).startsWith(`HIVEMIND_ROLE='worker' claude-work ${CLAUDE_SETTINGS_FLAG} --model opus `));
+  assert.ok(String(resume.command).startsWith(`${settings.prepare} && HIVEMIND_ROLE='worker' claude-work ${settings.flag} --model opus `));
   assert.match(String(resume.command), /resume=/, "a resume prompt");
   assert.equal(resume.account.command, "claude-work");
 });

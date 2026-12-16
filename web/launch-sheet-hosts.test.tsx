@@ -188,7 +188,9 @@ test("Find last conversations asks each online host too; each card resumes where
   } });
   assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 employees\./);
   assert.doesNotMatch(f.host.textContent!, /last talked on/, "no note to pick a Host: each card follows its conversation");
-  assert.match(card(f.host, "Atlas").textContent!, /claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
+  // Hivemind's settings file comes first, written on the host by its own CLI.
+  assert.match(card(f.host, "Atlas").textContent!,
+    /claude2 \$\{hivemind_claude_settings:\+--settings\} \$\{hivemind_claude_settings:\+"\$hivemind_claude_settings"\} --resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
   assert.match(card(f.host, "Atlas").textContent!, /Last conversation on Build Mac\./);
   assert.match(card(f.host, "Bea").textContent!, /resume 01a16003-cd9d-7fa0-9b9e-652b67e9aa1b/);
   assert.match(card(f.host, "Bea").textContent!, /Last conversation on This Mac\./);

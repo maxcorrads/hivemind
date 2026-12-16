@@ -15,6 +15,8 @@ import {
   buildLaunchPrompt,
   CLAUDE_SETTINGS_FLAG,
   CODEX_MCP_ENV_VARS,
+  hivemindClaudeSettings,
+  launchBlockText,
   codexMcpOverrides,
   codexSessionTitle,
   commandWordProblem,
@@ -277,14 +279,52 @@ test("exactly claude passes --settings only when the broker sets HIVEMIND_CLAUDE
   }
 });
 
+test("every Claude launch with Hivemind's MCP gets Hivemind's settings file, and still starts when it cannot be written", () => {
+  const binding = { command: "/fixture/node", args: ["/fixture/cli.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
+  const input = { ...base, software: "claude", model: "opus", cdWorktree: false, hivemindMcp: binding, hivemindCli: "fake_hivemind" };
+  const block = buildLaunchBlock(input);
+  assert.ok(block.startsWith(`hivemind_claude_settings="$(fake_hivemind claude-settings || printf '%s' "\${HIVEMIND_CLAUDE_SETTINGS-}")" && ` +
+    "HIVEMIND_ROLE='brain' claude ${hivemind_claude_settings:+--settings} ${hivemind_claude_settings:+\"$hivemind_claude_settings\"} --model opus "),
+    block.slice(0, 300));
+  // An alias as Software gets the file too (the tap stays exactly claude's: the broker sets it for an account only).
+  assert.match(buildLaunchBlock({ ...input, software: "claude-work" }), /claude-settings \|\| printf .* claude-work \$\{hivemind_claude_settings:\+--settings\}/);
+  // The preview's variables are the CLI's: after the settings step, right before it, with a profile or without.
+  assert.match(launchBlockText(buildLaunchCommand(input), { A: "1" }), /claude-settings \|\| printf .*\)" && A='1' HIVEMIND_ROLE='brain' claude /);
+  assert.match(launchBlockText(buildLaunchCommand({ ...input, permissionProfile: "full" }), { A: "1" }),
+    /claude-settings full\)" && A='1' HIVEMIND_ROLE='brain' claude --settings /);
+  // Without Hivemind's MCP (a preview) the command is as before; Codex and others never run claude-settings.
+  assert.ok(buildLaunchBlock({ ...input, hivemindMcp: undefined }).startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} --model opus`));
+  for (const software of ["codex", "agent", "gemini"]) assert.doesNotMatch(buildLaunchBlock({ ...input, software }), /claude-settings/);
+
+  // What Claude gets, in zsh and bash: the file the CLI printed; when the CLI fails, the tap's file or nothing.
+  const written = "/Users/me/.hivemind/clients/claude-settings/hivemind-0123456789abcdef.json";
+  const tap = "/Users/me/Library/Application Support/Hivemind/accounts/a1/settings.json";
+  const capture = `function claude() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
+  const shells = process.platform === "darwin" ? [["zsh", "-f"], ["/bin/bash", "-f"]] : [["/bin/bash", "-f"]];
+  for (const [cli, tapValue, flag] of [
+    [`function fake_hivemind() { printf '%s\\n' '${written}'; }`, tap, ["--settings", written]],
+    ["function fake_hivemind() { echo 'cannot write it' >&2; return 1; }", tap, ["--settings", tap]],
+    ["function fake_hivemind() { return 1; }", undefined, []],
+  ] as const) {
+    for (const [shell, ...args] of shells) {
+      const env = childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: tapValue });
+      const result = spawnSync(shell, args, { input: `${cli}\n${capture}${block}`, encoding: "utf8", env });
+      assert.equal(result.status, 0, result.stderr);
+      const argv = JSON.parse(result.stdout) as string[];
+      assert.deepEqual(argv.slice(0, flag.length + 2), [...flag, "--model", "opus"], `${shell} ${cli}`);
+    }
+  }
+});
+
 test("an account's command runs in place of Software, which still decides the flags and the prompt", () => {
   const binding = { command: "/fixture/node", args: ["/fixture/cli.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
   const claude = { ...base, software: "claude", model: "opus", effort: "high", cdWorktree: false, hivemindMcp: binding,
     conversation: "e84afbd9-e1ab-41b2-a0a9-cae661925a44" };
   const plain = buildLaunchCommand(claude).command;
   const work = buildLaunchCommand({ ...claude, account: { driver: "claude", command: "claude-work" } }).command;
-  // Only the word that runs changes: the status-line tap, the model flags, the resume and the MCP binding are Claude's.
-  assert.ok(plain.startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --resume e84afbd9-`));
+  // Only the word that runs changes: Hivemind's settings file, the model flags, the resume and the MCP binding are Claude's.
+  const hivemind = hivemindClaudeSettings(undefined, null);
+  assert.ok(plain.startsWith(`${hivemind.prepare} && HIVEMIND_ROLE='brain' claude ${hivemind.flag} --model opus --effort high --resume e84afbd9-`));
   assert.equal(work, plain.replace("HIVEMIND_ROLE='brain' claude ", "HIVEMIND_ROLE='brain' claude-work "));
   assert.match(work, / --mcp-config '\{"mcpServers":\{"hivemind":/);
 

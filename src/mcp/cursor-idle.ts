@@ -70,7 +70,7 @@ export function cursorStopHookConfigured(cwd = process.cwd(), home = os.homedir(
 }
 
 /** Makes the socket directory, or refuses one that is not this user's private directory. */
-function privateDirectory(dir: string): void {
+export function privateDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = lstatSync(dir);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${dir} is not a directory`);
@@ -88,24 +88,9 @@ export type CursorIdleReply = { mail: string } | { idle: true } | { error: strin
  * previous wait, and a hook that goes away (Cursor killed or interrupted it) cancels its own.
  */
 export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait): { close(): void; listening: Promise<void> } {
-  privateDirectory(path.dirname(socketPath));
-  rmSync(socketPath, { force: true });
   let active: AbortController | undefined;
-  // A replacement process for the same session removes this socket file and binds its own at the same path. Closing a
-  // listener unlinks its path whatever file is there now (libuv does), so this server closes its listener only while
-  // the path still holds the socket it created; otherwise the listener, unreachable and unref'd, ends with the process.
-  let own: { dev: number; ino: number } | undefined;
-  let closed = false;
-  const stillOwn = () => {
-    try {
-      const file = lstatSync(socketPath);
-      return own !== undefined && file.dev === own.dev && file.ino === own.ino;
-    } catch { return false; }
-  };
-  let listened!: () => void;
-  const listening = new Promise<void>(resolve => { listened = resolve; });
   const connections = new Set<net.Socket>();
-  const server = net.createServer(connection => {
+  const listener = listenPrivately(socketPath, connection => {
     const controller = new AbortController();
     connections.add(connection);
     // A cancelled wait answers nothing: the hook that asked lets its turn end.
@@ -139,6 +124,39 @@ export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait):
       ).finally(() => { if (active === controller) active = undefined; });
     });
   });
+  return {
+    listening: listener.listening,
+    close() {
+      active?.abort();
+      for (const connection of connections) connection.destroy();
+      listener.close();
+    },
+  };
+}
+
+/**
+ * A Unix socket server at `socketPath`, in this user's private directory, for a hook of the agent's own session to
+ * reach this MCP process (Cursor's stop hook here, Claude Code's prompt hook in ./prompt-hook.ts). A stale file at the
+ * path is replaced. The socket is 0600, and the listener does not keep the process alive.
+ */
+export function listenPrivately(socketPath: string, onConnection: (connection: net.Socket) => void):
+  { close(): void; listening: Promise<void> } {
+  privateDirectory(path.dirname(socketPath));
+  rmSync(socketPath, { force: true });
+  // A replacement process for the same session removes this socket file and binds its own at the same path. Closing a
+  // listener unlinks its path whatever file is there now (libuv does), so this server closes its listener only while
+  // the path still holds the socket it created; otherwise the listener, unreachable and unref'd, ends with the process.
+  let own: { dev: number; ino: number } | undefined;
+  let closed = false;
+  const stillOwn = () => {
+    try {
+      const file = lstatSync(socketPath);
+      return own !== undefined && file.dev === own.dev && file.ino === own.ino;
+    } catch { return false; }
+  };
+  let listened!: () => void;
+  const listening = new Promise<void>(resolve => { listened = resolve; });
+  const server = net.createServer(onConnection);
   server.on("error", () => undefined);
   server.listen(socketPath, () => {
     try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ }
@@ -151,8 +169,6 @@ export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait):
     listening,
     close() {
       closed = true;
-      active?.abort();
-      for (const connection of connections) connection.destroy();
       if (stillOwn()) server.close();
     },
   };

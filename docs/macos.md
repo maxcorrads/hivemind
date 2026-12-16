@@ -38,15 +38,23 @@ listens on, and the last error line when there is one. From the menu you can:
 - **Hosts (N)**: each remote host with its status, **Reconnect** and
   **Remove…**, then **Add Host…** and **Show Hosts Log**: see
   [Remote hosts](#remote-hosts).
+- **Debug → Save Screen as Test Fixture**: a running session's screen, redacted,
+  as a test fixture for the CLI screen patterns, saved under
+  `~/Library/Application Support/Hivemind/screen-fixtures` and shown in Finder:
+  see [Screen patterns](needs-you.md#screen-patterns).
 
 It also posts the [Needs you](needs-you.md) notifications: one macOS
 notification for each new item that waits for Human (a blocked task, a
-question, a session left behind, a host with a problem), whether or not a
+question, an agent not listening or waiting at a prompt in its terminal, a
+session left behind, a host with a problem), whether or not a
 Hivemind.app window is open, and none while Hivemind.app is in front. macOS asks
 for permission on the first one; a refusal is respected. Clicking one opens
 Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
 are still open, the app sends the server the terminal broker's session list
-whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)).
+whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)),
+and once a minute it reads the screens of the agents the server names as
+busy but quiet, for a prompt nobody answers
+([Waiting at its terminal](needs-you.md#waiting-at-its-terminal)).
 
 A second status line, **Terminals: …**, shows the [terminal broker](terminal-broker.md):
 how many Hivemind tmux sessions run and how many are open in Hivemind.app, or
@@ -258,7 +266,8 @@ and offers no launch until it is fixed. The text is remembered
 per software in this browser (the sheet says so under the field, with a
 reminder not to put secrets there) and comes back when that software is chosen
 again. The command preview shows the variables before the command, each single-quoted
-(`cd -- '<path>' && NAME='value' codex …`); a launch sends them beside the
+(`cd -- '<path>' && NAME='value' codex …`; for Claude, after Hivemind's settings
+step); a launch sends them beside the
 command, and the broker hands them to the new session through a
 private file, loaded before the `cd`, never on a command line or in
 tmux's environment

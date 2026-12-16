@@ -41,6 +41,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYouNotifier.install()
     model.needsYou.start()
     model.sessionReport.serverChanged()
+    model.promptWatch.start()
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
@@ -68,6 +69,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.usage.stop()
     model.needsYou.stop()
     model.sessionReport.stop()
+    model.promptWatch.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild else {
@@ -133,10 +135,28 @@ private struct ServerMenu: View {
       .disabled(!model.canInstallCommandLineTool)
     Divider()
     HostsMenu(model: model)
+    DebugMenu(model: model)
     Divider()
     Button("About Hivemind Server") { model.showAbout() }
     Button("Quit Hivemind Server") { model.quit() }
       .keyboardShortcut("q")
+  }
+}
+
+/// Debug: a session's screen saved as a redacted test fixture for the screen patterns (docs/needs-you.md#screen-patterns).
+private struct DebugMenu: View {
+  @ObservedObject var model: ServerMenuModel
+
+  var body: some View {
+    Menu("Debug") {
+      Menu("Save Screen as Test Fixture") {
+        let sessions = model.fixtureSessions
+        if sessions.isEmpty { Text("No running session") }
+        ForEach(sessions, id: \.title) { entry in
+          Button(entry.title) { model.saveScreenFixture(entry.session) }
+        }
+      }
+    }
   }
 }
 

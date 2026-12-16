@@ -4,7 +4,7 @@ import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Agent, Channel, Message, Project } from "../src/shared/types.ts";
-import { launchBlockText, type LaunchContext } from "../src/shared/launch-prompt.ts";
+import { hivemindClaudeSettings, launchBlockText, type LaunchContext } from "../src/shared/launch-prompt.ts";
 import { ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import type { DesktopNotifications } from "./desktop-notifications.ts";
 import {
@@ -499,12 +499,12 @@ test("storage that throws never breaks the environment field", async () => {
   }
 });
 
-test("the preview starts the command with the variables, single-quoted", async () => {
+test("the preview puts the variables right before the CLI, after Hivemind's settings step, single-quoted", async () => {
   localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", environments: { claude: ENV_TEXT } }));
   installBridge();
   const sheet = await mountLaunchSheet();
   const [block] = sheet.blocks();
-  assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && TOOL_DISABLE_CACHE='1' ` +
+  assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && ${hivemindClaudeSettings(undefined, null).prepare} && TOOL_DISABLE_CACHE='1' ` +
     `TOOL_CONFIG_CONTENT='{"snapshot":false,"x":"${ENV_MARKER}"}' QUOTE='it'\\''s $HOME \`id\` 😀' HIVEMIND_ROLE='brain' claude `), block);
 });
 

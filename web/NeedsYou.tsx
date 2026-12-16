@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouBlocked, type NeedsYouDisconnected, type NeedsYouHost,
-  type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
+  type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouStalled, type NeedsYouView,
 } from "../src/shared/needs-you.ts";
 import type { Agent, Message, Project } from "../src/shared/types.ts";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
@@ -49,8 +49,8 @@ export function runningLine(group: NeedsYouProject): string {
 
 /**
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
- * their worker needs, question sets answered on the card, agents that are not listening, sessions still open whose
- * agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
+ * their worker needs, question sets answered on the card, agents that are not listening or wait at a prompt in their
+ * terminal, sessions still open whose agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
  * this view only shows it.
  */
 export function NeedsYou({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent }: Props) {
@@ -191,6 +191,7 @@ function ItemCard({ item, agents, projects, onOpenThread, onMessageBrain, onResu
     </article>;
   }
   if (item.kind === "stalled") return <StalledCard item={item} agents={agents} projects={projects} onResume={onResume} />;
+  if (item.kind === "prompt") return <PromptCard item={item} agents={agents} projects={projects} onResume={onResume} />;
   return <DisconnectedCard item={item} agents={agents} onResume={onResume} onOpenAgent={onOpenAgent} />;
 }
 
@@ -200,6 +201,8 @@ type Presence = (agent: Agent) => unknown[];
 const disconnectedPresence: Presence = agent => [agent.online, agent.lastSeenAt, agent.terminalSession ?? null];
 /** An agent that is not listening is online, and heard from every few minutes: whether it is still online and stalled. */
 const stalledPresence: Presence = agent => [agent.online, agent.activity?.state ?? null, agent.terminalSession ?? null];
+/** An agent waiting at a prompt: whether it is still online, in the same session (its activity may change with time alone). */
+const promptPresence: Presence = agent => [agent.online, agent.terminalSession ?? null];
 
 /** What a confirmation is about: the exact session, what vouches for it, and the agent's presence. */
 function stopIdentity(agent: Agent, target: ReturnType<typeof stopTarget>, presence: Presence = disconnectedPresence): string | null {
@@ -343,8 +346,8 @@ function UnnamedWarning({ actions, agent, session, where }: { actions: ReturnTyp
 /** How long Wake up stays off after a line may have been typed: time for the agent to take the turn and call wait. */
 export const WAKE_PAUSE_MS = 30_000;
 
-/** Why an action on a stalled agent's session cannot run, or null when it can. */
-function sessionBlocker(item: NeedsYouStalled, terminals: TerminalState, target: unknown, action: string): string | null {
+/** Why an action on the session of a stalled agent, or of one waiting at a prompt, cannot run, or null when it can. */
+function sessionBlocker(item: NeedsYouStalled | NeedsYouPrompt, terminals: TerminalState, target: unknown, action: string): string | null {
   if (!item.session) return `Hivemind knows no terminal session of ${item.agent.name}: it may run outside Hivemind's terminals, ` +
     "or Hivemind Server has not reported its sessions yet";
   if (!terminals.native) return `${action} needs Hivemind.app`;
@@ -381,10 +384,7 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
   const line = wakeUpLine(item.queued);
   const wakeBlocker = agent.role === "human" ? "Human is never woken" : sessionBlocker(item, terminals, target, "Wake up");
   const resumeBlocker = sessionBlocker(item, terminals, target, "Resume");
-  // The Terminals sheet attaches by name: only when the broker lists one live session of that name, the card's exact one.
-  const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
-  const openBlocker = namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
-    : sessionBlocker(item, terminals, target, "Open terminal");
+  const opener = openBlocker(item, terminals, target);
   const wake = async () => {
     actions.setMessage(null);
     const hub = actions.current();
@@ -430,13 +430,66 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
         onClick={() => void wake()}>{waking ? "Waking…" : paused ? "Woken" : "Wake up"}</button>
       <button type="button" className="btn" disabled={busy || waking || Boolean(resumeBlocker)} title={resumeBlocker ?? undefined}
         onClick={() => ask("resume")}>Resume…</button>
-      <button type="button" className="btn" disabled={Boolean(openBlocker)} title={openBlocker ?? undefined}
+      <button type="button" className="btn" disabled={Boolean(opener)} title={opener ?? undefined}
         onClick={() => setTerminal(item.session!.name)}>Open terminal</button>
     </div>
     {confirm && target && item.session && <div className="needs-you-confirm" role="group" aria-label="Confirm resume">
       <UnnamedWarning actions={actions} agent={agent} session={item.session.name} where={where} />
       <p>Resuming stops {item.session.name}{where} first, then opens Launch agent for {agent.name}{where}, which looks up its last
         conversation and the account that holds it: check them there before you launch.</p>
+      <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>Keep running</button>
+      <button type="button" className="btn btn-danger" disabled={busy || confirm.identity !== actions.identity}
+        onClick={() => void actions.run("resume")}>Stop and resume</button>
+    </div>}
+    {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
+    {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
+      onClose={() => setTerminal(null)} />}
+  </article>;
+}
+
+/** Why Open terminal is off for a card's session: another live session of its name could open instead, or the usual reasons. */
+function openBlocker(item: NeedsYouStalled | NeedsYouPrompt, terminals: TerminalState, target: unknown): string | null {
+  // The Terminals sheet attaches by name: only when the broker lists one live session of that name, the card's exact one.
+  const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
+  return namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
+    : sessionBlocker(item, terminals, target, "Open terminal");
+}
+
+/**
+ * An agent waiting at a prompt in its terminal (docs/needs-you.md#waiting-at-its-terminal): a permission, trust or update
+ * question, or a menu, that its CLI shows and nobody answers. The card shows the prompt's words, as Claude Code's hook
+ * reported them or as the broker read them on screen. Open terminal shows the session, to answer it there; Resume stops
+ * the session after a confirmation, then opens Launch agent on its host. Nothing is ever typed from here: an answer to a
+ * prompt is Human's own.
+ */
+function PromptCard({ item, agents, projects, onResume }: { item: NeedsYouPrompt; agents: Agent[]; projects: Project[] } &
+  Pick<Props, "onResume">) {
+  const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
+  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume);
+  const { target, confirm, busy, ask, terminals } = actions;
+  const [terminal, setTerminal] = useState<string | null>(null);
+  const where = item.session?.host ? ` on ${item.session.host.label}` : "";
+  const resumeBlocker = sessionBlocker(item, terminals, target, "Resume");
+  const opener = openBlocker(item, terminals, target);
+  const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
+  return <article className="needs-you-card" aria-label={`Waiting at its terminal: ${agent.name}`}>
+    <div className="needs-you-card-top"><span className="tone-chip warn">Waiting at its terminal</span>
+      <span>since <RelativeTime at={item.since} /></span></div>
+    <h3>{agent.name} is waiting at a prompt in its terminal</h3>
+    <blockquote className="needs-you-prompt">{item.text}</blockquote>
+    {item.queued > 0 && <p className="needs-you-needed">{mail} queued for {agent.name} meanwhile.</p>}
+    <p className="needs-you-meta">{item.source === "hook" ? "Reported by Claude Code" : "Read on its screen"} · {item.session
+      ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
+    <div className="needs-you-actions">
+      <button type="button" className="btn" disabled={Boolean(opener)} title={opener ?? "Answer the prompt there"}
+        onClick={() => setTerminal(item.session!.name)}>Open terminal</button>
+      <button type="button" className="btn" disabled={busy || Boolean(resumeBlocker)} title={resumeBlocker ?? undefined}
+        onClick={() => ask("resume")}>Resume…</button>
+    </div>
+    {confirm && target && item.session && <div className="needs-you-confirm" role="group" aria-label="Confirm resume">
+      <UnnamedWarning actions={actions} agent={agent} session={item.session.name} where={where} />
+      <p>Resuming stops {item.session.name}{where} first, with the prompt still open, then opens Launch agent for {agent.name}{where},
+        which looks up its last conversation and the account that holds it: check them there before you launch.</p>
       <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>Keep running</button>
       <button type="button" className="btn btn-danger" disabled={busy || confirm.identity !== actions.identity}
         onClick={() => void actions.run("resume")}>Stop and resume</button>

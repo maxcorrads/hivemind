@@ -46,6 +46,15 @@ cookies and agent bearer tokens:
   and `GET /api/launcher/needs-you` long-polls what Hivemind Server.app notifies
   of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
   `SessionReportService` and `NeedsYouNotices` after the instance proof.
+- `GET /api/launcher/prompt-checks` names, once a minute, the agents whose panes
+  the broker reads for a prompt, and `PUT /api/launcher/prompts` (a 128 KiB body)
+  takes what it read: for [Waiting at its terminal](needs-you.md#waiting-at-its-terminal),
+  sent by `PromptWatchService` after the instance proof. The broker's
+  `checkPrompt` reads a pane as Wake up does, by the same
+  [screen patterns](needs-you.md#screen-patterns), types nothing, and reads a
+  session at most once a minute; its log names the rule that decided. The
+  Debug menu's **Save Screen as Test Fixture** reads a pane the same way and
+  saves it redacted.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex
@@ -642,6 +651,10 @@ single-quoted:
 ```sh
 cd -- '<path>' && NO_COLOR='1' TOOL_CONFIG_CONTENT='{"snapshot":false}' codex …
 ```
+
+A Claude launch's command starts with Hivemind's settings step
+([The Hivemind settings file](needs-you.md#the-hivemind-settings-file)); the
+variables then come after it, right before the CLI they are for.
 
 That text is for a person to read; nothing runs it.
 

@@ -108,8 +108,12 @@ test("a brain's launch carries its template's profile in each CLI's own terms, a
   assert.doesNotMatch(claude, /HIVEMIND_CLAUDE_SETTINGS/);
   assert.match(command("claude-alias"), / claude-settings read-only\)" && HIVEMIND_ROLE='worker' claude-work --settings "\$hivemind_claude_settings" /);
   assert.ok(command("legacy").startsWith("HIVEMIND_ROLE='worker' codex --dangerously-bypass-approvals-and-sandbox '"));
-  assert.ok(command("legacy-claude").startsWith("HIVEMIND_ROLE='worker' claude ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "),
-    "an unmanaged Claude template keeps only the tap's own flag");
+  // An unmanaged Claude template gets no profile, only Hivemind's settings file (the prompt hook and the tap), and starts
+  // without it when it cannot be written.
+  const legacy = command("legacy-claude");
+  assert.ok(legacy.startsWith(`hivemind_claude_settings="$(${cli}`), legacy.slice(0, 200));
+  assert.match(legacy, / claude-settings \|\| printf '%s' "\$\{HIVEMIND_CLAUDE_SETTINGS-\}"\)" && HIVEMIND_ROLE='worker' claude \$\{hivemind_claude_settings:\+--settings\} /);
+  assert.doesNotMatch(legacy, /claude-settings (?:read-only|development|full)/);
 
   const listed = f.hive.workerOrchestration.templates(f.brain);
   assert.equal(listed.maxPermissionProfile, "development");

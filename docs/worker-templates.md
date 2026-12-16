@@ -167,7 +167,9 @@ template's launch from **From a template…**, a brain's request, a resume after
 
 **Claude.** The session's shell first runs `hivemind claude-settings <profile>` with this Hivemind's own CLI (the
 remote runtime's on a [remote host](remote-hosts.md#launch)), which writes a settings file and prints its path; Claude
-then starts with `--settings <that file>`, and does not start at all when the file could not be written. The file holds
+then starts with `--settings <that file>`, and does not start at all when the file could not be written. Every Claude
+launch with Hivemind's MCP gets such a file, profile or not, for Hivemind's prompt hook
+([The Hivemind settings file](needs-you.md#the-hivemind-settings-file)); only a profile makes it required. The file holds
 the profile's `permissions`:
 
 - Read-only and Development use the `dontAsk` mode: a tool that no allow rule covers is refused at once instead of

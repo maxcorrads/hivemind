@@ -362,6 +362,17 @@ test("the alias hint is shown only for a driver with accounts", async t => {
   assert.doesNotMatch(f.host.textContent!, /launches without/, "Codex has no accounts");
 });
 
+/**
+ * A Claude launch's command after Hivemind's settings step (docs/needs-you.md#the-hivemind-settings-file), which every
+ * Claude launch with Hivemind's MCP starts with; the CLI then gets the file the step wrote.
+ */
+const afterSettings = (command: string) => {
+  const step = /^hivemind_claude_settings="\$\(.+? claude-settings \|\| printf '%s' "\$\{HIVEMIND_CLAUDE_SETTINGS-\}"\)" && /.exec(command);
+  assert.ok(step, command.slice(0, 200));
+  return command.slice(step[0].length);
+};
+const SETTINGS_FLAG = '${hivemind_claude_settings:+--settings} ${hivemind_claude_settings:+"$hivemind_claude_settings"}';
+
 const workers = (human: Agent): Agent[] => ["Atlas", "Bea"].map(name => ({ ...human, id: name.toLowerCase(), name, role: "worker",
   seniority: "mid", focus: "frontend", project: "acme" }));
 const claudeWork = spec({ driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
@@ -421,7 +432,7 @@ test("Resume gives each new session its own driver's account and command, and le
   assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh '"), atlas!.command.slice(0, 100));
   assert.equal(atlas!.account?.command, "codex-work");
   // Claude's flags stay Claude's: the tap, the resume and the MCP binding go to the wrapper.
-  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' claude-work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 100));
+  assert.ok(afterSettings(bea!.command).startsWith(`HIVEMIND_ROLE='worker' claude-work ${SETTINGS_FLAG} `), bea!.command.slice(0, 100));
   assert.match(bea!.command, / --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 --mcp-config '/);
   assert.equal(bea!.account?.command, "claude-work");
   // Cy's session is reused: nothing runs, so its launch carries no account and stays as the card built it.
@@ -467,13 +478,13 @@ test("Find last conversations fills each card with its conversation and CLI, and
   assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
   await f.setInput("Software", "codex");
   const bea = card(f.host, "Bea").textContent!;
-  assert.match(bea, /HIVEMIND_ROLE='worker' claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 /, "Claude 2's home holds it");
+  assert.ok(bea.includes(`HIVEMIND_ROLE='worker' claude2 ${SETTINGS_FLAG} --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 `), "Claude 2's home holds it");
   assert.doesNotMatch(bea, /gpt-6-sol/, "a Codex model does not follow the card to Claude");
   await f.click("Start 2 in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
   assert.match(launch.launches[0]!.command, /resume 01a13757-5872-7e90-8bde-22d6bdb43926/);
-  assert.match(launch.launches[1]!.command, /claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
+  assert.ok(afterSettings(launch.launches[1]!.command).includes(`claude2 ${SETTINGS_FLAG} --resume d82369bf-ae2a-4505-9cf8-a007d0ede585`));
 });
 
 test("Find last conversations pins the account whose folder holds each conversation; another account is refused", async t => {
@@ -575,12 +586,12 @@ test("Find last conversations resumes a conversation in an account's folder unde
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
   const [atlas, bea] = launch.launches;
-  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 80));
+  assert.ok(afterSettings(bea!.command).startsWith(`HIVEMIND_ROLE='worker' /opt/work ${SETTINGS_FLAG} `), bea!.command.slice(0, 80));
   assert.match(bea!.command, new RegExp(`--resume ${beaConversation} `));
   assert.deepEqual(bea!.account, { id: f.accounts[1]!.id, driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "",
     command: "/opt/work" });
   // Atlas has no conversation of its own: the sheet's Auto picks, Sequential takes the first account.
-  assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' claude "), atlas!.command.slice(0, 80));
+  assert.ok(afterSettings(atlas!.command).startsWith("HIVEMIND_ROLE='worker' claude "), atlas!.command.slice(0, 80));
   assert.equal(atlas!.account?.label, "Claude default");
   assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: null, record: true }, { driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
@@ -599,7 +610,7 @@ test("in the fixed-agent panel Find last conversations sets the Software field a
   await f.click("Start in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
-  assert.ok(launch.launches[0]!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work "));
+  assert.ok(afterSettings(launch.launches[0]!.command).startsWith("HIVEMIND_ROLE='worker' /opt/work "));
   assert.equal(launch.launches[0]!.account?.command, "/opt/work");
   assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
@@ -683,9 +694,9 @@ test("a running employee's launch never names a pinned account's command, so a s
   assert.ok(launch && "launches" in launch);
   const [atlas, bea] = launch.launches;
   assert.equal(atlas!.session, "hm-acme-atlas");
-  assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' claude "), atlas!.command.slice(0, 60));
+  assert.ok(afterSettings(atlas!.command).startsWith("HIVEMIND_ROLE='worker' claude "), atlas!.command.slice(0, 60));
   assert.equal("account" in atlas!, false);
-  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work "));
+  assert.ok(afterSettings(bea!.command).startsWith("HIVEMIND_ROLE='worker' /opt/work "));
   assert.equal(bea!.account?.command, "/opt/work");
 });
 

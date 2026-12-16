@@ -1,0 +1,197 @@
+import Foundation
+import Testing
+@testable import HivemindKit
+
+// Needs you's "Waiting at its terminal" on Server.app's side (docs/needs-you.md#waiting-at-its-terminal): the broker's
+// read-only prompt check of an agent's pane, its rate limit, the round that asks the server whom to check and reports
+// back, and the Debug menu's fixture of a pane.
+
+private let atlas = SessionName("hm-acme-atlas")!
+
+/// Claude Code asking permission for a command, in its box.
+private let permissionScreen = """
+  ⏺ I will publish the package now.
+
+  ╭──────────────────────────────────────────────────────────╮
+  │ Bash command                                             │
+  │                                                          │
+  │   npm publish                                            │
+  │                                                          │
+  │ Do you want to proceed?                                  │
+  │ ❯ 1. Yes                                                 │
+  │   2. Yes, and don't ask again for npm commands           │
+  │   3. No, and tell Claude what to do differently (esc)    │
+  ╰──────────────────────────────────────────────────────────╯
+  """
+
+@MainActor
+struct BrokerPromptCheckTests {
+  private func harness() async -> (BrokerHarness, BrokerSessionExpectation) {
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: "Atlas")
+    await h.start()
+    return (h, BrokerSessionExpectation(host: nil, createdAt: Int64(h.tmux.sessions["hm-acme-atlas"]!.created) * 1000))
+  }
+
+  /// One check a minute later than the last, so the rate limit lets it through.
+  private func check(_ h: BrokerHarness, _ expect: BrokerSessionExpectation) async -> PromptCheckOutcome {
+    h.scheduler.clock = h.scheduler.clock.addingTimeInterval(PromptCheck.minInterval)
+    return await h.broker.checkPrompt(atlas, expect: expect)
+  }
+
+  @Test func aPromptOnTheAgentsPaneIsReadWithItsWordsAndNothingIsEverTyped() async {
+    let (h, expect) = await harness()
+    h.tmux.sessions["hm-acme-atlas"]!.screen = permissionScreen
+    #expect(await check(h, expect) == .prompt(text: "Bash command\nnpm publish\nDo you want to proceed?\n❯ 1. Yes\n" +
+      "2. Yes, and don't ask again for npm commands\n3. No, and tell Claude what to do differently (esc)", rule: "prompt.do-you-want"))
+    #expect(h.logs.contains("[broker] prompt check of hm-acme-atlas: prompt (rule prompt.do-you-want, patterns v\(CLIScreenPatterns.current.version))"))
+    #expect(!h.logs.contains { $0.contains("npm publish") }, "the log names the rule, never the screen")
+    // By name once, then by the pane's id: the same reads as Wake up's.
+    let pane = h.tmux.sessions["hm-acme-atlas"]!.pane
+    #expect(h.tmux.calls("display-message").map { $0[3] } == ["=hm-acme-atlas:", pane])
+
+    h.tmux.sessions["hm-acme-atlas"]!.screen = nil
+    #expect(await check(h, expect) == .clear(rule: "footer.context-left"), "Codex at its composer")
+    h.tmux.sessions["hm-acme-atlas"]!.screen = ["• Working (12s • esc to interrupt)", "", "› Ask Codex to do anything", ""].joined(separator: "\n")
+    #expect(await check(h, expect) == .clear(rule: "busy.interrupt"), "a turn runs")
+    h.tmux.sessions["hm-acme-atlas"]!.screen = "Last login: Mon Dec 14 09:12:44\nme@mac acme % "
+    #expect(await check(h, expect) == .unknown(rule: "composer.none"))
+    h.tmux.sessions["hm-acme-atlas"]!.command = "-zsh"
+    #expect(await check(h, expect) == .clear(rule: "pane.shell"), "the CLI exited: no prompt")
+    h.tmux.sessions["hm-acme-atlas"]!.command = "codex"
+    h.tmux.sessions["hm-acme-atlas"]!.inMode = true
+    #expect(await check(h, expect) == .unknown(rule: "pane.copy-mode"))
+    h.tmux.sessions["hm-acme-atlas"]!.inMode = false
+    #expect(await check(h, BrokerSessionExpectation(host: nil, createdAt: expect.createdAt - 1000)) == .unknown(rule: "session.changed"),
+            "another session made under the name is not the one asked about")
+    #expect(await check(h, BrokerSessionExpectation(host: "20000000-0000-4000-8000-000000000001", createdAt: expect.createdAt))
+            == .unknown(rule: "host.unreachable"), "a host this broker does not have")
+    #expect(h.tmux.calls("set-buffer").isEmpty && h.tmux.calls("if-shell").isEmpty && h.tmux.calls("send-keys").isEmpty, "never typed")
+  }
+
+  @Test func aSessionIsReadAtMostOnceAMinuteWhateverTheServerAsks() async {
+    let (h, expect) = await harness()
+    #expect(await h.broker.checkPrompt(atlas, expect: expect) == .clear(rule: "footer.context-left"))
+    let reads = h.tmux.calls.count
+    h.scheduler.clock = h.scheduler.clock.addingTimeInterval(PromptCheck.minInterval - 1)
+    #expect(await h.broker.checkPrompt(atlas, expect: expect) == .unknown(rule: "check.rate-limited"))
+    #expect(h.tmux.calls.count == reads, "nothing read")
+    h.scheduler.clock = h.scheduler.clock.addingTimeInterval(1)
+    #expect(await h.broker.checkPrompt(atlas, expect: expect) == .clear(rule: "footer.context-left"))
+  }
+
+  @Test func theDebugMenuSavesAPaneAsARedactedFixture() async throws {
+    let (h, expect) = await harness()
+    h.tmux.sessions["hm-acme-atlas"]!.screen = permissionScreen
+    let redaction = ScreenRedaction(home: "/Users/me", names: ["me"])
+    guard case .success(let fixture) = await h.broker.screenFixture(atlas, expect: expect, redaction: redaction,
+                                                                      at: Date(timeIntervalSince1970: 1_765_900_000)) else {
+      Issue.record("no fixture"); return
+    }
+    #expect(fixture.expect.readiness == "prompt" && fixture.expect.rule == "prompt.do-you-want")
+    #expect(fixture.shown.contains("Do you want to proceed?") && !fixture.shown.contains("publish"), "the command is masked")
+    #expect(h.logs.contains("[broker] saved the screen of hm-acme-atlas as a test fixture"))
+    h.tmux.sessions["hm-acme-atlas"]!.inMode = true
+    guard case .failure(let error) = await h.broker.screenFixture(atlas, expect: expect, redaction: redaction, at: Date()) else {
+      Issue.record("copy mode was saved"); return
+    }
+    #expect(error.code == .notReady)
+  }
+}
+
+/// The server's side of the round: its instance proof, the checks it answers, and the results it takes.
+private actor PromptHTTPFake: LauncherHTTP {
+  let secret: InstanceSecret
+  var requests: [URLRequest] = []
+  var checks = #"{"checks":[]}"#
+  var status = 200
+
+  init(secret: InstanceSecret) { self.secret = secret }
+
+  func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+    requests.append(request)
+    let url = request.url!
+    if url.path == "/api/health/instance" {
+      let nonce = InstanceNonce(hex: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!)!
+      return (200, Data("{\"proof\":\"\(InstanceProof.proof(secret: secret, nonce: nonce, port: ServerPort(url.port!)!))\"}".utf8))
+    }
+    if url.path == PromptWatchService.checksPath { return (status, Data(checks.utf8)) }
+    if url.path == PromptWatchService.resultsPath { return (200, Data(#"{"ok":true}"#.utf8)) }
+    return (404, Data())
+  }
+
+  func answer(_ checks: String, status: Int = 200) { self.checks = checks; self.status = status }
+  func recorded(_ path: String) -> [URLRequest] { requests.filter { $0.url?.path == path } }
+}
+
+/// What a fake broker was asked.
+@MainActor private final class Asked {
+  var checks: [String] = []
+}
+
+@MainActor
+struct PromptWatchServiceTests {
+  let secret = InstanceSecret.generate()
+  private var server: LauncherService.Server { .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) }
+
+  @Test func aRoundChecksTheAgentsTheServerNamesOneAtATimeAndReportsWhatTheBrokerFound() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    let host = "20000000-0000-4000-8000-000000000001"
+    await http.answer(#"""
+      {"checks":[
+        {"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1700000000000}},
+        {"agentId":"a2","session":{"name":"hm-acme-forge","host":"\#(host)","createdAt":1700000001000}},
+        {"agentId":"a3","session":{"name":"not a session","createdAt":5}},
+        {"agentId":"a4","session":{"name":"hm-acme-quill","host":"../etc","createdAt":5}},
+        {"agentId":"a5","session":{"name":"hm-acme-quill","createdAt":6}}
+      ]}
+      """#)
+    let asked = Asked()
+    let current = server
+    let watch = PromptWatchService(server: { current }, check: { session, expect in
+      asked.checks.append("\(expect.host ?? "here")/\(session)@\(expect.createdAt)")
+      switch session.rawValue {
+      case "hm-acme-atlas": return .prompt(text: "Do you want to proceed?\n❯ 1. Yes", rule: "prompt.do-you-want")
+      case "hm-acme-forge": return .clear(rule: "busy.interrupt")
+      default: return .unknown(rule: "check.rate-limited")
+      }
+    }, http: http, now: { Date(timeIntervalSince1970: 1_700_000_100) })
+    try await watch.roundOnce()
+    #expect(asked.checks == ["here/hm-acme-atlas@1700000000000", "\(host)/hm-acme-forge@1700000001000", "here/hm-acme-quill@6"],
+            "malformed names and hosts are never read")
+    let posts = await http.recorded(PromptWatchService.resultsPath)
+    #expect(posts.count == 1 && posts[0].httpMethod == "PUT" && posts[0].value(forHTTPHeaderField: "X-Hivemind-Signature")?.count == 64)
+    let body = try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]]
+    let results = body["results"]!
+    #expect(results.map { $0["agentId"] as? String } == ["a1", "a2"], "a check the broker held back is not reported")
+    #expect(results[0]["state"] as? String == "prompt" && results[0]["text"] as? String == "Do you want to proceed?\n❯ 1. Yes")
+    #expect(results[0]["rule"] as? String == "prompt.do-you-want" && results[0]["at"] as? Int == 1_700_000_100_000)
+    #expect((results[1]["session"] as? [String: Any])?["host"] as? String == host)
+    #expect(results[1]["state"] as? String == "clear" && results[1]["text"] == nil)
+  }
+
+  @Test func nothingIsReportedWhenNothingWasReadAndAFailedListIsAnError() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    let current = server
+    let asked = Asked()
+    let watch = PromptWatchService(server: { current }, check: { session, _ in asked.checks.append(session.rawValue); return .clear(rule: "composer.box") },
+                                   http: http)
+    try await watch.roundOnce()
+    let reported = await http.recorded(PromptWatchService.resultsPath)
+    #expect(asked.checks.isEmpty && reported.isEmpty)
+    await http.answer("{}", status: 500)
+    await #expect(throws: (any Error).self) { try await watch.roundOnce() }
+    // Without a broker the round stops: nothing is reported for what was not read.
+    await http.answer(#"{"checks":[{"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1}}]}"#)
+    let idle = PromptWatchService(server: { current }, check: { _, _ in nil }, http: http)
+    try await idle.roundOnce()
+    let unreported = await http.recorded(PromptWatchService.resultsPath)
+    #expect(unreported.isEmpty)
+    // No server, no request.
+    let none = PromptWatchService(server: { nil }, check: { _, _ in .clear(rule: "composer.box") }, http: http)
+    let before = await http.requests.count
+    try await none.roundOnce()
+    let after = await http.requests.count
+    #expect(after == before)
+  }
+}

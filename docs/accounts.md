@@ -740,9 +740,10 @@ says why. The file holds:
 - `hooks.StopFailure`: one entry with matcher `rate_limit` that runs `/bin/sh <tap> limit-error <account folder>`. Claude
   merges it with the other hooks.
 
-A worker template with a [permission profile](worker-templates.md#permissions) passes Claude one settings file of its
-own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`: written in the session from the tap's file and the profile's
-permissions, so the tap keeps working.
+A launch with Hivemind's MCP passes Claude one settings file of its own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`:
+[Hivemind's settings file](needs-you.md#the-hivemind-settings-file), written in the session from the tap's file, the
+[permission profile](worker-templates.md#permissions)'s permissions when it has one, and Hivemind's prompt hook, so the
+tap keeps working. When that file cannot be written for a launch without a profile, Claude gets the tap's own file.
 
 **The tap.** `status` saves its input as `statusline.json`, then reads only `statusLine.command` from the own settings
 (`plutil`, each time) and runs it with `/bin/sh -c` on the same input, in Claude's folder and environment. It prints that
