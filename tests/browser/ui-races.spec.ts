@@ -1559,6 +1559,8 @@ test("direct conversations and inbox receipts remain independent", async ({ page
   await installSnapshot(page, () => snap);
   const sockets = await installSocketHarness(page);
   await installMessages(page, async (route, id) => fulfillJson(route, payload(id === "dm" ? dm : peers, [id === "dm" ? direct : mentioned])));
+  // A brain's DM asks for the brain's open jobs (#462): it has none.
+  await page.route("**/api/ui/jobs/status?*", route => fulfillJson(route, { jobs: [] }));
   const activityRequests: string[] = [];
   await page.route("**/api/ui/activity?*", route => {
     const query = new URL(route.request().url()).searchParams, reasons = query.get("reason")?.split(",") ?? [];
