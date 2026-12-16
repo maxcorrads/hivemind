@@ -488,6 +488,27 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
   });
 }
 
+test('a For you lookup that finds none says no unread message for you remains, while ordinary ones do', async ({ page }) => {
+  const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
+  // One unread mention and one ordinary unread message.
+  let snap: Snapshot = { ...snapshot([p], [a, b]), unread: { a: 2 }, forYou: { a: 1 }, mentionCounts: { alpha: 1 } };
+  await installSnapshot(page, () => snap); await installSocketHarness(page);
+  const lookups: string[] = [];
+  await page.route('**/api/ui/channels/a/last-unread*', route => {
+    lookups.push(new URL(route.request().url()).search);
+    // Another window read the mention while the lookup was in flight: only the ordinary message is left unread.
+    snap = { ...snap, unread: { a: 1 }, forYou: {}, mentionCounts: {} };
+    return fulfillJson(route, { target: null });
+  });
+  await installMessages(page, async (route, id) => fulfillJson(route, payload(id === b.id ? b : a, [])));
+  await page.goto('/#/c/b');
+  await page.getByRole('button', { name: '1 for you in Alpha: jump to the latest message for you', exact: true }).click();
+  await expect(page.locator('.err')).toContainText('No unread messages for you remain in this conversation.');
+  expect(lookups).toEqual(['?forYou=1']);
+  await expect(page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message', exact: true }),
+    'the sidebar still shows its unread dot').toBeVisible();
+});
+
 test('a channel has no Tasks tab, and its old tasks link opens the project Tasks view filtered to it', async ({ page }) => {
   const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
   await installSnapshot(page, () => snapshot([p], [a, b])); await installSocketHarness(page);
