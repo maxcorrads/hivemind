@@ -12,7 +12,6 @@ export function validateCoreStorage(db: DatabaseSync): void {
     ["projects", ["id", "slug", "name", "worktree", "created_at"], ["id"]],
     ["channel_members", ["channel_id", "agent_id"], ["channel_id,agent_id"]],
     ["messages", ["seq", "id", "channel_id", "thread_id", "author_id", "body", "kind", "control", "mentions", "created_at"], ["seq"]],
-    ["threads", ["id", "channel_id", "status"], ["id"]],
     ["reads", ["agent_id", "channel_id", "last_read_seq"], ["agent_id,channel_id"]],
     ["attachments", ["id", "message_id", "name", "mime", "bytes", "sha256", "created_by", "created_at"], ["id"]],
     ["reactions", ["message_id", "agent_id", "emoji", "created_at"], ["message_id,agent_id,emoji"]],
@@ -26,13 +25,15 @@ export function validateCoreStorage(db: DatabaseSync): void {
 }
 
 /**
- * A legacy hive as the baseline migrations expect it: the core tables and the Telegram
- * tables of that time (either the unrouted or the per-bot routed shape), which
- * project_storage reshapes and drop_telegram later drops with their rows.
+ * A legacy hive as the baseline migrations expect it: the core tables, the thread statuses
+ * of that time, which the baseline indexes by channel and drop_thread_status later drops,
+ * and the Telegram tables of that time (either the unrouted or the per-bot routed shape),
+ * which project_storage reshapes and drop_telegram later drops with their rows.
  */
 export function validateBaselineStorage(db: DatabaseSync): void {
   validateCoreStorage(db);
   for (const [table, required, keys] of [
+    ["threads", ["id", "channel_id", "status"], ["id"]],
     ["telegram_in", ["update_id"], ["update_id", "bot_key,update_id"]],
     ["telegram_state", ["key", "value"], ["key"]],
     ["telegram_pending", ["seq", "kind"], ["seq,kind"]],

@@ -403,17 +403,6 @@ export async function startMcp() {
     },
   ));
 
-  server.registerTool(
-    "set_thread_status",
-    { ...declared("set_thread_status"), inputSchema: {
-      threadId: z.string().uuid(),
-      status: z.enum(["open", "in_progress", "blocked", "done"]),
-    } },
-    async ({ threadId, status }) => {
-      return text(await agentRequest("POST", `/api/agent/threads/${threadId}/status`, { status }, token()));
-    },
-  );
-
   brainTools.push(server.registerTool(
     "invite",
     { ...declared("invite"), inputSchema: {

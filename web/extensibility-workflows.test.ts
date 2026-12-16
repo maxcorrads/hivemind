@@ -248,10 +248,10 @@ test("brain DMs have no routing selector and post only the Human message (#211)"
   assert.deepEqual(sent.map(row => row.body), ["Handle this directly"]);
 });
 
-test("threads support Human replies, reactions, thread status and mentions", async t => {
+test("threads support Human replies, reactions and mentions", async t => {
   const f = await fixture(t);
   f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
-  const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Review this update" });
+  f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Review this update" });
   await act(async () => f.root.render(createElement(App)));
   await f.click(f.host.querySelector<HTMLButtonElement>(".react-pick button")!);
   assert.match(f.host.querySelector(".reacts")!.textContent!, /1/);
@@ -260,11 +260,7 @@ test("threads support Human replies, reactions, thread status and mentions", asy
   await f.change(thread.querySelector("textarea")!, "Human follow-up");
   await f.click(f.button("Send", thread));
   assert.match(thread.textContent!, /Human follow-up/);
-  await f.click([...thread.querySelectorAll<HTMLButtonElement>(".status-menu [role=menuitemradio]")]
-    .find(item => item.textContent === "In progress")!);
-  assert.equal(thread.querySelector("[data-thread-status]")!.getAttribute("data-thread-status"), "in_progress");
   await f.click(thread.querySelector<HTMLButtonElement>(".react-pick button")!);
-  assert.ok(f.requests.includes(`/api/ui/threads/${message.id}/status`));
   await f.click(thread.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]')!);
   assert.equal(f.host.querySelector("aside.thread"), null);
   const composer = f.host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
@@ -414,17 +410,15 @@ for (const reconnect of [false, true]) {
     const newRoot = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Root delivered during pending snapshot" });
     const reply = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, threadId: rootMessage.id, body: "Reply delivered during pending snapshot" });
     const reacted = f.hive.messages.toggleReaction(f.human, rootMessage.seq, "✅").message;
-    const blocked = f.hive.messages.setThreadStatus(f.brainA, rootMessage.id, "blocked");
     await act(async () => {
       socket.emit("message", newRoot); socket.emit("message", reply);
-      socket.emit("reaction", { message: reacted }); socket.emit("thread", blocked);
+      socket.emit("reaction", { message: reacted });
       release();
     });
     await act(async () => { socket.emit("message", reply); socket.emit("message", newRoot); });
     const rootRow = Array.from(f.host.querySelectorAll(".msg")).find(row => row.querySelector(".msg-b")?.textContent?.includes(rootMessage.body));
     assert.ok(rootRow, "original root must remain visible");
     assert.match(rootRow.querySelector(".replies")!.textContent!, /2 replies/);
-    assert.ok(rootRow.querySelector(".st-blocked"));
     assert.match(rootRow.querySelector(".reacts")!.textContent!, /✅/);
     assert.equal(Array.from(f.host.querySelectorAll(".msg-b")).filter(body => body.textContent?.includes(newRoot.body)).length, 1);
   });
@@ -442,11 +436,10 @@ for (const alwaysOverflow of [false, true]) {
       if (args[0] === f.channel.id && args[1] === null) {
         attempts++;
         if (alwaysOverflow || attempts === 1) {
-          // Repeated status events avoid unrelated inbox-refresh work. Each
-          // distinct root consumes one slot in this request's bounded journal.
-          for (let i = 0; i < 501; i++) SocketFixture.instances[0]!.emit("thread", {
-            id: `overflow-${i}`, channelId: f.channel.id, status: "blocked",
-          });
+          // Reactions on messages outside the page avoid unrelated inbox-refresh work. Each
+          // distinct message consumes one slot in this request's bounded journal.
+          for (let i = 0; i < 501; i++) SocketFixture.instances[0]!.emit("reaction", { seq: 10_000 + i, message: {
+            ...stable, id: `overflow-${i}`, seq: 10_000 + i, reactions: [{ emoji: "👍", count: 1, mine: false }] } });
         }
       }
       return data;

@@ -10,7 +10,7 @@ import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
 import { INBOX_BATCH_MAX, InboxDeliveryStore } from "./inbox-delivery.ts";
 import { waitUntilMail } from "../mcp/wait-loop.ts";
-import { backdate, countRows, inboxCursor, rerunMigration } from "./test-fixtures.ts";
+import { backdate, inboxCursor, rerunMigration } from "./test-fixtures.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-receipt-"));
@@ -76,7 +76,6 @@ test("pending delivery survives restart and expiry without becoming accepted or 
   assert.equal(replay.id, first.id); assert.deepEqual(replay.messageSeqs, first.messageSeqs);
   assert.ok(replay.leaseExpiresAt > Date.now());
   restarted.delivery.acknowledgeInbox(f.worker.agent, session, replay.id);
-  assert.equal(countRows(restarted, "threads"), 0);
 });
 
 test("pre-aborted waits never reserve mail; a replacement session terminates an old sleeping wait", async t => {

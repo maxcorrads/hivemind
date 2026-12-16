@@ -52,8 +52,8 @@ not a request for every presence event. Failed writes surface an error and can
 retry on a subsequent rendered update or reconnect, without an infinite loop.
 
 Navigation guards protect initial loads, pagination and thread mutations.
-Sending or changing thread status no longer overwrites the pane with another
-unconditional first-page HTTP fetch. Inbox pages are project-scoped and reject
+Sending no longer overwrites the pane with another unconditional first-page
+HTTP fetch. Inbox pages are project-scoped and reject
 obsolete navigation/read versions. A fresh inbox read revision reloads its
 first page; older pages remain reachable via pagination.
 

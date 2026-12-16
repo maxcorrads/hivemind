@@ -71,7 +71,6 @@
 .msg-h strong { font-size: 14px; font-weight: 600; color: var(--ink); }
 .msg-h .role { font-family: var(--mono); font-size: 10.5px; color: var(--mute); }
 .msg-h time { font-size: 12px; color: var(--mute); }
-.msg-h .st.tone-chip { align-self: center; padding: 1px 7px; font-size: 11px; }
 .msg-b { margin-top: 2px; font-size: 14px; line-height: 1.55; color: var(--ink2); max-width: 72ch; text-wrap: pretty; }
 .msg-b.md strong { color: var(--ink); font-weight: 600; }
 .msg-b.md code { padding: 1px 4px; border-radius: 4px; background: var(--sunk); font-size: 12.5px; }

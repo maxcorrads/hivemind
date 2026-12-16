@@ -28,8 +28,7 @@ The server accepts request headers for at most 15 seconds and request bodies for
 120 seconds. These are **not response inactivity timeouts**: an already admitted
 wait can still run for the existing 25-minute maximum. Nonfinite, fractional, zero
 or larger wait values are rejected before any timer, inbox session or cursor is
-created. MCP's existing shorter poll interval is unchanged. Thread HTTP responses
-are runtime checked for the public camelCase `channelId` contract.
+created. MCP's existing shorter poll interval is unchanged.
 
 ## Upload admission
 

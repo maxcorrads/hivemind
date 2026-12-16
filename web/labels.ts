@@ -1,6 +1,4 @@
-import type { Agent, Channel, Seniority, ThreadStatus } from "../src/shared/types.ts";
-
-export const STATUSES: ThreadStatus[] = ["open", "in_progress", "blocked", "done"];
+import type { Agent, Channel, Seniority } from "../src/shared/types.ts";
 
 const SENIORITY_LABELS: Record<Seniority, string> = { senior: "Senior", mid: "Mid", junior: "Junior" };
 

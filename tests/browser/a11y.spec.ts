@@ -55,7 +55,7 @@ async function install(page: Page, fixture: Partial<Fixture> = {}): Promise<Fixt
     if (state.failMessages) return json(route, { error: "Fixture load failure" }, 500);
     const ch = [general, quiet, dm].find(item => item.id === id)!;
     const list = messages[id] ?? [];
-    const body: ChannelPayload = { channel: ch, threadId: null, messages: list, hasOlder: false, hasNewer: false, threads: [],
+    const body: ChannelPayload = { channel: ch, threadId: null, messages: list, hasOlder: false, hasNewer: false,
       replyCounts: {}, snapshotSeq: 3, cursors: { before: list[0]?.seq, after: list.at(-1)?.seq } };
     await json(route, body);
   });

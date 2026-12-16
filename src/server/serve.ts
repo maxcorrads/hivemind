@@ -23,7 +23,7 @@ import { Diagnostics, runWork, type DiagnosticsOptions, type DiagnosticsSettings
 
 /** Hive events forwarded verbatim to every web UI socket. */
 const FORWARDED_EVENTS = [
-  "message", "activity", "agent", "channel", "thread", "reaction", "question", "queued", "project",
+  "message", "activity", "agent", "channel", "reaction", "question", "queued", "project",
   "task", "job", "agent-work", "channel-archive", "channel-mute", "read-state", "worker-templates", "accounts", "launch-requests", "needs-you",
 ] as const satisfies ReadonlyArray<keyof HiveEvents>;
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];

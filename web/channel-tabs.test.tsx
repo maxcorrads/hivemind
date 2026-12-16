@@ -72,7 +72,7 @@ async function mountHive(t: TestContext, hash: (fixture: { room: string; task: s
   if (native) bridged.webkit = { messageHandlers: { hivemind: { postMessage() {} } } };
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
-  const events = ['message', 'task', 'channel-archive', 'thread', 'channel'] as const;
+  const events = ['message', 'task', 'channel-archive', 'channel'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => BrowserSocket.current?.event(type, payload);
     hive.bus.on(type, listener); return listener;

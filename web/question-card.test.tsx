@@ -57,7 +57,7 @@ async function fixture(t: TestContext,
   const supervision: Supervision = { projectOf: () => { const project = hive.projects.listProjects()[0]!; return { id: project.id, name: project.name }; },
     openRules: (project, prefill) => { opened?.push([project.id, prefill]); } };
   const render = (m: Message) => act(async () => root.render(opened ? <SupervisionContext.Provider value={supervision}>
-    <Msg m={m} replies={0} status={null} /></SupervisionContext.Provider> : <Msg m={m} replies={0} status={null} />));
+    <Msg m={m} replies={0} /></SupervisionContext.Provider> : <Msg m={m} replies={0} />));
   await render(read());
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const groups = () => Array.from(host.querySelectorAll("fieldset.question"));
@@ -521,7 +521,7 @@ test("a rule shortcut's line goes where the view keeps it, even when the card le
   // The view takes the lines (as For you does), and the card leaves while the rule is being saved (Unread drops it).
   const supervision: Supervision = { projectOf: () => ({ id: project.id, name: project.name }), openRules: () => {},
     onRuleChange: notice => { kept.push(notice); } };
-  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><Msg m={f.read()} replies={0} status={null} /></SupervisionContext.Provider>));
+  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><Msg m={f.read()} replies={0} /></SupervisionContext.Provider>));
   let release = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
   intercept(t, async (url, init, go) => {

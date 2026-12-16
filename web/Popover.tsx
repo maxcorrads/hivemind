@@ -2,7 +2,7 @@ import { Info } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 
 /**
- * A small disclosure popover (members, fine print, status menu) built on <details>: keyboard and screen-reader
+ * A small disclosure popover (members, fine print) built on <details>: keyboard and screen-reader
  * friendly without script, and closed by Escape or a click outside once open.
  */
 export function Popover({ className, label, summary, children }: {

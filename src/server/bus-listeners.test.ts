@@ -9,7 +9,7 @@ import { startServer } from "./serve.ts";
 
 const CYCLES = HIVE_BUS_MAX_LISTENERS + 2;
 const EVENTS: Array<keyof HiveEvents> = [
-  "message", "activity", "agent", "channel", "thread", "reaction", "question", "queued", "project", "task", "channel-archive",
+  "message", "activity", "agent", "channel", "reaction", "question", "queued", "project", "task", "channel-archive",
 ];
 
 function fixture(t: TestContext) {

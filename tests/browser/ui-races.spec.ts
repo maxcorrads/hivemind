@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixtures.ts";
 
-import type { Agent, Channel, Message, Project, Thread } from "../../src/shared/types.ts";
+import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
 for (const deferredReply of [false, true]) {
@@ -9,7 +9,6 @@ for (const deferredReply of [false, true]) {
     const root = message("root", 1, a.id, "Long thread root");
     const replies = Array.from({ length: 130 }, (_, i) => message(`reply-${i}`, i + 2, a.id,
       `Reply ${i}: ${"Text that makes this thread scroll. ".repeat(8)}`, root.id));
-    const threads: Thread[] = [{ id: root.id, channelId: a.id, status: "open" }];
     await installSnapshot(page, () => snapshot([alpha], [a]));
     await installMessages(page, async (route, _id, threadId) => {
       const all = threadId ? [root, ...replies] : [root];
@@ -18,7 +17,7 @@ for (const deferredReply of [false, true]) {
       // Match storage's actual oldest-first thread default and cursor paging.
       const rows = before ? all.filter(row => row.seq < Number(before)).slice(-80)
         : all.filter(row => row.seq > Number(after ?? 0)).slice(0, 80);
-      return fulfillJson(route, { ...payload(a, rows, threads), threadId,
+      return fulfillJson(route, { ...payload(a, rows), threadId,
         replyCounts: { [root.id]: replies.length },
         hasOlder: rows[0]!.seq > all[0]!.seq, hasNewer: rows.at(-1)!.seq < all.at(-1)!.seq });
     });
@@ -344,9 +343,9 @@ function message(
   };
 }
 
-function payload(ch: Channel, messages: Message[], threads: Thread[] = [], replyCounts: Record<string, number> = {}): ChannelPayload {
+function payload(ch: Channel, messages: Message[], replyCounts: Record<string, number> = {}): ChannelPayload {
   return { channel: ch, threadId: messages.find(message => message.threadId)?.threadId ?? null,
-    messages, hasOlder: false, hasNewer: false, threads, replyCounts,
+    messages, hasOlder: false, hasNewer: false, replyCounts,
     snapshotSeq: Math.max(0, ...messages.map(message => message.seq)),
     cursors: { before: messages[0]?.seq, after: messages.at(-1)?.seq } };
 }
@@ -1158,41 +1157,21 @@ test("slow thread response cannot overwrite a newer thread selection", async ({ 
   await installMessages(page, async (route, channelId, threadId) => {
     expect(channelId).toBe("a");
     if (!threadId) {
-      await fulfillJson(
-        route,
-        payload(
-          a,
-          [root1, root2],
-          [
-            { id: root1.id, channelId: "a", status: "open" },
-            { id: root2.id, channelId: "a", status: "open" },
-          ],
-        ),
-      );
+      await fulfillJson(route, payload(a, [root1, root2]));
       return;
     }
     if (threadId === root1.id) {
       firstThreadRequested.resolve();
       await releaseFirstThread.promise;
       try {
-        await fulfillJson(
-          route,
-          payload(a, [root1, message("reply-1", 3, "a", "stale thread one reply", root1.id)], [
-            { id: root1.id, channelId: "a", status: "open" },
-          ]),
-        );
+        await fulfillJson(route, payload(a, [root1, message("reply-1", 3, "a", "stale thread one reply", root1.id)]));
       } catch {
         // Switching threads aborts the first request.
       }
       return;
     }
     if (threadId === root2.id) {
-      await fulfillJson(
-        route,
-        payload(a, [root2, message("reply-2", 4, "a", "current thread two reply", root2.id)], [
-          { id: root2.id, channelId: "a", status: "in_progress" },
-        ]),
-      );
+      await fulfillJson(route, payload(a, [root2, message("reply-2", 4, "a", "current thread two reply", root2.id)]));
       return;
     }
     await fulfillJson(route, { error: "missing" }, 404);
@@ -1208,18 +1187,17 @@ test("slow thread response cannot overwrite a newer thread selection", async ({ 
   releaseFirstThread.resolve();
   await expect(page.getByText("current thread two reply", { exact: true })).toBeVisible();
   await expect(page.getByText("stale thread one reply", { exact: true })).toHaveCount(0);
-  await expect(page.locator("aside.thread [data-thread-status]")).toHaveAttribute("data-thread-status", "in_progress");
 });
 
-test("reconnect converges open channel and thread after missed message reaction and status events", async ({ page }) => {
+test("reconnect converges open channel and thread after missed message and reaction events", async ({ page }) => {
   await page.clock.install();
   const alpha = project("alpha", "Alpha Hive");
   const a = channel("a", "Alpha", alpha);
   const root = message("root", 1, "a", "root message");
   const reply1 = message("reply-1", 2, "a", "reply before disconnect", root.id);
   let snap = snapshot([alpha], [a]);
-  let channelData = payload(a, [root], [{ id: root.id, channelId: "a", status: "open" }], { [root.id]: 1 });
-  let threadData = payload(a, [root, reply1], [{ id: root.id, channelId: "a", status: "open" }]);
+  let channelData = payload(a, [root], { [root.id]: 1 });
+  let threadData = payload(a, [root, reply1]);
   let delayReconnectChannel = false;
   const reconnectChannelRequested = deferred();
   const releaseReconnectChannel = deferred();
@@ -1242,28 +1220,11 @@ test("reconnect converges open channel and thread after missed message reaction 
   await expect(page.getByText("reply before disconnect", { exact: true })).toBeVisible();
   await expect.poll(() => sockets.length).toBe(1);
 
-  sockets[0]!.send(
-    JSON.stringify({
-      type: "thread",
-      payload: { id: root.id, channelId: "a", status: "blocked" },
-    }),
-  );
-  await expect(page.locator("aside.thread [data-thread-status]")).toHaveAttribute("data-thread-status", "blocked");
-
   const updatedRoot = { ...root, reactions: [{ emoji: "✅", count: 1 }] };
   const missed = message("missed", 3, "a", "missed while websocket was down");
   const reply2 = message("reply-2", 4, "a", "thread reply missed while disconnected", root.id);
-  channelData = payload(
-    a,
-    [updatedRoot, missed],
-    [{ id: root.id, channelId: "a", status: "done" }],
-    { [root.id]: 2 },
-  );
-  threadData = payload(
-    a,
-    [updatedRoot, reply1, reply2],
-    [{ id: root.id, channelId: "a", status: "done" }],
-  );
+  channelData = payload(a, [updatedRoot, missed], { [root.id]: 2 });
+  threadData = payload(a, [updatedRoot, reply1, reply2]);
 
   delayReconnectChannel = true;
   await sockets[0]!.close({ code: 1013, reason: "client too slow; reconnect to resync" });
@@ -1275,12 +1236,7 @@ test("reconnect converges open channel and thread after missed message reaction 
   // reconciliation response is released. The late snapshot must replay it
   // instead of overwriting the event.
   const liveDuringRefresh = message("live-during-refresh", 5, "a", "live during reconnect refresh");
-  channelData = payload(
-    a,
-    [updatedRoot, missed, liveDuringRefresh],
-    [{ id: root.id, channelId: "a", status: "done" }],
-    { [root.id]: 2 },
-  );
+  channelData = payload(a, [updatedRoot, missed, liveDuringRefresh], { [root.id]: 2 });
   sockets[1]!.send(JSON.stringify({ type: "message", payload: liveDuringRefresh }));
   await expect(page.getByText("live during reconnect refresh", { exact: true })).toBeVisible();
   releaseReconnectChannel.resolve();
@@ -1288,7 +1244,6 @@ test("reconnect converges open channel and thread after missed message reaction 
   await expect(page.getByText("missed while websocket was down", { exact: true })).toBeVisible();
   await expect(page.getByText("live during reconnect refresh", { exact: true })).toBeVisible();
   await expect(page.getByText("thread reply missed while disconnected", { exact: true })).toBeVisible();
-  await expect(page.locator("aside.thread [data-thread-status]")).toHaveAttribute("data-thread-status", "done");
   await expect(page.locator("aside.thread .react").filter({ hasText: "✅" })).toHaveCount(1);
 });
 
@@ -1411,33 +1366,6 @@ test("selected channel removal repairs to a valid state without stale content", 
   await expect(page.getByRole("button", { name: "# Beta" })).toBeVisible();
 });
 
-test("live status survives a delayed first thread snapshot and ignores another thread", async ({ page }) => {
-  const alpha = project("alpha", "Alpha Hive"), a = channel("a", "Alpha", alpha);
-  const root = message("root", 1, "a", "thread root");
-  const reply = message("reply", 2, "a", "loaded thread reply", root.id);
-  const threads: Thread[] = [{ id: root.id, channelId: a.id, status: "open" }];
-  await installSnapshot(page, () => snapshot([alpha], [a]));
-  const requested = deferred(), release = deferred();
-  await installMessages(page, async (route, _channelId, threadId) => {
-    if (!threadId) return fulfillJson(route, payload(a, [root], threads));
-    requested.resolve();
-    await release.promise;
-    await fulfillJson(route, payload(a, [root, reply], threads));
-  });
-  const sockets = await installSocketHarness(page);
-  await page.goto("/#/c/a/t/root");
-  await requested.promise;
-  await expect.poll(() => sockets.length).toBe(1);
-  await expect(page.locator("main .st")).toHaveText("open");
-  sockets[0]!.send(JSON.stringify({ type: "thread", payload: { ...threads[0], status: "blocked" } }));
-  sockets[0]!.send(JSON.stringify({ type: "thread", payload: { id: "other", channelId: "a", status: "done" } }));
-  // A visible root badge acknowledges processing before the delayed HTTP result.
-  await expect(page.locator("main .st")).toHaveText("blocked");
-  release.resolve();
-  await expect(page.getByText("loaded thread reply", { exact: true })).toBeVisible();
-  await expect(page.locator("aside.thread [data-thread-status]")).toHaveAttribute("data-thread-status", "blocked");
-});
-
 for (const inThread of [false, true]) {
   test(`older history preserves a real scroll anchor and text selection under live arrivals (thread=${inThread})`, async ({ page }) => {
     await page.clock.install();
@@ -1449,13 +1377,12 @@ for (const inThread of [false, true]) {
     });
     let through = 580;
     const full = () => Array.from({ length: through }, (_, i) => row(i + 1));
-    const threads: Thread[] = [{ id: root.id, channelId: a.id, status: "open" }];
     await installSnapshot(page, () => snapshot([alpha], [a]));
     await installMessages(page, async (route, _channelId, requestedThread) => {
-      if (inThread && !requestedThread) return fulfillJson(route, payload(a, [root], threads));
+      if (inThread && !requestedThread) return fulfillJson(route, payload(a, [root]));
       const before = Number(historyBefore(new URL(route.request().url())));
       const messages = before ? full().filter(m => m.seq < before) : full().slice(-500);
-      await fulfillJson(route, { ...payload(a, messages, threads), threadId,
+      await fulfillJson(route, { ...payload(a, messages), threadId,
         hasOlder: !before, snapshotSeq: through, cursors: { before: messages[0]?.seq, after: through } });
     });
     const sockets = await installSocketHarness(page);
@@ -1677,7 +1604,6 @@ for (const inThread of [false, true]) {
     const threadId = inThread ? root.id : null;
     let messages = Array.from({ length: 40 }, (_, index) => message(`old-${index}`, index + 2, a.id,
       `History ${index}: ${"A longer message for scrolling. ".repeat(8)}`, threadId));
-    const threads: Thread[] = [{ id: root.id, channelId: a.id, status: "open" }];
     await installSnapshot(page, () => snapshot([alpha], [a]));
     await installSocketHarness(page);
     await page.route("**/api/ui/channels/a/messages*", async route => {
@@ -1690,8 +1616,8 @@ for (const inThread of [false, true]) {
         messages = [...messages, missed, sent];
         return fulfillJson(route, { message: sent });
       }
-      if (inThread && !requestedThread) return fulfillJson(route, payload(a, [root], threads));
-      return fulfillJson(route, { ...payload(a, messages, threads), threadId });
+      if (inThread && !requestedThread) return fulfillJson(route, payload(a, [root]));
+      return fulfillJson(route, { ...payload(a, messages), threadId });
     });
     await page.goto(inThread ? "/#/c/a/t/root" : "/#/c/a");
     const scope = page.locator(inThread ? "aside.thread" : "main");
@@ -1717,11 +1643,10 @@ for (const reading of ["live", "held-bottom", "held-middle"] as const) {
     const messages = Array.from({ length: 20 }, (_, index) => message(`root-${index}`, index + 1, a.id,
       `Message ${index}. ${"Text that wraps into more lines when the side thread opens. ".repeat(12)}`));
     const last = reading === "held-middle" ? messages[10]! : messages.at(-1)!;
-    const threads: Thread[] = [{ id: last.id, channelId: a.id, status: "open" }];
     await installSnapshot(page, () => snapshot([alpha], [a]));
     await installSocketHarness(page);
     await installMessages(page, async (route, _id, threadId) => fulfillJson(route,
-      { ...payload(a, threadId ? [last] : messages, threads), threadId, replyCounts: { [last.id]: 1 } }));
+      { ...payload(a, threadId ? [last] : messages), threadId, replyCounts: { [last.id]: 1 } }));
     await page.setViewportSize({ width: 1440, height: 800 });
     await page.goto("/#/c/a");
     const stream = page.locator("main .stream");
@@ -1762,7 +1687,7 @@ test("a live channel stays on its newest message when web fonts swap in after th
   await installSnapshot(page, () => snapshot([alpha], [a]));
   await installSocketHarness(page);
   await installMessages(page, async route => fulfillJson(route,
-    payload(a, messages, [{ id: last.id, channelId: a.id, status: "open" }], { [last.id]: 1 })));
+    payload(a, messages, { [last.id]: 1 })));
   await page.setViewportSize({ width: 1440, height: 800 });
   await page.goto("/#/c/a");
   const stream = page.locator("main .stream");
@@ -1783,7 +1708,6 @@ test("opening a side thread keeps the main chat anchored when web fonts swap in 
   const messages = Array.from({ length: 20 }, (_, index) => message(`root-${index}`, index + 1, a.id,
     `Message ${index}. ${"Text that wraps into more lines when the side thread opens. ".repeat(12)}`));
   const last = messages[10]!;
-  const threads: Thread[] = [{ id: last.id, channelId: a.id, status: "open" }];
   const fonts = deferred();
   await page.route("**/*.woff2", async route => {
     await fonts.promise;
@@ -1792,7 +1716,7 @@ test("opening a side thread keeps the main chat anchored when web fonts swap in 
   await installSnapshot(page, () => snapshot([alpha], [a]));
   await installSocketHarness(page);
   await installMessages(page, async (route, _id, threadId) => fulfillJson(route,
-    { ...payload(a, threadId ? [last] : messages, threads), threadId, replyCounts: { [last.id]: 1 } }));
+    { ...payload(a, threadId ? [last] : messages), threadId, replyCounts: { [last.id]: 1 } }));
   await page.setViewportSize({ width: 1440, height: 800 });
   await page.goto("/#/c/a");
   const stream = page.locator("main .stream");

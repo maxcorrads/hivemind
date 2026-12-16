@@ -298,7 +298,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .tone-chip.warn { --tone: var(--warn); --tone-ink: var(--warn-ink); }
 .tone-chip.bad { --tone: var(--bad); --tone-ink: var(--bad-ink); }
 .tone-chip.muted { --tone: var(--mute); --tone-ink: var(--mute); }
-/* Outranks the muted .st and .st-* colours of a message's thread status. */
 .tone-chip:is(.accent, .ok, .warn, .bad, .muted) { color: color-mix(in oklch, var(--tone-ink) 85%, var(--ink)); }
 .filter-chip { padding: 3px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
 .filter-chip:hover { background: var(--hover); }
@@ -449,15 +448,13 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .msg-h {
   display: flex;
 }
-.role, time, .st, .msg-h .seq { color: var(--mute); font-size: 0.78rem; }
+.role, time, .msg-h .seq { color: var(--mute); font-size: 0.78rem; }
 .hit {
   background: color-mix(in oklch, var(--accent) 22%, transparent);
   color: inherit;
   padding: 0 0.12rem;
   border-radius: 3px;
 }
-.st-blocked { color: var(--ember); }
-.st-done { color: var(--moss); }
 .msg-b {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -799,19 +796,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .member-list small { color: var(--mute); }
 .channel-messages { display: contents; }
 .channel-messages[hidden] { display: none; }
-.status-menu [role=menu] { display: grid; gap: 2px; }
-.status-menu [role=menuitemradio] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  text-align: left;
-  color: var(--ink);
-}
-.status-menu [role=menuitemradio]:hover { background: var(--hover); }
-.status-dot { border-radius: 50%; }
-.status-dot.st-in_progress { background: var(--warn); }
-.status-dot.st-blocked { background: var(--bad); }
-.status-dot.st-done { background: var(--ok); }
 
 /* Navigation, reading and configuration share the existing hive palette. */
 .brand { min-width: 0; }

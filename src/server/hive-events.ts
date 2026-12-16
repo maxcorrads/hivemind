@@ -1,6 +1,6 @@
 import type { JobView } from '../shared/jobs.ts';
 import { EventEmitter } from "node:events";
-import type { Agent, Channel, InboxStatus, Message, QueueEstimate, Thread } from "../shared/types.ts";
+import type { Agent, Channel, InboxStatus, Message, QueueEstimate } from "../shared/types.ts";
 import type { AgentWork, TaskSnapshot } from "../shared/tasks.ts";
 import type { ActivityItem, ReadStamp } from "../shared/read-state.ts";
 import type { LaunchRequestView } from "./launcher-queue.ts";
@@ -23,8 +23,6 @@ export type HiveEvents = {
   agent: Agent;
   /** A channel was created or its membership/metadata changed (including task-driven changes). */
   channel: Channel;
-  /** A thread's status was set or cleared. */
-  thread: Thread;
   /** A reaction was toggled: the message's seq and its Human-decorated view. */
   reaction: { seq: number; message: Message };
   /** Human answered a question set: the seq of the message that asked and its Human view, now with the answer. */

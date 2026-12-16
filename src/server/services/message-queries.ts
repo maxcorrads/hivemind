@@ -13,7 +13,6 @@ import {
   type ReactionCount,
   type Role,
   type SearchHit,
-  type Thread,
 } from "../../shared/types.ts";
 import type { ChannelService } from "./channels.ts";
 import type { Core, MessageReader, ProjectDirectory } from "./ports.ts";
@@ -388,13 +387,6 @@ export class MessageQueries implements MessageReader {
     };
   }
 
-  /** Thread records of a channel; with `roots`, only those threads (a page's window). */
-  threadsInChannel(channelId: string, roots?: readonly string[]): Thread[] {
-    if (!roots) return this.db.prepare("SELECT id, channel_id AS channelId, status FROM threads WHERE channel_id = ?").all(channelId) as Thread[];
-    return this.db.prepare(`SELECT id, channel_id AS channelId, status FROM threads
-      WHERE id IN (SELECT value FROM json_each(?)) AND channel_id = ?`).all(JSON.stringify(roots), channelId) as Thread[];
-  }
-
   /** Reply counts per thread root of a channel; with `roots`, only those roots (a page's window). */
   replyCounts(channelId: string, roots?: readonly string[]): Record<string, number> {
     const rows = (roots
@@ -403,12 +395,6 @@ export class MessageQueries implements MessageReader {
       : this.db.prepare(`SELECT thread_id AS id, COUNT(*) AS n FROM messages
          WHERE channel_id = ? AND thread_id IS NOT NULL GROUP BY thread_id`).all(channelId)) as { id: string; n: number }[];
     return Object.fromEntries(rows.map((r) => [r.id, r.n]));
-  }
-
-  /** A thread's stored status: undefined when it has none, null when it was cleared. */
-  threadStatus(threadId: string): string | null | undefined {
-    const row = this.db.prepare("SELECT status FROM threads WHERE id=?").get(threadId) as { status: string | null } | undefined;
-    return row?.status;
   }
 
   /** A message's identity and position, without decoration; undefined when it does not exist. */
@@ -458,13 +444,6 @@ export class MessageQueries implements MessageReader {
       LEFT JOIN messages qm ON qm.id=qa.message_id
       WHERE COALESCE(p.trace_id,COALESCE(m.thread_id,m.id))=?
       ORDER BY m.seq LIMIT ?`).all(traceId, limit) as Array<Record<string, any>>;
-  }
-
-  /** Stored status of each thread among `ids` that has one (null when it was cleared). */
-  threadStatuses(ids: string[]): Map<string, string | null> {
-    const rows = this.db.prepare("SELECT id, status FROM threads WHERE id IN (SELECT value FROM json_each(?))")
-      .all(JSON.stringify(ids)) as { id: string; status: string | null }[];
-    return new Map(rows.map((row) => [row.id, row.status]));
   }
 
   /** True when `messageId` is a message of `channelId`. */

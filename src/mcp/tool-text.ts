@@ -29,7 +29,6 @@ export const TOOL_DESCRIPTIONS = {
   wait: "Sleep until mail arrives, then return it with delivery.id for ack_delivery. Call once with no arguments; the loop is in standing orders.",
   ack_delivery: "Confirm receipt of the exact delivery.id returned by wait, before acting on it. Receipt only: not task acceptance, completion or a reply to the sender. Safe to retry.",
   create_channel: "Brain only: create a public (default) or private channel in your project, optionally with members.",
-  set_thread_status: "Set an optional status on a free-form thread: open, in_progress, blocked or done. Structured tasks change state only through task_event.",
   invite: "Brain only: invite existing agents of your project into a channel you can access.",
   clear_context: "Brain only: tell a worker to discard its task memory and wait.",
   fetch_file: "Download an attachment (by id, or by message seq and index) into .hivemind-inbox in this workspace, or a private temp folder for a worker that may not change files. Images also return a small preview.",

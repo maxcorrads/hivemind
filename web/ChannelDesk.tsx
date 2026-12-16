@@ -1,7 +1,7 @@
 import { Archive, ArchiveRestore, Hash, Lock, UserPlus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { AgentWork } from "../src/shared/tasks.ts";
-import type { Agent, Channel, Message, ThreadStatus } from "../src/shared/types.ts";
+import type { Agent, Channel, Message } from "../src/shared/types.ts";
 import { useNow } from "./AccountUsage.tsx";
 import { agentRuntime } from "./agent-runtime.ts";
 import { dmPeerStatus } from "./nav-model.ts";
@@ -71,7 +71,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
 }) {
   const { pane, setPane, channelStream, channelJournal, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
-  const statuses = useMemo(() => new Map<string, ThreadStatus | null>((pane?.threads ?? []).map((t) => [t.id, t.status])), [pane?.threads]);
   const settled = useMemo(() => new Set(pane?.settledThreadIds ?? []), [pane?.settledThreadIds]);
   // A task or job changed (here or in a sibling channel): ask again which of the shown roots are settled.
   const shownRoots = loaded ? pane.messages.map((message) => message.id) : null;
@@ -243,7 +242,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
             grouped={row.grouped}
             threadOpen={threadPaneId === row.message.id}
             replies={pane?.replyCounts[row.message.id] ?? 0}
-            status={statuses.get(row.message.id) ?? null}
             taskRoute={row.message.taskEvent &&
               `${agentNames[row.message.taskEvent.assignerId] ?? "Brain"} → ${agentNames[row.message.taskEvent.workerId] ?? "worker"}`}
             settled={settled.has(row.message.id)}

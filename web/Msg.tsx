@@ -1,6 +1,6 @@
 import { Check, CircleDot, Link, MessageSquareText, MessagesSquare, SmilePlus } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
-import type { Message, ThreadStatus } from "../src/shared/types.ts";
+import type { Message } from "../src/shared/types.ts";
 import { EXTRA_REACTION_EMOJIS, REACTION_EMOJIS } from "../src/shared/types.ts";
 import { Attachments } from "./Attachments.tsx";
 import { Avatar } from "./Avatar.tsx";
@@ -12,8 +12,6 @@ import { hashFor } from "./selection.ts";
 import { TaskEventCard } from "./StreamCards.tsx";
 
 const LONG_PRESS_MS = 450;
-/** Thread status as a tone chip in the message header. */
-const STATUS_TONE: Record<ThreadStatus, string> = { open: "muted", in_progress: "warn", blocked: "bad", done: "ok" };
 /** Whole KB below 1 MiB, as before; MB above, since attachments go up to 512 MB. */
 /** A link that reopens the message: its thread (or the thread it starts) in its channel. */
 export function messageLink(m: Pick<Message, "id" | "channelId" | "threadId">): string {
@@ -31,7 +29,6 @@ export function messageLink(m: Pick<Message, "id" | "channelId" | "threadId">): 
 export const Msg = memo(function Msg({
   m,
   replies,
-  status,
   grouped = false,
   threadOpen = false,
   taskRoute,
@@ -42,7 +39,6 @@ export const Msg = memo(function Msg({
 }: {
   m: Message;
   replies: number;
-  status: ThreadStatus | null;
   grouped?: boolean;
   threadOpen?: boolean;
   /** "Assigner → Worker" for a task event, resolved by the caller. */
@@ -93,7 +89,7 @@ export const Msg = memo(function Msg({
   const done = () => { setToolsOpen(false); setPicker(false); };
   const cancelPress = () => { if (press.current !== null) { window.clearTimeout(press.current); press.current = null; } };
   const tools = m.kind === "chat" && onReact;
-  const showHeader = !grouped || status !== null;
+  const showHeader = !grouped;
   const mine = (emoji: string) => Boolean(m.reactions?.find((r) => r.emoji === emoji)?.mine);
   const react = (emoji: string) => { done(); onReact?.(emoji); };
   return (
@@ -121,7 +117,6 @@ export const Msg = memo(function Msg({
             <strong>{m.authorName}</strong>
             <span className="role">{m.authorRole}</span>
             <time dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{time}</time>
-            {status && <span className={`st st-${status} tone-chip ${STATUS_TONE[status]}`}>{status.replace("_", " ")}</span>}
           </div>
         )}
         {m.questionSet ? <QuestionCard m={m} />

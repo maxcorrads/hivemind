@@ -127,7 +127,6 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
       workerTok,
     );
     assert.equal(invited.status, 200);
-    assert.equal(invited.data.threads, undefined);
     assert.equal(invited.data.replyCounts, undefined);
     const fatLimit = await json(
       base,
@@ -136,7 +135,8 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
       undefined,
       workerTok,
     );
-    assert.equal(fatLimit.data.threads, undefined);
+    assert.equal(fatLimit.status, 200);
+    assert.equal(fatLimit.data.replyCounts, undefined);
     const withMeta = await json(
       base,
       "GET",
@@ -144,7 +144,9 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
       undefined,
       workerTok,
     );
-    assert.ok(withMeta.data.threads);
+    assert.equal(withMeta.status, 200);
+    assert.ok(withMeta.data.replyCounts);
+    assert.equal(withMeta.data.threads, undefined);
 
     await json(base, "POST", "/api/agent/channels/brains/messages", { body: "oauth secret for brains" }, brainTok);
     const uiSearch = await json(base, "GET", "/api/ui/search?q=oauth&project=acme");
