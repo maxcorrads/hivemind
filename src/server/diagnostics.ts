@@ -196,6 +196,9 @@ export type DiagnosticsOptions = {
   now?: () => number;
 };
 
+/** The error listener streamLog leaves on a stream whose reader went away. */
+const ignoreStreamError = () => {};
+
 /**
  * Lines to `stream`: stdout by default, which Server.app writes to server.log without taking it for an error.
  * It never takes the server down. A reader that went away (EPIPE) turns it off for good, and while the reader is
@@ -209,7 +212,9 @@ export function streamLog(stream: Writable = process.stdout): (line: string) => 
     // The stream emits the error after this callback, and an error nobody handles ends the process. The listener is
     // added even when the stream has others, and stays: a pipe() into the stream listens too, but it removes itself
     // and emits the error again when no other listener is left. Like the MCP's stdout watch, errors stay handled.
-    stream.on("error", () => {});
+    // One listener per stream: stdout comes back after a failed write, so each later sink (a restarted server's)
+    // fails on it too, and must not add another.
+    if (!stream.listeners("error").includes(ignoreStreamError)) stream.on("error", ignoreStreamError);
   };
   return line => {
     if (gone || stream.destroyed || !stream.writable || stream.writableNeedDrain) return false;

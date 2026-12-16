@@ -118,8 +118,9 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
   const nativeSocket = globalThis.WebSocket;
   Object.assign(globalThis, { WebSocket: SocketFixture });
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
-  const pending: unknown[] = [];
-  const listener = (payload: unknown) => { pending.push(payload); };
+  // Like serve.ts, an event goes to the connection open when the server emitted it: a newer one loads it with its hello.
+  const pending: { socket: SocketFixture | undefined; payload: unknown }[] = [];
+  const listener = (payload: unknown) => { pending.push({ socket: SocketFixture.instances.at(-1), payload }); };
   hive.bus.on("needs-you", listener);
   t.after(async () => {
     hive.bus.off("needs-you", listener);
@@ -139,9 +140,12 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
     await until(() => SocketFixture.instances.length > sockets, "the app connects again", 400);
     await settle();
   };
+  /** Sends the needs-you events still queued to the connection that was open when each came; returns those it sent. */
   const deliver = async () => {
-    await act(async () => { for (const payload of pending.splice(0)) SocketFixture.instances.at(-1)!.emit("needs-you", payload); });
+    const live = pending.splice(0).filter(({ socket }) => socket && !socket.closed);
+    await act(async () => { for (const { socket, payload } of live) socket!.emit("needs-you", payload); });
     await settle();
+    return live.map(({ payload }) => payload);
   };
   const show = async (state: "visible" | "hidden") => {
     visibility = state;
@@ -236,6 +240,24 @@ test("mounted app: Needs you lists each open job with its tasks, marks what chan
   const objective = Array.from(card().querySelectorAll("button")).find(button => button.textContent === "Wire the form")!;
   await act(async () => (objective as unknown as HTMLButtonElement).click());
   assert.equal(location.hash, `#/c/${encodeURIComponent(f.form.channelId)}/t/${encodeURIComponent(f.form.id)}`);
+});
+
+test("mounted app: a reconnect's hello loads what changed, and the dropped connection's undelivered events are not replayed", async t => {
+  const f = seedTwoTasks();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk li[aria-label="Job: Ship the settings page"]');
+  await ui.until(() => Boolean(card()), "the job is listed");
+  await ui.until(() => ui.seenPosts() === 1, "the view marks the job seen");
+  await ui.deliver();
+  // The server sends a change to the connection, which drops before the page gets it.
+  let sent: unknown;
+  f.hive.bus.once("needs-you", (payload: unknown) => { sent = payload; });
+  f.event(f.forge, f.form, { type: "block", needed: "Which validation library?" });
+  f.hive.needsYou.refresh();
+  assert.ok(sent, "the change was sent");
+  await ui.reconnect();
+  await ui.until(() => /Needs: Which validation library\?/.test(card()?.textContent ?? ""), "the new connection's hello loads the change");
+  assert.equal((await ui.deliver()).includes(sent), false, "the dropped connection's event does not reach the new one");
 });
 
 test("mounted app: a new job is new for the whole visit, and what happens to it while it shows is marked", async t => {

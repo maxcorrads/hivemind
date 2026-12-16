@@ -342,23 +342,30 @@ test("the stdout sink never takes the server down: a reader gone turns it off, a
   assert.equal(report.droppedLines, 4, "the first line filled the buffer; the other four were left out");
 });
 
-test("a closed stdout pipe does not stop the server's process", async () => {
+test("a closed stdout pipe does not stop the server's process, however many servers it runs", async () => {
+  // Twelve servers one after another, as restarts in one process: stdout comes back after each failed write, so each
+  // one's sink fails on it in turn. Then another writer's line fails too, after the last sink's.
   const script = `
     const { Diagnostics } = await import(${JSON.stringify(pathToFileURL(path.join(root, "src/server/diagnostics.ts")).href)});
-    const diagnostics = new Diagnostics({ slowQueryMs: 1, stallMs: 0 });
-    setTimeout(() => {
+    const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+    await pause(100);
+    for (let server = 0; server < 12; server++) {
+      const diagnostics = new Diagnostics({ slowQueryMs: 1, stallMs: 0 });
       for (let i = 0; i < 5; i++) diagnostics.statement("SELECT " + i, 5, () => {});
       diagnostics.summarize();
-      setTimeout(() => { process.stderr.write("still running\\n"); }, 100);
-    }, 100);`;
+      await pause(20);
+    }
+    process.stdout.write("another writer\\n");
+    await pause(100);
+    process.stderr.write("still running with " + process.stdout.listenerCount("error") + " error listener\\n");`;
   const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: childEnv() });
   child.stdout.destroy(); // the reader goes away before the first line
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
   const [code] = await once(child, "exit");
   assert.equal(code, 0, stderr);
-  assert.match(stderr, /still running/);
-  assert.doesNotMatch(stderr, /EPIPE/);
+  assert.match(stderr, /still running with 1 error listener\n/);
+  assert.doesNotMatch(stderr, /EPIPE|MaxListenersExceeded/);
 });
 
 test("a transaction's statements name the code that opened it, from the sources and in the packaged build", async t => {
@@ -371,6 +378,8 @@ test("a transaction's statements name the code that opened it, from the sources 
     import { Storage } from ${JSON.stringify(path.join(root, "src/server/storage.ts"))};
     export function run(): string[] {
       const db = new DatabaseSync(":memory:");
+      // An indexed table with rows and no statistics, which optimize() plans to analyze: analyze() runs inside it.
+      db.exec("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT); CREATE INDEX notes_body ON notes (body); INSERT INTO notes (body) VALUES ('a'), ('b')");
       const lines: string[] = [];
       const storage = Storage.for(db);
       const undo = storage.instrument(new Diagnostics({ slowQueryMs: Number.MIN_VALUE, stallMs: 0 }, { log: line => lines.push(line) }));
@@ -391,18 +400,21 @@ test("a transaction's statements name the code that opened it, from the sources 
     legalComments: "none", logLevel: "silent" });
   for (const [module, file] of [[entry, "callers.ts"], [bundle, "callers.mjs"]] as const) {
     const { run } = await import(pathToFileURL(module).href) as { run: () => string[] };
-    const callers = Object.fromEntries(run().map(line => {
+    // Each line on its own: optimize() and refresh() run some of the same statements.
+    const callers = run().map(line => {
       const [, prepare = "", sql, caller] = line.match(/ ms (prepare )?"(.+?)" at (.+?) \(/)!;
       assert.ok(line.includes(`(${file}:`), line);
-      return [prepare + sql, caller];
-    }));
-    assert.deepEqual(callers, {
-      "BEGIN IMMEDIATE": "openTransaction", "SAVEPOINT storage_1": "nested", "CREATE TABLE items (id INTEGER PRIMARY KEY)": "createTable",
-      "RELEASE storage_1": "nested", "COMMIT": "openTransaction",
-      "prepare PRAGMA optimize(65535)": "tidyUp", "PRAGMA optimize(65535)": "tidyUp",
-      "prepare PRAGMA analysis_limit": "refresh", "PRAGMA analysis_limit": "refresh", "PRAGMA analysis_limit = 100": "refresh",
-      'ANALYZE "items"': "refresh", "PRAGMA analysis_limit = 0": "refresh",
-    }, file);
+      return `${prepare}${sql}: ${caller}`;
+    });
+    assert.deepEqual(callers, [
+      "BEGIN IMMEDIATE: openTransaction", "SAVEPOINT storage_1: nested", "CREATE TABLE items (id INTEGER PRIMARY KEY): createTable",
+      "RELEASE storage_1: nested", "COMMIT: openTransaction",
+      // optimize() runs analyze(), a boundary inside a boundary: their statements still name tidyUp.
+      "prepare PRAGMA optimize(65535): tidyUp", "PRAGMA optimize(65535): tidyUp",
+      "prepare PRAGMA analysis_limit: tidyUp", "PRAGMA analysis_limit: tidyUp", "PRAGMA analysis_limit = 2000: tidyUp",
+      'ANALYZE "notes": tidyUp', "PRAGMA analysis_limit = 0: tidyUp",
+      "prepare PRAGMA analysis_limit: refresh", "PRAGMA analysis_limit: refresh", "PRAGMA analysis_limit = 100: refresh", 'ANALYZE "items": refresh', "PRAGMA analysis_limit = 0: refresh",
+    ], file);
   }
 });
 
