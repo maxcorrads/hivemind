@@ -256,6 +256,9 @@ For actions you want checked, but not necessarily by you, set the rule to **Brai
   decide it; the brain's attempt is refused (409) with the reason.
 - **You can decide first.** While it waits for the brain, the card in the thread is yours to answer too; whoever
   decides first decides, and the other is refused.
+- **Who decided, in the statistics.** [Supervision statistics](supervision.md#authorization-requests) count each
+  decision for whoever made it: the brain's under *Decided by a brain*, yours (once it escalated, or before the brain)
+  under *Answered by you*, and how many requests left to a brain escalated to you.
 
 A request the rules leave to a brain is bound to its task like any other: it closes when the task goes to another
 worker, its contract is revised or it is cancelled or rejected, and a closed request never escalates.

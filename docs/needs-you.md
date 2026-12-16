@@ -51,7 +51,7 @@ Hosts come after what waits in the projects, in one card. Projects where work ru
 line (**Running, nothing waits: Beta (1 active task, 2 agents online)**), each a link to its Tasks view; a project with
 neither is left out.
 
-Each project's header is **one line**: what runs there (the active tasks, paused ones counted apart, and the brains
+Each project's header is **one line**: what runs there (the active tasks and the brains
 and workers online), a link to the project's Tasks view; then the newest checkpoint saved by a worker of an open task:
 when, by whom, the task it belongs to (a link to its thread) and its next action. A checkpoint saved before its task
 was revised or reassigned says so, since its next action may no longer hold; the task is named as it is now, and its
@@ -152,9 +152,14 @@ at once, as **Find last conversations** does; nothing launches until you choose 
   which ends the stall. A stall stays bound to the session it first named: if another matches later, the card names
   none, and Wake up, Resume and Open terminal are off. After a server restart Hivemind has seen nothing of the agent
   yet, so the bound is when it first saw its mail waiting.
-- **Which mail.** For the stall, an agent's queued mail is counted on the server's 15-second sweep past the first
-  window of 256 messages the inbox estimate reads (up to 8192), so mail behind others' chatter still makes a stall;
-  between sweeps, a window that does not reach the end only bounds the count from below and never lowers it.
+- **Which mail.** The inbox estimate reads only the messages of the channels the agent is in, since mail reaches an
+  agent only in a channel it can see: chatter elsewhere never fills its window. For the stall, an agent's queued mail is
+  counted on the server's 15-second sweep past the first window of 256 of those messages (up to 8192), so mail behind
+  the chatter of its own channels still makes a stall; between sweeps, a window that does not reach the end only
+  bounds the count from below and never lowers it. The first sweep after a server start counts every agent's mail, so
+  mail already waiting dates from then; after that the sweep counts only for an agent that is online and has been
+  heard from in the last 10 minutes: any other cannot be stalled, so it keeps the count it has (new mail still raises
+  it) until it is back.
 - **Open terminal** opens the Terminals sheet on the agent's session, as the agent panel's Open terminal does. The sheet
   opens a session by its name, so the button is on only while the broker lists exactly one live session of that name,
   the card's (the same host and creation time); a session made again under the name, or one of the same name on
@@ -444,7 +449,7 @@ move it into the fixtures folder. When the patterns were wrong, correct `expect`
 Human asks agents "how is it going?" a lot. Each open job answers it where Human already looks, in Needs you and at the
 top of the brain's DM, from tasks, task events and checkpoints alone: no model is called, and no agent is asked.
 
-A job is open from when its brain opens it (before its first task too) while it is active or paused and Human has not
+A job is open from when its brain opens it (before its first task too) while it is active and Human has not
 closed it: once every task is finished, it leaves. Each project lists its open jobs, oldest first:
 
 - **The job**: its title, how many of its tasks were accepted out of all of them (and how many were cancelled or
@@ -455,17 +460,15 @@ closed it: once every task is finished, it leaves. Each project lists its open j
 
 | State | When |
 | --- | --- |
-| **waiting for launch** | Sent to a worker whose launch has not joined yet, or hard-paused with its resume launch under way. |
+| **waiting for launch** | Sent to a worker whose launch has not joined yet, or relaunched with its launch under way. |
 | **not accepted yet** | Sent to a worker that has joined but has not accepted it. |
 | **working** | Accepted, or the brain requested changes. |
 | **blocked** | The worker blocked it; it is also a **Blocked** item above. |
 | **in review** | Its result waits for the brain's review. |
-| **paused** | Human paused it. |
 
 The time in a state counts from the change that put the task there. A change that keeps the state does not reset it: a
-checkpoint, another block (what the worker needs is updated), a hard pause's retried stop, a relaunch. A task sent to a
-reserved worker is **not accepted yet** from when that worker joined, not from when it was sent; a hard resume whose
-launch failed is **paused** again from that failure; a pause carried over from a room counts from its own time.
+checkpoint, another block (what the worker needs is updated), a relaunch. A task sent to a
+reserved worker is **not accepted yet** from when that worker joined, not from when it was sent.
 
 The checkpoint is the task's newest. When another worker saved it (before a reassignment), **Next** names that worker;
 when it was saved before the task was revised or reassigned, it is marked as possibly out of date, with the objective it
@@ -628,7 +631,7 @@ Human UI (Human only; agents get 403):
   `source` where they come from (`hook`: Claude Code's hook; `screen`: the broker's read), and `queued` and `session` as
   a stalled agent's.
   Each project's `jobs` are its open jobs (see [Jobs](#jobs)): `phase` is one of `launching`, `assigned`, `working`,
-  `blocked`, `review` and `paused`; `since` when the task entered its state; `note` what a blocked task's worker needs or
+  `blocked` and `review`; `since` when the task entered its state; `note` what a blocked task's worker needs or
   a reviewed task's result summary; `checkpoint` the newest one, with the worker that saved it, the objective it was
   saved for and its `freshness` (`current`, `task_changed` or `contract_changed`); `seq` the job's status seq at a
   task's last change, or the job's newest; `finished` the job's finished tasks that changed last (at most 50, newest
@@ -733,7 +736,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   jobs listed (before the first task; not once finished; a removed brain's label), the seen marker (never shown, what
   changed since, a view's baseline, never back or past the newest change, a job gone, Human only), changes without a
   task event (a reserved worker joining, from its join; a removed worker's task cancelled), the time in a state (a
-  retried stop, a failed resume, a task read from its history, a pause migrated from a room), tasks finished since
+  failed relaunch then a started one, a task read from its history), tasks finished since
   counted task by task (one reopened, another cancelled), a checkpoint's worker, objective and freshness after a
   reassignment, the HTTP routes, and a large hive with a long open job where every read of jobs, tasks, events and
   status rows uses an index and no finished task is read row by row.

@@ -57,6 +57,11 @@ async function fixture(t: TestContext) {
   const event = (actor: typeof brain, action: unknown) => hive.tasks.event(actor, task.id, { requestId: randomUUID(),
     expectedRevision: hive.tasks.get(human, task.id).revision, action });
   event(worker, { type: "accept" });
+  // An authorization request the rules leave to the brain, which approves it.
+  hive.authorization.update(human, alpha.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "brain" }] });
+  const push = hive.questions.ask(worker, { authorization: { action: "push_branch", request: "Push the importer branch" },
+    channel: task.channelId, threadId: task.id });
+  hive.questions.decide(hive.identity.getAgent(brain.id), push.id, { decision: "approve" });
   const blocked = event(worker, { type: "block", needed: "Permission to push", reason: "permission" });
   const resumed = event(worker, { type: "accept" });
   updateRows(hive, "messages", { created_at: now - HOUR }, { id: blocked.message.id });
@@ -115,7 +120,12 @@ test("the view shows each window side by side, over all projects or one, and ope
   assert.deepEqual(f.cells("Tasks", "Reworked"), Array(3).fill("1 (100%)"));
   assert.deepEqual(f.cells("Tasks", "Permissions"), ["1", "1", "1"], "a row per reason that occurred");
   assert.deepEqual(f.cells("Authorization requests", "Allowed by a rule"), ["Not recorded"]);
-  assert.deepEqual(f.cells("Authorization requests", "Approved by a brain"), ["Not available"]);
+  assert.deepEqual(f.cells("Authorization requests", "Decided by a brain"), Array(3).fill("1 (1 approved, 0 denied)"),
+    "the brain's decision is the brain's");
+  assert.deepEqual(f.cells("Authorization requests", "Answered by you"), Array(3).fill("0 (0 approved, 0 denied)"));
+  assert.deepEqual(f.cells("Authorization requests", "Left to a brain"), ["1", "1", "1"]);
+  assert.deepEqual(f.cells("Authorization requests", "Escalated to you"), Array(3).fill("0 (0%)"));
+  assert.deepEqual(f.cells("Resolved by you", "Authorization requests"), Array(3).fill("–none"), "it never reached Needs you");
   assert.ok(f.cells("Left Needs you otherwise", "Host problems"), "hosts count over all projects");
   assert.match(f.host.querySelector(".supervision-foot")!.textContent!, /No not-listening, disconnected or host episode recorded yet/);
   assert.match(f.host.textContent!, /Choose a project to open its statistics per worker template/);

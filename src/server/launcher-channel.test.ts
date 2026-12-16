@@ -880,6 +880,37 @@ test("createdAt is refused on a kill's result, with any status but launched, and
   assert.equal(readValue(f.hive, "launcher_commands", "state", { id: kill!.id }), "dispatched", "the kill is still in Server.app's hands");
 });
 
+test("a relaunched worker's close names its new session, never the one its name had before", async t => {
+  const f = fixture(t);
+  f.hive.projects.updateProject(f.human, f.project.slug, { maxPermissionProfile: "development" });
+  const template = f.hive.workerTemplates.create(f.human, f.project.id,
+    { slug: "relaunched", spec: { ...spec(), permissionProfile: "read-only" } });
+  const { task, claim, worker, requestId } = await launchTaskWorker(f, template, 1_000);
+  const event = (action: unknown) => f.hive.tasks.event(worker, task,
+    { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task).revision, action });
+  event({ type: "accept" });
+  event({ type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
+  const relaunched = await f.hive.workerOrchestration.relaunch(f.hive.identity.getAgent(f.brain.id),
+    { requestId: randomUUID(), worker: worker.name, permissionProfile: "development" }, async () => ({}));
+  const oldKill = await poll(f);
+  assert.deepEqual(oldKill, { id: oldKill?.id, kind: "kill", session: claim.session, createdAt: 1_000 }, "the old session closes first");
+  assert.equal((await f.signed("POST", `/api/launcher/${oldKill!.id}/result`, { status: "killed" })).status, 200);
+
+  const relaunch = (await poll(f))!;
+  assert.equal(relaunch.kind, "launch");
+  assert.equal(relaunch.requestId, relaunched.request.id);
+  assert.notEqual(relaunch.requestId, requestId);
+  assert.equal(relaunch.session, claim.session, "the relaunch starts a session under the same name");
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: String(relaunch.requestId) }), null);
+  assert.equal((await f.signed("POST", `/api/launcher/${relaunch.id}/result`,
+    { status: "launched", session: relaunch.session, createdAt: 2_000 })).status, 200);
+  f.hive.lifecycle.removeAgent(f.human, worker.name);
+  const kill = await poll(f);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: claim.session, createdAt: 2_000 });
+  assert.equal((await f.signed("POST", `/api/launcher/${kill!.id}/result`, { status: "killed" })).status, 200);
+  assert.equal(await poll(f), null, "the old session, closed already, gets no second close");
+});
+
 test("handing a launch out clears any creation time its request held: a stale one never names its session", async t => {
   const f = fixture(t), requestId = queueLaunch(f, f.template);
   updateRows(f.hive, "launch_requests", { session_created_at: 99 }, { id: requestId });

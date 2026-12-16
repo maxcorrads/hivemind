@@ -312,8 +312,8 @@ test("the server escalates at once when the brain goes offline, and at start wha
       body: JSON.stringify(body) });
     return { status: response.status, data: await response.json() as Record<string, any> };
   };
-  // The brain goes offline (its MCP process exited): its request goes to Human now, not at the next sweep, so coming back
-  // does not let it decide.
+  // The brain goes offline (the presence sweep found it silent): its request goes to Human now, not at the next sweep,
+  // so coming back does not let it decide.
   f.hive.identity.setOffline(f.brain.agent.id);
   assert.equal(f.hive.messageQueries.getMessageById(waiting.id).questionSet!.approver!.escalated!.reason, "offline");
   const back = await agentPost(f.brain.token, `/api/agent/questions/${waiting.id}/decision`, { decision: "approve" });
