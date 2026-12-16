@@ -5,6 +5,7 @@ import type { AgentWork, TaskSnapshot } from "../shared/tasks.ts";
 import type { ActivityItem } from "../shared/read-state.ts";
 import type { LaunchRequestView } from "./launcher-queue.ts";
 import type { NeedsYouSummary } from "../shared/needs-you.ts";
+import type { UiUsagePolicy } from "../shared/ui-usage.ts";
 import { runEffect, type Storage } from "./storage.ts";
 
 /**
@@ -46,6 +47,8 @@ export type HiveEvents = {
   "launch-requests": { request: LaunchRequestView };
   /** What Needs you lists changed (docs/needs-you.md): its new count and revision; clients refetch the view. */
   "needs-you": NeedsYouSummary;
+  /** Human turned the local UI usage counter on or off (docs/ui-usage.md): every window follows the new setting. */
+  "ui-usage": UiUsagePolicy;
   "launcher-queue": void;
 };
 

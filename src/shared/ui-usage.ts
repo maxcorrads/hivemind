@@ -6,8 +6,9 @@ import { z } from "zod";
  * text. Nothing leaves the Mac. Human turns it off in Settings, and `hivemind usage` lists the counts.
  *
  * A screen is counted where the UI shows it: routes in web/ui-usage.ts (`routeEvents`), every sheet through
- * web/Modal.tsx's `usage`, and the panels that name theirs. An action is counted where it starts: the API calls in
- * web/api.ts (`countApiActions`), the terminal broker's requests in web/use-terminal.ts and `trackUi` for the others.
+ * web/Modal.tsx's `usage`, the panels that name theirs and the sections `useSeenUsage` counts when they come into view.
+ * An action is counted where it starts: the API calls in web/api.ts (its `countCalls` list), the terminal broker's
+ * requests in web/use-terminal.ts and `trackUi` for the others.
  * The server stores only names from this list, so renaming or removing one leaves its old counts under the old name.
  */
 export const UI_EVENTS = [
@@ -18,6 +19,9 @@ export const UI_EVENTS = [
   "screen.tasks", "screen.tasks.all", "screen.needs-you", "screen.search", "screen.home", "screen.dms",
   // Panels and menus.
   "screen.channel.tasks", "screen.channel.terminal", "screen.terminal", "screen.task-timeline", "screen.settings",
+  // Sections of a sheet, once per opening when they come into view: the agent panel's Lifecycle, and the Accounts
+  // sheet's usage figures (only once an account shows some).
+  "screen.agent.lifecycle", "screen.accounts.usage",
   // Sheets.
   "screen.quick-switcher", "screen.project-picker", "screen.launch", "screen.resume", "screen.launch.template",
   "screen.launch.clone", "screen.sessions", "screen.sessions.terminate", "screen.sessions.terminate-all", "screen.agent",
@@ -69,12 +73,21 @@ export const UI_USAGE_DEFAULT_DAYS = 28;
 export const UI_USAGE_MAX_BATCH_COUNT = 1000;
 
 /**
- * One batch from the UI (`POST /api/ui/usage`): a count per event name. A name not in the catalog (a page older or
- * newer than the server) is dropped, never stored.
+ * Human's setting, shared by every window. `revision` moves on with each change, so a page knows which setting its
+ * counts were made under, and an older answer never replaces a newer one.
+ */
+export type UiUsagePolicy = { enabled: boolean; revision: number };
+
+/**
+ * One batch from the UI (`POST /api/ui/usage`): a count per event name, and the revision of the setting the page
+ * counted them under. The server drops the whole batch unless that is the current revision and it is on, so what a
+ * window counted while the counter was off (it had not heard yet) is never stored. A name not in the catalog (a page
+ * older or newer than the server) is dropped, never stored.
  */
 export const uiUsageBatchSchema = z.object({
   counts: z.record(z.string().min(1).max(80), z.number().int().min(1).max(UI_USAGE_MAX_BATCH_COUNT))
     .refine(counts => Object.keys(counts).length <= UI_EVENTS.length, { message: "Too many events" }),
+  revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 }).strict();
 export type UiUsageBatch = z.infer<typeof uiUsageBatchSchema>;
 

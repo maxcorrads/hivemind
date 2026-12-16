@@ -483,7 +483,7 @@
   "type": "table",
   "name": "ui_usage_policy",
   "tbl": "ui_usage_policy",
-  "sql": "CREATE TABLE ui_usage_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)) )"
+  "sql": "CREATE TABLE ui_usage_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), revision INTEGER NOT NULL CHECK (revision >= 0) )"
  },
  {
   "type": "table",

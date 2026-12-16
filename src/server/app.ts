@@ -120,7 +120,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
-      uiUsage: hive.uiUsage.enabled(),
+      uiUsage: hive.uiUsage.policy(),
       });
   });
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).

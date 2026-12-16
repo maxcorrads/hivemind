@@ -18,6 +18,7 @@ import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
+import type { UiUsagePolicy } from '../src/shared/ui-usage.ts';
 import { countCalls } from "./ui-usage.ts";
 
 export class ApiError extends Error {
@@ -52,8 +53,8 @@ export type Snapshot = ReadSnapshot & {
   agentTraffic?: Record<string, AgentTrafficView>;
   /** How much waits for Human in Needs you; `needs-you` events keep it current. */
   needsYou?: NeedsYouSummary;
-  /** Human's setting for the local UI usage counter (docs/ui-usage.md); on when absent. */
-  uiUsage?: boolean;
+  /** Human's setting for the local UI usage counter (docs/ui-usage.md); `ui-usage` events keep it current. */
+  uiUsage?: UiUsagePolicy;
 };
 
 /** Roster status lines. */
@@ -112,7 +113,7 @@ export const api = {
     req<{ enabled: boolean; archived: number }>('/api/ui/settings/auto-archive-task-channels', { method: enabled ? 'POST' : 'DELETE' }),
   /** Turns the local UI usage counter on or off (docs/ui-usage.md). */
   setUiUsage: (enabled: boolean) =>
-    req<{ enabled: boolean }>('/api/ui/settings/ui-usage', { method: enabled ? 'POST' : 'DELETE' }),
+    req<UiUsagePolicy>('/api/ui/settings/ui-usage', { method: enabled ? 'POST' : 'DELETE' }),
   setChannelArchived: (channel: string, archived: boolean) =>
     req<{ archived: boolean }>(`/api/ui/channels/${encodeURIComponent(channel)}/archive`, { method: archived ? 'POST' : 'DELETE' }),
   /** With `host`, the context of a launch on that remote host (docs/remote-hosts.md#launch): its MCP is the host's. */

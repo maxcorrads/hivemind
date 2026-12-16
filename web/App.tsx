@@ -11,7 +11,7 @@ import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
-import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
+import { channelBack, layoutRedirect, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
@@ -22,7 +22,7 @@ import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { RestartRecovery } from "./RestartRecovery.tsx";
 import { SearchDesk } from "./SearchDesk.tsx";
-import { hashFor, type Sel } from "./selection.ts";
+import { hashFor, repairSel, type Sel } from "./selection.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { TaskViews } from "./TaskViews.tsx";
 import { ThreadAside } from "./ThreadAside.tsx";
@@ -43,7 +43,7 @@ import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
 import { useUnreadJump } from "./use-unread-jump.ts";
-import { setUiUsageEnabled, trackUi, useRouteUsage } from "./ui-usage.ts";
+import { setUiUsagePolicy, trackUi, useRouteUsage } from "./ui-usage.ts";
 
 export function App() {
   // Hook order is effect order: the read queues (useHiveSnapshot) exist before
@@ -99,23 +99,23 @@ export function App() {
     },
   });
   useSelectionRepair(snap, sel, changeSelection);
-  // The local UI usage counter (docs/ui-usage.md): every route change, once the snapshot names the channel types.
-  useRouteUsage(snap ? { sel, searching: search.searching, channelType: activeChannel?.type } : null);
-  useEffect(() => { if (snap?.uiUsage !== undefined) setUiUsageEnabled(snap.uiUsage); }, [snap?.uiUsage]);
   // Phones show one screen at a time with bottom tabs (#223); the hash stays the single source of navigation.
   const mobile = useMobile();
   const screen = mobileScreen(sel, search.searching);
   const lastList = useRef<Sel | null>(null);
   useEffect(() => { if (sel.kind !== "channel") lastList.current = sel; }, [sel]);
   useEffect(() => {
-    const replace = (next: Sel) => {
-      changeSelection(next);
-      history.replaceState(null, "", `#${hashFor(next)}`);
-    };
-    // A phone opened without a route starts on Home; the list screens have no desktop page and fall back to For you.
-    if (mobile && !location.hash.replace(/^#\/?/, "")) replace({ kind: "home", project: "" });
-    else if (!mobile && (sel.kind === "home" || sel.kind === "dms")) replace({ kind: "inbox", project: sel.project });
+    const next = layoutRedirect(mobile, sel, location.hash);
+    if (!next) return;
+    changeSelection(next);
+    history.replaceState(null, "", `#${hashFor(next)}`);
   }, [mobile, sel, changeSelection]);
+  // The local UI usage counter (docs/ui-usage.md) counts the route the desk shows: none before the snapshot names the
+  // channel types, while the selection waits for its repair or the layout's, or while there is no project to show.
+  const routeShown = Boolean(snap && !repairSel(sel, snap, storedProject) && !layoutRedirect(mobile, sel, location.hash)
+    && (projects.length > 0 || (sel.kind === "needs-you" && !search.searching)));
+  useRouteUsage(routeShown ? { sel, searching: search.searching, channelType: activeChannel?.type } : null);
+  useEffect(() => { if (snap?.uiUsage) setUiUsagePolicy(snap.uiUsage); }, [snap?.uiUsage?.enabled, snap?.uiUsage?.revision]);
   const channelSheets = useChannelSheets();
   const projectSheets = useProjectSheets(snap, channelSheets);
 
@@ -265,11 +265,9 @@ export function App() {
         .then(({ enabled }) => setSnap(previous => previous ? { ...previous, autoArchiveTaskChannels: enabled } : previous))
         .catch(error => setErr(String(error))),
     },
-    uiUsage: {
-      enabled: snap.uiUsage ?? true,
-      onToggle: () => api.setUiUsage(!(snap.uiUsage ?? true))
-        .then(({ enabled }) => setSnap(previous => previous ? { ...previous, uiUsage: enabled } : previous))
-        .catch(error => setErr(String(error))),
+    uiUsage: snap.uiUsage === undefined ? undefined : {
+      enabled: snap.uiUsage.enabled,
+      onToggle: () => api.setUiUsage(!snap.uiUsage!.enabled).then(hive.receiveUiUsage).catch(error => setErr(String(error))),
     },
   };
   const railProject = projects.some(p => p.slug === selectedProject) ? selectedProject : projects[0]?.slug ?? "";

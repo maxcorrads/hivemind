@@ -8,7 +8,7 @@ import { after, beforeEach, test, type TestContext } from "node:test";
 import { arg, argRest, codexMcpConfig, isCliEntrypoint, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC, mcpLauncher, runCli, serveOptions, stopOnSignals } from "./cli.ts";
 import { BODY_MAX } from "./shared/types.ts";
 import { InstanceLockError, acquireInstanceLock } from "./server/instance-lock.ts";
-import { applyMigrations, LATEST_VERSION } from "./server/migrations/index.ts";
+import { applyMigrations, LATEST_VERSION, MIGRATIONS, schemaVersion } from "./server/migrations/index.ts";
 
 // Every command runs in-process against a mocked fetch; HIVEMIND_HOME is a
 // throwaway directory so send journals and gc never touch a real hive.
@@ -459,7 +459,7 @@ test("gc collects unreferenced files in the local hive", async (t) => {
 test("usage lists the UI usage counts of the local hive, without a token", async (t) => {
   const { Hive } = await import("./server/hive.ts");
   const hive = new Hive(path.join(home, "hive.db"));
-  try { hive.uiUsage.record(hive.identity.getAgent("human"), { counts: { "screen.search": 3, "action.dm.close": 1 } }); }
+  try { hive.uiUsage.record(hive.identity.getAgent("human"), { counts: { "screen.search": 3, "action.dm.close": 1 }, revision: 0 }); }
   finally { hive.close(); }
   delete process.env.HIVEMIND_TOKEN;
   const { calls, out } = harness(t);
@@ -472,6 +472,28 @@ test("usage lists the UI usage counts of the local hive, without a token", async
   assert.deepEqual(calls, [], "it reads the hive on this Mac, not the server");
   for (const argv of [["usage", "--days"], ["usage", "--days", "0"], ["usage", "--days", "91"], ["usage", "--days", "two"]])
     await assert.rejects(runCli(argv), /usage --days N: a whole number of days from 1 to 90/, argv.join(" "));
+});
+
+test("usage leaves an older hive as it was, even under a running older server", async (t) => {
+  const { out } = harness(t);
+  const older = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-older-"));
+  const file = path.join(older, "hive.db");
+  const before = MIGRATIONS.find(m => m.name === "ui_usage")!.version - 1;
+  const db = new DatabaseSync(file);
+  try { applyMigrations(db, { target: before }); } finally { db.close(); }
+  const server = acquireInstanceLock(older);
+  process.env.HIVEMIND_HOME = older;
+  t.after(() => {
+    process.env.HIVEMIND_HOME = home;
+    server.release();
+    rmSync(older, { recursive: true, force: true });
+  });
+  await runCli(["usage"]);
+  await runCli(["usage", "--json"]);
+  assert.deepEqual(out, [`Nothing counted: ${file} has no UI usage counter yet. A Hivemind server with the counter adds it when it starts.`,
+    "null"]);
+  const reopened = new DatabaseSync(file, { readOnly: true });
+  try { assert.equal(schemaVersion(reopened), before, "not upgraded"); } finally { reopened.close(); }
 });
 
 test("gc does not upgrade the schema under a running older server", async (t) => {

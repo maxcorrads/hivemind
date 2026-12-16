@@ -249,7 +249,7 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "usage") {
-    // The local UI usage counter (docs/ui-usage.md), read from this Mac's hive as gc does: no server and no token needed.
+    // The local UI usage counter (docs/ui-usage.md), read from this Mac's hive.db: no server and no token needed.
     const days = arg(argv, "--days") ?? (argv.includes("--days") ? "" : String(UI_USAGE_DEFAULT_DAYS));
     let window: number;
     try {
@@ -257,16 +257,15 @@ export async function runCli(argv: string[]): Promise<void> {
     } catch {
       throw new Error(`usage --days N: a whole number of days from 1 to ${UI_USAGE_RETENTION_DAYS}`);
     }
-    const { Hive } = await import("./server/hive.ts");
-    const { formatUiUsageReport } = await import("./server/ui-usage.ts");
-    // Standalone: it upgrades the schema only while no (older) server is using the hive.
-    const hive = new Hive(undefined, { standalone: true });
-    try {
-      const report = hive.uiUsage.report(window);
-      console.log(argv.includes("--json") ? JSON.stringify(report, null, 2) : formatUiUsageReport(report).join("\n"));
-    } finally {
-      hive.close();
-    }
+    const { hiveHome } = await import("./server/paths.ts");
+    const { formatUiUsageReport, readUiUsageReport } = await import("./server/ui-usage.ts");
+    // Read only: it never upgrades the hive, so an older Hivemind still opens it, and it changes nothing in the home.
+    const dbPath = resolve(hiveHome(), "hive.db");
+    const report = readUiUsageReport(dbPath, window);
+    if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    else if (report) console.log(formatUiUsageReport(report).join("\n"));
+    // No database, or one no server with the counter has opened yet: null in JSON.
+    else console.log(`Nothing counted: ${dbPath} has no UI usage counter yet. A Hivemind server with the counter adds it when it starts.`);
     return;
   }
 

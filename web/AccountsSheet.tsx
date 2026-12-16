@@ -7,6 +7,7 @@ import { api, type AccountsView } from "./api.ts";
 import { AccountUsage, useNow } from "./AccountUsage.tsx";
 import { Modal } from "./Modal.tsx";
 import { terminalHub, type AccountPreparation } from "./use-terminal.ts";
+import { useSeenUsage } from "./ui-usage.ts";
 
 const DRIVER_NAMES: Record<AccountDriver, string> = { codex: "Codex", claude: "Claude" };
 const POLICY_NAMES: Record<AccountPolicy, string> = { sequential: "Sequential", balanced: "Balanced" };
@@ -45,6 +46,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
   const [view, setView] = useState<AccountsView | null>(null);
   // Each account's latest usage, read with the catalog; a change or an accounts event brings a newer one.
   const [usage, setUsage] = useState<Usage[]>([]);
+  // The UI usage counter (docs/ui-usage.md): the usage figures once per opening, when the first of them comes into view.
+  const usageSeen = useSeenUsage("screen.accounts.usage");
   const now = useNow();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -217,7 +220,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                           </button>
                         </div>
                         <PreparedStatus account={account} prepared={preparedFor(account)} />
-                        <AccountUsage usage={usage.find(item => item.accountId === account.id)} now={now} driver={account.driver} />
+                        <AccountUsage usage={usage.find(item => item.accountId === account.id)} now={now} driver={account.driver}
+                          seen={usageSeen} />
                       </>)}
                     </li>
                   ))}

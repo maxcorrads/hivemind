@@ -635,8 +635,10 @@ test("ui_usage adds the empty usage counter, on by default, and changes no exist
     count.run("2026-12-01", "screen.search", 3);
     assert.throws(() => count.run("2026-12-01", "screen.search", 1), /UNIQUE constraint failed/, "one row per day and event");
     assert.throws(() => count.run("2026-12-02", "screen.search", 0), /CHECK constraint failed/, "a row counts something");
-    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled) VALUES (2, 1)"), /CHECK constraint failed/, "one setting row");
-    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled) VALUES (1, 2)"), /CHECK constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (2, 1, 0)"), /CHECK constraint failed/, "one setting row");
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (1, 2, 0)"), /CHECK constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (1, 1, -1)"), /CHECK constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled) VALUES (1, 1)"), /NOT NULL constraint failed/, "a setting has its revision");
     rerunMigration(db, "ui_usage");
     assert.deepEqual(db.prepare("SELECT * FROM ui_usage").all().map(row => ({ ...row })),
       [{ day: "2026-12-01", event: "screen.search", count: 3 }], "running it again changes nothing");
@@ -644,7 +646,7 @@ test("ui_usage adds the empty usage counter, on by default, and changes no exist
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
-  assert.equal(hive.uiUsage.enabled(), true, "no row is on");
+  assert.deepEqual(hive.uiUsage.policy(), { enabled: true, revision: 0 }, "no row is on, at revision 0");
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
 });
 

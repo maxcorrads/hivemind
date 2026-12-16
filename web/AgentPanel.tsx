@@ -10,7 +10,7 @@ import { Modal } from './Modal.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip } from './TaskCard.tsx';
-import { trackUi } from './ui-usage.ts';
+import { trackUi, useSeenUsage } from './ui-usage.ts';
 import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
@@ -61,6 +61,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [olderBusy, setOlderBusy] = useState(false);
   const terminals = useTerminalState();
   const generation = useRef(0);
+  const lifecycleSeen = useSeenUsage('screen.agent.lifecycle');
 
   const load = useCallback(async (resetDraft = false) => {
     const ticket = ++generation.current;
@@ -240,7 +241,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>
           </form>}
-          <section className="agent-panel-section" aria-label="Lifecycle"><h3>Lifecycle</h3>
+          <section className="agent-panel-section" aria-label="Lifecycle" ref={lifecycleSeen}><h3>Lifecycle</h3>
             {lifecycle.length === 0 && <p>No events recorded yet.</p>}
             <ol className="agent-panel-log">{lifecycle.map(event => <li key={event.seq}><strong>{event.summary}</strong>
               {' '}<small>{event.source === 'human_ui' ? 'Human UI observation' : 'Server'}

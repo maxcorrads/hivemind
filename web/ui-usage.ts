@@ -1,23 +1,25 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { Channel } from "../src/shared/types.ts";
-import { UI_USAGE_MAX_BATCH_COUNT, type UiEvent } from "../src/shared/ui-usage.ts";
+import { UI_USAGE_MAX_BATCH_COUNT, type UiEvent, type UiUsageBatch, type UiUsagePolicy } from "../src/shared/ui-usage.ts";
 import { humanSession } from "./human-session.ts";
 import type { Sel } from "./selection.ts";
 
 /**
  * The page's side of the local UI usage counter (docs/ui-usage.md). `trackUi` counts one named event in memory; the
  * counts go to this Mac's server together, a few seconds after the first one and when the page is hidden or left.
- * Nothing is sent until `startUiUsage` (web/main.tsx), so a test that mounts the app sends nothing, and nothing is
- * counted while Human has the counter off. An event is its name only: no content, id or text.
+ * Nothing is sent until `startUiUsage` (web/main.tsx) and Human's setting is known (the snapshot), so a test that mounts
+ * the app sends nothing. Nothing is counted while Human has the counter off. An event is its name only: no content, id
+ * or text.
  */
 
 /** How long counts wait in the page before they are sent together. */
 export const UI_USAGE_FLUSH_MS = 10_000;
 
-export type UiUsageSend = (counts: Record<string, number>, options: { keepalive: boolean }) => Promise<void>;
+export type UiUsageSend = (batch: UiUsageBatch, options: { keepalive: boolean }) => Promise<void>;
 
 const pending = new Map<UiEvent, number>();
-let enabled = true;
+/** Human's setting as this page last heard it; null until the first snapshot. */
+let policy: UiUsagePolicy | null = null;
 let send: UiUsageSend | null = null;
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -27,42 +29,56 @@ function cancel() {
 }
 
 function schedule() {
-  if (send && timer === null && pending.size > 0) timer = setTimeout(() => { timer = null; void flushUiUsage(); }, UI_USAGE_FLUSH_MS);
+  if (send && policy?.enabled && timer === null && pending.size > 0)
+    timer = setTimeout(() => { timer = null; void flushUiUsage(); }, UI_USAGE_FLUSH_MS);
 }
 
 /** Counts one screen opened or one action taken. */
 export function trackUi(event: UiEvent): void {
-  if (!enabled) return;
+  if (policy && !policy.enabled) return;
   pending.set(event, Math.min((pending.get(event) ?? 0) + 1, UI_USAGE_MAX_BATCH_COUNT));
   schedule();
 }
 
-/** Human's setting, from the snapshot: off drops what waits and counts nothing more. */
-export function setUiUsageEnabled(value: boolean): void {
-  enabled = value;
-  if (value) return;
-  pending.clear();
-  cancel();
+/**
+ * Human's setting, from the snapshot or the `ui-usage` event (web/App.tsx). Off drops what waits and counts nothing
+ * more. A new revision drops what waits too: it was counted under an older setting, perhaps while the counter was off
+ * in another window and this one had not heard yet (the server would drop it anyway).
+ */
+export function setUiUsagePolicy(next: UiUsagePolicy): void {
+  const changed = policy !== null && policy.revision !== next.revision;
+  policy = next;
+  if (!next.enabled || changed) {
+    pending.clear();
+    cancel();
+  }
+  schedule();
 }
 
-/** Sends what waits now. A batch that fails is dropped: the counts are a measure, never worth a retry loop. */
+/**
+ * Sends what waits now, with the revision it was counted under. A batch that fails is dropped: the counts are a
+ * measure, never worth a retry loop.
+ */
 export async function flushUiUsage(keepalive = false): Promise<void> {
   cancel();
-  if (!send || pending.size === 0) return;
-  const counts = Object.fromEntries(pending);
+  if (!send || !policy?.enabled || pending.size === 0) return;
+  const batch = { counts: Object.fromEntries(pending), revision: policy.revision };
   pending.clear();
   try {
-    await send(counts, { keepalive });
+    await send(batch, { keepalive });
   } catch { /* best effort */ }
 }
 
-async function postUsage(counts: Record<string, number>, { keepalive }: { keepalive: boolean }): Promise<void> {
+async function postUsage(batch: UiUsageBatch, { keepalive }: { keepalive: boolean }): Promise<void> {
   const response = await humanSession.request("/api/ui/usage", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ counts }), keepalive });
+    body: JSON.stringify(batch), keepalive });
   await response.body?.cancel();
 }
 
-/** Starts sending counts (web/main.tsx); the returned function stops it. `transport` is for tests. */
+/**
+ * Starts sending counts (web/main.tsx); the returned function stops it and forgets the setting, so a later start waits
+ * for a snapshot again. `transport` is for tests.
+ */
 export function startUiUsage(transport: UiUsageSend = postUsage): () => void {
   send = transport;
   // A page being closed or put away sends at once: keepalive lets the request outlive it.
@@ -76,6 +92,7 @@ export function startUiUsage(transport: UiUsageSend = postUsage): () => void {
     document.removeEventListener("visibilitychange", hidden);
     cancel();
     send = null;
+    policy = null;
   };
 }
 
@@ -133,7 +150,11 @@ export function routeEvents(previous: RouteView | null, next: RouteView): UiEven
   return events;
 }
 
-/** Counts each route change of the app (null until the first snapshot, which names the channel types). */
+/**
+ * Counts each route change of the app. `view` is null while the route is not what the desk shows: before the first
+ * snapshot (which names the channel types), while a selection waits for its repair (a deleted channel, a project the
+ * hash does not name) and while there is no project. The route repaired is counted once, as the screen it lands on.
+ */
 export function useRouteUsage(view: RouteView | null): void {
   const last = useRef<RouteView | null>(null);
   useEffect(() => {
@@ -146,4 +167,28 @@ export function useRouteUsage(view: RouteView | null): void {
 /** Counts a sheet or panel once each time it is shown (web/Modal.tsx and the panels that name their screen). */
 export function useScreenUsage(screen: UiEvent | null): void {
   useEffect(() => { if (screen) trackUi(screen); }, [screen]);
+}
+
+/**
+ * Counts a section of a sheet once per opening, the first time any element given the returned ref comes into view:
+ * the agent panel's Lifecycle, the Accounts sheet's usage of whichever account shows some first. Refreshes, more rows
+ * and scrolling back count nothing more. Without IntersectionObserver, being shown is coming into view.
+ */
+export function useSeenUsage(screen: UiEvent): (element: Element | null) => void {
+  const seen = useRef(false);
+  const observer = useRef<IntersectionObserver | null>(null);
+  useEffect(() => () => { observer.current?.disconnect(); observer.current = null; }, []);
+  return useCallback((element: Element | null) => {
+    if (!element || seen.current) return;
+    const count = () => {
+      if (seen.current) return;
+      seen.current = true;
+      observer.current?.disconnect();
+      observer.current = null;
+      trackUi(screen);
+    };
+    if (typeof IntersectionObserver === "undefined") { count(); return; }
+    observer.current ??= new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) count(); });
+    observer.current.observe(element);
+  }, [screen]);
 }
