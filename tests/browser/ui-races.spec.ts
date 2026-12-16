@@ -400,7 +400,7 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
     readInstance: "browser-fixture", readRevision: harness.revision, readSeq: harness.seq,
     items: [], hasMore: false,
   }));
-  // The Tasks tab counts the channel's tasks.
+  // A DM header counts its open tasks.
   await page.route("**/api/ui/channels/*/tasks", async route => fulfillJson(route, { items: [], hasMore: false }));
 }
 
@@ -481,38 +481,37 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
   });
 }
 
-for (const tab of ['Tasks']) for (const inThread of [false, true]) {
-  test(`unread badge reveals Messages from ${tab} (thread=${inThread})`, async ({ page }) => {
-    const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p);
-    const snap = { ...snapshot([p], [a]), unread: { a: 1 } };
-    const threadId = inThread ? 'root' : null;
-    await installSnapshot(page, () => snap); await installSocketHarness(page);
-    await page.route('**/api/ui/channels/a/last-unread', route =>
-      fulfillJson(route, { target: { channelId: a.id, threadId, seq: 240 } }));
-    await installMessages(page, async (route, _, requestedThread) => {
-      const targeted = historyBefore(new URL(route.request().url())) === '241';
-      const messages = targeted ? [message('target', 240, a.id, 'Unread destination', requestedThread,
-        { authorId: 'worker', authorName: 'Worker', authorRole: 'worker' })] : [];
-      await fulfillJson(route, { ...payload(a, messages), threadId: requestedThread, hasNewer: targeted });
-    });
-    await page.goto('/#/c/a');
-    await page.getByRole('textbox', { name: 'Message #Alpha', exact: true }).fill('Keep my draft');
-    const view = page.getByRole('tab', { name: tab, exact: true });
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' });
-    for (let repeat = 0; repeat < 2; repeat++) {
-      await view.click();
-      await expect(page.locator('#channel-panel-messages')).toBeHidden();
-      await badge.click();
-      await expect(page.getByRole('tab', { name: 'Messages', exact: true })).toHaveAttribute('aria-selected', 'true');
-      const row = page.locator(inThread ? 'aside.thread' : 'main.desk').locator('[data-message-seq="240"]');
-      await expect(row).toBeVisible(); await expect(row).toBeFocused();
-      await expect(row).toHaveClass(/unread-target/);
-      await expect(page.locator('main.desk').getByRole('textbox', { name: 'Message #Alpha', exact: true })).toHaveValue('Keep my draft');
-    }
-    await view.click();
-    await expect(view).toHaveAttribute('aria-selected', 'true');
+test('a channel has no Tasks tab, and its old tasks link opens the project Tasks view filtered to it', async ({ page }) => {
+  const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
+  await installSnapshot(page, () => snapshot([p], [a, b])); await installSocketHarness(page);
+  await installMessages(page, async (route, id) => fulfillJson(route, payload(id === b.id ? b : a, [])));
+  const listed: string[] = [];
+  await page.route('**/api/ui/tasks?*', async route => {
+    listed.push(new URL(route.request().url()).search);
+    await fulfillJson(route, { items: [], jobs: [], hasMore: false, nextCursor: null });
   });
-}
+  await page.goto('/#/c/a');
+  await expect(page.getByRole('textbox', { name: 'Message #Alpha', exact: true })).toBeVisible();
+  await expect(page.locator('main.desk').getByRole('tablist')).toHaveCount(0);
+  await expect(page.locator('main.desk').getByRole('tab')).toHaveCount(0);
+
+  await page.evaluate(() => { location.hash = '/c/a/tasks'; });
+  await expect(page).toHaveURL(/#\/tasks\/alpha\/c\/a$/);
+  const filter = page.getByRole('combobox', { name: 'Channel', exact: true });
+  await expect(filter).toHaveValue('a');
+  await expect(page.getByText('No tasks in this channel yet.', { exact: true })).toBeVisible();
+  expect(listed).toContain('?project=alpha&channel=a');
+  // Back skips the old link instead of redirecting again.
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/c\/a$/);
+
+  await page.goForward();
+  await expect(page).toHaveURL(/#\/tasks\/alpha\/c\/a$/);
+  await filter.selectOption({ label: 'All channels' });
+  await expect(page).toHaveURL(/#\/tasks\/alpha$/);
+  await expect(page.getByText('No tasks or active jobs in this scope.', { exact: true })).toBeVisible();
+  expect(listed).toContain('?project=alpha');
+});
 
 for (const delayed of ['lookup', 'page'] as const) {
   test(`unread badge discards delayed ${delayed} after navigation, including a later return`, async ({ page }) => {

@@ -1,6 +1,5 @@
 import { Archive, ArchiveRestore, Hash, Lock, UserPlus } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import type { ChannelTaskPage } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, ThreadStatus } from "../src/shared/types.ts";
 import { agentRuntime } from "./agent-runtime.ts";
 import { api, type UnreadTarget } from "./api.ts";
@@ -14,10 +13,7 @@ import { streamRows } from "./message-stream.ts";
 import { StreamDivider } from "./StreamCards.tsx";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { Popover } from "./Popover.tsx";
-import { RelativeTime } from "./RelativeTime.tsx";
 import type { Sel } from "./selection.ts";
-import { isOpenTask } from "./task-progress.ts";
-import { TaskChip } from "./TaskCard.tsx";
 import { TerminalPanel } from "./TerminalView.tsx";
 import type { ChannelPane } from "./use-channel-pane.ts";
 import { useChannelWork } from "./use-channel-work.ts";
@@ -27,11 +23,11 @@ import type { ThreadOpenAnchor } from "./use-thread-scroll-anchor.ts";
 
 const NO_MESSAGES: Message[] = [];
 
-export type ChannelTab = "messages" | "tasks" | "terminal";
+export type ChannelTab = "messages" | "terminal";
 
 /**
- * The selected channel: header with its members, tabs (Messages · Tasks, and Terminal for a DM with a
- * running session) and, on Messages, the message stream and composer.
+ * The selected channel: header with its members, the message stream and composer, and for a DM with a running session
+ * the tabs Messages · Terminal. A channel's tasks are in its project's Tasks view, filtered to the channel.
  */
 export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
   go, onReopenThread, channelTick, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
@@ -50,7 +46,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   threadOpenAnchor: MutableRefObject<ThreadOpenAnchor | null>;
   go: (next: Sel) => void;
   onReopenThread?: (channelId: string, threadId: string) => void;
-  /** Bumps when this channel's tasks may have changed; the Tasks tab reloads. */
+  /** Bumps when this channel's tasks may have changed; a DM's open-task count reloads. */
   channelTick: number;
   onInvite: () => void;
   compose: ReturnType<typeof useSend>;
@@ -114,23 +110,22 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const terminalSession = peerRuntime.sessionState === "running" || peerRuntime.sessionState === "reconnecting"
     ? peerRuntime.sessionName : null;
   const tab = requested === "terminal" && !terminalSession ? "messages" : requested;
-  const work = useChannelWork(activeChannel, channelTick);
+  const work = useChannelWork(dm ? activeChannel : undefined, channelTick);
   // The hidden stream loses its scroll position; coming back to a live pane lands on its newest message.
   useLayoutEffect(() => {
     const stream = channelStream.current;
     if (tab === "messages" && stream && pane?.historyThrough === undefined) stream.scrollTop = stream.scrollHeight;
   }, [tab]);
-  const openTasks = work.tasks?.items.filter((task) => isOpenTask(task.state)).length ?? 0;
-  const tabs: Array<{ id: ChannelTab; label: string; count?: number }> = [
-    { id: "messages", label: "Messages" },
-    { id: "tasks", label: "Tasks", count: openTasks },
-    ...(terminalSession ? [{ id: "terminal" as const, label: "Terminal" }] : []),
-  ];
+  const openTasks = work.tasks?.open ?? 0;
+  // Only a DM with a running session has views to switch between; any other channel shows its messages alone.
+  const tabs: Array<{ id: ChannelTab; label: string }> | null = terminalSession
+    ? [{ id: "messages", label: "Messages" }, { id: "terminal", label: "Terminal" }] : null;
   return (
     <>
       <header className={dm ? "desk-h channel-h dm-h" : "desk-h channel-h"}>
         <BackButton label="Back" onBack={onBack} />
-        {dm && activeChannel ? <DmTitle channel={activeChannel} agents={agents} openTasks={openTasks} /> : (
+        {dm && activeChannel ? <DmTitle channel={activeChannel} agents={agents} openTasks={openTasks}
+          onTasks={() => go({ kind: "tasks", project: activeChannel.project, channel: activeChannel.id })} /> : (
           <div className="channel-h-title">
             <h1>
               {activeChannel?.type === "private" ? <Lock size={15} aria-hidden="true" /> : <Hash size={16} aria-hidden="true" />}
@@ -140,15 +135,16 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
             {activeChannel?.topic && <p>{activeChannel.topic}</p>}
           </div>
         )}
-        <div className="seg channel-tabs" role="tablist" aria-label="Channel views">
-          {tabs.map((item) => (
-            <button key={item.id} type="button" role="tab" id={`channel-tab-${item.id}`} aria-selected={tab === item.id}
-              aria-controls={tab === item.id ? `channel-panel-${item.id}` : undefined} onClick={() => setPicked({ channelId, tab: item.id, unreadTarget })}>
-              {item.label}
-              {item.count ? <span className="tab-count">{item.count}</span> : null}
-            </button>
-          ))}
-        </div>
+        {tabs && (
+          <div className="seg channel-tabs" role="tablist" aria-label="Channel views">
+            {tabs.map((item) => (
+              <button key={item.id} type="button" role="tab" id={`channel-tab-${item.id}`} aria-selected={tab === item.id}
+                aria-controls={tab === item.id ? `channel-panel-${item.id}` : undefined} onClick={() => setPicked({ channelId, tab: item.id, unreadTarget })}>
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
         {!dm && (
           <div className="channel-h-tools">
             {activeChannel && <MemberStack channel={activeChannel} agents={agents} />}
@@ -167,19 +163,14 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
           </div>
         )}
       </header>
-      {tab === "tasks" ? (
-        <div className="stream channel-panel" role="tabpanel" id="channel-panel-tasks" aria-labelledby="channel-tab-tasks">
-          <TaskList page={work.tasks} error={work.error} activeId={threadPaneId}
-            onOpen={(id) => go({ kind: "channel", id: channelId, thread: id })} />
-        </div>
-      ) : tab === "terminal" && terminalSession ? (
+      {tab === "terminal" && terminalSession ? (
         <div className="channel-panel terminal-panel" role="tabpanel" id="channel-panel-terminal" aria-labelledby="channel-tab-terminal">
           <TerminalPanel session={terminalSession} />
         </div>
       ) : null}
       {/* Messages stays mounted while another tab shows, so the composer keeps its draft and the stream its place. */}
-      <div className="channel-messages" role="tabpanel" id="channel-panel-messages" aria-labelledby="channel-tab-messages"
-        hidden={tab !== "messages"}>
+      <div className="channel-messages" id="channel-panel-messages" hidden={tab !== "messages"}
+        {...(tabs ? { role: "tabpanel", "aria-labelledby": "channel-tab-messages" } : {})}>
       <div className="stream" role="log" aria-label="Messages" ref={channelStream} onScroll={() => {
         if (isReadingHistory(channelStream.current)) setPane((current) => current ? holdLivePane(current) : current);
       }}>
@@ -247,13 +238,14 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
 
 /**
  * A DM's title: the other side's avatar with presence, the name, its role and a status line. A DM between two
- * agents shows both. The heading keeps the channel name, which is how the DM is listed.
+ * agents shows both. The heading keeps the channel name, which is how the DM is listed. The open-task count, of any
+ * DM (task DMs are between a brain and a worker), opens the project's Tasks view filtered to the DM.
  */
-function DmTitle({ channel, agents, openTasks }: { channel: Channel; agents: Agent[]; openTasks: number }) {
+function DmTitle({ channel, agents, openTasks, onTasks }: { channel: Channel; agents: Agent[]; openTasks: number; onTasks: () => void }) {
   const peers = dmPeers(channel, agents);
   const peer = peers.length === 1 ? peers[0] : undefined;
-  const status = peer && [peer.role === "worker" ? peer.seniority : null, peer.focus, peer.removedAt != null ? "removed" : peer.online ? "online" : "offline",
-    openTasks > 0 ? `${openTasks} open ${openTasks === 1 ? "task" : "tasks"}` : null].filter(Boolean).join(" · ");
+  const status = peer && [peer.role === "worker" ? peer.seniority : null, peer.focus, peer.removedAt != null ? "removed" : peer.online ? "online" : "offline"]
+    .filter(Boolean).join(" · ");
   return (
     <div className="channel-h-title dm-title">
       {peers.length > 0 && (
@@ -264,6 +256,10 @@ function DmTitle({ channel, agents, openTasks }: { channel: Channel; agents: Age
       <h1>{channel.name}</h1>
       {peer && <span className="role-pill">{peer.role}</span>}
       {status && <p>{status}</p>}
+      {/* Outside the status line, which gives way first and hides on a phone. */}
+      {openTasks > 0 && (
+        <button type="button" className="dm-tasks" onClick={onTasks}>{openTasks} open {openTasks === 1 ? "task" : "tasks"}</button>
+      )}
     </div>
   );
 }
@@ -302,33 +298,5 @@ export function MemberStack({ channel, agents }: { channel: Channel; agents: Age
         {members.length === 0 && <li>No members</li>}
       </ul>
     </Popover>
-  );
-}
-
-/** The Tasks tab: every structured task of the channel, most recent activity first; a row opens its thread. */
-export function TaskList({ page, error, activeId, onOpen, now }: {
-  page: ChannelTaskPage | null;
-  error: string | null;
-  activeId: string | null | undefined;
-  onOpen: (taskId: string) => void;
-  now?: number;
-}) {
-  if (!page) return error ? <p role="alert">{error}</p> : <p className="empty">Loading tasks…</p>;
-  if (page.items.length === 0) return <p className="empty">No structured tasks in this channel yet.</p>;
-  return (
-    <>
-      <ul className="task-list">
-        {page.items.map((task) => (
-          <li key={task.id}>
-            <button type="button" aria-current={activeId === task.id ? "true" : undefined} onClick={() => onOpen(task.id)}>
-              <TaskChip state={task.state} />
-              <strong>{task.objective}</strong>
-              <small>{task.assignerName} → {task.workerName} · updated <RelativeTime at={task.updatedAt} now={now} /></small>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {page.hasMore && <p className="empty">Showing the 100 most recently updated tasks.</p>}
-    </>
   );
 }

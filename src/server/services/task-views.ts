@@ -9,29 +9,34 @@ import type { AgentDirectory, Core } from './ports.ts';
 type Deps = Core & { identity: Pick<AgentDirectory, 'getAgent'>; tasks: Pick<TaskStore, 'view'>;
   jobs: Pick<JobStore, 'get'>; traffic: Pick<AgentTraffic, 'snapshot'> };
 type TaskRow = { id: string; updated_at: number; project_id: string; project_slug: string };
-type Cursor = { v: 1; updatedAt: number; id: string; projectId: string | null };
+type Cursor = { v: 1; updatedAt: number; id: string; projectId: string | null; channelId?: string };
+type Scope = { projectId: string | null; channelId: string | null };
+// A channel filter adds channelId, so an unfiltered cursor keeps the form it had before the filter existed.
 const cursorSchema = z.object({ v: z.literal(1), updatedAt: z.number().int().nonnegative().safe(),
-  id: z.string().uuid(), projectId: z.string().uuid().nullable() }).strict();
+  id: z.string().uuid(), projectId: z.string().uuid().nullable(), channelId: z.string().min(1).max(200).optional() }).strict();
 const templateSnapshotSchema = z.object({ id: z.string().uuid(), label: z.string().min(1) }).passthrough();
 
 function assertHuman(actor: Agent): void {
   if (actor.role !== 'human') throw new HiveError(403, 'Only Human reads cross-project task views');
 }
 
-function decodeCursor(raw: string, projectId: string | null): Cursor {
+function decodeCursor(raw: string, scope: Scope): Cursor {
   if (!/^[A-Za-z0-9_-]{1,512}$/.test(raw)) throw new HiveError(400, 'Invalid task cursor');
   try {
     const value = cursorSchema.parse(JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')));
-    if (Buffer.from(JSON.stringify(value)).toString('base64url') !== raw || value.projectId !== projectId)
-      throw new Error('Cursor does not match the project filter');
+    if (Buffer.from(JSON.stringify(value)).toString('base64url') !== raw || value.projectId !== scope.projectId
+      || (value.channelId ?? null) !== scope.channelId)
+      throw new Error('Cursor does not match the project and channel filter');
     return value;
   } catch {
     throw new HiveError(400, 'Invalid task cursor');
   }
 }
 
-function encodeCursor(row: TaskRow, projectId: string | null): string {
-  return Buffer.from(JSON.stringify({ v: 1, updatedAt: row.updated_at, id: row.id, projectId })).toString('base64url');
+function encodeCursor(row: TaskRow, scope: Scope): string {
+  const cursor: Cursor = { v: 1, updatedAt: row.updated_at, id: row.id, projectId: scope.projectId,
+    ...(scope.channelId ? { channelId: scope.channelId } : {}) };
+  return Buffer.from(JSON.stringify(cursor)).toString('base64url');
 }
 
 /** Human-only task history across channels; reads one coherent SQLite snapshot per request. */
@@ -43,27 +48,30 @@ export class TaskViews {
     assertHuman(actor);
     const parsed = taskViewsListSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid task list filter');
-    const { projectId, cursor: rawCursor, limit = 50 } = parsed.data;
-    const scope = projectId ?? null;
+    const { projectId, channelId, cursor: rawCursor, limit = 50 } = parsed.data;
+    const scope: Scope = { projectId: projectId ?? null, channelId: channelId ?? null };
     const cursor = rawCursor ? decodeCursor(rawCursor, scope) : null;
     return this.deps.storage.transaction(() => {
-      // Channel scope is applied before the page limit; every task belongs to its channel's real project.
+      // Project and channel scope are applied before the page limit; every task belongs to its channel's real project.
       const rows = this.db.prepare(`SELECT t.id, COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0) AS updated_at,
           p.id AS project_id, p.slug AS project_slug
         FROM task_records t JOIN channels c ON c.id=t.channel_id JOIN projects p ON p.id=c.project_id
-        WHERE (? IS NULL OR p.id=?)
+        WHERE (? IS NULL OR p.id=?) AND (? IS NULL OR c.id=?)
           AND (? IS NULL OR COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0) < ?
             OR (COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0)=? AND t.id<?))
         ORDER BY updated_at DESC,t.id DESC LIMIT ?`)
-        .all(scope, scope, cursor?.updatedAt ?? null, cursor?.updatedAt ?? null,
+        .all(scope.projectId, scope.projectId, scope.channelId, scope.channelId, cursor?.updatedAt ?? null, cursor?.updatedAt ?? null,
           cursor?.updatedAt ?? null, cursor?.id ?? null, limit + 1) as TaskRow[];
       const page = rows.slice(0, limit);
       const items = page.map(row => this.overview(actor, row));
       const jobIds = [...new Set(items.map(item => item.task.jobId).filter((id): id is string => Boolean(id)))];
+      // A job has no channel: an empty one shows under a channel filter only when its Human request was posted there.
       const jobs = (this.db.prepare(`SELECT j.id FROM jobs j WHERE (? IS NULL OR j.project_id=?)
         AND (j.id IN (SELECT value FROM json_each(?)) OR (j.state='active' AND NOT EXISTS
-          (SELECT 1 FROM task_records t WHERE t.job_id=j.id)))
-        ORDER BY j.updated_at DESC,j.id DESC`).all(scope, scope, JSON.stringify(jobIds)) as { id: string }[])
+          (SELECT 1 FROM task_records t WHERE t.job_id=j.id) AND (? IS NULL OR EXISTS
+          (SELECT 1 FROM messages m WHERE m.id=j.origin_message_id AND m.channel_id=?))))
+        ORDER BY j.updated_at DESC,j.id DESC`).all(scope.projectId, scope.projectId, JSON.stringify(jobIds),
+          scope.channelId, scope.channelId) as { id: string }[])
         .map(row => this.deps.jobs.get(actor, row.id));
       return { items, jobs, hasMore: rows.length > limit,
         nextCursor: rows.length > limit ? encodeCursor(page.at(-1)!, scope) : null };

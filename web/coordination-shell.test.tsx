@@ -114,7 +114,7 @@ test('mounted Human App follows task review without offering generic task status
   const thread = () => host.querySelector('aside.thread');
   assert.ok(thread(), 'the URL opens the persisted task thread');
   assert.match(thread()!.textContent!, /Review the mounted fixture/);
-  assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[role=tab]')].map(tab => tab.textContent?.replace(/\d+$/, '')), ['Messages', 'Tasks']);
+  assert.equal(host.querySelectorAll('[role=tab]').length, 0, 'the channel has no Tasks tab');
   assert.equal(thread()!.querySelector('.thread-tools [data-thread-status]'), null, 'Human cannot use generic status to accept-complete a task');
   const event = async (requestId: string, action: unknown, actor = worker) => {
     await act(async () => { hive.tasks.event(actor, initial.id, { requestId,
@@ -155,8 +155,6 @@ test('mounted Human App follows task review without offering generic task status
   assert.ok(close);
   await act(async () => close.click());
   assert.equal(thread(), null);
-  const messagesTab = [...host.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(tab => tab.textContent === 'Messages')!;
-  await act(async () => messagesTab.click());
   await type('main.desk textarea', 'Ordinary channel chat still works.');
   const ordinary = hive.messageQueries.listMessages(human, channel.id).messages.find(message => message.body === 'Ordinary channel chat still works.');
   assert.ok(ordinary); assert.equal(hive.tasks.has(ordinary.id), false);

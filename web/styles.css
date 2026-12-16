@@ -778,11 +778,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .member-list small { color: var(--mute); }
 .channel-messages { display: contents; }
 .channel-messages[hidden] { display: none; }
-.task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.task-list button { width: 100%; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; text-align: left;
-  padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); overflow-wrap: anywhere; }
-.task-list button:hover, .task-list button[aria-current] { background: var(--hover); }
-.task-list small { grid-column: 2; color: var(--mute); }
 .status-menu [role=menu] { display: grid; gap: 2px; }
 .status-menu [role=menuitemradio] {
   display: flex;

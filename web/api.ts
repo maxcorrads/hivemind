@@ -94,11 +94,14 @@ export const api = {
     req<{ timeline: TimelineView }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline`, { signal }),
   exportTaskTimeline: (id: string, signal?: AbortSignal) =>
     req<{ fixture: TimelineExport }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline/export`, { signal }),
+  /** A channel's newest tasks: a DM header counts the open ones. */
   channelTasks: (channel: string, signal?: AbortSignal) =>
     req<ChannelTaskPage>(`/api/ui/channels/${encodeURIComponent(channel)}/tasks`, { signal }),
-  tasks: (project: string | null, cursor?: string | null, signal?: AbortSignal) => {
+  /** The Tasks view: every project's tasks, or one project's, optionally of one channel only. */
+  tasks: (project: string | null, cursor?: string | null, channel?: string | null, signal?: AbortSignal) => {
     const query = new URLSearchParams();
     if (project) query.set('project', project);
+    if (channel) query.set('channel', channel);
     if (cursor) query.set('cursor', cursor);
     return req<TaskViewsPage>(`/api/ui/tasks${query.size ? `?${query}` : ''}`, { signal });
   },

@@ -59,11 +59,14 @@ can impersonate an agent. The signed native launcher authenticates execution aut
 ## Human task history API
 
 `GET /api/ui/tasks` returns `{items,jobs,hasMore,nextCursor}` from one read transaction, with 50 tasks by default
-and at most 100. Optional `project` is a project slug; `cursor` is bound to that project filter. Filtering happens
+and at most 100. Optional `project` is a project slug; optional `channel` is a channel id or name (looked up in that
+project), and lists that channel's tasks only. `cursor` is bound to the project and channel filter. Filtering happens
 before the limit. `GET /api/ui/tasks/:id` returns `{item}`. Both are Human UI endpoints and reject agent credentials.
 Each item contains the full task, its actual project, worker and brain identities, and the saved template label when
 available. Archived or removed participants remain readable by id. The job list includes page-linked jobs and all
-active empty jobs in scope, so a new Human request is visible before its first task exists.
+active empty jobs in scope, so a new Human request is visible before its first task exists. A job belongs to no
+channel: with a channel filter, an empty job is listed when the Human request that opened it was posted in that
+channel.
 
 Migration 37 adds indexes for the descending task cursor and saved launch-template lookup. It changes no task data.
 
@@ -72,6 +75,14 @@ Migration 37 adds indexes for the descending task cursor and saved launch-templa
 Use **Tasks** in the project sidebar or mobile navigation, or **All tasks** in the project rail/top bar. Jobs group the
 cards; active jobs remain visible before any task is assigned. Each card includes the latest saved checkpoint, template,
 worker and brain, native terminal access when available, and the actions allowed by its current state. A realtime change reloads the first page; use Load older tasks to browse further.
+
+A project's Tasks view has a **Channel** filter: All channels, or one of the project's channels and DMs (archived ones
+are marked). The filter is part of the route (`#/tasks/<project>/c/<channel>`), and each project remembers in this
+browser the filter its Tasks view showed last: its **Tasks** entry opens with it. Channels have no Tasks tab of their
+own. A DM's header, a task DM between a brain and a worker included, counts all the open tasks of the DM, and the count
+opens this view filtered to the DM. An old link to a channel's Tasks tab (`#/c/<channel>/tasks`) opens the view
+filtered to that channel, and Back skips the old link. A route naming a channel of another project moves to that
+project and is never remembered as the first project's view.
 
 **Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.

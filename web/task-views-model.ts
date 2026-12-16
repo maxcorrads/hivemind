@@ -2,9 +2,18 @@ import type { JobView } from '../src/shared/jobs.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
 import type { TaskSnapshot } from '../src/shared/tasks.ts';
-import type { AgentTrafficView } from '../src/shared/types.ts';
+import type { AgentTrafficView, Channel } from '../src/shared/types.ts';
+import { channelTitle } from './labels.ts';
 
 export type TaskGroup = { job: JobView | null; items: TaskOverview[] };
+
+/** The channel filter's choices: a project's channels by name, then its DMs, archived ones last in each and marked. */
+export function channelFilterOptions(channels: readonly Channel[], archivedIds: readonly string[] = []) {
+  const archived = new Set(archivedIds);
+  const rank = (channel: Channel) => (channel.type === 'dm' ? 2 : 0) + (archived.has(channel.id) ? 1 : 0);
+  return [...channels].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name))
+    .map(channel => ({ id: channel.id, label: `${channelTitle(channel)}${archived.has(channel.id) ? ' (archived)' : ''}` }));
+}
 
 /** A later page can repeat a moved task or refreshed job; keep its newer server projection. */
 export function mergeTaskPages(previous: TaskViewsPage, incoming: TaskViewsPage): TaskViewsPage {
