@@ -122,6 +122,8 @@ public final class TerminalBridgeRouter {
   private var openThrottle = TerminalLaunchThrottle()
   private var killThrottle = TerminalLaunchThrottle()
   private var cloneThrottle = TerminalLaunchThrottle()
+  /// Wake up types into an agent's session: at most one a second per window too, besides the page's own pause.
+  private var wakeThrottle = TerminalLaunchThrottle()
   /// This page's clones running now: the broker's tag of each, to the page's id (the broker's ids are the client's own).
   private var clones: [String: String] = [:]
   private var nextClone = 0
@@ -235,6 +237,10 @@ public final class TerminalBridgeRouter {
     case .hostRetry(let id, let host):
       begin()
       relay(.hostRetry(host: host), id: id)
+    case .terminalWake(let id, let session, let wake):
+      guard wakeThrottle.allow(at: environment.now()) else { return throttled(id: id) }
+      begin()
+      relay(.wake(session: session, wake), id: id)
     case .terminalCopy(let text):
       // The app's own clipboard: no broker, no answer. The page sends it only
       // for a copy right after the user's own gesture in that terminal view
@@ -431,7 +437,8 @@ public final class TerminalBridgeRouter {
     case .cloneProgress(let tag, let text):
       guard let id = clones[tag] else { return }
       return deliver(.cloneProgress(id: id, text: text))
-    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned, .hostRetried:
+    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned, .hostRetried,
+         .woken:
       return
     }
     deliver(BridgeTerminalEvent(BrokerEventFrame(event)))

@@ -19,6 +19,22 @@ struct TmuxCommandTests {
   @Test func everyCallGoesToHivemindsOwnServer() {
     #expect(tmux.hasSession(atlas) == base + ["has-session", "-t", "=hm-acme-atlas"])
     #expect(tmux.killSession(atlas) == base + ["kill-session", "-t", "=hm-acme-atlas"])
+    // Wake up: the session's pane once by name, then only that pane by id, each write only while the pane is still the
+    // session's (its id, name and creation time), the line held in a buffer (a trailing ";" escaped, a leading "-" after
+    // "--") so no word of it is read as a command or a format.
+    let target = WakeTarget(pane: "%7", session: atlas, createdSeconds: 1_700_000_001)!
+    let header = "#{pane_id}|#{session_name}|#{session_created}|#{pane_dead}|#{pane_in_mode}|#{pane_current_command}"
+    let condition = "#{&&:#{==:#{pane_id},%7},#{&&:#{==:#{session_name},hm-acme-atlas},#{==:#{session_created},1700000001}}}"
+    #expect(tmux.wakePane(atlas) == base + ["display-message", "-p", "-t", "=hm-acme-atlas:", header])
+    #expect(tmux.wakeInspect(target) == base + ["display-message", "-p", "-t", "%7", header, ";", "capture-pane", "-p", "-t", "%7"])
+    #expect(tmux.wakeType(target, text: "-wake up;", buffer: "hivemind-wake-t1") == base + [
+      "set-buffer", "-b", "hivemind-wake-t1", "--", "-wake up\\;", ";", "if-shell", "-F", "-t", "%7", condition,
+      "paste-buffer -d -b hivemind-wake-t1 -t %7 ; display-message -p hivemind-wake-typed",
+      "delete-buffer -b hivemind-wake-t1 ; display-message -p hivemind-wake-changed"])
+    #expect(tmux.wakeEnter(target) == base + ["if-shell", "-F", "-t", "%7", condition,
+      "send-keys -t %7 Enter ; display-message -p hivemind-wake-entered", "display-message -p hivemind-wake-changed"])
+    #expect(WakeTarget(pane: "=hm-acme-atlas:", session: atlas, createdSeconds: 1) == nil, "a pane id only")
+    #expect(WakeTarget(pane: "%7;", session: atlas, createdSeconds: 1) == nil)
     #expect(tmux.attach(atlas) == base + ["attach-session", "-t", "=hm-acme-atlas"])
     #expect(tmux.listSessions() == base + ["list-sessions", "-F",
       "#{session_name}|#{session_created}|#{session_attached}|#{pane_dead}|#{@hivemind_project}|#{@hivemind_agent}"])

@@ -12,7 +12,7 @@ import {
   type WaitResult,
 } from "../../shared/types.ts";
 import type { InboxDeliveryStore } from "../inbox-delivery.ts";
-import type { InboxReader } from "../inbox-reader.ts";
+import { ADDRESSED_SCAN_MAX, type InboxReader } from "../inbox-reader.ts";
 import type { TaskStore } from "../tasks.ts";
 import type { TimelineStore } from "../timeline.ts";
 import { packWait } from "../wait-format.ts";
@@ -92,17 +92,21 @@ export class DeliveryService {
     return out;
   }
 
-  /** One agent's current inbox estimate for the activity projection. */
+  /**
+   * One agent's queued mail for the activity projection: counted past the first scan window when that one did not reach
+   * the end, so mail behind others' chatter still makes a stall (ADDRESSED_SCAN_MAX).
+   */
   queuedCount(agentId: string): number {
     const agent = this.deps.identity.getAgent(agentId);
-    return agent.role === "brain" || agent.role === "worker" ? this.deps.inboxReader.estimate(agent).atLeast : 0;
+    return agent.role === "brain" || agent.role === "worker" ? this.deps.inboxReader.estimate(agent, ADDRESSED_SCAN_MAX).atLeast : 0;
   }
 
   private emitQueued(agentId: string, estimate?: QueueEstimate) {
     const agent = this.deps.identity.getAgent(agentId);
     if (agent.role !== "brain" && agent.role !== "worker") return;
     const queued = estimate ?? this.deps.inboxReader.estimate(agent);
-    this.deps.activity.queueChanged(agentId, queued.atLeast);
+    // A first window that did not reach the end only bounds the count from below; the sweep counts past it.
+    this.deps.activity.queueChanged(agentId, queued.atLeast, Date.now(), queued.exact);
     this.deps.bus.emit("queued", {
       agentId,
       n: queued.atLeast,

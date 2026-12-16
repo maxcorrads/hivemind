@@ -67,6 +67,9 @@ public final class TerminalBroker {
     public var repositorySize: @MainActor (String) async -> Int64?
     /// The git a host's clone runs ("git" on its PATH; the tests give a fake).
     public var remoteGit: String
+    /// How long Needs you's Wake up waits between typing its line and reading the pane again, in seconds: a TUI takes
+    /// keys that arrive in one burst for a paste, and needs a moment to show them (the tests give 0).
+    public var wakePause: TimeInterval
     /// Never given a secret or a variable's value: the broker logs names,
     /// counts and paths only.
     public var log: (String) -> Void
@@ -83,6 +86,7 @@ public final class TerminalBroker {
       remoteCodex: RemoteCodexLookup = .standard, localConversations: (@MainActor (Data) async -> SSHResult)? = nil,
       sessionRecord: SessionRecordStore? = nil,
       repositorySize: @escaping @MainActor (String) async -> Int64? = { _ in nil }, remoteGit: String = "git",
+      wakePause: TimeInterval = 0.5,
       log: @escaping (String) -> Void = { _ in }
     ) {
       self.tmux = tmux
@@ -107,6 +111,7 @@ public final class TerminalBroker {
       self.sessionRecord = sessionRecord
       self.repositorySize = repositorySize
       self.remoteGit = remoteGit
+      self.wakePause = wakePause
       self.log = log
     }
   }
@@ -153,6 +158,8 @@ public final class TerminalBroker {
   var record: SessionRecord?
   /// The clones running now, by host and folder (`cloneOnHost`).
   var cloning: Set<String> = []
+  /// Needs you's wakes: the requests seen, and the sessions being woken now (WakeLedger).
+  var wakes = WakeLedger()
 
   public init(token: BrokerToken, configPath: String, dependencies: Dependencies) {
     self.token = token
@@ -620,7 +627,7 @@ public final class BrokerConnection {
       } else {
         send(.error(BrokerProtocolError(.badMessage, "no such host")), id: id)
       }
-    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
+    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand, .wake:
       enqueue(frame)
     }
   }
@@ -725,6 +732,8 @@ public final class BrokerConnection {
       await kill(session, expect: expect, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
+    case .wake(let session, let wake):
+      await self.wake(session, wake, id: id)
     case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind,
          .recoveryList, .recoveryDismiss, .clone, .cloneCancel, .hostRetry:
       break
@@ -1129,11 +1138,14 @@ public final class BrokerConnection {
       guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
         return send(.error(code: .internal, message: "cannot reach the host of \(session) to end it", stream: nil), id: id)
       }
-      await broker.listInBackground(host, again: true).value
+      // Only a list made now proves which session holds the name; a failed one leaves the last list, which does not.
+      let listed = await broker.freshSessions(on: host)
       guard isOpen else { return }
-      guard broker.remoteListings[hostID]?.sessions.contains(where: { $0.name == session && expect.matches($0) }) == true else {
-        return send(.error(changed), id: id)
+      guard let listed else {
+        return send(.error(code: .internal, message: "the sessions of \(host.label) could not be listed just now, so \(session) was not stopped",
+                           stream: nil), id: id)
       }
+      guard listed.contains(where: { $0.name == session && expect.matches($0) }) else { return send(.error(changed), id: id) }
       return await kill(session, on: host, id: id)
     }
     guard let tmux = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
@@ -1143,6 +1155,57 @@ public final class BrokerConnection {
       return send(.error(changed), id: id)
     }
     answerKill(session, await broker.run(tmux, tmux.killSession(session)), id: id)
+  }
+
+  /// Needs you's Wake up (BrokerWake.swift): admitted once per request and one at a time per session; the session
+  /// listed afresh on its host (or this Mac) must still be exactly the one the client saw, running and recorded for the
+  /// agent's project and no other agent; then WakeProcedure types the line, and presses Return, only into that pane and
+  /// only while its CLI waits at its composer. Nothing is typed otherwise, and the answer says why.
+  private func wake(_ session: SessionName, _ wake: BrokerWake, id: String?) async {
+    guard let broker else { return }
+    let refuse = { (why: WakeRefusal) in self.send(.error(why.error(agent: wake.agent, session: session)), id: id) }
+    let key = "\(wake.expect.host ?? "")/\(session)"
+    if let refused = broker.wakes.admit(token: wake.token, key: key, at: broker.deps.scheduler.now()) { return refuse(refused) }
+    defer { broker.wakes.finish(key: key) }
+    guard !wake.expired(at: broker.deps.scheduler.now()) else { return refuse(.expired) }
+    let tmux: TmuxCommand
+    let place: String
+    let run: @MainActor ([String]) async -> TmuxResult?
+    if let hostID = wake.expect.host {
+      guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
+        return refuse(.unreachable("the host of \(session)"))
+      }
+      let listed = await broker.freshSessions(on: host)
+      guard isOpen else { return }
+      guard let listed else { return refuse(.notListed(host: host.label)) }
+      guard listed.contains(where: { $0.name == session && wake.matches($0) }) else { return refuse(.changed) }
+      guard let found = await broker.tmuxOnHost(host) else { return refuse(.unreachable(host.label)) }
+      (tmux, place) = (found, host.label)
+      run = { [weak broker] arguments in await broker?.runOnHost(host, arguments, tmux: found) }
+    } else {
+      guard let found = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
+      let listed = await broker.listLocalSessions()
+      guard isOpen else { return }
+      guard case .success(let sessions) = listed, sessions.contains(where: { $0.name == session && wake.matches($0) }) else {
+        return refuse(.changed)
+      }
+      (tmux, place) = (found, "this Mac's tmux")
+      run = { [weak broker] arguments in await broker?.run(found, arguments) }
+    }
+    let pause = broker.deps.wakePause
+    let procedure = WakeProcedure(
+      session: session, wake: wake, tmux: tmux, place: place, run: run,
+      pause: { if pause > 0 { try? await Task.sleep(for: .milliseconds(Int(pause * 1000))) } },
+      now: { [weak broker] in broker?.deps.scheduler.now() ?? Date() },
+      buffer: "hivemind-wake-\(wake.token)")
+    switch await procedure.perform() {
+    case .refused(let why):
+      refuse(why)
+    case .woken(let outcome):
+      // The line is the page's fixed words; the log names the session only.
+      broker.deps.log("[broker] wake-up of \(session): \(outcome.rawValue)")
+      send(.woken(session: session, outcome: outcome), id: id)
+    }
   }
 
   private func kill(_ session: SessionName, on host: BrokerRemoteHost, id: String?) async {

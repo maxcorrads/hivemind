@@ -134,8 +134,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
-  // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third and
-  // authorization_rules (#425) a fourth.
+  // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
+  // needs_you_stalled's column) and authorization_rules (#425) a fourth.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
     "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules"];
@@ -553,7 +553,8 @@ test("needs_you_policy adds an empty one-row table: the default threshold holds 
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
-  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 3_600_000 });
+  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 3_600_000, stalledAfterMs: 600_000 },
+    "the stalled threshold, added later, starts at its default");
 });
 
 test("authorization_rules adds an empty per-project table and marks no existing question set as an authorization request", t => {
@@ -591,6 +592,32 @@ test("authorization_rules adds an empty per-project table and marks no existing 
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.deepEqual(hive.authorization.get("p"), { projectId: "p", revision: 1, updatedAt: 1, rules: [] });
   assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.authorization, undefined);
+});
+
+test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected threshold keeps its value", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "needs_you_stalled")!.version;
+  assert.equal(version, 57);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec("INSERT INTO needs_you_policy(id, disconnected_after_ms) VALUES (1, 43200000)");
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["needs_you_stalled"]);
+    assert.deepEqual(rowsOf(db), { ...before, needs_you_policy: [{ id: 1, disconnected_after_ms: 43_200_000, stalled_after_ms: null }] },
+      "the row keeps its threshold and gets no stalled one; no other table changes");
+    assert.throws(() => db.exec("UPDATE needs_you_policy SET stalled_after_ms = 0"), /CHECK constraint failed/);
+    db.exec("UPDATE needs_you_policy SET stalled_after_ms = 1800000");
+    rerunMigration(db, "needs_you_stalled");
+    assert.deepEqual(db.prepare("SELECT * FROM needs_you_policy").all().map(row => ({ ...row })),
+      [{ id: 1, disconnected_after_ms: 43_200_000, stalled_after_ms: 1_800_000 }], "running it again changes nothing");
+    db.exec("UPDATE needs_you_policy SET stalled_after_ms = NULL");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 600_000 }, "unset is the default");
+  hive.needsYou.setSettings(hive.identity.getAgent("human"), { stalledAfterMs: 300_000 });
+  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

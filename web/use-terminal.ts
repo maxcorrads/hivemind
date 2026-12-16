@@ -6,7 +6,8 @@ import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
-  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, decodeTerminalData, encodeTerminalInput, inNativeApp,
+  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, WAKE_TEXT, WAKE_TEXT_MAX, decodeTerminalData,
+  encodeTerminalInput, inNativeApp, type WakeOutcome,
   launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
   templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
   TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
@@ -97,6 +98,7 @@ type Pending =
   | { kind: "recovery"; resolve: (items: RecoveredSession[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "clone"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number; progress: (text: string) => void }
   | { kind: "host-retry"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
+  | { kind: "wake"; resolve: (outcome: WakeOutcome) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "attach"; stream: StreamEntry };
 type StreamEntry = {
   handlers: TerminalStreamHandlers;
@@ -109,6 +111,12 @@ type StreamEntry = {
   held: Uint8Array[];
   heldBytes: number;
 };
+
+/**
+ * How long the page waits for a wake's answer: past the broker's 10 seconds to start typing, a host's steps after it may
+ * take a while (each SSH step up to 30 seconds). Without an answer by then the outcome is unknown, and the page says so.
+ */
+export const WAKE_TIMEOUT_MS = 75_000;
 
 /** How much input typed before the stream is attached is kept for it (64 KiB); older keys beyond are dropped. */
 export const HELD_INPUT_BYTES = 64 * 1024;
@@ -133,12 +141,13 @@ export type TerminalHub = ReturnType<typeof createTerminalHub>;
  * the batches of a Terminate all of more sessions than one batch takes; `timeouts.scan` bounds a scan of transcripts.
  */
 export function createTerminalHub(win: Win,
-  timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number; scan?: number } = {}) {
+  timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number; scan?: number; wake?: number } = {}) {
   const requestTimeout = timeouts.request ?? 15_000;
   const scanTimeout = timeouts.scan ?? SCAN_TIMEOUT;
   /** Between two batch kills: past the app's one-kill-a-second throttle. */
   const batchGap = timeouts.batchGap ?? 1_100;
   const attachTimeout = timeouts.attach ?? 10_000;
+  const wakeTimeout = timeouts.wake ?? WAKE_TIMEOUT_MS;
   const linger = timeouts.linger ?? 1_000;
   let state: TerminalState = {
     native: true, tmux: null, broker: null, sessions: null,
@@ -307,6 +316,14 @@ export function createTerminalHub(win: Win,
         request.resolve();
         return;
       }
+      case "terminal-woken": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "wake") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve(detail.outcome);
+        return;
+      }
       case "host-retried": {
         const request = detail.id ? pending.get(detail.id) : undefined;
         if (request?.kind !== "host-retry") return;
@@ -389,7 +406,8 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry",
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
+    "wake",
     message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
       const id = message.id!;
@@ -442,6 +460,23 @@ export function createTerminalHub(win: Win,
     retryHost(host: string): Promise<void> {
       if (!HOST_ID_PATTERN.test(host)) return Promise.reject(new TerminalRequestError("bad-message", "Not a host id"));
       return request<void>("host-retry", { type: "host-retry", id: newId(), host });
+    },
+    /**
+     * Needs you's Wake up (docs/needs-you.md#wake-up): types `text` and one Return into exactly `session` as `expect` names
+     * it (host, null for this Mac, and tmux creation time), which the broker lists afresh and must find running and
+     * recorded for `owner`'s project and name (or for no agent), and only while its CLI waits at its composer. Each call
+     * is one request (a fresh token, sent now): the broker types nothing for a repeat, or once the request is more than 10
+     * seconds old by its clock when the line would go. Resolves with what came of the line once typed; rejects when nothing was typed (no-such-session,
+     * not-ready with the reason in words), and with no-answer when no answer came in time, which leaves it unknown.
+     */
+    wake(session: string, expect: { host: string | null; createdAt: number }, owner: { project: string; agent: string },
+      text: string): Promise<WakeOutcome> {
+      if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
+      if (text.length > WAKE_TEXT_MAX || !WAKE_TEXT.test(text))
+        return Promise.reject(new TerminalRequestError("bad-message", "Wake up types one line of printable ASCII"));
+      return request<WakeOutcome>("wake", { type: "terminal-wake", id: newId(), session,
+        expect: { host: expect.host, createdAt: expect.createdAt }, project: owner.project, agent: owner.agent, text,
+        token: crypto.randomUUID(), issuedAt: Date.now() }, wakeTimeout);
     },
     /**
      * Terminate all: ends every one of `sessions` with batch terminal-kills of at most TERMINAL_BROKER_LIMITS.kills,

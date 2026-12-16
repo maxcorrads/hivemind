@@ -15,6 +15,27 @@ final class FakeTmux: TmuxRunning {
     var dead = false
     var project: String?
     var agent: String?
+    /// Its active pane's id (`%N`).
+    var pane = ""
+    /// What runs in front in the pane, and whether it is scrolled back (copy mode).
+    var command = "codex"
+    var inMode = false
+    /// What the pane shows: an idle Codex composer holding what was typed, unless a test says otherwise, before and
+    /// after the typing.
+    var screen: String?
+    var screenAfterTyping: String?
+    var typed = ""
+    var returns = 0
+
+    var shown: String {
+      typed.isEmpty ? screen ?? FakeTmux.codexScreen("") : screenAfterTyping ?? FakeTmux.codexScreen(typed)
+    }
+  }
+
+  /// Codex waiting at its composer, which holds `composer` (its placeholder when empty).
+  nonisolated static func codexScreen(_ composer: String) -> String {
+    ["• Ran npm test", "  └ 42 passed", "", "› " + (composer.isEmpty ? "Ask Codex to do anything" : composer), "",
+     "  100% context left · ? for shortcuts"].joined(separator: "\n")
   }
 
   var serverRunning = false
@@ -26,6 +47,7 @@ final class FakeTmux: TmuxRunning {
   /// Answers that replace the simulation, by subcommand.
   var scripted: [String: TmuxResult] = [:]
   var clock = 1_700_000_000
+  private var nextPane = 0
   /// Suspends every call this many times before answering, as a real child
   /// process would, so requests of two connections can interleave.
   var yields = 0
@@ -55,13 +77,36 @@ final class FakeTmux: TmuxRunning {
       if sessions[name] != nil { return TmuxResult(status: 1, stderr: "duplicate session: \(name)\n") }
       clock += 1
       serverRunning = true
-      sessions[name] = Session(created: clock, project: option(args, "@hivemind_project"), agent: option(args, "@hivemind_agent"))
+      sessions[name] = Session(created: clock, project: option(args, "@hivemind_project"), agent: option(args, "@hivemind_agent"),
+                               pane: newPane())
       return TmuxResult(status: 0)
     case "kill-session":
       guard serverRunning else { return TmuxResult(status: 1, stderr: "no server running on /private/tmp/tmux-501/hivemind\n") }
       guard sessions.removeValue(forKey: target(args)) != nil else {
         return TmuxResult(status: 1, stderr: "can't find session: \(target(args))\n")
       }
+      return TmuxResult(status: 0)
+    case "display-message":
+      // Wake up's reads: the header of the pane the target names (a session's "=name:" or a pane's "%N"), then, chained,
+      // its screen. A pane that is gone reads as tmux reads it: empty fields, and the capture fails.
+      let named = args[args.firstIndex(of: "-t")! + 1]
+      let found = named.hasPrefix("%") ? sessions.first { $0.value.pane == named } : sessions.first { "=\($0.key):" == named }
+      guard let (name, session) = found else {
+        return args.contains("capture-pane") ? TmuxResult(status: 1, stdout: "|||||\n", stderr: "can't find pane: \(named)\n")
+          : TmuxResult(status: 0, stdout: "|||||\n")
+      }
+      var out = "\(session.pane)|\(name)|\(session.created)|\(session.dead ? 1 : 0)|\(session.inMode ? 1 : 0)|\(session.command)\n"
+      if args.contains("capture-pane") { out += session.shown + "\n" }
+      return TmuxResult(status: 0, stdout: out)
+    case "set-buffer":
+      // Wake up's line, pasted by the chained if-shell only into the pane its condition names.
+      let text = args[args.firstIndex(of: "--")! + 1]
+      return conditional(args) { $0.typed += text.hasSuffix("\\;") ? String(text.dropLast(2)) + ";" : text }
+        ? TmuxResult(status: 0, stdout: "hivemind-wake-typed\n") : TmuxResult(status: 0, stdout: "hivemind-wake-changed\n")
+    case "if-shell":
+      return conditional(args) { $0.returns += 1 }
+        ? TmuxResult(status: 0, stdout: "hivemind-wake-entered\n") : TmuxResult(status: 0, stdout: "hivemind-wake-changed\n")
+    case "delete-buffer":
       return TmuxResult(status: 0)
     default:
       return TmuxResult(status: 1, stderr: "unknown command: \(command)\n")
@@ -73,7 +118,27 @@ final class FakeTmux: TmuxRunning {
   func add(_ name: String, project: String? = "acme", agent: String? = nil, attached: Int = 0) {
     serverRunning = true
     clock += 1
-    sessions[name] = Session(created: clock, attached: attached, project: project, agent: agent)
+    sessions[name] = Session(created: clock, attached: attached, project: project, agent: agent, pane: newPane())
+  }
+
+  private func newPane() -> String {
+    defer { nextPane += 1 }
+    return "%\(nextPane)"
+  }
+
+  /// An `if-shell -F -t %N <condition>` in `args`: true, after `change` to the session, when the pane, the session's name
+  /// and its creation time are all the condition's.
+  private func conditional(_ args: [String], _ change: (inout Session) -> Void) -> Bool {
+    guard let shell = args.firstIndex(of: "if-shell") else { return false }
+    let pane = args[shell + 3], condition = args[shell + 4]
+    func value(_ name: String) -> String? {
+      guard let range = condition.range(of: "#{==:#{\(name)},") else { return nil }
+      return String(condition[range.upperBound...].prefix { $0 != "}" })
+    }
+    guard let (name, session) = sessions.first(where: { $0.value.pane == pane }), value("pane_id") == pane,
+          value("session_name") == name, value("session_created") == String(session.created) else { return false }
+    change(&sessions[name]!)
+    return true
   }
 
   private func target(_ args: [String]) -> String {
@@ -246,7 +311,7 @@ final class BrokerHarness {
         remoteHosts: remoteHosts, originURL: { [unowned self] in self.origins[$0] }, remoteTmux: remoteTmux,
         accountIdentity: accountIdentity, remoteCodex: remoteCodex, localConversations: localConversations,
         sessionRecord: sessionRecord, repositorySize: { [unowned self] in self.repositorySizes[$0] }, remoteGit: remoteGit,
-        log: { [unowned self] in self.logs.append($0) }))
+        wakePause: 0, log: { [unowned self] in self.logs.append($0) }))
     broker.onChange = { [unowned self] in self.changes += 1 }
     return broker
   }()

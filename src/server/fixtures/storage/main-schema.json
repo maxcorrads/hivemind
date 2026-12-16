@@ -399,7 +399,7 @@
   "type": "table",
   "name": "needs_you_policy",
   "tbl": "needs_you_policy",
-  "sql": "CREATE TABLE needs_you_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), disconnected_after_ms INTEGER NOT NULL CHECK (disconnected_after_ms > 0) )"
+  "sql": "CREATE TABLE needs_you_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), disconnected_after_ms INTEGER NOT NULL CHECK (disconnected_after_ms > 0) , stalled_after_ms INTEGER CHECK (stalled_after_ms > 0))"
  },
  {
   "type": "table",

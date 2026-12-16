@@ -1123,3 +1123,25 @@ test("a template secret the app would refuse is not sent, and malformed answers 
   assert.deepEqual(parseTerminalEvent({ type: "template-secrets", id: "p1", template: TEMPLATE, names: ["GITHUB_TOKEN"] }),
     { type: "template-secrets", id: "p1", template: TEMPLATE, names: ["GITHUB_TOKEN"] });
 });
+
+test("a wake goes as one request with its own token and time, and an answer that never comes leaves it unknown", async () => {
+  installBridge();
+  const h = createTerminalHub(window as never, { request: 40, attach: 40, linger: 0, wake: 40 });
+  unmounts.push(() => h.dispose());
+  const line = "Hivemind: you have 1 queued message and no wait in flight.";
+  const before = Date.now();
+  const first = h.wake("hm-acme-atlas", { host: null, createdAt: 5 }, { project: "acme", agent: "Atlas" }, line);
+  const second = h.wake("hm-acme-atlas", { host: null, createdAt: 5 }, { project: "acme", agent: "Atlas" }, line);
+  const [one, two] = sent("terminal-wake");
+  assert.deepEqual({ ...one!, id: "", token: "", issuedAt: 0 }, { type: "terminal-wake", id: "", session: "hm-acme-atlas",
+    expect: { host: null, createdAt: 5 }, project: "acme", agent: "Atlas", text: line, token: "", issuedAt: 0 });
+  assert.match(one!.token, /^[0-9a-f-]{36}$/);
+  assert.notEqual(one!.token, two!.token, "each click is a request of its own");
+  assert.ok(one!.issuedAt >= before && one!.issuedAt <= Date.now());
+  await fromApp({ type: "terminal-woken", id: one!.id, session: "hm-acme-atlas", outcome: "not-sent" });
+  assert.equal(await first, "not-sent");
+  await assert.rejects(second, (error: Error & { code?: string }) => error.code === "no-answer", "no answer: unknown, said so");
+  await assert.rejects(h.wake("hm-acme-atlas", { host: null, createdAt: 5 }, { project: "acme", agent: "Atlas" }, "two\nlines"),
+    /one line of printable ASCII/);
+  assert.equal(parseTerminalEvent({ type: "terminal-woken", id: "x", session: "hm-acme-atlas", outcome: "maybe" }), null);
+});

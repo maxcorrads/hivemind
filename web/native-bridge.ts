@@ -289,11 +289,32 @@ export type TerminalMessage =
    */
   | { type: "host-retry"; id: string; host: string }
   /**
+   * Needs you's Wake up (docs/needs-you.md#wake-up): `text` (one line of printable ASCII, at most WAKE_TEXT_MAX
+   * characters), then Return, typed into exactly the session `expect` names, which the broker must list afresh, running
+   * and recorded for `project` and `agent` (or for no agent), and only while its CLI waits at its composer. `token` names
+   * this one request (a repeat types nothing) and `issuedAt` (Unix ms) bounds how late it may still type. Answered with
+   * terminal-woken; refused with no-such-session (another session now) or not-ready (a prompt on screen, a turn running…).
+   */
+  | { type: "terminal-wake"; id: string; session: string; expect: { host: string | null; createdAt: number }; project: string;
+      agent: string; text: string; token: string; issuedAt: number }
+  /**
    * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 right after the user's
    * copy gesture in that view (web/terminal-clipboard.ts): Hivemind.app puts it on the Mac's clipboard. Never relayed
    * to the broker, never answered. 1 byte to TERMINAL_COPY_MAX_BYTES of UTF-8. See docs/terminal-broker.md#copying.
    */
   | { type: "terminal-copy"; text: string };
+
+/**
+ * What a wake came to once its line was typed: `sent` (in the composer, and Return pressed), `not-sent` (typed, but
+ * Return held back: the composer did not show exactly the line, or a prompt appeared), `unknown` (a host stopped
+ * answering meanwhile).
+ */
+export type WakeOutcome = "sent" | "not-sent" | "unknown";
+
+/** The longest line Wake up types (HivemindKit BrokerWake.maxText). */
+export const WAKE_TEXT_MAX = 300;
+/** What Wake up may type: printable ASCII only, so no control key, escape sequence or newline (BrokerWake). */
+export const WAKE_TEXT = /^[\x20-\x7e]+$/;
 
 /**
  * Bytes (UTF-8) of one terminal copy, at most (HivemindKit BridgeMessage.maxCopyBytes): 1 MiB, some 13,000 full lines
@@ -363,6 +384,8 @@ export type TerminalEvent =
   | { type: "clone-progress"; id: string; text: string }
   /** The answer to host-retry. */
   | { type: "host-retried"; id: string | null; host: string }
+  /** The answer to terminal-wake once its line was typed: whether its Return was pressed (WakeOutcome). */
+  | { type: "terminal-woken"; id: string | null; session: string; outcome: WakeOutcome }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
 
@@ -525,6 +548,12 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       return id && typeof detail.text === "string" ? { type: "clone-progress", id, text: detail.text } : null;
     case "host-retried":
       return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) ? { type: "host-retried", id, host: detail.host } : null;
+    case "terminal-woken": {
+      const session = terminalSessionName(detail.session);
+      const outcome = detail.outcome;
+      return session && (outcome === "sent" || outcome === "not-sent" || outcome === "unknown")
+        ? { type: "terminal-woken", id, session, outcome } : null;
+    }
     case "terminal-error": {
       const stream = nullableStream(detail.stream);
       return typeof detail.code === "string" && typeof detail.message === "string" && stream !== undefined

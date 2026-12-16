@@ -6,14 +6,15 @@ import path from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
-import type { NeedsYouProject, NeedsYouView } from "../src/shared/needs-you.ts";
+import { ACTIVITY_STALL_MS } from "../src/shared/agent-activity.ts";
+import { wakeUpLine, type NeedsYouProject, type NeedsYouView } from "../src/shared/needs-you.ts";
 import type { TaskSnapshot } from "../src/shared/tasks.ts";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
 import { markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
 import { App } from "./App.tsx";
 import { appLinks, TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
-import { needsYouGroups, runningLine } from "./NeedsYou.tsx";
+import { needsYouGroups, runningLine, WAKE_PAUSE_MS } from "./NeedsYou.tsx";
 import { resetTerminalHub } from "./use-terminal.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -64,6 +65,8 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     requests.push(`${init?.method ?? "GET"} ${url}`);
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+    // Launch agent, opened by a Resume, looks up the agent's last conversation: never in this machine's own transcripts.
+    if (url.startsWith("/api/ui/agents/conversations")) return Response.json({ conversations: {} });
     const response = await app.request(url, init);
     await hold(url);
     return response;
@@ -377,4 +380,158 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   const answered = hive.messageQueries.getMessageById(asked.id).questionSet!;
   assert.deepEqual([answered.status, answered.answers], ["answered", [{ selected: ["Approve"] }]]);
   assert.equal(hive.messageQueries.getMessageById(answered.answerMessageId!).questionAnswer!.authorization!.decision, "approved");
+});
+
+/**
+ * A brain online in its session hm-acme-atlas that stopped listening: Human's DM waits for it, and the activity projection
+ * has seen it stalled (mail queued, no wait in flight) for 15 minutes, past the default threshold.
+ */
+function stalledSeed(session = true) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-stalled-ui-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 }), human = hive.identity.getAgent("human");
+  const atlas = hive.identity.join({ role: "brain", terminalSession: "hm-acme-atlas" }).agent;
+  markInboxRead(hive);
+  const dm = hive.channels.openDm(human, atlas.name);
+  hive.messages.postMessage(human, { channel: dm.id, body: "Where is the release?" });
+  const past = Date.now() - 20 * 60_000;
+  hive.activity.queueChanged(atlas.id, 0, past - 1);
+  hive.activity.queueChanged(atlas.id, 1, past);
+  hive.activity.sweep(past + ACTIVITY_STALL_MS);
+  if (session) hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-atlas", project: "acme", agent: atlas.name, createdAt: 0 }] });
+  return { dir, hive, human, atlas };
+}
+
+const wakesOf = (posted: NativeMessage[]) =>
+  posted.filter(message => message.type === "terminal-wake") as Array<Extract<NativeMessage, { type: "terminal-wake" }>>;
+
+test("mounted app: an agent not listening is listed with its mail, and one click of Wake up asks the broker to type its line", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  assert.match(card().textContent!, new RegExp(`1 message queued for ${f.atlas.name}, and no wait in flight\\.`));
+  assert.match(card().textContent!, /Session hm-acme-atlas/);
+  // No broker yet: nothing vouches for the session, so nothing can be typed into it, stopped or shown.
+  for (const label of ["Wake up", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, true, label);
+  assert.equal(ui.button("Wake up", card())!.title, "Wake up needs Hivemind Server's terminal broker");
+
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  const listed = (createdAt: number, more: object[] = []) => ui.fromApp({ type: "sessions",
+    items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt }, ...more] });
+  await listed(0);
+  for (const label of ["Wake up", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, false, label);
+  assert.match(ui.button("Wake up", card())!.title, /only while it waits at its prompt/);
+
+  // A session made again under the name is not the card's: nothing to wake, stop or show.
+  await listed(5_000);
+  for (const label of ["Wake up", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, true, label);
+  await listed(0);
+  // Another session of that name on a host: the Terminals sheet, which opens by name, could show either.
+  await listed(0, [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 9, host: HOST }]);
+  assert.equal(ui.button("Open terminal", card())!.disabled, true);
+  assert.equal(ui.button("Open terminal", card())!.title, "Another session named hm-acme-atlas is listed too: open it from Terminals instead");
+  await listed(0);
+
+  // One click, no question: the broker types only while the CLI waits at its prompt, and says so when it does not.
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 1, "the wake is sent");
+  const [first] = wakesOf(ui.posted);
+  assert.deepEqual({ ...first, id: undefined, token: undefined, issuedAt: undefined }, { type: "terminal-wake", id: undefined,
+    session: "hm-acme-atlas", expect: { host: null, createdAt: 0 }, project: "acme", agent: f.atlas.name, text: wakeUpLine(1),
+    token: undefined, issuedAt: undefined });
+  assert.match(first!.token, /^[0-9a-f-]{36}$/);
+  assert.equal(ui.button("Waking…", card())!.disabled, true);
+  await ui.fromApp({ type: "terminal-error", id: first!.id, code: "not-ready", stream: null,
+    message: `${f.atlas.name} is showing a prompt in its terminal: open it to answer` });
+  await ui.until(() => card().textContent!.includes(`${f.atlas.name} is showing a prompt in its terminal: open it to answer.`),
+    "the reason is shown, as the broker gave it");
+  assert.equal(ui.button("Wake up", card())!.disabled, false, "nothing was typed: no pause");
+  assert.equal(ui.button("Open terminal", card())!.disabled, false, "the terminal to answer it is one click away");
+
+  // Refused because the session changed under the broker: reported, nothing typed.
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 2, "the second wake is sent");
+  await ui.fromApp({ type: "terminal-error", id: wakesOf(ui.posted)[1]!.id, code: "no-such-session", stream: null,
+    message: `hm-acme-atlas is no longer ${f.atlas.name}'s session you saw; nothing was typed` });
+  await ui.until(() => new RegExp(`Could not wake ${f.atlas.name}: hm-acme-atlas is no longer`).test(card().textContent!), "the refusal is shown");
+
+  // Typed and sent: the card says so, and Wake up pauses so one click sends one line.
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 3, "the third wake is sent");
+  assert.notEqual(wakesOf(ui.posted)[2]!.token, wakesOf(ui.posted)[1]!.token, "each click is a request of its own");
+  await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[2]!.id, session: "hm-acme-atlas", outcome: "sent" });
+  await ui.until(() => /Typed the wake-up line into hm-acme-atlas and pressed Return/.test(card().textContent!), "the card says it was sent");
+  assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
+
+  // Listening again, the agent leaves the view.
+  f.hive.activity.waitStarted(f.atlas.id, "session-1");
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(), "the agent that listens again leaves Needs you");
+  assert.match(ui.host.querySelector("main.desk h1 + p")!.textContent!, /Nothing waits for you/);
+});
+
+test("mounted app: Resume stops a stalled agent's session before Launch agent, and Open terminal shows that session", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 }] });
+
+  await ui.click("Open terminal", card());
+  const sheet = () => ui.host.querySelector('[role="dialog"][aria-label="Terminals"]');
+  await ui.until(() => Boolean(sheet()), "the Terminals sheet opens");
+  assert.match(sheet()!.querySelector(".sheet-head h2")!.textContent!, new RegExp(f.atlas.name), "on the agent's own session");
+  await act(async () => (sheet()!.querySelector('button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
+  await ui.settle();
+
+  // Typed but not sent: the composer did not show exactly the line, or a prompt appeared before Return.
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 1, "the wake is sent");
+  await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[0]!.id, session: "hm-acme-atlas", outcome: "not-sent" });
+  await ui.until(() => /Typed the line into hm-acme-atlas but did not press Return/.test(card().textContent!), "the card says so");
+  assert.equal(ui.button("Woken", card())!.disabled, true, "the line may be there: paused all the same");
+
+  await ui.click("Resume…", card());
+  assert.match(card().querySelector('[aria-label="Confirm resume"]')!.textContent!,
+    new RegExp(`Resuming stops hm-acme-atlas first, then opens Launch agent for ${f.atlas.name}, which looks up its last conversation`));
+  await ui.click("Stop and resume", card());
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  assert.deepEqual([kill!.session, kill!.expect], ["hm-acme-atlas", { host: null, createdAt: 0 }], "only the exact session");
+  assert.equal(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]'), null, "Launch agent waits for the stop");
+  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-atlas" });
+  await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume it");
+  // It looks up the agent's last conversation and the account that holds it at once, as Find last conversations does.
+  await ui.until(() => ui.requests.some(request => request === "GET /api/ui/agents/conversations"), "the conversation is looked up");
+  await ui.until(() => /Found the last conversation of 0 of 1 employees/.test(
+    ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!), "and the sheet says what it found");
+});
+
+test("mounted app: with no session known, a stalled agent's actions say why they are off, and its threshold is set in the view", async t => {
+  const f = stalledSeed(false);
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [] });
+  assert.match(card().textContent!, /No terminal session known/);
+  for (const label of ["Wake up", "Resume…", "Open terminal"]) {
+    assert.equal(ui.button(label, card())!.disabled, true, label);
+    assert.match(ui.button(label, card())!.title, new RegExp(`Hivemind knows no terminal session of ${f.atlas.name}`));
+  }
+
+  const settings = ui.host.querySelector('section[aria-label="Needs you settings"]')!;
+  const [stalled, disconnected] = Array.from(settings.querySelectorAll("select")) as unknown as HTMLSelectElement[];
+  assert.match(settings.textContent!, /List an agent that is not listening \(mail queued, no wait in flight\) once it has been so for/);
+  assert.deepEqual([stalled!.value, disconnected!.value], ["10", "6"]);
+  assert.deepEqual(Array.from(stalled!.options).map(option => option.textContent), ["2 minutes", "5 minutes", "10 minutes", "30 minutes", "60 minutes"]);
+  await act(async () => {
+    stalled!.value = "30";
+    stalled!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  await ui.until(() => f.hive.needsYou.settings().stalledAfterMs === 30 * 60_000, "the threshold is saved");
+  assert.equal(f.hive.needsYou.settings().disconnectedAfterMs, 6 * HOUR, "the other one stays");
+  await ui.until(() => !card(), "15 minutes is under the new threshold: the item leaves");
 });
