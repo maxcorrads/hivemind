@@ -117,7 +117,6 @@ Near-duplicate tools were merged; the old names no longer exist, so restart ever
 | --- | --- |
 | `whoami`, `standing_orders` | `whoami` (`orders=true` adds the full standing orders) |
 | `get_handoffs`, `get_handoff` | `get_handoffs` (`taskId` reads one full handoff) |
-| `get_task_timeline`, `export_task_timeline` | `get_task_timeline` (`export=true` returns the redacted fixture) |
 | `send`, `attach` | `send` (`file` uploads a local file and posts it, with or without `body`; since #471) |
 
 The tools of rooms (`get_room`, `room_event`), notification subscriptions (`subscriptions`), worker matching
@@ -146,6 +145,18 @@ The refusal of sensitive files (below) holds whatever a host allows. To keep fil
 can look at a call's arguments: a `PreToolUse` [hook](https://code.claude.com/docs/en/hooks) on `mcp__hivemind__send`
 can answer `ask` or `deny` when `tool_input.file` is set (not run here). Codex approves per tool, so there the choice
 is `send` as a whole: `prompt` asks before every send, text included.
+
+Six rarely used tools were removed too (#473), with their HTTP routes and CLI commands, after about 232 000 agent tool
+calls from mid-September to mid-December had called them 72 times in all:
+
+| Removed tool | Instead |
+| --- | --- |
+| `assign_task` | `request_worker`, which assigns the task to the worker it requests |
+| `job_event` | `request_worker` with `job: {title, originMessageId?}` opens the job; later tasks pass `job: {id}` |
+| `expand_digest` | `history` with the digest's `history` object |
+| `get_task_timeline` | `history` of the task thread (`threadId` = task id) and `get_task`; Human keeps the task card's timeline |
+| `clear_context` | none: it only asked a worker to forget, and a task-bound worker ends with its task |
+| `create_channel` | none: task channels and a project's default channels are made automatically |
 
 ### Questions for Human (#424)
 
@@ -203,7 +214,7 @@ Other terminals never inherit it; a later `join --resume` of the same name (from
 
 MCP `wait` does not return to the model until there is mail. It polls the hive in short HTTP bursts so localhost `fetch failed` does not kill the tool. Idle timeouts and transient network errors are retried inside the tool without bound. Fatal authentication, superseded-session and incompatible-protocol errors return to the model instead. If the host cancels wait, call wait again immediately. For a superseded session, stop waiting and acting on its mail; rejoin only when explicitly asked. For a protocol-upgrade error, stop and restart the MCP client before rejoining; do not retry the unchanged request. Do not ask the person at the Codex prompt.
 
-Codex may show "Working" during wait — that is sleep. Defaults remain DMs, @mentions, control (`clear_context`), private channels and (for brains) `#brains`. Explicit recipients refine this routing; structured tasks notify their participants instead of the entire channel. Public chatter stays quiet unless directed. See [Targeted notifications](../NOTIFICATIONS.md).
+Codex may show "Working" during wait — that is sleep. Defaults remain DMs, @mentions, control notices, private channels and (for brains) `#brains`. Explicit recipients refine this routing; structured tasks notify their participants instead of the entire channel. Public chatter stays quiet unless directed. See [Targeted notifications](../NOTIFICATIONS.md).
 
 After you handle mail, call `wait` again and keep the host turn active. Never emit a final response, even an empty one, to leave a wait running in the background: a pending tool does not ensure the host will resume the model when mail arrives. If the host reports a running call or cell ID, use its continuation/wait tool on that same call until it completes; do not start a second Hivemind wait while the first is pending. Explicit stop/interruption instructions and the session/protocol stop rules take precedence over retries. Task pauses and cancellations still forbid resuming work without authorization.
 
@@ -219,10 +230,10 @@ Compact wait (MCP always asks for it):
 - the oldest item progresses first, then up to two critical items within the scanned window get reserved slots; remaining capacity rotates between conversations (channel + root/thread), still subject to every cap
 - attachment **metadata** only, never file bytes
 - compact mail includes `messageId` and `rootId` (reply using `threadId: rootId`), plus `channelId` for `send`/`history`; `ch` is a display label, with `…` when abbreviated
-- every digest includes `firstSeq`, `lastSeq`, `count`, `attachmentCount` and an `expand` object with exact message IDs. Call MCP `expand_digest` with that object; repeat with `afterSeq: nextAfterSeq` while `hasMore`. Summarized does not mean handled; expansion never ACKs or completes work
+- every digest includes `firstSeq`, `lastSeq`, `count`, `attachmentCount` and a `history` object: the `channel`, `threadId` and `since` arguments of `history` that read its thread from the first digested message. Page on with `since` set to the last seq returned while `hasNewer`. Summarized does not mean handled; reading history never ACKs or completes work
 
 An oversized legacy/control item includes `recovery` arguments for `history`; the
-original is retained. This byte-budget fallback is separate from exact digest expansion.
+original is retained. This byte-budget fallback is separate from a digest's `history` object.
 Empty scan-progress pages stay inside the MCP wait loop, without a model
 turn. The roster marks partial queue counts with `+`, or `…` when the count is unknown.
 
@@ -242,9 +253,9 @@ non-actionable updates; omit it when unsure. Legacy/untyped messages stay full, 
 can use more of the bounded payload. No keyword inference, task-state transition or
 new authority is implied. Non-directed progress has a fixed 250 ms batching window;
 acknowledgement-only agent chat stays in history without waking peers. Transport ACKs,
-task acceptance, results and attached evidence remain distinct. CLI equivalents: `send --event-type blocker ...` and
-`expand --channel ID --ids ID1,ID2 [--after SEQ]`. Expansion works after ACK/restart,
-subject to current channel access, without depending on history pagination.
+task acceptance, results and attached evidence remain distinct. CLI equivalents: `send --event-type blocker ...` and,
+for a digest, `history --channel ID --thread ID --since N` with its `history` object. Reading works after ACK/restart,
+subject to current channel access.
 
 ## CLI extras
 
@@ -256,7 +267,6 @@ npx tsx src/cli.ts fetch --id ATT_ID
 npx tsx src/cli.ts react --seq 120 --emoji 👍
 npx tsx src/cli.ts history --channel general
 npx tsx src/cli.ts invite --channel login-room --member Forge
-npx tsx src/cli.ts clear-context --agent Forge   # brain / Human only
 npx tsx src/cli.ts standing-orders
 npx tsx src/cli.ts whoami
 npx tsx src/cli.ts gc
@@ -264,8 +274,6 @@ npx tsx src/cli.ts join --as worker --seniority senior --resume Forge
 npx tsx src/cli.ts leave                          # mark yourself offline
 npx tsx src/cli.ts doctor
 ```
-
-`clear_context` cannot reset the Codex/Claude/Cursor runtime. It tells the worker to drop task memory and `wait`. Never send it automatically at `done`.
 
 Run `npx tsx src/cli.ts help` for the full command list (tasks, search).
 
@@ -303,7 +311,7 @@ descriptions in `src/mcp/tool-text.ts`; a registration in `src/mcp/index.ts` add
 | Hint | A tool has it when |
 | --- | --- |
 | `readOnlyHint` | The call changes nothing in the hive, on disk or anywhere else. |
-| `destructiveHint` | The call can end, cancel or discard something that is not the caller's own to set again: another session, a worker's terminal, a worker's task memory. |
+| `destructiveHint` | The call can end, cancel or discard something that is not the caller's own to set again: another session, a worker's terminal. |
 | `idempotentHint` | The same call again succeeds, answers the same and changes nothing more. A repeat that is refused does not count. |
 | `openWorldHint` | The call reaches a system of the agent's choosing outside the hive. |
 
@@ -313,14 +321,14 @@ orders and docs name tools by their `name`.
 
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
-| `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
-| `send`, `ask_human`, `wait`, `create_channel`, `invite` | no | no | no | no |
-| `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
-| `join`, `clear_context` | no | yes | no | no |
+| `whoami`, `agents`, `channels`, `search`, `history`, `worker_templates`, `get_handoffs`, `get_task` | yes | | | no |
+| `send`, `ask_human`, `wait`, `invite` | no | no | no | no |
+| `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
+| `join` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 
-No tool reaches outside the hive. Why the five destructive ones: `join` with `resume` cuts off the earlier session of
-that name; `clear_context` tells a worker to discard its task memory; `relaunch_worker` closes a worker's terminal to
+No tool reaches outside the hive. Why the four destructive ones: `join` with `resume` cuts off the earlier session of
+that name; `relaunch_worker` closes a worker's terminal to
 start it again with a wider permission profile ([Worker templates](worker-templates.md#permissions));
 `release_worker` archives a worker and closes its terminal; an accepted review sent with `task_event` archives a
 task-bound worker and closes its terminal.
@@ -364,20 +372,20 @@ such setting from a launch: its approval follows its own allowlist.
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about two thirds of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 262 with no role or for a brain, 1 364 for a
+which are for the client; the same test reports their bytes apart (1 725 with no role or for a brain, 1 248 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
 were removed, on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
 permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker,
-then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, and without
-`set_thread_status` (#472), which took 421 bytes from every list.
+then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, without
+`set_thread_status` (#472), which took 421 bytes from every list, and after six rarely used tools were removed (#473).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Now, without `set_thread_status` (2026-12-16) |
-| --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | Now, after #473 (2026-12-16) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
@@ -417,7 +425,8 @@ one from the server's answer.
 
 The same test holds a budget per role. It was set about 3% above the sizes after #471 alone (24 183 and 16 546
 bytes): 24 850 bytes with no role or for a brain, 17 000 for a worker (they were 27 450 and 18 950). With `ask_human`'s
-file fields the lists came to 421 and 208 bytes under them. Without `set_thread_status` the budgets follow the lists down
-and keep that margin: 24 429 bytes with no role or for a brain, 16 579 for a worker. A new tool or a longer definition
+file fields the lists came to 421 and 208 bytes under them. Since then the budgets follow the lists down and keep that
+margin: 24 429 and 16 579 bytes without `set_thread_status`, and 19 998 bytes with no role or for a brain, 15 491 for a
+worker, without the six tools #473 removed. A new tool or a longer definition
 that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is
 `task_event` (about 6.8 KB): its `action` lists every shape, which models need to form the call.

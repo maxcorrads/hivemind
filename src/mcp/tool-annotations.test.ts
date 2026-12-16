@@ -58,12 +58,11 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
     agents: [{}],
     channels: [{}, { unread: true }],
     search: [{ q: 'read' }],
-    history: [{ channel: task.channelId, meta: true }, { channel: task.channelId, threadId: task.id }],
-    expand_digest: [{ channel: task.channelId, messageIds: [message.id] }],
+    history: [{ channel: task.channelId, meta: true }, { channel: task.channelId, threadId: task.id },
+      { channel: task.channelId, threadId: message.id, since: message.seq - 1 }],
     worker_templates: [{}],
     get_handoffs: [{}, { taskId: task.id }],
     get_task: [{ taskId: task.id }],
-    get_task_timeline: [{ taskId: task.id }, { taskId: task.id, export: true }],
   };
   const declared = Object.entries(TOOL_ANNOTATIONS).filter(([, hints]) => hints.readOnlyHint).map(([name]) => name);
   assert.deepEqual(Object.keys(reads).sort(), declared.sort(), 'every tool declared read-only is called here');

@@ -4,9 +4,9 @@ import type { TaskOverview } from "../src/shared/task-views.ts";
 import { AccountsSheet } from "./AccountsSheet.tsx";
 import { api } from "./api.ts";
 import { ChannelDesk } from "./ChannelDesk.tsx";
-import { CreateChannelSheet, InviteSheet } from "./ChannelSheets.tsx";
+import { InviteSheet } from "./ChannelSheets.tsx";
 import { useDesktopNotifications } from "./desktop-notifications.ts";
-import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
+import { HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
@@ -41,7 +41,7 @@ import { useRealtime } from "./use-realtime.ts";
 import { useSearch } from "./use-search.ts";
 import { useChangeSelection, useSelection, useSelectionRepair } from "./use-selection.ts";
 import { useSend } from "./use-send.ts";
-import { useAgentConfirm, useChannelSheets, useProjectSheets } from "./use-sheets.ts";
+import { useChannelSheets, useProjectSheets } from "./use-sheets.ts";
 import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
@@ -119,7 +119,7 @@ export function App() {
     else if (!mobile && (sel.kind === "home" || sel.kind === "dms")) replace({ kind: "inbox", project: sel.project });
   }, [mobile, sel, changeSelection]);
   const channelSheets = useChannelSheets();
-  const projectSheets = useProjectSheets(snap, channelSheets);
+  const projectSheets = useProjectSheets(snap);
 
   const selectedChannelId = sel.kind === "channel" ? sel.id : null;
   const missingChannel = Boolean(snap && sel.kind === "channel" && !snap.channels.some((c) => c.id === sel.id));
@@ -138,7 +138,6 @@ export function App() {
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
-  const agentConfirm = useAgentConfirm(refreshSnap, setErr);
   /** The id (never the slug, which a new project may take) of the project whose worker templates are open. */
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
   /**
@@ -284,7 +283,6 @@ export function App() {
     // Opens rather than toggles: a ⌘K the page already handled may reach the app's menu too.
     jump: () => setSwitcher("all"),
     forYou: () => { if (selectedProject) navigate({ kind: "inbox", project: selectedProject }); },
-    newChannel: () => { channelSheets.setCreateIn(selectedProject || null); channelSheets.setCreating(true); },
     settings: () => setSettingsRequest(n => n + 1),
     toggleTheme,
     navigate,
@@ -351,16 +349,10 @@ export function App() {
         selectedProject={selectedProject} onSwitcher={() => setSwitcher("all")} onProjectSwitcher={() => setSwitcher("projects")}
         agentWork={snap.agentWork ?? {}} needsYou={snap.needsYou?.count ?? 0}
         inboxBox={inboxBox} projectSheets={projectSheets}
-        onNewChannel={(project) => {
-          channelSheets.setCreateIn(project);
-          channelSheets.setCreating(true);
-        }}
         dms={dms}
         agentActions={{
           onAgent, onOpenPanel: agent => setAgentPanelId(agent.id),
-          onAskAgent: (name, kind) => kind === 'remove'
-            ? setAgentPanelId(snap.agents.find(agent => agent.name === name)?.id ?? null)
-            : agentConfirm.setAgentConfirm({ name, kind }),
+          onAskRemove: name => setAgentPanelId(snap.agents.find(agent => agent.name === name)?.id ?? null),
         }} />
 
       <main className="desk">
@@ -484,16 +476,6 @@ export function App() {
       <RestartRecovery projects={projects} agents={snap.agents} agentWork={snap.agentWork ?? {}}
         onOpenAgent={agent => setAgentPanelId(agent.id)} />
 
-      {channelSheets.creating && (
-        <CreateChannelSheet form={channelSheets} agents={snap.agents}
-          defaultProject={activeChannel?.project ?? snap?.projects[0]?.slug}
-          onCreated={async (channel) => {
-            await refreshSnap();
-            go({ kind: "channel", id: channel.id });
-          }}
-          setErr={setErr} />
-      )}
-
       {channelSheets.inviteOpen && activeChannel && (
         <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents}
           onInvited={async () => {
@@ -550,15 +532,9 @@ export function App() {
       {agentPanelId && <AgentPanel key={agentPanelId} agentId={agentPanelId} agents={snap.agents} projects={projects} tick={taskTick}
         onClose={() => setAgentPanelId(current => current === agentPanelId ? null : current)} onChanged={refreshSnap}
         onMessage={agent => { setAgentPanelId(null); void onAgent(agent); }}
-        onClear={agent => { setAgentPanelId(null); agentConfirm.setAgentConfirm({ name: agent.name, kind: 'clear' }); }}
         onResume={(agent, host) => { setAgentPanelId(null); resumeAgent(agent, host); }}
         onOpenTask={item => { setAgentPanelId(null); navigate({ kind: 'tasks', project: item.project }); }}
         onOpenThread={item => { setAgentPanelId(null); navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id }); }} />}
-
-      {agentConfirm.agentConfirm && (
-        <AgentConfirmSheet target={agentConfirm.agentConfirm} busy={agentConfirm.agentBusy}
-          onCancel={() => agentConfirm.setAgentConfirm(null)} onConfirm={agentConfirm.onAgentConfirm} />
-      )}
 
       {switcher && <QuickSwitcher key={switcher} snap={snap} currentProject={selectedProject} onPick={onSwitch} scope={switcher}
         onNewProject={() => { setSwitcher(null); projectSheets.setCreatingProject(true); }}

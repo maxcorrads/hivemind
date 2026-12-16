@@ -626,7 +626,7 @@ test("the Terminal sessions entry shows in Hivemind.app only, and not on phone w
   const { Sidebar } = await import("./Sidebar.tsx");
   const render = () => <Sidebar snap={{ projects: [], agents: [], channels: [] } as never} sel={{ kind: "inbox", project: "" } as never}
     go={() => {}} live unified={false} query="" setQuery={() => {}} onSearchNow={() => {}} onLaunch={() => {}} selectedProject=""
-    onSwitcher={() => {}} onProjectSwitcher={() => {}} inboxBox={"open" as never} projectSheets={{} as never} onNewChannel={() => {}}
+    onSwitcher={() => {}} onProjectSwitcher={() => {}} inboxBox={"open" as never} projectSheets={{} as never}
     dms={{} as never} agentActions={{} as never} agentWork={{}} onUnread={() => {}} />;
   const browser = await mount(render);
   assert.equal(browser.host.querySelector(".sessions-cta"), null, "no terminals in a browser");
@@ -978,7 +978,7 @@ test("the roster marks agents running in a live session, inside the app only", a
   const agents = [agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" }), agent("a2", "Bea", { role: "worker", seniority: "mid" }),
     agent("a3", "Cleo", { terminalSession: "hm-acme-cleo" })];
   const render = () => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
-    onAskClear={() => {}} onAskRemove={() => {}} />;
+    onAskRemove={() => {}} />;
   const browser = await mount(render);
   assert.equal(browser.host.querySelectorAll(".person-term").length, 0);
   assert.deepEqual(posted, []);

@@ -111,14 +111,11 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
     assert.equal(typeof after.data.queued, "object");
     assert.equal(after.data.queued[worker.data.agent.id] ?? 0, 0);
 
-    const room = await json(
-      base,
-      "POST",
-      "/api/agent/channels",
-      { name: "login-room", type: "private", memberNames: [workerName] },
-      brainTok,
-    );
-    assert.equal(room.status, 200);
+    // Agents no longer create channels (#473): the private room is seeded directly.
+    const created = await json(base, "POST", "/api/agent/channels", { name: "login-room", type: "private", memberNames: [workerName] }, brainTok);
+    assert.equal(created.status, 404);
+    const room = { data: { channel: hive.channels.createChannel(hive.identity.getAgent(brain.data.agent.id),
+      { name: "login-room", type: "private", memberNames: [workerName] }) } };
     const invited = await json(
       base,
       "GET",
@@ -173,9 +170,7 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
     );
     assert.equal(reply.status, 200);
 
-    const clear = await json(base, "POST", "/api/ui/clear-context", { name: workerName });
-    assert.equal(clear.status, 200);
-    assert.equal(clear.data.message.control, "clear_context");
+    assert.equal((await json(base, "POST", "/api/ui/clear-context", { name: workerName })).status, 404);
 
     await json(base, "POST", "/api/agent/channels/general/messages", { body: "goal please @Human" }, brainTok);
     const beforeSeen = await json(base, "GET", "/api/ui/snapshot");

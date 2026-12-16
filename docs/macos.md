@@ -117,7 +117,7 @@ windows only ever show pages from the local server's origin.
 Native parts of the app:
 
 - **Menus**:
-  - File: New Window ⌘N, New Channel ⌘⇧N, Close ⌘W.
+  - File: New Window ⌘N, Close ⌘W.
   - View: Reload ⌘R, zoom, and toggle theme.
   - Go: Back ⌘[, Forward ⌘], Jump to… ⌘K, For You ⌘⇧I.
   - Hivemind: About, Settings… ⌘, (opens the web UI's settings menu, or the
@@ -153,9 +153,9 @@ handler exists, so a normal browser behaves exactly as before. The contract is
   `{type: "notify", title, body, tag, target}`, where `target` is a `#/…` route.
   Only the main frame of the local server's origin is heard.
 - App → page: `window.dispatchEvent(new CustomEvent("hivemind:native", {detail:
-  {command, hash?}}))` with `command` one of `jump`, `for-you`, `new-channel`,
-  `settings`, `toggle-theme`, `navigate` (with `hash`) and `start` (sent once to
-  each window the app opens or restores as it starts).
+  {command, hash?}}))` with `command` one of `jump`, `for-you`, `settings`,
+  `toggle-theme`, `navigate` (with `hash`) and `start` (sent once to each window
+  the app opens or restores as it starts).
 - Terminals: the `terminal-*` and `sessions-*` messages and the
   `hivemind:terminal` event are described in
   [Terminal broker](terminal-broker.md#bridge-hivemindapp--page). See

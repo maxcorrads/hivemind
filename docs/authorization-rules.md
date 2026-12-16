@@ -209,7 +209,7 @@ requested: merge_pull_request (request #412)*, with the request), then who decid
 authorization approved: merge_pull_request (request #412)*, with your words when you answered in words), each with its
 time. Both name the request by its seq, so two alike requests in one task keep their own decisions.
 
-The timeline API (`GET /api/ui/tasks/:id/timeline`, MCP `get_task_timeline`) has `authorization: {action, request}` on
+The timeline API (`GET /api/ui/tasks/:id/timeline`) has `authorization: {action, request}` on
 the request, and `authorization: {action, request, decision, questionId, questionSeq, other?}` on the decision:
 `questionId` and `questionSeq` are the request's message, `other` your words. The redacted export keeps the action,
 the decision and `questionId`/`questionSeq`, never the request or your words.

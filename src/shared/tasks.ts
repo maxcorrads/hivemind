@@ -90,11 +90,12 @@ export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('revise'), reason: text, worker: z.string().min(1).max(100), contract: taskContractSchema }).strict(),
 ]).describe('Object with a literal type, e.g. {type:"accept"}.');
 const requestId = z.string().min(1).max(100).regex(/^[A-Za-z0-9._-]+$/);
+/** The assignment request_worker makes for its worker (TaskStore.assign); no agent sends it directly. */
 export const assignTaskSchema = z.object({
-  requestId: requestId.describe('Idempotency key: reuse the same key and payload on retry.'),
-  worker: z.string().min(1).max(100).describe('Exact worker name in this project.'),
+  requestId,
+  worker: z.string().min(1).max(100),
   channel: z.string().min(1).max(200).optional(),
-  contract: taskContractSchema.describe('Contract object, never a string.'),
+  contract: taskContractSchema,
 }).strict();
 export const taskEventSchema = z.object({
   requestId: requestId.describe('Idempotency key: reuse the same key and payload on retry.'),

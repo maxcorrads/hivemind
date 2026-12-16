@@ -92,7 +92,7 @@ test("a finished task in a job settles only once its job is done", (t) => {
   const f = fixture(t);
   const dm = f.hive.channels.openDm(f.brain, f.human.name);
   const origin = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Build my request" });
-  const job = f.hive.jobs.event(f.brain, { requestId: randomUUID(), type: "open", title: "Human request", originMessageId: origin.id });
+  const job = f.hive.jobs.resolve(f.brain, { title: "Human request", originMessageId: origin.id }, randomUUID());
   const first = f.assign(), second = f.assign();
   f.hive.jobs.attach(f.brain, first.id, job.id);
   f.hive.jobs.attach(f.brain, second.id, job.id);
@@ -175,7 +175,7 @@ test("joining an active job unsettles a finished task at a new read revision, so
   assert.equal(settled.unread[f.channel.id], 0);
   const dm = f.hive.channels.openDm(f.brain, f.human.name);
   const origin = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Build my request" });
-  const job = f.hive.jobs.event(f.brain, { requestId: randomUUID(), type: "open", title: "Human request", originMessageId: origin.id });
+  const job = f.hive.jobs.resolve(f.brain, { title: "Human request", originMessageId: origin.id }, randomUUID());
   f.hive.jobs.attach(f.brain, other.id, job.id);
   f.hive.jobs.attach(f.brain, finished.id, job.id);
   const joined = f.hive.reads.readSnapshot(f.human);

@@ -169,7 +169,7 @@ test("a brain's Development launch is built by the same builder, approves Hivemi
   const shown = f.preview();
   assert.match(shown, /hivemind_claude_settings="\$\(.* claude-settings development\)" && HIVEMIND_ROLE='brain' claude --settings "\$hivemind_claude_settings" /);
   assert.doesNotMatch(shown, /HIVEMIND_CLAUDE_SETTINGS/, "the profile's file carries the status-line tap, so Claude gets one settings file");
-  // Hivemind's own tools are allowed, so a brain never waits on an approval for send, wait or assign_task.
+  // Hivemind's own tools are allowed, so a brain never waits on an approval for send, wait or request_worker.
   const rules = JSON.parse(f.host.querySelector('[aria-label="Claude\'s permission rules"] pre')!.textContent!);
   assert.equal(rules.permissions.defaultMode, "dontAsk");
   assert.ok(rules.permissions.allow.includes("mcp__hivemind"));

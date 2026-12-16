@@ -1,8 +1,8 @@
 # Jobs and task control
 
-A job groups the tasks belonging to one Human request. A brain opens it with `job_event` (`type: "open"`, a stable UUID
-`requestId`, `title`, optional `originMessageId`) or supplies `job: {title, originMessageId?}` to `request_worker`.
-Subsequent requests use `job: {id}`. The origin must be a Human message visible to that brain in its project. Human
+A job groups the tasks belonging to one Human request. A brain opens it by supplying `job: {title, originMessageId?}`
+to `request_worker`, under that request's `requestId`. Subsequent requests use `job: {id}`. (The `job_event` tool, which
+opened a job on its own, was removed in #473; the jobs it opened are unchanged.) The origin must be a Human message visible to that brain in its project. Human
 sees all jobs; a brain sees only its own. Job metadata never grants access to a private conversation.
 
 Task changes update job counts and state in the same transaction: active work wins, then paused work; once every task

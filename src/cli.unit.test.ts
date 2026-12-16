@@ -282,25 +282,21 @@ test("task reads route to handoffs, handoff and get", async (t) => {
   assert.equal(out.length, 4);
 });
 
-test("task writes route each operation to its endpoint", async (t) => {
+test("task event posts its input to the task's events", async (t) => {
   const file = inputFile("task.json", { title: "x" });
   const { calls } = harness(t, { ok: true });
-  await runCli(["task", "assign", "--input", file]);
   await runCli(["task", "event", "--id", "t1", "--input", file]);
-  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
-    "POST /api/agent/tasks",
-    "POST /api/agent/tasks/t1/events",
-  ]);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/tasks/t1/events"]);
   assert.ok(calls.every(call => JSON.stringify(call.body) === '{"title":"x"}'));
 });
 
 test("task rejects missing input, unknown operations and missing ids", async (t) => {
   const file = inputFile("task.json", {});
   const { calls } = harness(t);
-  // The operations of the removed claims and worker matching are unknown ones now.
-  for (const argv of [["task", "assign"], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"],
+  // The operations of the removed claims, worker matching and direct assignment (#473) are unknown ones now.
+  for (const argv of [["task", "assign", "--input", file], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"],
     ...["claim-preview", "suggest", "routing-outcome", "routing-override"].map(operation => ["task", operation, "--id", "t1", "--input", file])]) {
-    await assert.rejects(runCli(argv), /task assign --input FILE\.json \| task get/);
+    await assert.rejects(runCli(argv), /task handoffs \| task handoff --id ID \| task get --id ID \| task event --id ID --input FILE\.json/);
   }
   assert.equal(calls.length, 0);
 });
@@ -417,16 +413,11 @@ test("send reports a failed post with its retry key", async (t) => {
     /Send req-2 failed: nope\. Retry the same input with requestId\/--request-id req-2/);
 });
 
-test("expand posts message ids with an optional cursor", async (t) => {
-  const { calls } = harness(t, { messages: [] });
-  await runCli(["expand", "--channel", "c1", "--ids", "a,b"]);
-  await runCli(["expand", "--channel", "c1", "--ids", "a", "--after", "3"]);
-  assert.deepEqual(calls.map(call => call.body), [
-    { channel: "c1", messageIds: ["a", "b"] },
-    { channel: "c1", messageIds: ["a"], afterSeq: 3 },
-  ]);
-  await assert.rejects(runCli(["expand", "--channel", "c1"]), /expand --channel ID --ids/);
-  await assert.rejects(runCli(["expand", "--ids", "a"]), /expand --channel ID --ids/);
+test("the removed expand and clear-context commands are unknown (#473)", async (t) => {
+  const { calls } = harness(t);
+  await assert.rejects(runCli(["expand", "--channel", "c1", "--ids", "a,b"]), /unknown command expand/);
+  await assert.rejects(runCli(["clear-context", "--agent", "Ada"]), /unknown command clear-context/);
+  assert.equal(calls.length, 0);
 });
 
 test("fetch downloads an attachment into the output directory", async (t) => {
@@ -564,15 +555,6 @@ test("whoami, standing-orders and leave", async (t) => {
   ]);
   assert.deepEqual(JSON.parse(out[0]!), { you: { name: "Ada" } });
   assert.deepEqual(out.slice(1), ["ORDERS", "offline"]);
-});
-
-test("clear-context accepts --agent or --to", async (t) => {
-  const { calls, out } = harness(t, { message: { id: "m9" } });
-  await runCli(["clear-context", "--agent", "Ada"]);
-  await runCli(["clear-context", "--to", "Bob"]);
-  assert.deepEqual(calls.map(call => call.body), [{ name: "Ada" }, { name: "Bob" }]);
-  assert.deepEqual(out, ["clear_context sent to Ada (m9)", "clear_context sent to Bob (m9)"]);
-  await assert.rejects(runCli(["clear-context"]), /clear-context --agent NAME/);
 });
 
 test("invite accepts --member or --name and names DMs without a hash", async (t) => {

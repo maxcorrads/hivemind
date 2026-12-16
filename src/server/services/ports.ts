@@ -1,4 +1,4 @@
-import type { Agent, Channel, ControlAction, Message, Project } from "../../shared/types.ts";
+import type { Agent, Channel, Message, Project } from "../../shared/types.ts";
 import type { HiveBus } from "../hive-events.ts";
 import type { Storage } from "../storage.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
@@ -62,7 +62,6 @@ export type PostMessageInput = {
   threadId?: string | null;
   kind?: Message["kind"];
   eventType?: Message["eventType"];
-  control?: ControlAction | null;
   traceId?: string;
   causeMessageId?: string;
   attachmentIds?: string[];

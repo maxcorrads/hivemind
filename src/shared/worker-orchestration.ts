@@ -6,7 +6,7 @@ import { PERMISSION_PROFILES } from "./permission-profiles.ts";
 export const requestWorkerSchema = z.object({
   requestId: z.string().uuid(),
   template: z.string().trim().min(1).max(100),
-  contract: taskContractSchema,
+  contract: taskContractSchema.describe("Contract object, never a string."),
   slug: z.string().trim().min(1).max(100).optional(),
   job: jobReferenceSchema.optional(),
   taskId: z.string().uuid().optional(),

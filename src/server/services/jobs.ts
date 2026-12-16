@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { jobEventSchema, jobReferenceSchema, type JobView } from '../../shared/jobs.ts';
+import { jobReferenceSchema, type JobView } from '../../shared/jobs.ts';
 import { HiveError, type Agent } from '../../shared/types.ts';
 import type { TaskSnapshot } from '../../shared/tasks.ts';
 import type { Core, AgentDirectory, MessageReader, ChannelAccess } from './ports.ts';
@@ -41,12 +41,6 @@ export class JobStore {
     const project = actor.role === 'human' ? projectId : actor.projectId;
     return (this.db.prepare(`SELECT id FROM jobs ${project ? 'WHERE project_id=?' : ''} ORDER BY updated_at DESC,id`)
       .all(...(project ? [project] : [])) as { id: string }[]).filter(row => actor.role === 'human' || this.row(row.id).brain_id === actor.id).map(row => this.get(actor, row.id));
-  }
-  event(brain: Agent, raw: unknown): JobView {
-    const parsed = jobEventSchema.safeParse(raw);
-    if (!parsed.success) throw new HiveError(400, 'Invalid job event: provide requestId, type open and title');
-    const { requestId, ...input } = parsed.data;
-    return this.resolve(brain, { title: input.title, ...(input.originMessageId ? { originMessageId: input.originMessageId } : {}) }, requestId);
   }
   resolve(brain: Agent, raw: unknown, requestId: string): JobView {
     if (brain.role !== 'brain' || !brain.projectId) throw new HiveError(403, 'Only a project brain opens jobs');

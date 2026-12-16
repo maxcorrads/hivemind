@@ -18,7 +18,7 @@ function fixture(t: TestContext) {
   const worker = hive.identity.join({ role: 'worker', seniority: 'mid', project: project.slug }).agent;
   const channel = hive.channels.openDm(brain, human.name);
   const origin = hive.messages.postMessage(human, { channel: channel.id, body: 'Build my request' });
-  const open = (requestId = randomUUID()) => hive.jobs.event(brain, { requestId, type: 'open', title: 'Human request', originMessageId: origin.id });
+  const open = (requestId = randomUUID()) => hive.jobs.resolve(brain, { title: 'Human request', originMessageId: origin.id }, requestId);
   const task = () => hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name,
     contract: { objective: 'Deliver part', scope: [], nonGoals: [], acceptanceCriteria: ['Checked'], dependencies: [], evidenceSeqs: [] } }).task;
   return { hive, human, project, brain, brainToken: brainSession.token, worker, open, task, origin };
@@ -28,12 +28,12 @@ const status = (code: number) => (e: unknown) => e instanceof HiveError && e.sta
 test('jobs keep request retries stable and reject foreign or non-Human origins', t => {
   const f = fixture(t), id = randomUUID(), job = f.open(id);
   assert.equal(f.open(id).id, job.id);
-  assert.throws(() => f.hive.jobs.event(f.brain, { requestId: id, type: 'open', title: 'Different' }), status(409));
-  assert.throws(() => f.hive.jobs.event(f.worker, { requestId: randomUUID(), type: 'open', title: 'Denied' }), status(403));
+  assert.throws(() => f.hive.jobs.resolve(f.brain, { title: 'Different' }, id), status(409));
+  assert.throws(() => f.hive.jobs.resolve(f.worker, { title: 'Denied' }, randomUUID()), status(403));
   const otherProject = f.hive.projects.createProject(f.human, { name: 'Other', slug: 'other-jobs' });
   const other = f.hive.identity.join({ role: 'brain', project: otherProject.slug }).agent;
   assert.throws(() => f.hive.jobs.get(other, job.id), status(403));
-  assert.throws(() => f.hive.jobs.event(other, { requestId: randomUUID(), type: 'open', title: 'Wrong origin', originMessageId: f.origin.id }), status(403));
+  assert.throws(() => f.hive.jobs.resolve(other, { title: 'Wrong origin', originMessageId: f.origin.id }, randomUUID()), status(403));
   assert.equal(f.hive.jobs.list(f.human).length, 1);
   assert.equal(f.hive.jobs.list(other).length, 0);
   const peer = f.hive.identity.join({ role: 'brain', project: f.project.slug }).agent;
@@ -74,8 +74,8 @@ test('HTTP job and task-control contracts reject agent authority on Human action
   const post = (url: string, body: unknown, token?: string) => app.request(url, { method: 'POST',
     headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
     body: JSON.stringify(body) });
-  const opened = await post('/api/agent/jobs/events', { requestId: randomUUID(), type: 'open', title: 'HTTP job' }, f.brainToken);
-  assert.equal(opened.status, 200);
+  // Jobs open only through request_worker now (#473).
+  assert.equal((await post('/api/agent/jobs/events', { requestId: randomUUID(), type: 'open', title: 'HTTP job' }, f.brainToken)).status, 404);
   const task = f.task();
   const input = { requestId: randomUUID(), expectedRevision: task.revision, action: { type: 'pause', mode: 'soft' } };
   assert.equal((await post(`/api/ui/tasks/${task.id}/control`, input, f.brainToken)).status, 403);

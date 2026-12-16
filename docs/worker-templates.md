@@ -140,8 +140,9 @@ with a **Retry**; the list and the editor work without them. The server computes
 sampled, and no model is asked. [Supervision statistics](supervision.md#tasks) count rework and blocks over all of a
 project's tasks, templated or not (blocks by when they were raised), and open these for the breakdown per template.
 
-A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or by Human with
-**From a template…** and then given a task with `assign_task`. It counts once, however many of the template's workers
+A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or handed with a
+`revise` to a worker Human started with **From a template…** (before #473, a brain could also give one a task with
+`assign_task`). It counts once, however many of the template's workers
 had it (a brain that replaces a cancelled worker with another of the same template), with all their events, and it is in
 the window when the first of them was given it. A task moved to a worker of another template counts for each template,
 each with its own workers' events: events are matched by the worker their task event names.

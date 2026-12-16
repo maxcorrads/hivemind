@@ -1,25 +1,16 @@
 import { useEffect, useState } from "react";
 import type { Project } from "../src/shared/types.ts";
 import { DEFAULT_PROJECT_MAXIMUM, type PermissionProfile } from "../src/shared/permission-profiles.ts";
-import { api, type Snapshot } from "./api.ts";
+import type { Snapshot } from "./api.ts";
 
 // Sheet form state lives above the sheets so a cancelled draft is still there
 // when the sheet opens again.
 
-/** New-channel and invite sheets. */
+/** The invite sheet. */
 export function useChannelSheets() {
-  const [creating, setCreating] = useState(false);
-  const [newName, setNewName] = useState("");
-  const [newTopic, setNewTopic] = useState("");
-  const [newType, setNewType] = useState<"public" | "private">("public");
-  const [newMembers, setNewMembers] = useState<string[]>([]);
-  const [createIn, setCreateIn] = useState<string | null>(null);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteNames, setInviteNames] = useState<string[]>([]);
-  return {
-    creating, setCreating, newName, setNewName, newTopic, setNewTopic, newType, setNewType, newMembers, setNewMembers,
-    createIn, setCreateIn, inviteOpen, setInviteOpen, inviteNames, setInviteNames,
-  };
+  return { inviteOpen, setInviteOpen, inviteNames, setInviteNames };
 }
 
 export type ChannelSheets = ReturnType<typeof useChannelSheets>;
@@ -29,7 +20,7 @@ export type ChannelSheets = ReturnType<typeof useChannelSheets>;
  * (which share the name and worktree fields). Sheets aimed at a project that
  * disappeared from the snapshot close.
  */
-export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn }: Pick<ChannelSheets, "createIn" | "setCreateIn">) {
+export function useProjectSheets(snap: Snapshot | null) {
   const [creatingProject, setCreatingProject] = useState(false);
   const [editingProject, setEditingProject] = useState<string | null>(null);
   const [newProjectName, setNewProjectName] = useState("");
@@ -48,8 +39,7 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
       setProjectDeleteConfirm("");
       setDeletingProject(false);
     }
-    if (createIn && !snap.projects.some((p) => p.slug === createIn)) setCreateIn(null);
-  }, [snap, editingProject, createIn]);
+  }, [snap, editingProject]);
 
   const editProject = (project: Project) => {
     setEditingProject(project.slug);
@@ -69,28 +59,3 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
 }
 
 export type ProjectSheets = ReturnType<typeof useProjectSheets>;
-
-/** Clear-context and remove confirmations for a brain or worker. */
-export function useAgentConfirm(refreshSnap: () => Promise<unknown>, setErr: (error: string) => void) {
-  const [agentConfirm, setAgentConfirm] = useState<{ name: string; kind: "clear" | "remove" } | null>(null);
-  const [agentBusy, setAgentBusy] = useState(false);
-
-  const onAgentConfirm = async () => {
-    if (!agentConfirm) return;
-    setAgentBusy(true);
-    try {
-      if (agentConfirm.kind === "clear") await api.clearContext(agentConfirm.name);
-      else await api.removeAgent(agentConfirm.name);
-      setAgentConfirm(null);
-      await refreshSnap();
-    } catch (e) {
-      setErr(String((e as Error).message || e));
-    } finally {
-      setAgentBusy(false);
-    }
-  };
-
-  return { agentConfirm, setAgentConfirm, agentBusy, onAgentConfirm };
-}
-
-export type AgentConfirm = ReturnType<typeof useAgentConfirm>;
