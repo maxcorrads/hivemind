@@ -1108,6 +1108,60 @@ test("mounted app: Approve all and a card never decide one request twice", async
     assert.deepEqual(f.hive.messageQueries.getMessageById(id).questionSet!.answers, [{ selected: ["Approve"] }], id);
 });
 
+test("mounted app: an answer sent from Needs you carries Human's files, in order, to the agent that asked", async t => {
+  const f = seed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Question"]')!;
+  await ui.until(() => Boolean(card()?.querySelector("section.question-card")), "the view loads");
+  const picker = card().querySelector(".card-actions input[type=file]") as unknown as HTMLInputElement;
+  await act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: ["plan.txt", "screen.png"].map(name =>
+      new File([`bytes of ${name}`], name, { type: name.endsWith(".png") ? "image/png" : "text/plain" })) });
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  const option = Array.from(card().querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Hold")!
+    .querySelector("input") as unknown as HTMLInputElement;
+  await act(async () => option.click());
+  await act(async () => card().querySelector("form")!.dispatchEvent(
+    new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event));
+  await ui.until(() => f.hive.messageQueries.getMessageById(f.asked.id).questionSet?.status === "answered", "the answer is sent");
+  const uploads = ui.requests.filter(request => request === "POST /api/ui/files").length;
+  assert.equal(uploads, 2, "each file uploaded once");
+  const set = f.hive.messageQueries.getMessageById(f.asked.id).questionSet!;
+  assert.deepEqual(set.answerAttachments!.map(file => file.name), ["plan.txt", "screen.png"]);
+  // The reply the brain receives carries them, in the order Human attached them.
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.brain.id)[0]!;
+  assert.deepEqual(answer.attachments!.map(file => file.name), ["plan.txt", "screen.png"]);
+  assert.deepEqual(answer.attachments!.map(file => file.id), set.answerAttachments!.map(file => file.id));
+});
+
+test("mounted app: a card or Approve all loaded before its thread moved decides nothing in the new conversation", async t => {
+  const f = queueSeed();
+  // The brain that assigned the task asks in its thread: it stays a member wherever the thread goes, so its requests stay open.
+  const push = (request: string) => f.hive.questions.ask(f.brain, { authorization: { action: "push_branch", request },
+    channel: f.importer.channelId, threadId: f.importer.id });
+  const pushes = [push("Push the importer branch"), push("Push the importer fixes")];
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const { desk } = queueKeys(ui);
+  const bar = () => Array.from(desk().querySelectorAll(".needs-you-batch")).find(item => /push requests/.test(item.textContent!))!;
+  const card = (id: string) => desk().querySelector<HTMLElement>(`[data-card="question:${id}"]`)!;
+  await ui.until(() => Boolean(bar()) && Boolean(card(pushes[0]!.id)), "the view loads");
+  // The thread moves to a replacement worker's private channel; the view has not heard of it yet.
+  const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  const moved = f.hive.channels.createChannel(f.brain, { name: "replacement", type: "private", memberNames: [replacement.name] });
+  f.hive.messages.moveTaskThread(f.importer.id, f.importer.channelId, moved.id);
+  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id], f.human.id)[0]!.questionSet!.status, "open");
+  const decisions = () => listRows(f.hive, "messages", { where: { event_type: "decision" } }).length;
+
+  await ui.click("Approve", card(pushes[0]!.id));
+  await ui.until(() => /moved to another conversation/.test(card(pushes[0]!.id).textContent!), "the card's decision is refused");
+  await ui.click("Approve all", bar());
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "")
+    .startsWith("Approved 0 push requests in acme; 2 could not be approved."), "Approve all's are refused");
+  for (const { id } of pushes) assert.equal(f.hive.messageQueries.getMessageById(id).questionSet!.answers, undefined, id);
+  assert.equal(decisions(), 0, "no decision in the new conversation");
+});
+
 test("mounted app: requests loaded with Show more join the inline ones, under one bar and the keys, also while the list moves", async t => {
   const f = queueSeed();
   // 22 open push requests, more than the 20 listed inline: the merges go first, so the pushes are the newest sets.

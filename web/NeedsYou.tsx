@@ -17,7 +17,7 @@ import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
 import { showHostsLog } from "./native-bridge.ts";
-import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.tsx";
+import { QuestionCard, focusFollows, type AnswerOptions, type DecisionKeys } from "./QuestionCard.tsx";
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
@@ -549,13 +549,16 @@ function useDecisions(onBatchDone: (notice: BatchNotice) => void) {
     if (value) next.set(key, value); else next.delete(key);
     return next;
   });
-  /** A card's decision: refused while Approve all decides the request, or once it was decided here. */
-  const submit = useCallback(async (id: string, answers: QuestionChoice[]) => {
+  /**
+   * A card's decision, with Human's files and the channel the card showed the set in (a set whose thread moved since is
+   * refused): refused while Approve all decides the request, or once it was decided here.
+   */
+  const submit = useCallback(async (id: string, answers: QuestionChoice[], options?: AnswerOptions) => {
     const now = current.current.get(id);
     if (now) throw new Error(now === "batch" ? "Approve all is deciding this request" : "This request is already being decided");
     mark([id], "card");
     try {
-      const result = await api.answerQuestions(id, answers);
+      const result = await api.answerQuestions(id, answers, options);
       mark([id], "done");
       return result;
     } catch (failure) { mark([id], null); throw failure; }
@@ -576,7 +579,8 @@ function useDecisions(onBatchDone: (notice: BatchNotice) => void) {
     for (const [index, item] of chosen.entries()) {
       progress(key, { at: index + 1, of: chosen.length });
       try {
-        await api.answerQuestions(item.message.id, APPROVE);
+        // In the channel the bar showed it in: a request whose thread moved since is refused, never approved elsewhere.
+        await api.answerQuestions(item.message.id, APPROVE, { channelId: item.message.channelId });
         done++;
         mark([item.message.id], "done");
       } catch (failure) {
