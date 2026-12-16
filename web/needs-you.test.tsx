@@ -139,8 +139,9 @@ class SocketFixture {
  * `hold` may delay a response that the server has already computed (an old snapshot still on its way).
  */
 async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
-  hold: (url: string) => Promise<void> | null = () => null) {
+  hold: (url: string) => Promise<void> | null = () => null, stored: Record<string, string> = {}) {
   window.localStorage.clear(); SocketFixture.instances = [];
+  for (const [key, value] of Object.entries(stored)) window.localStorage.setItem(key, value);
   window.happyDOM.setURL(`http://localhost/${hash}`);
   const app = createApp(hive);
   const requests: string[] = [];
@@ -750,6 +751,20 @@ test("mounted app: a start with nothing open, and picking a project with somethi
   await act(async () => window.dispatchEvent(new window.CustomEvent("hivemind:native", { detail: { command: "start" } })));
   await ui.settle();
   assert.equal(location.hash, "#/needs-you");
+});
+
+test("mounted app: a bare start that lands on Needs you keeps the project's remembered view", async t => {
+  const f = seed();
+  const room = f.hive.channels.createChannel(f.brain, { name: "release", type: "public" });
+  const views = JSON.stringify({ acme: `/tasks/acme/c/${room.id}` });
+  const ui = await mount(t, f.hive, "", f.dir, () => null, { "hivemind-project": "acme", "hivemind-project-views": views,
+    "hivemind-task-channels": JSON.stringify({ acme: room.id }) });
+  await ui.until(() => location.hash === "#/needs-you", "the bare start lands on Needs you");
+  // Past the native start's grace, when the start has settled.
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_100)); });
+  assert.equal(window.localStorage.getItem("hivemind-project-views"), views,
+    "the #general the start passed through on its way is not the project's last view: its filtered Tasks view is");
+  assert.equal(window.localStorage.getItem("hivemind-task-channels"), JSON.stringify({ acme: room.id }));
 });
 
 test("mounted app: an unread question in Human's DM counts once, and a start that lands on Needs you marks nothing read", async t => {

@@ -263,17 +263,18 @@ export function App() {
   }, []);
   // The rail's selection and each project's last view are remembered in this browser.
   const knownProject = projects.some(p => p.slug === selectedProject);
-  // Only a settled selection is remembered: not one repairSel is about to move, such as a channel of another project.
+  // Only a settled selection is remembered: not one repairSel is about to move, such as a channel of another project,
+  // nor one the start passes through before it settles where it lands (a bare start's #general on its way to Needs you).
   const settled = snap ? repairSel(sel, snap) === null : false;
   useEffect(() => {
-    if (!knownProject || !settled) return;
+    if (!knownProject || !settled || (bareStart && !startSettled) || selRef.current !== sel) return;
     saveSelectedProject(selectedProject);
     // All tasks, Needs you and Supervision span every project: none is a project's last view.
     if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you' && sel.kind !== 'supervision')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
     // A project's Tasks entry opens the channel filter its Tasks view showed last.
     if (sel.kind === 'tasks' && sel.project) saveTaskChannel(sel.project, sel.channel ?? null);
-  }, [knownProject, settled, selectedProject, sel]);
+  }, [knownProject, settled, selectedProject, sel, startSettled]);
   // What waits in Needs you counts in the title (Hivemind.app's window title) and the Dock badge, beside the For you
   // messages; an unread question set that waits there is one thing asking for Human, so the alerts leave it to Needs you.
   const waiting = snap?.needsYou?.count ?? 0;
