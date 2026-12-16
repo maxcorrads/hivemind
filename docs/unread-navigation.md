@@ -28,7 +28,9 @@ The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
 some), `mentionCounts` (For you per project slug, the sum of its channels) and
 `mutedChannelIds`. One walk over the unread rows computes both per-channel
 counts and finds the newest unread For you messages (the first page of the
-Unread tab); the snapshot lists the channels once.
+Unread tab); the snapshot lists the channels once. Activity's every-entry page
+in a project with a long history reads the latest 20,000 messages first, and
+every channel only when they do not hold the page: the result is the same.
 
 ### When a window fetches the read state
 

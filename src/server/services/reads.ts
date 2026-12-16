@@ -148,7 +148,9 @@ export class ReadService {
     return this.deps.readState.snapshot(() => {
       const channels = this.deps.channels.listChannels(actor);
       // Only unread entries (the default) follow the Unread tab; every entry also lists archived channels.
-      const scope = options.unreadOnly === false ? channels : this.unreadChannels(actor, channels);
+      // A project's page reads only its channels (the SQL filters the project too).
+      const scope = (options.unreadOnly === false ? channels : this.unreadChannels(actor, channels))
+        .filter((channel) => options.projectId === undefined || channel.projectId === options.projectId);
       const page = this.deps.readState.feed(actor.id, scope.map((channel) => channel.id), options);
       return { items: this.items(actor, channels, page.rows), hasMore: page.hasMore, ...this.deps.readState.stamp() };
     });

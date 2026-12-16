@@ -7,6 +7,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Agent, Message, MessageEventType } from "../shared/types.ts";
 import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
+import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
 import { countRows, deleteRows, failWrites, markLegacyStorage, updateRows } from "./test-fixtures.ts";
@@ -698,4 +699,72 @@ test("the read snapshot walks each channel's unread rows by index and lists chan
   const newest = calls.find((call) => /SELECT id FROM messages WHERE seq IN/.test(call.sql));
   assert.ok(newest);
   assert.match(plan(newest), /SEARCH messages USING INTEGER PRIMARY KEY/);
+});
+
+test("Activity's every-entry page read from the latest messages first is the same page, window or not (#479)", (t) => {
+  const f = fixture(t);
+  const other = f.hive.projects.createProject(f.human, { name: "Other", slug: "other" });
+  const otherBrain = f.hive.identity.join({ role: "brain", project: other.slug }).agent;
+  const otherRoom = f.hive.channels.getChannel("general", other.id);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const root = f.post("Human's root", null, f.human);
+  for (let n = 0; n < 40; n++) {
+    f.post(`@Human first ${n}`);
+    f.post(`chatter ${n}`, null, f.brain, side.id);
+    if (n % 3 === 0) f.post(`direct ${n}`, null, f.brain, dm.id);
+    if (n % 4 === 0) f.post(`progress ${n}`, root.id);
+    // The other project posts most of the latest messages.
+    for (let k = 0; k < 3; k++) f.post(`@Human other ${n}.${k}`, null, otherBrain, otherRoom.id);
+  }
+  f.hive.archives.setArchived(f.human, side.id, true);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, f.hive.reads.mentionInbox(f.human, 10, undefined, f.first.id).messages
+    .filter((m) => m.channelId === f.room.id && m.threadId === null).map((m) => m.seq));
+  const ids = f.hive.channels.listChannels(f.human).map((channel) => channel.id);
+  const pages = (state: ReadState, options: Parameters<ReadState["feed"]>[2]) => {
+    const all: unknown[] = [];
+    for (let before: number | undefined, more = true, guard = 0; more && guard < 20; guard++) {
+      const page = state.feed(f.human.id, ids, { ...options, beforeSeq: before, limit: 7 });
+      all.push(page);
+      more = page.hasMore;
+      before = page.rows.length ? f.hive.messageQueries.loadMessagesByIds([page.rows.at(-1)!.id], f.human.id)[0]!.seq : undefined;
+    }
+    return all;
+  };
+  const off = new ReadState(f.hive.db, { window: 0, history: 0 });
+  for (const options of [{ unreadOnly: false }, { unreadOnly: false, projectId: f.first.id }, { unreadOnly: false, projectId: other.id }]) {
+    const expected = pages(off, options);
+    assert.ok(expected.length > 3);
+    for (const window of [5, 20, 60, 100_000]) {
+      assert.deepEqual(pages(new ReadState(f.hive.db, { window, history: 1 }), options), expected, `window ${window}`);
+    }
+  }
+});
+
+test("the every-entry window reads messages newest first by rowid and counts through the unread cover index (#479)", (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 50; n++) f.post(`@Human ${n}`);
+  const ids = f.hive.channels.listChannels(f.human).map((channel) => channel.id);
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  const calls: Array<{ sql: string; args: SQLInputValue[] }> = [];
+  const spy = t.mock.method(f.hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    const all = statement.all.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return all(...args); } });
+    return statement;
+  });
+  const page = new ReadState(f.hive.db, { window: 40, history: 1 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
+  spy.mock.restore();
+  assert.equal(page.rows.length, 10);
+  assert.equal(page.hasMore, true);
+  const plan = (call: { sql: string; args: SQLInputValue[] }) =>
+    (f.hive.db.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all(...call.args) as { detail: string }[]).map((row) => row.detail).join("\n");
+  const windowed = calls.filter((call) => /CROSS JOIN channels c/.test(call.sql));
+  assert.equal(windowed.length, 1, "the window held the page: no second pass");
+  const read = plan(windowed[0]!);
+  assert.match(read, /SEARCH m USING INTEGER PRIMARY KEY \(rowid>\?\)/);
+  assert.doesNotMatch(read, /USE TEMP B-TREE FOR ORDER BY/, "newest first straight from the table, so the LIMIT stops the scan");
+  const counts = calls.find((call) => /AS history/.test(call.sql));
+  assert.ok(counts);
+  assert.match(plan(counts), /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\? AND seq<\?\)/);
 });

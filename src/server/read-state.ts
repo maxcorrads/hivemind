@@ -78,10 +78,28 @@ const scope = (actorId: string, channelIds: readonly string[], fromCursor = true
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
   WHERE c.id IN (${inList(channelIds)})`;
 
+/**
+ * The same rows as `scope`, read newest first from the messages themselves (CROSS JOIN keeps them the outer loop, the
+ * unary `+` keeps the channel index out) and only above seq `floor`: a page found among the latest messages stops at
+ * its last row instead of reading every channel's whole history.
+ */
+const recentScope = (actorId: string, channelIds: readonly string[], floor: number) => sql`FROM messages m CROSS JOIN channels c
+  LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+  LEFT JOIN channel_archives a ON a.channel_id = c.id
+  LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
+  WHERE m.seq > ${floor} AND +m.channel_id IN (${inList(channelIds)}) AND c.id = m.channel_id`;
+
+/**
+ * Activity's every-entry page reads the latest `window` messages first when its channels have at least `history`
+ * messages (see `feed`); a window of 0 never does.
+ */
+export type RecentWindow = { window: number; history: number };
+const RECENT: RecentWindow = { window: 20_000, history: 1_000 };
+
 /** Explicit seen-message receipts complement, but never reinterpret, legacy reads. */
 export class ReadState {
   private readonly instance = randomUUID();
-  constructor(private readonly db: DatabaseSync) {}
+  constructor(private readonly db: DatabaseSync, private readonly recent: RecentWindow = RECENT) {}
 
   /** Writes read receipts atomically (IMMEDIATE when outermost). */
   atomic<T>(run: () => T): T {
@@ -131,7 +149,7 @@ export class ReadState {
   }
 
   /** For you rows of the visible channels; `unreadOnly` applies the same unread predicate as `unreadSummary`. */
-  private forYou(actorId: string, channelIds: string[], options: FeedOptions) {
+  private forYou(actorId: string, channelIds: string[], options: FeedOptions & { floor?: number }) {
     const unreadOnly = options.unreadOnly !== false;
     const filters: Fragment[] = [];
     if (unreadOnly) filters.push(unread(actorId));
@@ -141,12 +159,18 @@ export class ReadState {
     const where = filters.reduce((all, filter) => sql`${all} AND ${filter}`, raw(""));
     const reasons = options.reasons?.length ? sql` AND reason IN (${inList(options.reasons)})` : raw("");
     return sql`SELECT * FROM (SELECT m.id, m.seq, m.channel_id, m.thread_id, c.project_id, ${this.reason(actorId, !unreadOnly)} AS reason
-      ${scope(actorId, channelIds, unreadOnly)} ${where}) WHERE reason IS NOT NULL${reasons}`;
+      ${options.floor === undefined ? scope(actorId, channelIds, unreadOnly) : recentScope(actorId, channelIds, options.floor)} ${where}) WHERE reason IS NOT NULL${reasons}`;
   }
 
   /**
    * One newest-first page of For you (only unread rows unless `unreadOnly` is false). The read flag is the unread
    * predicate's negation, worked out for the page's rows only.
+   *
+   * Activity's every-entry page (no type filter) of channels with a long history and recent messages first reads
+   * only the latest `recent.window` messages, newest first: when they hold the whole page and one more row, every older
+   * row comes after it, so the page is the same; otherwise it reads every channel as the other pages do. In a busy
+   * project that page no longer walks thousands of channels' whole history; a window that falls short costs one more
+   * pass over it.
    */
   feed(actorId: string, channelIds: string[], options: FeedOptions = {}) {
     const beforeSeq = options.beforeSeq, limit = options.limit ?? 30;
@@ -154,17 +178,38 @@ export class ReadState {
       throw new HiveError(400, "beforeSeq must be a positive safe integer");
     }
     const cap = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.trunc(limit))) : 30;
-    const rows = this.all<FeedRow>(sql`SELECT f.id, f.channel_id, f.reason, NOT (${unread(actorId)}) AS read
+    if (this.recent.window > 0 && options.unreadOnly === false && !options.reasons?.length && options.messageId === undefined) {
+      const top = beforeSeq ?? this.stamp().readSeq + 1, floor = top - this.recent.window;
+      // Worth it only when the channels have a page's worth of messages in the window (most quiet projects have none
+      // there) and a long history to skip (a short one is read faster channel by channel). Both counts stop early.
+      const count = (above: number, most: number) => sql`(SELECT COUNT(*) FROM (SELECT 1 FROM messages INDEXED BY idx_messages_unread_cover
+        WHERE channel_id IN (${inList(channelIds)}) AND seq > ${above} AND seq < ${top} LIMIT ${most}))`;
+      const { recent, history } = this.all<{ recent: number; history: number }>(sql`SELECT ${count(floor, cap + 1)} AS recent,
+        ${count(0, this.recent.history)} AS history`)[0]!;
+      if (recent > cap && history >= this.recent.history) {
+        const rows = this.pageRows(actorId, channelIds, { ...options, floor }, cap);
+        if (rows.length > cap || floor <= 0) return this.rows(rows, cap);
+      }
+    }
+    return this.rows(this.pageRows(actorId, channelIds, options, cap), cap);
+  }
+
+  private rows(rows: FeedRow[], cap: number) {
+    return {
+      rows: rows.slice(0, cap).map((row) => ({ id: row.id, channelId: row.channel_id, reason: row.reason, read: Boolean(row.read) })),
+      hasMore: rows.length > cap,
+    };
+  }
+
+  /** Up to `cap + 1` For you rows, newest first, with their read flag; above `floor` only when it is given. */
+  private pageRows(actorId: string, channelIds: string[], options: FeedOptions & { floor?: number }, cap: number) {
+    return this.all<FeedRow>(sql`SELECT f.id, f.channel_id, f.reason, NOT (${unread(actorId)}) AS read
       FROM (${this.forYou(actorId, channelIds, options)} ORDER BY seq DESC LIMIT ${cap + 1}) f
         JOIN messages m ON m.id = f.id JOIN channels c ON c.id = m.channel_id
         LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
         LEFT JOIN channel_archives a ON a.channel_id = c.id
         LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
       ORDER BY f.seq DESC`);
-    return {
-      rows: rows.slice(0, cap).map((row) => ({ id: row.id, channelId: row.channel_id, reason: row.reason, read: Boolean(row.read) })),
-      hasMore: rows.length > cap,
-    };
   }
 
   page(actorId: string, channelIds: string[], limit = 30, beforeSeq?: number, projectId?: string) {
