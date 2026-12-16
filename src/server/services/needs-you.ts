@@ -13,17 +13,20 @@ import { HiveError, type Agent } from "../../shared/types.ts";
 import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
 import type { AgentActivityService } from "./agent-activity.ts";
+import type { JobStatusService } from "./job-status.ts";
 import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
 import type { QuestionService } from "./questions.ts";
 
 export type NeedsYouDeps = Core & {
-  readonly identity: Pick<AgentDirectory, "getAgent" | "listAgents">;
+  readonly identity: Pick<AgentDirectory, "getAgent" | "findAgent" | "listAgents">;
   readonly projects: Pick<ProjectDirectory, "listProjects">;
   readonly questions: Pick<QuestionService, "open" | "openDigest">;
   readonly hosts: Pick<HostCatalog, "list" | "known">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
   /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
   readonly activity: Pick<AgentActivityService, "stall">;
+  /** Each open job's status, and Human's seen marker per job (docs/needs-you.md#jobs). */
+  readonly jobStatus: Pick<JobStatusService, "open" | "markSeen">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
@@ -86,6 +89,14 @@ export class NeedsYouService {
     });
     this.refresh();
     return this.settings();
+  }
+
+  /**
+   * Human was shown these jobs (`{jobs: [{id, seq}]}`): their seen markers move, and the view with them, so every
+   * window marks the same changes.
+   */
+  markJobsSeen(actor: Agent, raw: unknown): void {
+    if (this.deps.jobStatus.markSeen(actor, raw)) this.refresh();
   }
 
   /** The whole view for Human, as of `at`. */
@@ -160,9 +171,13 @@ export class NeedsYouService {
       const agents = this.deps.identity.listAgents(human);
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
-        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
+        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, jobs: [], items: [], moreQuestions: 0,
       }]));
       this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
+      const roster = new Map(agents.map(agent => [agent.id, agent]));
+      // Archived and removed agents are not in the roster; their names keep their label.
+      for (const job of this.deps.jobStatus.open({ agents: id => roster.get(id) ?? this.deps.identity.findAgent(id) }))
+        groups.get(job.projectId)?.jobs.push(job);
       for (const agent of agents) {
         const running = agent.projectId ? groups.get(agent.projectId)?.running : undefined;
         if (!running || !agent.online || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) continue;

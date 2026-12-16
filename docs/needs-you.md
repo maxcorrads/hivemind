@@ -17,11 +17,13 @@ The view has a group per project, the project in the sidebar first, then the oth
 Projects with nothing running and nothing waiting are only named at the end.
 
 Each group starts with **what is running**: the active tasks (paused ones are counted apart), the brains and workers
-online, and the newest checkpoint saved by a worker of an open task, with its next action. The checkpoint names the
+online, the project's open [jobs](#jobs), each with the status of its open tasks, and the newest checkpoint saved by a
+worker of an open task, with its next action. The checkpoint names the
 worker that saved it and the objective it was saved for (hover the next action); one saved before the task was
 revised or reassigned says so, since its next action may no longer hold. Click the next action to open that task's
-thread. An agent still marked online but silent for longer than the threshold (a server that slept or restarted) is
-not counted: it is listed as disconnected.
+thread. That line is left out when its task belongs to a listed job, which shows the task's next action itself. An
+agent still marked online but silent for longer than the threshold (a server that slept or restarted) is not counted:
+it is listed as disconnected.
 
 Then **what waits for you**, oldest first:
 
@@ -165,6 +167,50 @@ these CLIs draw today, not against every version. A turn's question asked in the
 composer, is not a prompt: the line then answers the conversation, as if you had typed it. The checks bind the session
 and its pane; they cannot tell what a TUI does with keys beyond what its screen shows.
 
+## Jobs
+
+Human asks agents "how is it going?" a lot. Each open job answers it where Human already looks, in Needs you and at the
+top of the brain's DM, from tasks, task events and checkpoints alone: no model is called, and no agent is asked.
+
+A job is open from when its brain opens it (before its first task too) while it is active or paused and Human has not
+closed it: once every task is finished, it leaves. Each project lists its open jobs, oldest first:
+
+- **The job**: its title, how many of its tasks were accepted out of all of them (and how many were cancelled or
+  rejected), and the brain that runs it.
+- **Each open task**, in the order they were assigned: the worker, the task's state and for how long (since the task
+  event that put it there: a checkpoint does not reset it), its objective (click it to open the task's thread), what
+  the worker needs when it is blocked or the result's summary when it waits for review, the checkpoint's next action
+  (**Next**, marked when it was saved before the task was revised or reassigned) and its last completed step (**Last**).
+
+| State | When |
+| --- | --- |
+| **waiting for launch** | Sent to a worker whose launch has not joined yet, or hard-paused with its resume launch under way. |
+| **not accepted yet** | Sent to a worker that has joined but has not accepted it. |
+| **working** | Accepted, or the brain requested changes. |
+| **blocked** | The worker blocked it; it is also a **Blocked** item above. |
+| **in review** | Its result waits for the brain's review. |
+| **paused** | Human paused it. |
+
+**What changed.** Each job has a seen marker: the newest task event of the job Human was shown. A job never shown is
+**New**; one with a newer event since is **Updated**: each of its tasks with a newer event says **Changed since you last
+looked**, and the tasks accepted or cancelled since are counted on the job. Showing a job moves its marker there: Needs
+you shows every job it lists, a brain's DM the jobs of its summary once opened. What a view marked stays marked while
+the view stays open, live changes included; the next view marks only what came after. The marker belongs to the hive
+(every window and the browser share it): it never moves back, and never past the job's newest event.
+
+**A brain's DM** starts with the brain's open jobs on one line: the job (or how many there are), the tasks accepted out
+of all of them, and the open tasks per state, blocked first, with **Updated** when something changed since Human last
+opened them. Click it to open the same summary Needs you shows; opening it marks those jobs seen. A brain with no open
+job shows nothing there.
+
+**What it reads.** The open jobs and the tasks of each, by index; per open task, its latest task event that changed its
+state, from an index of the events other than checkpoints, so a long task's checkpoints are skipped. Finished jobs and
+tasks are never read row by row (migration 58 indexes the open ones, which also serves the rest of Needs you and the
+roster's status lines). Measured on a hive of 200,000 finished tasks, 20,000 finished jobs and 100,000 more task
+events, with 10 open jobs of 12 open tasks of 41 events each: Needs you computes in about 5 ms (about 490 ms without
+those indexes, nearly all of it the scan of every task for the open ones), a brain's DM summary in about 8 ms, and the
+roster's status lines in under 1 ms (about 240 ms before).
+
 ## Notifications
 
 Hivemind Server.app posts a macOS notification when a new item needs you: one per item, never again for the same item.
@@ -236,6 +282,12 @@ Human UI (Human only; agents get 403):
       "running": { "tasks": 2, "paused": 0, "brains": 1, "workers": 2,
         "checkpoint": { "taskId": "…", "channelId": "…", "workerName": "Forge", "objective": "…", "nextAction": "…", "savedAt": 0,
           "stale": false } },
+      "jobs": [ { "id": "…", "projectId": "…", "title": "Ship the settings page", "state": "active", "createdAt": 0,
+        "brain": { "id": "…", "name": "Atlas" }, "counts": { "accepted": 1, "cancelled": 0, "total": 3 }, "seq": 412,
+        "seenSeq": 398, "finishedSinceSeen": { "accepted": 1, "cancelled": 0 },
+        "tasks": [ { "id": "…", "channelId": "…", "objective": "Wire the form", "worker": { "id": "…", "name": "Forge" },
+          "phase": "blocked", "since": 0, "note": "Which validation library?", "seq": 410,
+          "checkpoint": { "nextAction": "…", "lastStep": "…", "savedAt": 0, "stale": false } } ] } ],
       "items": [
         { "kind": "blocked", "id": "blocked:<task id>:<block revision>", "since": 0, "needed": "…",
           "task": { "id": "…", "channelId": "…", "objective": "…", "revision": 5 },
@@ -249,10 +301,20 @@ Human UI (Human only; agents get 403):
 
   A `stalled` item's `since` is when the server marked the agent stalled, `queued` how many messages wait for it, and
   `session` the session matched as a disconnected agent's is (below), or null when none is known.
+  Each project's `jobs` are its open jobs (see [Jobs](#jobs)): `phase` is one of `launching`, `assigned`, `working`,
+  `blocked`, `review` and `paused`; `since` when the task entered its state; `note` what a blocked task's worker needs or
+  a reviewed task's result summary; `seq` the newest task event's seq (a task's, or the job's of all its tasks);
+  `seenSeq` the job's seen marker (null when never shown); `finishedSinceSeen` the tasks finished after it. Jobs are not
+  counted: they wait for nobody.
   `count` is every project's items and unlisted questions, plus the hosts. `revision` changes whenever anything the
   view shows changes (a host's message, a project's name, a session's host as much as an item that comes or goes), and
   whenever the set of open question sets changes; never with time alone. A new server starts a new series.
 - More question sets of a project: `GET /api/ui/questions?project=<slug>&afterSeq=<seq of the last listed set>`.
+- One brain's open jobs, for its DM: `GET /api/ui/jobs/status?brain=<agent id>` answers `{jobs}`, each as in the view
+  (every brain's without `brain`).
+- `POST /api/ui/jobs/seen` with `{ "jobs": [{ "id": "<job id>", "seq": 412 }] }` (1 to 200 jobs) moves each job's seen
+  marker to `seq`, never back and never past the job's newest task event; a job that no longer exists is skipped. A
+  marker that moves is a new revision. The answer is `{ok: true}`.
 - `PUT /api/ui/needs-you/settings` with `{ "disconnectedAfterMs": 43200000 }`, `{ "stalledAfterMs": 1800000 }` or both
   sets those thresholds; the other keeps its value. Only the choices above are accepted (400 otherwise, also for an
   empty body). The answer is `{settings}`, both thresholds.
@@ -270,14 +332,15 @@ Launcher channel (Hivemind Server.app only, signed):
   changes; with any other revision, or none, it is answered at once.
 - `PUT /api/launcher/sessions`: see above.
 
-The server recomputes the view (coalesced) after task, question, agent, channel and project events (an agent's activity
+The server recomputes the view (coalesced) after task, job, question, agent, channel and project events (an agent's activity
 changing is an agent event: a `wait` that starts or ends, mail that queues or drains), on every report from Server.app,
 and on its 15-second sweep, which first sweeps the agents' activity and catches thresholds that pass with time alone.
 
 ## Storage
 
 The thresholds are the one row of `needs_you_policy` (migration 55; `stalled_after_ms` from migration 57, null until
-set); without a row, or with a null, the default applies. Everything else is computed: items are not stored, the
+set); without a row, or with a null, the default applies. Each job's seen marker is its row of `job_seen` (migration
+58), deleted with the job; a job without one was never shown. Everything else is computed: items are not stored, the
 sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity.
 See [Storage, backup and restore](storage-and-backup.md).
 
@@ -294,11 +357,19 @@ See [Storage, backup and restore](storage-and-backup.md).
   and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
+- `src/server/job-status.test.ts`: each open job and its open tasks (the phases and since when, a checkpoint that does
+  not reset it, what a blocked worker needs, a result in review, the next action and last step, a stale checkpoint after
+  a revision), the jobs listed (before the first task; not once finished; a removed brain's label), the seen marker
+  (never shown, what changed since, a view's baseline, never back or past the newest event, a job gone, Human only),
+  the HTTP routes, and a large hive where every read of jobs, tasks and events uses an index.
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection.
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
-  unset.
+  unset; migration 58 adds the seen markers, unset, and the indexes the status reads.
+- `web/job-status.test.tsx`: the one-line summary and the time in a state; the mounted app on a real hive: a job in
+  Needs you with its tasks, what changed marked and kept marked through a live change, the job marked seen, a task's
+  thread opened; a brain's DM with its line, opened to the summary (marking the jobs seen) and marked again by a change.
 - `web/needs-you.test.tsx`: the mounted app on a real hive in Hivemind.app: the sidebar count, every card and its action
   (Retry of one host, Show Hosts Log, an inline answer, Open thread, Stop and Resume of the exact session through the
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
@@ -307,7 +378,7 @@ See [Storage, backup and restore](storage-and-backup.md).
   looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
   a snapshot fetch, and live updates.
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there), its live count, both
-  thresholds, a hive with no project, and accessibility checks.
+  thresholds, a hive with no project, an open job and a brain's DM summary, and accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns
   what waits, each new item once, what waited before the sessions and hosts were known, resolved ones withdrawn, a cut
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding),

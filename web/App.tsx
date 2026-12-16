@@ -354,7 +354,7 @@ export function App() {
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
-            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick}
+            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick} needsYouRevision={snap.needsYou?.revision}
             onReopenThread={threadState.refreshThread}
             onInvite={() => channelSheets.setInviteOpen(true)}
             compose={compose} draftInsert={taskDraft?.channelId === sel.id ? taskDraft : null}

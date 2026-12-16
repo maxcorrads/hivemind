@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { hostIdSchema, type HostProblemKind } from "./hosts.ts";
+import type { JobStatus } from "./job-status.ts";
 import { TERMINAL_SESSION_PATTERN } from "./terminal-session.ts";
 import type { Agent, Message } from "./types.ts";
 
@@ -138,6 +139,8 @@ export type NeedsYouRunning = {
 export type NeedsYouProject = {
   project: { id: string; slug: string; name: string };
   running: NeedsYouRunning;
+  /** The project's open jobs, oldest first, each with its open tasks' status (docs/needs-you.md#jobs). */
+  jobs: JobStatus[];
   /** Oldest first. */
   items: NeedsYouItem[];
   /**

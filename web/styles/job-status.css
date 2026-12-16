@@ -1,0 +1,29 @@
+/* Each open job's status (docs/needs-you.md#jobs): in Needs you's running section and at the top of a brain's DM. It
+   reuses Needs you's vocabulary: hairline cards, tone chips for a task's phase, the accent for what changed. */
+.job-status { margin: 0 0 12px; padding: 0; list-style: none; }
+.job-status-job { margin-bottom: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  overflow-wrap: anywhere; }
+.job-status-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.job-status-head h3 { margin: 0; color: var(--ink); font-size: 14px; line-height: 1.35; }
+.job-status-meta { margin: 3px 0 0; color: var(--mute); font-size: 12px; }
+.job-status-since { color: var(--ink); font-weight: 500; }
+.job-status-tasks { display: grid; gap: 6px; margin: 10px 0 0; padding: 0; list-style: none; }
+.job-status-task { padding: 8px 10px; border-radius: 8px; background: var(--sunk); font-size: 12.5px; }
+/* Changed since Human last looked: an accent edge, and the words for a screen reader. */
+.job-status-task.changed { box-shadow: inset 3px 0 0 var(--accent); }
+.job-status-task-top { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--mute); font-size: 12px; }
+.job-status-changed { margin-left: auto; color: color-mix(in oklch, var(--accent) 85%, var(--ink)); font-size: 11.5px; font-weight: 600; }
+.job-status-objective { display: block; margin: 5px 0 2px; font-size: 13px; font-weight: 500; }
+.job-status-line { margin: 2px 0 0; color: var(--ink2); }
+.job-status-line strong { margin-right: 2px; color: var(--mute); font-weight: 600; }
+
+/* A brain's DM: one line above the messages, which opens its jobs. */
+.brain-jobs { flex: none; max-height: 45vh; overflow: auto; border-bottom: 1px solid var(--line); background: var(--surface); }
+.brain-jobs-line { display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px clamp(12px, 3vw, 28px); color: var(--ink2);
+  font-size: 12.5px; text-align: left; }
+.brain-jobs-line:hover { background: var(--hover); }
+.brain-jobs-line .lucide { color: var(--mute); transition: transform 0.15s; }
+.brain-jobs.open .brain-jobs-line .lucide { transform: rotate(90deg); }
+.brain-jobs-text { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.brain-jobs .job-status { padding: 2px clamp(12px, 3vw, 28px) 4px; }
+@media (prefers-reduced-motion: reduce) { .brain-jobs-line .lucide { transition: none; } }

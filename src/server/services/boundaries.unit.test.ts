@@ -61,7 +61,7 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
   // Brain-launched, task-bound workers (docs/agent-management-roadmap.md).
   // Named Codex and Claude accounts decide which login a launched worker uses (docs/accounts.md).
   orchestration: { modules: ["worker-templates.ts", "launcher-queue.ts", "accounts.ts", "account-usage.ts"],
-    tables: ["worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events", "agent_accounts", "agent_account_policies",
+    tables: ["worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events", "job_seen", "agent_accounts", "agent_account_policies",
       "agent_account_usage"] },
   // Removed features: shipped migrations still create these tables and a later one drops them. No module owns them.
   removed: {

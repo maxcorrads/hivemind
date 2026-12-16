@@ -9,6 +9,10 @@ Task changes update job counts and state in the same transaction: active work wi
 is terminal the job is done or cancelled. Human can close a settled job; a closed job cannot receive another task.
 Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
 
+Each open job's status, with what changed since Human last looked, shows in [Needs you](needs-you.md#jobs) and at the
+top of the assigning brain's DM: the tasks accepted out of all, and each open task's worker, state and time in it, next
+action and last progress line. Migration 58 adds Human's seen marker per job and the indexes it reads.
+
 ## Human actions
 
 `POST /api/ui/tasks/:id/control` accepts `requestId`, `expectedRevision` and an `action` object. Exact retries return
