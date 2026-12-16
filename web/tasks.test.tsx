@@ -143,7 +143,7 @@ test('ordinary thread refresh still updates metadata and retains live replies', 
 
 test('late HTTP cannot erase an added reaction or resurrect a removed one', async () => {
   const withoutReaction: Message = { ...message(1), reactions: [] };
-  const withReaction: Message = { ...message(1), reactions: [{ emoji: '👍', count: 1, mine: true }] };
+  const withReaction: Message = { ...message(1), reactions: [{ emoji: '👍', count: 1 }] };
   for (const initialLoad of [false, true]) {
     for (const [before, after] of [[withoutReaction, withReaction], [withReaction, withoutReaction]]) {
       const stale = snapshot(task, [before]);

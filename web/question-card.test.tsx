@@ -50,7 +50,7 @@ async function fixture(t: TestContext,
     return app.request(url, init);
   });
   const asked = hive.questions.ask(brain.agent, typeof input === "function" ? await input(hive, brain.agent) : input);
-  const read = () => hive.messageQueries.loadMessagesByIds([asked.id], human.id)[0]!;
+  const read = () => hive.messageQueries.loadMessagesByIds([asked.id])[0]!;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -382,7 +382,7 @@ test("why a request came: the rule for its action when it arrived, kept after th
   const project = f.hive.projects.listProjects()[0]!;
   const ask = (action: "merge_pull_request" | "push_branch" | "open_pull_request", request: string) => {
     const asked = f.hive.questions.ask(f.brain.agent, { authorization: { action, request } });
-    return f.hive.messageQueries.loadMessagesByIds([asked.id], f.human.id)[0]!;
+    return f.hive.messageQueries.loadMessagesByIds([asked.id])[0]!;
   };
   const why = async (m: Message) => { await f.render(m); return f.host.querySelector(".authorization-why")?.textContent ?? null; };
   const none = ask("open_pull_request", "Open the importer pull request");
@@ -710,7 +710,7 @@ test("Human attaches files to the answer as in the composer: ten at most, upload
   assert.equal(f.host.querySelector(".pending-files"), null);
   assert.deepEqual(Array.from(f.host.querySelectorAll(".question-files [role=button]")).map(thumb => thumb.getAttribute("aria-label")),
     ["note-0.txt", "screen.png"]);
-  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.human.id)[0]!;
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!])[0]!;
   const mail = await f.wait();
   assert.deepEqual(mail.mail![0]!.attachments!.map(file => file.name).sort(), ["note-0.txt", "screen.png"]);
   // In the thread, the answer's card shows the files as a strip, once.

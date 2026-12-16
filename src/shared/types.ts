@@ -139,7 +139,6 @@ export type AttachmentMeta = {
 export type ReactionCount = {
   emoji: string;
   count: number;
-  mine?: boolean;
 };
 
 export type SearchHit = {

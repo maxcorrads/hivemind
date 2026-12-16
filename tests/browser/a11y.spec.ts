@@ -20,7 +20,7 @@ const message = (id: string, seq: number, channelId: string, body: string, patch
   control: null, mentions: [], createdAt: 1_780_000_000_000 + seq, ...patch,
 });
 const messages: Record<string, Message[]> = {
-  general: [message("m1", 1, "general", "Plan is ready", { reactions: [{ emoji: "👍", count: 1, mine: true }] }),
+  general: [message("m1", 1, "general", "Plan is ready", { reactions: [{ emoji: "👍", count: 1 }] }),
     message("m2", 2, "general", "Starting the worker")],
   "dm-atlas": [message("d1", 3, "dm-atlas", "Hi")],
   quiet: [],
