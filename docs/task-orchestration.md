@@ -117,7 +117,7 @@ it does not send a message. Removed brains remain visible in task history but ca
 
 A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each
 project's active tasks and newest checkpoint next to what waits: the place to look first, with Tasks for the detail.
-A finished job is listed there too, apart from what waits, with **Close job** and **Open thread**.
+A finished job is listed there too, apart from what waits, with **Open thread**.
 The checkpoint is shown with the worker that saved it and the objective it was saved for, and marked as saved before
 the task was revised or reassigned when it was (the same freshness as `get_handoffs`).
 
