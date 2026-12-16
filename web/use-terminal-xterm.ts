@@ -1,6 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { handleClipboardOsc } from "./terminal-clipboard.ts";
 import type { TerminalScreen } from "./TerminalView.tsx";
 import { terminalFont, terminalTheme } from "./use-terminal.ts";
 
@@ -21,9 +22,12 @@ export async function createScreen(host: HTMLElement): Promise<TerminalScreen> {
     scrollback: 5000,
     // Option types characters on many layouts (@ and # on Italian ones, for example); it is not Meta.
     macOptionIsMeta: false,
+    // A plain drag is tmux's selection (mouse on), copied through OSC 52; Option+drag is xterm's own, copied with Cmd+C.
     macOptionClickForcesSelection: true,
     allowProposedApi: false,
   });
+  // tmux's copies reach the clipboard (docs/terminal-broker.md#copying).
+  handleClipboardOsc(term.parser);
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);

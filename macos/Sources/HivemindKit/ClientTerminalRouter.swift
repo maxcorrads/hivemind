@@ -84,6 +84,9 @@ public final class TerminalBridgeRouter {
     public var deliver: @MainActor (BridgeTerminalEvent) -> Void
     /// Opens Terminal.app windows (TerminalLauncher) and reports failures.
     public var openTerminals: @MainActor ([TerminalLaunch]) -> Void
+    /// Puts a terminal-copy's text on the clipboard (Hivemind.app: NSPasteboard).
+    /// Nil: the app has no clipboard for it, and the copy is dropped.
+    public var copy: (@MainActor (String) -> Void)?
     /// Times the output frames.
     public var scheduler: any Scheduling
 
@@ -92,6 +95,7 @@ public final class TerminalBridgeRouter {
       home: String, tmuxConfigPath: String, now: @escaping @MainActor () -> Date = Date.init,
       deliver: @escaping @MainActor (BridgeTerminalEvent) -> Void,
       openTerminals: @escaping @MainActor ([TerminalLaunch]) -> Void,
+      copy: (@MainActor (String) -> Void)? = nil,
       scheduler: any Scheduling = MainQueueScheduler()
     ) {
       self.home = home
@@ -99,6 +103,7 @@ public final class TerminalBridgeRouter {
       self.now = now
       self.deliver = deliver
       self.openTerminals = openTerminals
+      self.copy = copy
       self.scheduler = scheduler
     }
   }
@@ -216,6 +221,9 @@ public final class TerminalBridgeRouter {
     case .conversationsFind(let id, let host, let agents):
       begin()
       relay(.conversationsFind(host: host, agents: agents), id: id)
+    case .terminalCopy(let text):
+      // The app's own clipboard: no broker, no answer.
+      environment.copy?(text)
     default:
       break
     }

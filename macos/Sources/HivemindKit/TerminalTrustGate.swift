@@ -75,7 +75,8 @@ public struct TerminalTrustGate: Equatable, Sendable {
   /// How a page that may not use terminals is answered: its subscription
   /// with the `unverified` status, each request with an `unauthorized`
   /// error carrying its id, and the rest (input, resize, detach, ack,
-  /// unsubscribe, for streams it cannot have) not at all.
+  /// unsubscribe, for streams it cannot have, and a terminal-copy, which no
+  /// terminal of such a page can have made) not at all.
   public static func refusal(_ message: BridgeMessage) -> Route {
     let error = { (id: String?) in
       Route.answer(.error(id: id, code: .unauthorized, message: unverifiedMessage, stream: nil))

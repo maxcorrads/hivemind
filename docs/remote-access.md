@@ -593,6 +593,8 @@ with these differences (`RemoteTerminalPolicy`, `RemoteClientBridge`):
 - The in-app terminal always shows its row of Esc, Ctrl, Tab, ^C and arrow
   keys, even on an iPad with a keyboard or trackpad, whose keyboards may lack
   Esc.
+- A copy in the in-app terminal does not reach the device's clipboard: the app
+  drops `terminal-copy` ([Copying](terminal-broker.md#copying)).
 
 ## Reconnecting
 

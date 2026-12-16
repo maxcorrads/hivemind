@@ -295,10 +295,13 @@ join; the UI maps agents to sessions by that label
 
 The in-app terminal is xterm.js, loaded only when a terminal is first shown. It
 takes typing, paste, Ctrl+C and resizes, and keeps tmux's scrollback (50,000
-lines). A Terminal.app window and any number of in-app terminals can show one
-session at once; the one typed in last sets the size. On a touch screen a row of
-Esc, Ctrl, Tab, ^C and arrow keys is shown. Reloading or closing the window
-detaches its in-app terminals; the sessions keep running.
+lines). Dragging selects text, and letting go copies it to the Mac's clipboard;
+Option+drag selects in the terminal itself, for **⌘C**
+([Copying](terminal-broker.md#copying)). A Terminal.app window and any number
+of in-app terminals can show one session at once; the one typed in last sets
+the size. On a touch screen a row of Esc, Ctrl, Tab, ^C and arrow keys is shown.
+Reloading or closing the window detaches its in-app terminals; the sessions
+keep running.
 
 **Open in Terminal** writes a `.command` script (mode `0700`) into a private
 folder (`0700`) under the user's temporary folder, `$TMPDIR/Hivemind/terminal/`,

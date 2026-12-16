@@ -287,6 +287,47 @@ struct BridgeTerminalMessageTests {
     #expect(BridgeMessage(body: ["type": "terminal-input", "stream": 1,
                                  "data": Data(count: BrokerLimits.maxInputBytes).base64EncodedString()]) != nil)
   }
+
+  @Test func parsesATerminalCopyUpToTheLimitInUTF8Bytes() {
+    let copy = { (text: Any?) in BridgeMessage(body: ["type": "terminal-copy", "text": text as Any]) }
+    #expect(copy("done-42\nline two\t") == .terminalCopy(text: "done-42\nline two\t"))
+    #expect(copy("caffè ✓ 🐝") == .terminalCopy(text: "caffè ✓ 🐝"))
+    let largest = String(repeating: "a", count: BridgeMessage.maxCopyBytes)
+    #expect(copy(largest) == .terminalCopy(text: largest))
+    #expect(copy(NSString(string: largest)) == .terminalCopy(text: largest), "as WebKit hands it over")
+    // Counted in UTF-8 bytes: "è" is two, so half as many characters reach the limit.
+    #expect(copy(String(repeating: "è", count: BridgeMessage.maxCopyBytes / 2)) != nil)
+    #expect(copy(String(repeating: "è", count: BridgeMessage.maxCopyBytes / 2) + "a") == nil)
+    #expect(copy(largest + "a") == nil)
+    for bad: Any? in ["", nil, NSNull(), 42, true, ["done-42"], ["text": "done-42"]] {
+      #expect(copy(bad) == nil, "\(String(describing: bad))")
+    }
+    #expect(BridgeMessage(body: ["type": "terminal-copy"]) == nil)
+  }
+
+  @Test @MainActor func aTerminalCopyGoesToTheAppsClipboardOnlyNeverToTheBroker() {
+    let client = FakeBrokerClient()
+    var copied: [String] = []
+    var delivered: [BridgeTerminalEvent] = []
+    let router = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", deliver: { delivered.append($0) }, openTerminals: { _ in },
+      copy: { copied.append($0) }, scheduler: FakeScheduler()))
+    router.handle(.terminalCopy(text: "done-42"))
+    #expect(copied == ["done-42"])
+    #expect(client.started == 0, "no broker connection for a copy")
+    #expect(client.sent.isEmpty)
+    #expect(delivered.isEmpty, "never answered")
+
+    // The iPhone/iPad app forwards it as it is, and its router, with no clipboard, drops it.
+    #expect(RemoteTerminalPolicy.decide(.terminalCopy(text: "done-42"), home: nil) == .forward(.terminalCopy(text: "done-42")))
+    let device = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/", tmuxConfigPath: "/tmp/tmux.conf", deliver: { delivered.append($0) }, openTerminals: { _ in },
+      scheduler: FakeScheduler()))
+    device.handle(.terminalCopy(text: "done-42"))
+    #expect(copied == ["done-42"])
+    #expect(client.sent.isEmpty)
+    #expect(delivered.isEmpty)
+  }
 }
 
 struct BridgeTerminalEventTests {

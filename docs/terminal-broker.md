@@ -797,6 +797,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
 | `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
 | `conversations-find` | `id`?, `host`, `agents`: `[{id, name, worktree}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host; answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
+| `terminal-copy` | `text`: 1 byte to 1 MiB of UTF-8 | A copy tmux made in an in-app terminal, which the app puts on the Mac's clipboard ([Copying](#copying)). Never relayed to the broker and never answered; from a page of an unverified server it is dropped. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -837,6 +838,44 @@ that is `unverified`, or a session list without the session, replaces them.
 This is the page's behavior in both apps (`web/use-terminal.ts`, handler
 `lost`; `web/TerminalView.tsx`); `BrokerClient` reconnects the broker by itself
 ([Clients](#clients)).
+
+### Copying
+
+A drag in an in-app terminal is a tmux selection (tmux runs with `mouse on`).
+Letting go of the button copies it to the Mac's clipboard, for a session on this
+Mac and on a [remote host](remote-hosts.md#sessions-and-terminals) alike:
+
+- **tmux sends its copy to its client.** tmux copies the selection into its
+  paste buffer and, since `set-clipboard` is `external` and the client's
+  terminal is `xterm-256color` (terminal feature `xterm*:clipboard`), also
+  writes it to the client as OSC 52: `ESC ] 52 ; ; <base64> BEL`. Both are
+  tmux's defaults, so Hivemind's config sets neither, and a running Hivemind
+  tmux server already has them. On a remote host the sequence comes back
+  through the `ssh -tt` attach.
+- **Only tmux's own copies.** With `set-clipboard external`, tmux drops an
+  OSC 52 that a program in a pane prints: it reaches neither the client nor a
+  tmux buffer, so a program in a session cannot set your clipboard (`on` would
+  pass it on). `TmuxClipboardTests` checks both against the real tmux with
+  Hivemind's config, with a client attached in a PTY as the broker attaches it,
+  wherever tmux is installed.
+- **The page takes a set, never a query.** xterm.js has no OSC 52 handler of
+  its own; `web/terminal-clipboard.ts` adds one. It takes a set whose
+  selection is empty (as tmux sends it) or any of `c`, `p`, `q`, `s` and `0`–`7`,
+  and whose data is base64 of 1 byte to 1 MiB of UTF-8 text. It never answers a
+  query (`?`), so nothing can read the clipboard through a terminal. Malformed
+  data, text that is not UTF-8, and a larger copy (dropped whole, never cut)
+  change nothing. xterm never shows the sequence.
+- **The app writes the clipboard.** WebKit lets a page write the clipboard only
+  during a user gesture, and tmux's copy arrives after the mouse-up, so the page
+  sends `terminal-copy` and Hivemind.app puts the text on the general pasteboard.
+  The app checks its type and size again. It passes the same
+  [trust gate](macos.md#verifying-the-server) as every terminal message, so a
+  page of an unverified server cannot write the clipboard. In a browser, which
+  shows no in-app terminal, the page would use `navigator.clipboard.writeText`
+  and ignore a refusal. The iPhone/iPad app drops the message.
+- **Option+drag** makes a selection in xterm.js itself, copied with **⌘C**. It
+  is also how to select while the program in the pane takes the mouse (mouse
+  reporting): a plain drag then goes to the program, and tmux copies nothing.
 
 ### Flow control to the page
 
@@ -979,6 +1018,11 @@ that terminals are off in this window and offers no button.
   `accountUuid`, to compare) and of `codex app-server`'s replies, and posts
   fixed error messages, never a
   command's output ([What never appears](accounts.md#what-never-appears)).
+- **The clipboard is written, never read.** A page that may use terminals can
+  put text on the clipboard (`terminal-copy`, at most 1 MiB), as tmux's copies
+  do; nothing gives the page, or a program in a session, the clipboard's
+  contents, and tmux does not pass on a program's own OSC 52
+  ([Copying](#copying)).
 - **The user's tmux is never touched.** Everything goes to `-L hivemind` with
   Hivemind's own config, and only `hm-*` sessions are listed.
 - **Bounded everything**: line sizes, launches, one tmux command, streams,

@@ -357,7 +357,19 @@ export type TerminalMessage =
    */
   | { type: "account-prepare"; id: string; account: LaunchAccount; host?: string }
   /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found. */
-  | { type: "conversations-find"; id: string; host: string; agents: ConversationAgent[] };
+  | { type: "conversations-find"; id: string; host: string; agents: ConversationAgent[] }
+  /**
+   * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 (web/terminal-clipboard.ts):
+   * Hivemind.app puts it on the Mac's clipboard. Never relayed to the broker, never answered. 1 byte to
+   * TERMINAL_COPY_MAX_BYTES of UTF-8. See docs/terminal-broker.md#copying.
+   */
+  | { type: "terminal-copy"; text: string };
+
+/**
+ * Bytes (UTF-8) of one terminal copy, at most (HivemindKit BridgeMessage.maxCopyBytes): 1 MiB, some 13,000 full lines
+ * of 80 columns. A larger copy is dropped whole, never cut.
+ */
+export const TERMINAL_COPY_MAX_BYTES = 1024 * 1024;
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };
