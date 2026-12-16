@@ -31,10 +31,12 @@ test("the 90th percentile is the nearest rank; none without values", () => {
   assert.equal(percentile(Array.from({ length: 11 }, (_, i) => i + 1), 0.9), 10);
 });
 
-test("a wake-up record names a not-listening item and one of the outcomes", () => {
-  assert.equal(wakeUpRecordSchema.safeParse({ itemId: "stalled:agent-1:1765900000000", outcome: "sent" }).success, true);
-  for (const input of [{ itemId: "blocked:task:3", outcome: "sent" }, { itemId: "stalled:agent-1:soon", outcome: "sent" },
-    { itemId: "stalled:agent-1:1", outcome: "maybe" }, { itemId: "stalled:agent-1:1", outcome: "sent", extra: true }]) {
+test("a wake-up record names a not-listening item, one of the outcomes and when Human clicked", () => {
+  assert.equal(wakeUpRecordSchema.safeParse({ itemId: "stalled:agent-1:1765900000000", outcome: "sent", at: 1765900060000 }).success, true);
+  for (const input of [{ itemId: "blocked:task:3", outcome: "sent", at: 1 }, { itemId: "stalled:agent-1:soon", outcome: "sent", at: 1 },
+    { itemId: "stalled:agent-1:1", outcome: "maybe", at: 1 }, { itemId: "stalled:agent-1:1", outcome: "sent", at: 1, extra: true },
+    { itemId: "stalled:agent-1:1", outcome: "sent" }, { itemId: "stalled:agent-1:1", outcome: "sent", at: 1.5 },
+    { itemId: "stalled:agent-1:1", outcome: "sent", at: -1 }]) {
     assert.equal(wakeUpRecordSchema.safeParse(input).success, false, JSON.stringify(input));
   }
 });

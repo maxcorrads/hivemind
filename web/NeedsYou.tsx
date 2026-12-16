@@ -392,9 +392,14 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
   const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
   const openBlocker = namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
     : sessionBlocker(item, terminals, target, "Open terminal");
-  /** Supervision statistics count each click and what it came to (docs/supervision.md); best effort, the wake stands. */
-  const record = (outcome: WakeUpOutcome) => { api.recordWakeUp(item.id, outcome).catch(() => undefined); };
+  /**
+   * Supervision statistics count each click, when it was made and what it came to (docs/supervision.md); best effort, the
+   * wake stands.
+   */
+  const record = (outcome: WakeUpOutcome, at: number) => { api.recordWakeUp(item.id, outcome, at).catch(() => undefined); };
   const wake = async () => {
+    // The click's own time: the broker may take a while to answer, and the agent may listen again meanwhile.
+    const clickedAt = Date.now();
     actions.setMessage(null);
     const hub = actions.current();
     const session = actions.expected;
@@ -406,7 +411,7 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     try {
       const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
         { project: agent.project, agent: agent.name }, line);
-      record(outcome);
+      record(outcome, clickedAt);
       setPaused(true);
       actions.setMessage(outcome === "sent"
         ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
@@ -419,7 +424,7 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     } catch (failure) {
       const error = failure as TerminalRequestError;
       // No answer in time: the line may have been typed. Any other failure typed nothing.
-      record(error.code === "no-answer" ? "unknown" : "refused");
+      record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
       if (error.code === "no-answer") {
         setPaused(true);
         actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +

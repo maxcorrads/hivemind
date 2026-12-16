@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  SUPERVISION_KIND_LABELS, SUPERVISION_KINDS, SUPERVISION_WINDOW_LABELS, SUPERVISION_WINDOWS, WAKE_UP_EFFECT_MS,
-  type ResolutionStats, type SupervisionMetrics, type SupervisionStats, type SupervisionView,
+  BY_YOU_KINDS, OTHERWISE_KINDS, SUPERVISION_KIND_LABELS, SUPERVISION_WINDOW_LABELS, SUPERVISION_WINDOWS, WAKE_UP_EFFECT_MS,
+  type ResolutionStats, type SupervisionKind, type SupervisionMetrics, type SupervisionStats, type SupervisionView,
 } from "../src/shared/supervision.ts";
 import { BLOCK_REASON_LABELS, BLOCK_REASONS } from "../src/shared/tasks.ts";
 import { api } from "./api.ts";
@@ -14,12 +14,18 @@ type Props = {
   onNeedsYou: () => void;
 };
 
-/** A cell of the time-to-resolution table: the median and the 90th percentile, then how many were timed and still wait. */
-export function resolutionCell(stats: ResolutionStats): { main: string; detail: string } {
+/**
+ * A cell of a time-to-resolution table, `group` the items it times (resolved by you, or otherwise): their median and 90th
+ * percentile, then how many of those that appeared they were, and what became of the rest.
+ */
+export function resolutionCell(stats: ResolutionStats, group: "byYou" | "otherwise"): { main: string; detail: string } {
   if (stats.appeared === 0) return { main: "–", detail: "none" };
-  const main = stats.medianMs === null || stats.p90Ms === null ? "–"
-    : `${formatDuration(stats.medianMs)} · p90 ${formatDuration(stats.p90Ms)}`;
-  const detail = [`${stats.resolved} of ${stats.appeared} resolved`, stats.waiting ? `${stats.waiting} waiting` : ""].filter(Boolean).join(", ");
+  const { count, medianMs, p90Ms } = stats[group];
+  const main = medianMs === null || p90Ms === null ? "–" : `${formatDuration(medianMs)} · p90 ${formatDuration(p90Ms)}`;
+  const other = group === "byYou" ? stats.otherwise.count : stats.byYou.count;
+  const detail = [`${count} of ${stats.appeared} ${group === "byYou" ? "by you" : "otherwise"}`,
+    other ? `${other} ${group === "byYou" ? "otherwise" : "by you"}` : "", stats.untimed ? `${stats.untimed} unresolved` : "",
+    stats.waiting ? `${stats.waiting} waiting` : ""].filter(Boolean).join(", ");
   return { main, detail };
 }
 
@@ -81,21 +87,22 @@ export function Supervision({ onOpenTemplates, onNeedsYou }: Props) {
 function Statistics({ view, stats, project, onOpenTemplates }: { view: SupervisionView; stats: SupervisionStats;
   project: SupervisionView["projects"][number]["project"] | null } & Pick<Props, "onOpenTemplates">) {
   // Host problems belong to no project.
-  const kinds = SUPERVISION_KINDS.filter(kind => kind !== "host" || !project);
+  const otherwise = OTHERWISE_KINDS.filter(kind => kind !== "host" || !project);
   const reasons = BLOCK_REASONS.filter(reason => SUPERVISION_WINDOWS.some(window => stats[window].tasks.blocks.byReason[reason] > 0));
   const estimated = stats["90d"].tasks.blocks.estimated;
   return <>
-    <Section title="From Needs you to resolved" note={<>Median and 90th percentile (p90) of the time from when an item appeared in
-      Needs you to when it was resolved: a question or authorization request answered by you, a blocked task back at work (by
-      anyone), an agent listening again, a session that reconnected or ended, a host that is fine again. Each item counts in
-      the window it appeared in; one still waiting is counted, not timed.</>}>
-      {kinds.map(kind => <tr key={kind}>
-        <th scope="row">{SUPERVISION_KIND_LABELS[kind]}</th>
-        {SUPERVISION_WINDOWS.map(window => {
-          const cell = resolutionCell(stats[window].resolution[kind]);
-          return <td key={window}><span className="supervision-main">{cell.main}</span><span className="supervision-detail">{cell.detail}</span></td>;
-        })}
-      </tr>)}
+    <Section title="Resolved by you" note={<>Median and 90th percentile (p90) of the time from when an item appeared in Needs you to
+      when an action of yours resolved it: your answer to a question or authorization request, your pause or cancellation of a
+      blocked task, a Wake up whose line was sent at most {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes before the agent listened
+      again. Each item counts in the window it appeared in; one still waiting is counted, not timed.</>}>
+      {BY_YOU_KINDS.map(kind => <ResolutionRow key={kind} kind={kind} group="byYou" stats={stats} />)}
+    </Section>
+    <Section title="Left Needs you otherwise" note={<>How long items stayed in Needs you when they left with their problem over but
+      without an action of yours that Hivemind records: a blocked task the worker took up again or the brain revised, an agent
+      listening again, a session that reconnected or ended, a host that is fine again. This is how long they were listed, not
+      who helped. Items that left unresolved (an agent gone offline or removed, a threshold you raised, a host removed, a
+      restart that could not see the end, a question closed unanswered) are counted, not timed.</>}>
+      {otherwise.map(kind => <ResolutionRow key={kind} kind={kind} group="otherwise" stats={stats} />)}
     </Section>
     <Section title="Authorization requests" note={<>A request answered in words counts as answered. {view.unavailable.allowedByRule}{" "}
       {view.unavailable.approvedByBrain}</>}>
@@ -117,8 +124,9 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
       <Row label="Still waiting" stats={stats} value={m => String(m.questions.waiting)} />
       <Row label="Closed unanswered" stats={stats} value={m => String(m.questions.closed)} />
     </Section>
-    <Section title="Status checks" note={<>Your chat messages to agents (not join notices, answers, task controls or launches), and how many were
-      short status checks: at most 120 characters, asking where the work stands (&quot;status?&quot;, &quot;any update?&quot;,
+    <Section title="Status checks" note={<>Your chat messages to agents (not join notices, answers, task controls or launches): those that
+      mention an agent, or that a DM, a private channel or #brains takes to its agents; untargeted chat in a public channel
+      reaches no one. And how many were short status checks: at most 120 characters, asking where the work stands (&quot;status?&quot;, &quot;any update?&quot;,
       &quot;how is it going?&quot;, &quot;a che punto sei?&quot;). A heuristic on the words alone; Needs you is meant to make them
       unnecessary.</>}>
       <Row label="Your messages to agents" stats={stats} value={m => String(m.statusChecks.messages)} />
@@ -135,9 +143,10 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
       {reasons.map(reason => <Row key={reason} label={BLOCK_REASON_LABELS[reason]} sub stats={stats}
         value={m => String(m.tasks.blocks.byReason[reason])} />)}
     </Section>
-    <Section title="Not listening" note={<>Agents Needs you listed as online but not waiting for mail, and your clicks of Wake up on them.
-      An episode ended after a wake-up when it left Needs you within {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes of a line that was
-      sent.</>}>
+    <Section title="Not listening" note={<>Agents Needs you listed as online but not waiting for mail, counted in the window they were
+      listed in. An episode ended after a wake-up when its agent listened again within {Math.round(WAKE_UP_EFFECT_MS / 60_000)} minutes
+      of a line that was sent (not when it went offline, or when you raised the threshold). Your clicks of Wake up count in the
+      window you made them in.</>}>
       <Row label="Episodes" stats={stats} value={m => String(m.notListening.episodes)} />
       <Row label="Woken (a line was sent)" stats={stats} value={m => countWithShare(m.notListening.wokenEpisodes, m.notListening.episodes)} />
       <Row label="Ended after a wake-up" stats={stats} value={m => countWithShare(m.notListening.endedAfterWakeUp, m.notListening.episodes)} />
@@ -168,6 +177,16 @@ function Section({ title, note, children }: { title: string; note: ReactNode; ch
     </div>
     <p className="help-p">{note}</p>
   </section>;
+}
+
+function ResolutionRow({ kind, group, stats }: { kind: SupervisionKind; group: "byYou" | "otherwise"; stats: SupervisionStats }) {
+  return <tr>
+    <th scope="row">{SUPERVISION_KIND_LABELS[kind]}</th>
+    {SUPERVISION_WINDOWS.map(window => {
+      const cell = resolutionCell(stats[window].resolution[kind], group);
+      return <td key={window}><span className="supervision-main">{cell.main}</span><span className="supervision-detail">{cell.detail}</span></td>;
+    })}
+  </tr>;
 }
 
 function Row({ label, stats, value, sub }: { label: string; stats: SupervisionStats; value: (metrics: SupervisionMetrics) => string;

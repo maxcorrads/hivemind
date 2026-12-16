@@ -175,6 +175,31 @@ test('the outermost write transaction takes the write lock up front across handl
   assert.deepEqual(other.prepare('SELECT value FROM effects ORDER BY rowid').all().map(row => row.value), ['holder', 'after']);
 });
 
+test('a best-effort write fails at once on a held database, and the busy timeout comes back before the effects', t => {
+  const file = tempFile(t);
+  const { handle, storage, insert, values } = fixture(t, file);
+  handle.exec('PRAGMA busy_timeout = 2000');
+  const timeout = () => Number(handle.prepare('PRAGMA busy_timeout').get()!.timeout);
+  const other = open(file, t);
+  other.exec('BEGIN IMMEDIATE');
+  const started = Date.now();
+  assert.throws(() => storage.transaction(() => insert('skipped'), { wait: false }), /locked|busy/i);
+  assert.ok(Date.now() - started < 1000, 'it does not wait out the busy timeout');
+  assert.equal(timeout(), 2000);
+  assert.equal(storage.active, false);
+  other.exec('ROLLBACK');
+  let during = -1;
+  storage.transaction(() => {
+    insert('written');
+    storage.afterCommit(() => { during = timeout(); });
+    storage.transaction(() => insert('nested'), { wait: false });
+  }, { wait: false });
+  assert.deepEqual(values(), ['written', 'nested']);
+  assert.equal(during, 2000, 'effects run with the usual busy timeout');
+  // Nested in an ordinary transaction, the option changes nothing.
+  storage.transaction(() => storage.transaction(() => assert.equal(timeout(), 2000), { wait: false }));
+});
+
 test('a rejected BEGIN never rolls back a transaction opened outside Storage', t => {
   const { handle, storage, values } = fixture(t);
   handle.exec("BEGIN IMMEDIATE; INSERT INTO effects VALUES('caller-owned')");

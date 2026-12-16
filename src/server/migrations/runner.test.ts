@@ -633,6 +633,10 @@ test("supervision_statistics adds the episode tables and the statistics' indexes
     assert.deepEqual(rowsOf(db), { ...before, needs_you_episodes: [], needs_you_wake_ups: [] }, "it changes no row of any table");
     assert.throws(() => db.exec("INSERT INTO needs_you_episodes(id, kind, since, listed_at) VALUES ('q', 'question', 1, 1)"),
       /CHECK constraint failed/, "questions and blocks have their own history");
+    assert.throws(() => db.exec("INSERT INTO needs_you_episodes(id, kind, since, listed_at, resolved_at) VALUES ('s', 'stalled', 1, 1, 2)"),
+      /CHECK constraint failed/, "an episode that left says how");
+    assert.throws(() => db.exec("INSERT INTO needs_you_episodes(id, kind, since, listed_at, outcome) VALUES ('s', 'stalled', 1, 1, 'gone')"),
+      /CHECK constraint failed/, "and one still listed has not left");
     assert.throws(() => db.exec("INSERT INTO needs_you_wake_ups(episode_id, at, outcome) VALUES ('missing', 1, 'sent')"),
       /FOREIGN KEY constraint failed/);
     rerunMigration(db, "supervision_statistics");

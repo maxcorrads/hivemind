@@ -22,12 +22,15 @@ const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], a
 const question = { question: "Which database should the service use?", header: "Database", options: [
   { label: "PostgreSQL", description: "Relational" }, { label: "SQLite", description: "Embedded" }] };
 
-test("a cell gives the median and p90, then how many were resolved and still wait", () => {
-  assert.deepEqual(resolutionCell({ appeared: 0, resolved: 0, waiting: 0, medianMs: null, p90Ms: null }), { main: "–", detail: "none" });
-  assert.deepEqual(resolutionCell({ appeared: 3, resolved: 0, waiting: 3, medianMs: null, p90Ms: null }),
-    { main: "–", detail: "0 of 3 resolved, 3 waiting" });
-  assert.deepEqual(resolutionCell({ appeared: 5, resolved: 4, waiting: 1, medianMs: 12 * MINUTE, p90Ms: 2 * HOUR }),
-    { main: "12 min · p90 2 h", detail: "4 of 5 resolved, 1 waiting" });
+test("a cell gives the median and p90 of its group, then what became of all that appeared", () => {
+  const none = { count: 0, medianMs: null, p90Ms: null };
+  assert.deepEqual(resolutionCell({ appeared: 0, waiting: 0, byYou: none, otherwise: none, untimed: 0 }, "byYou"), { main: "–", detail: "none" });
+  assert.deepEqual(resolutionCell({ appeared: 3, waiting: 3, byYou: none, otherwise: none, untimed: 0 }, "byYou"),
+    { main: "–", detail: "0 of 3 by you, 3 waiting" });
+  const mixed = { appeared: 7, waiting: 1, byYou: { count: 4, medianMs: 12 * MINUTE, p90Ms: 2 * HOUR },
+    otherwise: { count: 1, medianMs: 3 * MINUTE, p90Ms: 3 * MINUTE }, untimed: 1 };
+  assert.deepEqual(resolutionCell(mixed, "byYou"), { main: "12 min · p90 2 h", detail: "4 of 7 by you, 1 otherwise, 1 unresolved, 1 waiting" });
+  assert.deepEqual(resolutionCell(mixed, "otherwise"), { main: "3 min · p90 3 min", detail: "1 of 7 otherwise, 4 by you, 1 unresolved, 1 waiting" });
   assert.equal(countWithShare(3, 0), "3");
   assert.equal(countWithShare(1, 4), "1 (25%)");
 });
@@ -100,17 +103,20 @@ test("the view shows each window side by side, over all projects or one, and ope
   assert.deepEqual(f.cells("Questions", "Asked"), ["2", "2", "2"]);
   assert.deepEqual(f.cells("Questions", "Answered by you"), ["1", "1", "1"]);
   assert.deepEqual(f.cells("Questions", "Still waiting"), ["1", "1", "1"]);
-  assert.deepEqual(f.cells("From Needs you to resolved", "Questions"),
-    Array(3).fill("1 h · p90 1 h1 of 2 resolved, 1 waiting"));
-  assert.deepEqual(f.cells("From Needs you to resolved", "Blocked tasks"), Array(3).fill("30 min · p90 30 min1 of 1 resolved"));
-  assert.deepEqual(f.cells("From Needs you to resolved", "Not listening"), Array(3).fill("–none"));
+  assert.deepEqual(f.cells("Resolved by you", "Questions"), Array(3).fill("1 h · p90 1 h1 of 2 by you, 1 waiting"));
+  assert.deepEqual(f.cells("Resolved by you", "Blocked tasks"), Array(3).fill("–0 of 1 by you, 1 otherwise"));
+  assert.deepEqual(f.cells("Left Needs you otherwise", "Blocked tasks"), Array(3).fill("30 min · p90 30 min1 of 1 otherwise"),
+    "the worker took it up again");
+  assert.deepEqual(f.cells("Resolved by you", "Not listening"), Array(3).fill("–none"));
+  assert.equal(Array.from(f.host.querySelectorAll('section[aria-label="Left Needs you otherwise"] tbody th'))
+    .some(cell => cell.textContent === "Questions"), false, "only Human answers questions");
   assert.deepEqual(f.cells("Status checks", "Your messages to agents"), ["1", "2", "2"]);
   assert.deepEqual(f.cells("Status checks", "Status checks"), ["1 (100%)", "1 (50%)", "1 (50%)"]);
   assert.deepEqual(f.cells("Tasks", "Reworked"), Array(3).fill("1 (100%)"));
   assert.deepEqual(f.cells("Tasks", "Permissions"), ["1", "1", "1"], "a row per reason that occurred");
   assert.deepEqual(f.cells("Authorization requests", "Allowed by a rule"), ["Not recorded"]);
   assert.deepEqual(f.cells("Authorization requests", "Approved by a brain"), ["Not available"]);
-  assert.ok(f.cells("From Needs you to resolved", "Host problems"), "hosts count over all projects");
+  assert.ok(f.cells("Left Needs you otherwise", "Host problems"), "hosts count over all projects");
   assert.match(f.host.querySelector(".supervision-foot")!.textContent!, /No not-listening, disconnected or host episode recorded yet/);
   assert.match(f.host.textContent!, /Choose a project to open its statistics per worker template/);
 
@@ -120,7 +126,7 @@ test("the view shows each window side by side, over all projects or one, and ope
     Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(select, f.alpha.id);
     select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
-  assert.equal(Array.from(f.host.querySelectorAll('section[aria-label="From Needs you to resolved"] tbody th'))
+  assert.equal(Array.from(f.host.querySelectorAll('section[aria-label="Left Needs you otherwise"] tbody th'))
     .some(cell => cell.textContent === "Host problems"), false);
   assert.deepEqual(f.cells("Questions", "Asked"), ["2", "2", "2"]);
   const templates = f.button("Statistics per worker template in Alpha");

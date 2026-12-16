@@ -2,12 +2,12 @@ import { authorizationOutcome } from "../../shared/authorization.ts";
 import type { QuestionChoice } from "../../shared/questions.ts";
 import {
   ALLOWED_BY_RULE_UNAVAILABLE, APPROVED_BY_BRAIN_UNAVAILABLE, SUPERVISION_KINDS, SUPERVISION_WINDOW_DAYS, SUPERVISION_WINDOWS,
-  STATUS_CHECK_MAX_CHARS, WAKE_UP_EFFECT_MS, WAKE_UP_OUTCOMES, isStatusCheck, percentile, type EpisodeKind,
-  type SupervisionKind, type SupervisionMetrics, type SupervisionStats, type SupervisionView, type WakeUpOutcome,
+  STATUS_CHECK_MAX_CHARS, WAKE_UP_EFFECT_MS, WAKE_UP_OUTCOMES, isStatusCheck, percentile, type EpisodeKind, type EpisodeOutcome,
+  type SupervisionKind, type SupervisionMetrics, type SupervisionStats, type SupervisionView, type Timing, type WakeUpOutcome,
 } from "../../shared/supervision.ts";
 import { emptyBlockStats, estimateBlockReason } from "../../shared/template-stats.ts";
 import { BLOCK_REASONS, LEGACY_CLAIM_ACTIONS, type BlockReason } from "../../shared/tasks.ts";
-import { HiveError, type Agent } from "../../shared/types.ts";
+import { HUMAN_ID, HiveError, type Agent } from "../../shared/types.ts";
 import type { Core, ProjectDirectory } from "./ports.ts";
 import { REACHABLE } from "./questions.ts";
 import { median } from "./template-stats.ts";
@@ -17,17 +17,29 @@ export type SupervisionDeps = Core & { readonly projects: Pick<ProjectDirectory,
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LONGEST_DAYS = Math.max(...Object.values(SUPERVISION_WINDOW_DAYS));
 /**
- * Task events that leave a blocked task blocked, as SQL: another block, a checkpoint, a launch outcome (a relaunch with a
- * wider profile) and the advisory claims of old history. Any other event (accept, result, revise, pause, cancel…) ends it.
+ * Task events that change nothing for a blocked or a paused task, as SQL: another block, a checkpoint, the steps of a hard
+ * pause and the advisory claims of old history. The walk from a block (`blocks`) reads the others.
  */
-const KEEPS_BLOCKED = ["block", "checkpoint", "launch", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
+const UNCHANGED = ["block", "checkpoint", "hard_stop_requested", "hard_stopped", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
+/** The walk from a block reads a task's events this many at a time: most waits end within the first. */
+const WALK_PAGE = 16;
+/** The task events by which Human, not an agent, takes a task out of blocked: its task controls. */
+const HUMAN_CONTROLS = new Set(["pause", "cancel"]);
+/** Channels whose untargeted mail reaches their members (notificationRoute): there it is to agents if an agent is there. */
+const MEMBER_MAIL = new Set(["dm", "private", "brains"]);
+
+/** A task event the walk from a block reads. */
+type WalkEvent = { position: number; messageId: string; requestId: string; type: string; mode: string | null; state: string | null;
+  of: string | null };
 /** A short message's body is read for the status-check words; longer ones only count. */
 const STATUS_CHECK_READ_CHARS = STATUS_CHECK_MAX_CHARS * 4;
 
 /** One window of one scope while it is being counted: durations are kept until the medians are taken. */
 type Tally = Omit<SupervisionMetrics, "resolution"> & {
-  resolution: Record<SupervisionKind, { appeared: number; waiting: number; durations: number[] }>;
+  resolution: Record<SupervisionKind, { appeared: number; waiting: number; untimed: number; byYou: number[]; otherwise: number[] }>;
 };
+/** What became of one item: still waiting, resolved by Human or otherwise after `ms`, or ended without a time. */
+type Fate = "waiting" | "untimed" | { by: "byYou" | "otherwise"; ms: number };
 /** Counts an item of `projectId` that appeared at `at` in every window and scope it belongs to. */
 type Count = (projectId: string | null, at: number, count: (tally: Tally) => void) => void;
 
@@ -36,8 +48,8 @@ const blockReason = (reason: unknown): BlockReason | null =>
 
 function emptyTally(): Tally {
   return {
-    resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, { appeared: 0, waiting: 0, durations: [] as number[] }])) as
-      Tally["resolution"],
+    resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, { appeared: 0, waiting: 0, untimed: 0, byYou: [] as number[],
+      otherwise: [] as number[] }])) as Tally["resolution"],
     authorizations: { asked: 0, approved: 0, denied: 0, inWords: 0, waiting: 0, closed: 0 },
     questions: { asked: 0, answered: 0, waiting: 0, closed: 0 },
     statusChecks: { messages: 0, statusChecks: 0, share: null },
@@ -47,13 +59,25 @@ function emptyTally(): Tally {
   };
 }
 
+/** Counts one item of `kind` that appeared, and what became of it. */
+function appeared(tally: Tally, kind: SupervisionKind, fate: Fate): void {
+  const entry = tally.resolution[kind];
+  entry.appeared++;
+  if (fate === "waiting") entry.waiting++;
+  else if (fate === "untimed") entry.untimed++;
+  else entry[fate.by].push(Math.max(0, fate.ms));
+}
+
+const timing = (durations: number[]): Timing =>
+  ({ count: durations.length, medianMs: median(durations), p90Ms: percentile(durations, 0.9) });
+
 function finish(tally: Tally): SupervisionMetrics {
   return {
     ...tally,
     resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => {
       const entry = tally.resolution[kind];
-      return [kind, { appeared: entry.appeared, resolved: entry.durations.length, waiting: entry.waiting,
-        medianMs: median(entry.durations), p90Ms: percentile(entry.durations, 0.9) }];
+      return [kind, { appeared: entry.appeared, waiting: entry.waiting, byYou: timing(entry.byYou), otherwise: timing(entry.otherwise),
+        untimed: entry.untimed }];
     })) as SupervisionMetrics["resolution"],
     statusChecks: { ...tally.statusChecks,
       share: tally.statusChecks.messages ? tally.statusChecks.statusChecks / tally.statusChecks.messages : null },
@@ -121,11 +145,10 @@ export class SupervisionStatistics {
     for (const row of rows) {
       const kind: SupervisionKind = row.authorization ? "authorization" : "question";
       const answers = row.answer === null ? null : JSON.parse(row.answer) as QuestionChoice[];
+      const fate: Fate = row.answeredAt !== null ? { by: "byYou", ms: Number(row.answeredAt) - Number(row.createdAt) }
+        : row.waiting ? "waiting" : "untimed";
       tally(row.projectId, Number(row.createdAt), entry => {
-        const resolution = entry.resolution[kind];
-        resolution.appeared++;
-        if (row.answeredAt !== null) resolution.durations.push(Math.max(0, Number(row.answeredAt) - Number(row.createdAt)));
-        else if (row.waiting) resolution.waiting++;
+        appeared(entry, kind, fate);
         if (kind === "question") {
           entry.questions.asked++;
           if (answers) entry.questions.answered++; else if (row.waiting) entry.questions.waiting++; else entry.questions.closed++;
@@ -143,10 +166,15 @@ export class SupervisionStatistics {
 
   /**
    * The blocks workers raised since `start`, by reason (estimated from the text when the worker gave none), and how long
-   * each blocked task waited: from the block that made it blocked to the first later event that took it out of that
-   * state. A block while already blocked starts nothing; a task no longer blocked without such an event (old history)
-   * has no duration. Only the events between a block and its end are read: each block's task events are found through
-   * `idx_task_events_block`, and each end by its task (`task_event_task`), from the block on.
+   * each blocked task waited in Needs you: from the block that made it blocked to the event that took it out of Needs you
+   * for good. A block while already blocked starts nothing. A pause takes the task out, but a resume that puts it back to
+   * blocked (at once when the pause was soft, once the worker relaunched when it was hard) continues the same wait, as
+   * Needs you lists it again under the same block. The wait is Human's own resolution when Human's task control ended it
+   * (pause, cancel), otherwise the worker's or the brain's (accept, result, revise). A task no longer blocked without such
+   * an event (old history) has no duration.
+   *
+   * Only the events between a block and its end are read: each block's task events are found through
+   * `idx_task_events_block`, and the walk from it by its task (`task_event_task`), a page at a time.
    */
   private blocks(start: number, tally: Count): void {
     const blocks = this.db.prepare(`SELECT e.task_id AS taskId, e.rowid AS position, m.created_at AS at, c.project_id AS projectId,
@@ -171,35 +199,64 @@ export class SupervisionStatistics {
     const all = this.db.prepare(`SELECT task_id AS taskId, rowid AS position FROM task_events INDEXED BY idx_task_events_block
       WHERE json_extract(envelope,'$.action.type') = 'block' AND task_id IN (SELECT value FROM json_each(?))
       ORDER BY task_id, rowid`).all(list) as Array<{ taskId: string; position: number }>;
-    const end = this.db.prepare(`SELECT rowid AS position, message_id AS messageId FROM task_events
-      WHERE task_id = ? AND rowid > ? AND json_extract(envelope,'$.action.type') NOT IN (${KEEPS_BLOCKED}) ORDER BY rowid LIMIT 1`);
+    const page = this.db.prepare(`SELECT rowid AS position, message_id AS messageId, request_id AS requestId,
+        json_extract(envelope,'$.action.type') AS type, json_extract(envelope,'$.action.mode') AS mode,
+        json_extract(envelope,'$.action.state') AS state, json_extract(envelope,'$.action.requestId') AS "of"
+      FROM task_events WHERE task_id = ? AND rowid > ? AND json_extract(envelope,'$.action.type') NOT IN (${UNCHANGED})
+      ORDER BY rowid LIMIT ${WALK_PAGE}`);
+    /**
+     * The wait that begins with the block at `position`: the event that took the task out of Needs you for good (null
+     * while it is still blocked, or for old history), whether the task is blocked at the end of its events, and the
+     * position past which another block starts a new wait.
+     */
+    const walk = (taskId: string, position: number): { left: WalkEvent | null; blocked: boolean; until: number } => {
+      let left: WalkEvent | null = null;
+      /** While the task is paused: how, and the hard resume that waits for its relaunch. */
+      let paused: { mode: string | null; resume: string | null } | null = null;
+      for (let cursor = position; ;) {
+        const events = page.all(taskId, cursor) as WalkEvent[];
+        for (const event of events) {
+          cursor = Number(event.position);
+          if (!paused) {
+            if (event.type === "launch") continue; // A relaunch with a wider profile: still blocked.
+            left = event;
+            if (event.type !== "pause") return { left, blocked: false, until: cursor };
+            paused = { mode: event.mode, resume: null };
+          } else if (event.type === "cancel") return { left, blocked: false, until: cursor };
+          else if (event.type === "resume") {
+            if (paused.mode === "soft") { paused = null; left = null; } else paused.resume = event.requestId;
+          } else if (event.type === "launch" && paused.resume !== null && event.of === paused.resume) {
+            if (event.state === "launched") { paused = null; left = null; } else paused.resume = null;
+          }
+          // Anything else while paused (a hard stop retried, another launch's outcome) leaves it paused.
+        }
+        if (events.length < WALK_PAGE) return { left, blocked: !paused, until: Infinity };
+      }
+    };
     const states = new Map((this.db.prepare(`SELECT id, json_extract(snapshot,'$.state') AS state FROM task_records
       WHERE id IN (SELECT value FROM json_each(?))`).all(list) as Array<{ id: string; state: string }>).map(row => [row.id, row.state]));
-    // Each episode that began with a block in the window, and the message of the event that ended it (null: none yet).
-    const episodes: Array<{ block: (typeof blocks)[number]; endedBy: string | null; waiting: boolean }> = [];
+    // Each wait that began with a block in the window, and the event that ended it (null: none yet).
+    const episodes: Array<{ block: (typeof blocks)[number]; left: WalkEvent | null; waiting: boolean }> = [];
     let task: string | null = null, until = -Infinity;
     for (const block of all) {
       const position = Number(block.position);
       if (block.taskId !== task) { task = block.taskId; until = -Infinity; }
       if (position < until) continue;
-      const found = end.get(block.taskId, position) as { position: number; messageId: string } | undefined;
-      until = found ? Number(found.position) : Infinity;
+      const end = walk(block.taskId, position);
+      until = end.until;
       const started = inWindow.get(position);
-      if (started) episodes.push({ block: started, endedBy: found?.messageId ?? null,
-        waiting: !found && states.get(block.taskId) === "blocked" });
+      if (started) episodes.push({ block: started, left: end.left, waiting: end.blocked && states.get(block.taskId) === "blocked" });
     }
-    const ends = episodes.flatMap(episode => episode.endedBy ? [episode.endedBy] : []);
+    const ends = episodes.flatMap(episode => episode.left ? [episode.left.messageId] : []);
     const times = new Map((ends.length ? this.db.prepare(`SELECT id, created_at AS at FROM messages
       WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ends)) as Array<{ id: string; at: number }> : [])
       .map(row => [row.id, Number(row.at)]));
     for (const episode of episodes) {
-      const ended = episode.endedBy ? times.get(episode.endedBy) : undefined;
-      tally(episode.block.projectId, Number(episode.block.at), entry => {
-        const resolution = entry.resolution.blocked;
-        resolution.appeared++;
-        if (ended !== undefined) resolution.durations.push(Math.max(0, ended - Number(episode.block.at)));
-        else if (episode.waiting) resolution.waiting++;
-      });
+      const ended = episode.left ? times.get(episode.left.messageId) : undefined;
+      const fate: Fate = ended !== undefined
+        ? { by: HUMAN_CONTROLS.has(episode.left!.type) ? "byYou" : "otherwise", ms: ended - Number(episode.block.at) }
+        : episode.waiting ? "waiting" : "untimed";
+      tally(episode.block.projectId, Number(episode.block.at), entry => appeared(entry, "blocked", fate));
     }
   }
 
@@ -235,16 +292,32 @@ export class SupervisionStatistics {
   }
 
   /**
-   * Human's chat messages since `start` (not join notices, answers, task controls or launches), through
-   * `idx_messages_human_chat`, and the short status checks among them.
+   * Human's chat messages to agents since `start` (not join notices, answers, task controls or launches), through
+   * `idx_messages_human_chat`, and the short status checks among them. A message is to agents when delivery takes it to
+   * one (notificationRoute): it mentions or targets an agent, or it is untargeted in a DM, or in a private channel or
+   * #brains that an agent is a member of or has written in. Untargeted chat in a public channel wakes nobody.
    */
   private statusChecks(start: number, tally: Count): void {
-    const rows = this.db.prepare(`SELECT c.project_id AS projectId, m.created_at AS at,
-        CASE WHEN length(m.body) <= ? THEN m.body END AS body
+    const rows = this.db.prepare(`SELECT c.project_id AS projectId, m.channel_id AS channelId, c.type, m.created_at AS at,
+        m.mentions, m.recipients, CASE WHEN length(m.body) <= ? THEN m.body END AS body
       FROM messages m JOIN channels c ON c.id = m.channel_id
       WHERE m.author_id = 'human' AND m.kind = 'chat' AND m.created_at >= ? AND m.event_type IS NULL`).all(STATUS_CHECK_READ_CHARS, start) as
-      Array<{ projectId: string | null; at: number; body: string | null }>;
+      Array<{ projectId: string | null; channelId: string; type: string; at: number; mentions: string; recipients: string;
+        body: string | null }>;
+    const audience = new Map<string, boolean>();
+    const withAgents = this.db.prepare(`SELECT EXISTS (SELECT 1 FROM channel_members WHERE channel_id = ?1 AND agent_id != '${HUMAN_ID}')
+      OR EXISTS (SELECT 1 FROM messages WHERE channel_id = ?1 AND author_id != '${HUMAN_ID}') AS agents`);
+    /** Whether untargeted mail in the channel reaches an agent: always in a DM (Human's are with agents), else if one is there. */
+    const reaches = (channelId: string, type: string): boolean => {
+      if (!MEMBER_MAIL.has(type)) return false;
+      if (type === "dm") return true;
+      let found = audience.get(channelId);
+      if (found === undefined) audience.set(channelId, found = Boolean((withAgents.get(channelId) as { agents: number }).agents));
+      return found;
+    };
+    const names = (ids: string) => (JSON.parse(ids) as unknown[]).some(id => typeof id === "string" && id !== HUMAN_ID);
     for (const row of rows) {
+      if (!names(row.mentions) && !names(row.recipients) && (row.recipients !== "[]" || !reaches(row.channelId, row.type))) continue;
       const check = row.body !== null && isStatusCheck(row.body);
       tally(row.projectId, Number(row.at), entry => {
         entry.statusChecks.messages++;
@@ -255,36 +328,42 @@ export class SupervisionStatistics {
 
   /**
    * The episodes Needs you listed since `start` (not listening, disconnected sessions, host problems): from when it
-   * listed each to when it left, unless the server could not see it end. Not-listening ones with their wake-ups.
+   * listed each to when it left with its problem over (outcome `resolved`). A not-listening one is Human's resolution when
+   * the agent listened again within WAKE_UP_EFFECT_MS of a wake-up whose line was sent; any other is not attributed. One
+   * that left otherwise (its agent or host gone, a threshold raised, a restart) is counted, not timed. The clicks of Wake
+   * up count by when each was made, through `idx_needs_you_wake_ups_at`.
    */
   private episodes(start: number, tally: Count): void {
-    const episodes = this.db.prepare(`SELECT id, kind, project_id AS projectId, listed_at AS listedAt, resolved_at AS resolvedAt, interrupted
+    const episodes = this.db.prepare(`SELECT id, kind, project_id AS projectId, listed_at AS listedAt, resolved_at AS resolvedAt, outcome
       FROM needs_you_episodes WHERE listed_at >= ?`).all(start) as Array<{ id: string; kind: EpisodeKind; projectId: string | null;
-        listedAt: number; resolvedAt: number | null; interrupted: number }>;
-    const wakeUps = new Map<string, Array<{ at: number; outcome: WakeUpOutcome }>>();
-    for (const row of this.db.prepare(`SELECT w.episode_id AS episodeId, w.at, w.outcome FROM needs_you_episodes e
-      CROSS JOIN needs_you_wake_ups w ON w.episode_id = e.id WHERE e.listed_at >= ?`).all(start) as
-      Array<{ episodeId: string; at: number; outcome: WakeUpOutcome }>) {
-      const list = wakeUps.get(row.episodeId) ?? [];
-      list.push({ at: Number(row.at), outcome: row.outcome });
-      wakeUps.set(row.episodeId, list);
+        listedAt: number; resolvedAt: number | null; outcome: EpisodeOutcome | null }>;
+    const sent = new Map<string, number[]>();
+    for (const row of this.db.prepare(`SELECT w.episode_id AS episodeId, w.at FROM needs_you_episodes e
+      CROSS JOIN needs_you_wake_ups w ON w.episode_id = e.id WHERE e.listed_at >= ? AND w.outcome = 'sent'`).all(start) as
+      Array<{ episodeId: string; at: number }>) {
+      sent.set(row.episodeId, [...sent.get(row.episodeId) ?? [], Number(row.at)]);
     }
     for (const episode of episodes) {
-      const resolvedAt = episode.resolvedAt === null || episode.interrupted ? null : Number(episode.resolvedAt);
-      const clicks = wakeUps.get(episode.id) ?? [];
-      const sent = clicks.filter(click => click.outcome === "sent");
-      tally(episode.projectId, Number(episode.listedAt), entry => {
-        const resolution = entry.resolution[episode.kind];
-        resolution.appeared++;
-        if (resolvedAt !== null) resolution.durations.push(Math.max(0, resolvedAt - Number(episode.listedAt)));
-        else if (episode.resolvedAt === null) resolution.waiting++;
+      const listedAt = Number(episode.listedAt);
+      const ended = episode.outcome === "resolved" ? Number(episode.resolvedAt) : null;
+      const lines = sent.get(episode.id) ?? [];
+      const woken = episode.kind === "stalled" && ended !== null && lines.some(at => at <= ended && ended - at <= WAKE_UP_EFFECT_MS);
+      const fate: Fate = episode.resolvedAt === null ? "waiting" : ended === null ? "untimed"
+        : { by: woken ? "byYou" : "otherwise", ms: ended - listedAt };
+      tally(episode.projectId, listedAt, entry => {
+        appeared(entry, episode.kind, fate);
         if (episode.kind !== "stalled") return;
-        const notListening = entry.notListening;
-        notListening.episodes++;
-        if (sent.length) notListening.wokenEpisodes++;
-        if (resolvedAt !== null && sent.some(click => click.at <= resolvedAt && resolvedAt - click.at <= WAKE_UP_EFFECT_MS))
-          notListening.endedAfterWakeUp++;
-        for (const click of clicks) { notListening.wakeUps.total++; notListening.wakeUps[click.outcome]++; }
+        entry.notListening.episodes++;
+        if (lines.length) entry.notListening.wokenEpisodes++;
+        if (woken) entry.notListening.endedAfterWakeUp++;
+      });
+    }
+    for (const click of this.db.prepare(`SELECT w.at, w.outcome, e.project_id AS projectId
+      FROM needs_you_wake_ups w INDEXED BY idx_needs_you_wake_ups_at JOIN needs_you_episodes e ON e.id = w.episode_id
+      WHERE w.at >= ?`).all(start) as Array<{ at: number; outcome: WakeUpOutcome; projectId: string | null }>) {
+      tally(click.projectId, Number(click.at), entry => {
+        entry.notListening.wakeUps.total++;
+        entry.notListening.wakeUps[click.outcome]++;
       });
     }
   }

@@ -132,10 +132,11 @@ test("Needs you is reachable with no project, for a host problem", async ({ page
 });
 
 /** Supervision statistics (#470) with a few counts: one answered question, one block, one status check. */
+const none = { count: 0, medianMs: null, p90Ms: null };
 const metrics = (): SupervisionMetrics => ({
   resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, kind === "question"
-    ? { appeared: 2, resolved: 1, waiting: 1, medianMs: 3_600_000, p90Ms: 3_600_000 }
-    : { appeared: 0, resolved: 0, waiting: 0, medianMs: null, p90Ms: null }])) as SupervisionMetrics["resolution"],
+    ? { appeared: 2, waiting: 1, byYou: { count: 1, medianMs: 3_600_000, p90Ms: 3_600_000 }, otherwise: none, untimed: 0 }
+    : { appeared: 0, waiting: 0, byYou: none, otherwise: none, untimed: 0 }])) as SupervisionMetrics["resolution"],
   authorizations: { asked: 1, approved: 1, denied: 0, inWords: 0, waiting: 0, closed: 0 },
   questions: { asked: 2, answered: 1, waiting: 1, closed: 0 },
   statusChecks: { messages: 4, statusChecks: 1, share: 0.25 },
@@ -157,12 +158,12 @@ test("Statistics opens supervision statistics, over all projects or one, and the
   await expect(page).toHaveURL(/#\/supervision$/);
   await expect(page.getByRole("heading", { level: 1, name: "Supervision" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Questions" })).toContainText("Answered by you");
-  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).toContainText("1 h · p90 1 h");
-  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).toContainText("Host problems");
+  await expect(page.getByRole("region", { name: "Resolved by you" })).toContainText("1 h · p90 1 h");
+  await expect(page.getByRole("region", { name: "Left Needs you otherwise" })).toContainText("Host problems");
   await expect(page.getByRole("region", { name: "Authorization requests" })).toContainText("Not recorded");
   await expectNoAxeViolations(page, "supervision");
   await page.getByRole("combobox", { name: /Projects/ }).selectOption({ label: "Alpha" });
-  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).not.toContainText("Host problems");
+  await expect(page.getByRole("region", { name: "Left Needs you otherwise" })).not.toContainText("Host problems");
   await expect(page.getByRole("button", { name: "Statistics per worker template in Alpha" })).toBeVisible();
   await page.getByRole("button", { name: "Needs you", exact: true }).first().click();
   await expect(page).toHaveURL(/#\/needs-you$/);

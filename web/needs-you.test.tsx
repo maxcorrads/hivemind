@@ -456,9 +456,12 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.until(() => new RegExp(`Could not wake ${f.atlas.name}: hm-acme-atlas is no longer`).test(card().textContent!), "the refusal is shown");
 
   // Typed and sent: the card says so, and Wake up pauses so one click sends one line.
+  const clicked = Date.now();
   await ui.click("Wake up", card());
   await ui.until(() => wakesOf(ui.posted).length === 3, "the third wake is sent");
   assert.notEqual(wakesOf(ui.posted)[2]!.token, wakesOf(ui.posted)[1]!.token, "each click is a request of its own");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const answered = Date.now();
   await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[2]!.id, session: "hm-acme-atlas", outcome: "sent" });
   await ui.until(() => /Typed the wake-up line into hm-acme-atlas and pressed Return/.test(card().textContent!), "the card says it was sent");
   assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
@@ -466,6 +469,8 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.until(() => listRows(f.hive, "needs_you_wake_ups").length === 3, "the wake-ups are recorded");
   assert.deepEqual(listRows(f.hive, "needs_you_wake_ups", { orderBy: "seq" }).map(row => row.outcome), ["refused", "refused", "sent"]);
   assert.ok(listRows(f.hive, "needs_you_wake_ups").every(row => String(row.episode_id).startsWith(`stalled:${f.atlas.id}:`)));
+  const sent = Number(listRows(f.hive, "needs_you_wake_ups", { orderBy: "seq" })[2]!.at);
+  assert.ok(sent >= clicked && sent < answered, "recorded at the click, not when the broker answered");
 
   // Listening again, the agent leaves the view.
   f.hive.activity.waitStarted(f.atlas.id, "session-1");

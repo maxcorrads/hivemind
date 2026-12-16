@@ -8,7 +8,9 @@ import {
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type ReportedSession,
 } from "../../shared/needs-you.ts";
-import { EPISODE_KINDS, wakeUpRecordSchema, type EpisodeKind } from "../../shared/supervision.ts";
+import {
+  EPISODE_KINDS, WAKE_UP_REPORT_MAX_AGE_MS, wakeUpRecordSchema, type EpisodeKind, type EpisodeOutcome,
+} from "../../shared/supervision.ts";
 import type { TaskEnvelope, TaskSnapshot } from "../../shared/tasks.ts";
 import { HiveError, type Agent } from "../../shared/types.ts";
 import type { HostCatalog } from "../host-catalog.ts";
@@ -18,10 +20,10 @@ import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
 import type { QuestionService } from "./questions.ts";
 
 export type NeedsYouDeps = Core & {
-  readonly identity: Pick<AgentDirectory, "getAgent" | "listAgents">;
+  readonly identity: Pick<AgentDirectory, "getAgent" | "listAgents" | "findAgent">;
   readonly projects: Pick<ProjectDirectory, "listProjects">;
   readonly questions: Pick<QuestionService, "open" | "openDigest">;
-  readonly hosts: Pick<HostCatalog, "list" | "known">;
+  readonly hosts: Pick<HostCatalog, "list" | "known" | "get">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
   /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
   readonly activity: Pick<AgentActivityService, "stall">;
@@ -34,6 +36,8 @@ type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
 /** The broker's sessions as Needs you matches them to agents, once Server.app has reported them. */
 type SessionMatch = { sessions: ReportedSession[]; claims: Map<string, ReportedSession | undefined>; claimed: Set<string>;
   labels: Map<string, string> };
+/** An episode as this server listed it (supervision statistics): its kind, project, start and when it was first listed. */
+type ListedEpisode = { kind: EpisodeKind; projectId: string | null; since: number; listedAt: number };
 
 const HOST_TITLE: Record<HostProblemKind, (label: string) => string> = {
   unreachable: label => `${label} is unreachable`,
@@ -61,10 +65,12 @@ export class NeedsYouService {
   private last: NeedsYouSummary | null = null;
   /** Each stall's session as first matched, by item id: a stall stays bound to it (`stalled`). */
   private readonly stallSessions = new Map<string, string>();
-  /** What the episodes were last recorded for (`recordEpisodes`); null until the first recording. */
+  /** The episodes last recorded: the ids listed and which kinds' evidence was known (`recordEpisodes`); null before. */
   private recorded: string | null = null;
-  /** The episodes this server listed: one left open by an earlier run ended while no server watched it. */
-  private readonly listedEpisodes = new Set<string>();
+  /** The episodes this server lists now, by id. One left open by an earlier run ended while no server watched it. */
+  private readonly listedEpisodes = new Map<string, ListedEpisode>();
+  /** The episodes this server listed that have left, with when and how, until a write records them. */
+  private readonly leftEpisodes = new Map<string, ListedEpisode & { at: number; outcome: EpisodeOutcome }>();
 
   constructor(private readonly deps: NeedsYouDeps) {}
 
@@ -147,11 +153,7 @@ export class NeedsYouService {
     // a host's message, a project's name or a session's host is a new revision as much as a new item is.
     const { at: _at, digest, ...shown } = computed;
     const signature = JSON.stringify([shown, digest.map(set => set.id), this.deps.hosts.known]);
-    if (signature !== this.recorded) {
-      // Statistics only: a failed write (a busy database) never holds Needs you back, and the next pass retries it.
-      try { this.recordEpisodes(computed); this.recorded = signature; }
-      catch (error) { console.error(`hivemind needs-you episodes not recorded: ${String((error as Error)?.message ?? error)}`); }
-    }
+    this.recordEpisodes(computed);
     if (signature !== this.signature || !this.last) {
       const changed = this.signature !== null;
       this.signature = signature;
@@ -164,13 +166,19 @@ export class NeedsYouService {
 
   /**
    * Records each listed item Hivemind keeps no other history of (EPISODE_KINDS) for supervision statistics
-   * (docs/supervision.md): when Needs you first listed it, and when it left. An item absent for want of evidence (the
-   * sessions or hosts Server.app has not reported yet) has not left. One that an earlier run listed and this one never
-   * did ended while no server watched it (or, for a stall, with the evidence the restart forgot): it is closed as
-   * interrupted, without a duration. An item listed again after it left (the same id) is open again.
+   * (docs/supervision.md): when Needs you first listed it, and when and how it left (`episodeOutcome`). An item absent
+   * for want of evidence (the sessions or hosts Server.app has not reported yet) has not left. One that an earlier run
+   * listed and this one never did ended while no server watched it (or, for a stall, with the evidence the restart
+   * forgot): it is closed as interrupted, without a duration. An item listed again after it left (the same id) is open
+   * again.
+   *
+   * Statistics only, so never at Needs you's expense. What this server sees is kept in memory first, with its times, and
+   * written only when the episodes change (not on every change of what the view shows), without waiting for a busy
+   * database (`wait: false`): a write that fails (a `hivemind gc` holding the database) is retried by the next pass,
+   * with the times seen.
    */
   private recordEpisodes(computed: Computed): void {
-    const listed = new Map<string, { kind: EpisodeKind; projectId: string | null; since: number }>();
+    const listed = new Map<string, Omit<ListedEpisode, "listedAt">>();
     for (const group of computed.projects) {
       for (const item of group.items) {
         if ((EPISODE_KINDS as readonly string[]).includes(item.kind))
@@ -179,18 +187,58 @@ export class NeedsYouService {
     }
     for (const host of computed.hosts) listed.set(host.id, { kind: "host", projectId: null, since: host.since });
     const known: Record<EpisodeKind, boolean> = { stalled: true, disconnected: computed.sessionsKnown, host: this.deps.hosts.known };
-    const ended = this.deps.storage.transaction(() => {
-      const insert = this.db.prepare(`INSERT INTO needs_you_episodes(id, kind, project_id, since, listed_at) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET resolved_at = NULL, interrupted = 0 WHERE resolved_at IS NOT NULL`);
-      for (const [id, episode] of listed) insert.run(id, episode.kind, episode.projectId, episode.since, computed.at);
-      const open = this.db.prepare("SELECT id, kind FROM needs_you_episodes WHERE resolved_at IS NULL").all() as { id: string; kind: EpisodeKind }[];
-      const close = this.db.prepare("UPDATE needs_you_episodes SET resolved_at = ?, interrupted = ? WHERE id = ?");
-      const gone = open.filter(row => !listed.has(row.id) && known[row.kind]).map(row => row.id);
-      for (const id of gone) close.run(computed.at, this.listedEpisodes.has(id) ? 0 : 1, id);
-      return gone;
-    });
-    for (const id of listed.keys()) this.listedEpisodes.add(id);
-    for (const id of ended) this.listedEpisodes.delete(id);
+    for (const [id, episode] of listed) {
+      if (!this.listedEpisodes.has(id)) this.listedEpisodes.set(id, { ...episode, listedAt: computed.at });
+      this.leftEpisodes.delete(id);
+    }
+    for (const [id, episode] of this.listedEpisodes) {
+      if (listed.has(id) || !known[episode.kind]) continue;
+      this.listedEpisodes.delete(id);
+      this.leftEpisodes.set(id, { ...episode, at: computed.at, outcome: this.episodeOutcome(id, episode.kind, computed) });
+    }
+    const key = JSON.stringify([[...listed.keys()].sort(), known]);
+    if (key === this.recorded && !this.leftEpisodes.size) return;
+    try {
+      this.deps.storage.transaction(() => {
+        const open = this.db.prepare(`INSERT INTO needs_you_episodes(id, kind, project_id, since, listed_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET resolved_at = NULL, outcome = NULL WHERE resolved_at IS NOT NULL`);
+        for (const [id, episode] of this.listedEpisodes) open.run(id, episode.kind, episode.projectId, episode.since, episode.listedAt);
+        // One that left before a write recorded it is recorded closed; its project may be gone meanwhile.
+        const close = this.db.prepare(`INSERT INTO needs_you_episodes(id, kind, project_id, since, listed_at, resolved_at, outcome)
+          SELECT ?, ?, ?, ?, ?, ?, ? WHERE ?3 IS NULL OR EXISTS (SELECT 1 FROM projects WHERE id = ?3)
+          ON CONFLICT(id) DO UPDATE SET resolved_at = excluded.resolved_at, outcome = excluded.outcome WHERE resolved_at IS NULL`);
+        for (const [id, episode] of this.leftEpisodes)
+          close.run(id, episode.kind, episode.projectId, episode.since, episode.listedAt, episode.at, episode.outcome);
+        const interrupted = this.db.prepare("UPDATE needs_you_episodes SET resolved_at = ?, outcome = 'interrupted' WHERE id = ?");
+        for (const row of this.db.prepare("SELECT id, kind FROM needs_you_episodes WHERE resolved_at IS NULL").all() as
+          { id: string; kind: EpisodeKind }[]) {
+          if (!listed.has(row.id) && known[row.kind]) interrupted.run(computed.at, row.id);
+        }
+      }, { wait: false });
+      this.leftEpisodes.clear();
+      this.recorded = key;
+    } catch (error) {
+      console.error(`hivemind needs-you episodes not recorded yet: ${String((error as Error)?.message ?? error)}`);
+    }
+  }
+
+  /**
+   * How an episode this server listed left it (EPISODE_OUTCOMES), from the evidence now: its agent gone (offline,
+   * archived, removed) or its host removed; still there under a threshold Human raised; or its problem over. A stall
+   * that ended and began again is another item (another `since`), so a stall with this one's start is the same.
+   */
+  private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome {
+    const [, owner = "", start = ""] = id.split(":");
+    if (kind === "host") return this.deps.hosts.get(owner) ? "resolved" : "gone";
+    const agent = this.deps.identity.findAgent(owner);
+    if (!agent || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) return "gone";
+    if (kind === "stalled") {
+      if (!agent.online) return "gone";
+      return String(this.deps.activity.stall(agent, computed.at)?.since) === start ? "threshold" : "resolved";
+    }
+    // Disconnected: seen since (it reconnected), still silent but under the threshold now, or its session ended.
+    if (String(agent.lastSeenAt) !== start) return "resolved";
+    return computed.at - agent.lastSeenAt < computed.settings.disconnectedAfterMs ? "threshold" : "resolved";
   }
 
   /**
@@ -198,13 +246,19 @@ export class NeedsYouService {
    * docs/supervision.md): sent, typed but not sent, unknown, or refused with nothing typed. The item must be one Needs
    * you listed.
    */
-  recordWakeUp(actor: Agent, raw: unknown, at = Date.now()): { ok: true } {
+  recordWakeUp(actor: Agent, raw: unknown, receivedAt = Date.now()): { ok: true } {
     assertHuman(actor);
     const input = validated(wakeUpRecordSchema, raw);
+    // The click came before the record: a time "later" than now is a clock's error, one too old is not a click's.
+    const clicked = Math.min(input.at, receivedAt);
+    if (receivedAt - clicked > WAKE_UP_REPORT_MAX_AGE_MS) throw new HiveError(400, "This wake-up is too old to record");
     this.deps.storage.transaction(() => {
-      if (!this.db.prepare("SELECT 1 FROM needs_you_episodes WHERE id = ? AND kind = 'stalled'").get(input.itemId))
-        throw new HiveError(404, "Needs you never listed this agent as not listening");
-      this.db.prepare("INSERT INTO needs_you_wake_ups(episode_id, at, outcome) VALUES (?, ?, ?)").run(input.itemId, at, input.outcome);
+      const episode = this.db.prepare("SELECT listed_at AS listedAt FROM needs_you_episodes WHERE id = ? AND kind = 'stalled'")
+        .get(input.itemId) as { listedAt: number } | undefined;
+      if (!episode) throw new HiveError(404, "Needs you never listed this agent as not listening");
+      // Nor can a click come before the card it was made on.
+      this.db.prepare("INSERT INTO needs_you_wake_ups(episode_id, at, outcome) VALUES (?, ?, ?)")
+        .run(input.itemId, Math.max(clicked, Number(episode.listedAt)), input.outcome);
     });
     return { ok: true };
   }

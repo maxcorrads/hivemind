@@ -266,7 +266,8 @@ Launcher channel (Hivemind Server.app only, signed):
 - `GET /api/launcher/needs-you?after=<revision>&timeoutMs=25000` answers `{revision, notices: [{id, title, body}],
   active, truncated, sessionsKnown, hostsKnown}`: `notices` are the newest 100 items with their text, oldest first;
   `active` every item that waits, by id (the newest 4096; `truncated` when some were cut, and then Server.app withdraws
-  nothing); `sessionsKnown` and `hostsKnown` whether the server holds Server.app's session list and host catalog yet.
+  nothing); `sessionsKnown` and `hostsKnown` whether the server holds Server.app's session list and host catalog yet (a
+  server with no agent listener knows it has no host: Server.app runs one while it has a host).
   With `after` the revision the caller holds, the answer waits (up to `timeoutMs`, at most 30 000) until the view
   changes; with any other revision, or none, it is answered at once.
 - `PUT /api/launcher/sessions`: see above.
@@ -281,9 +282,11 @@ The thresholds are the one row of `needs_you_policy` (migration 55; `stalled_aft
 set); without a row, or with a null, the default applies. Everything else is computed: the view is not stored, the
 sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity. For the
 [supervision statistics](supervision.md#what-is-recorded), the items that have no other history (not listening,
-disconnected, host) are recorded as episodes when they are listed and when they leave (`needs_you_episodes`, migration
-58), and each click of Wake up with its outcome (`needs_you_wake_ups`): Hivemind.app sends it once the broker answered
-(`POST /api/ui/needs-you/wake-ups`). See [Storage, backup and restore](storage-and-backup.md).
+disconnected, host) are recorded as episodes when they are listed and when and how they leave (`needs_you_episodes`,
+migration 58: their problem over, their agent or host gone, a threshold raised, or a restart), only when the episodes
+change and never waiting for a busy database; and each click of Wake up with its time and outcome
+(`needs_you_wake_ups`): Hivemind.app sends it once the broker answered (`POST /api/ui/needs-you/wake-ups`). See
+[Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 

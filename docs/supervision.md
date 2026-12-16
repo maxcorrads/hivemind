@@ -1,9 +1,9 @@
 # Supervision statistics
 
 **Supervision** shows whether supervising agents is getting lighter, so a change to Hivemind, a rule or a template can
-be judged by numbers: how long what reached [Needs you](needs-you.md) took to be resolved, how many authorization
-requests and questions came, how often you asked agents for status, how much work was reworked or blocked, and how
-often agents stopped listening. Each figure is shown for the last 7, 30 and 90 days side by side, over all projects or
+be judged by numbers: how long what reached [Needs you](needs-you.md) took you to resolve, and how long the rest stayed
+there, how many authorization requests and questions came, how often you asked agents for status, how much work was
+reworked or blocked, and how often agents stopped listening. Each figure is shown for the last 7, 30 and 90 days side by side, over all projects or
 for one.
 
 The server computes everything on request from what Hivemind already records, plus the few timestamps it now records
@@ -18,31 +18,48 @@ browser and in Hivemind.app.
 ## Reading the windows
 
 Every item counts in the window it **appeared** in: a question when it was asked, a block when the worker blocked, a
-task when it was assigned, a status check when you sent it, a not-listening episode when Needs you listed it. Times are
-those of the items that appeared in the window and were resolved since; one that still waits is counted as waiting, not
-timed. The 7-day column is part of the 30-day one, which is part of the 90-day one: a 7-day figure lower than the
-90-day one means the recent days were lighter.
+task when it was assigned, a status check when you sent it, a not-listening episode when Needs you listed it, a click of
+Wake up when you made it. Times are those of the items that appeared in the window and were resolved since; one that
+still waits is counted as waiting, not timed. The 7-day column is part of the 30-day one, which is part of the 90-day
+one: a 7-day figure lower than the 90-day one means the recent days were lighter.
 
 ## What it shows
 
-### From Needs you to resolved
+### Resolved by you, and left otherwise
 
-For each kind of Needs you item, the **median** and the **90th percentile** (p90, nearest rank) of the time from when it
-appeared to when it was resolved, how many of those that appeared were resolved, and how many still wait.
+Each item that appeared in Needs you ends up in exactly one group:
 
-| Kind | Appears | Resolved | Recorded in |
-| --- | --- | --- | --- |
-| Questions | The agent asks a [question set](questions.md) | You answer it | `question_sets` (`created_at`, `answered_at`) |
-| Authorization requests | The agent asks for [authorization](authorization-rules.md) | You approve, deny or answer in words | `question_sets` |
-| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | The first later task event that takes it out of blocked, by anyone: the worker accepts again or submits a result, the brain revises it, you pause or cancel it | `task_events` |
-| Not listening | Needs you lists the agent (its threshold passed) | It is no longer listed: listening again, its mail read, offline, archived or removed | `needs_you_episodes` |
-| Disconnected sessions | Needs you lists the session (its threshold passed) | The agent reconnects or the session ends | `needs_you_episodes` |
-| Host problems | Needs you lists the host (after its grace period) | The host is fine again | `needs_you_episodes`, over all projects only |
+- **Resolved by you**: an action of yours that Hivemind records resolved it. The time runs from when it appeared to that
+  action.
+- **Left otherwise**: it left Needs you with its problem over, without such an action. The time runs from when it
+  appeared to when it left: how long it was listed, not who helped (you may have answered the worker in its terminal).
+- **Unresolved**: it left without a resolution to time. It is counted, not timed.
+- **Waiting**: it is still there.
 
-A question set that closed unanswered (its agent left, or its task went to another agent or ended) appeared but is
-neither resolved nor waiting. A block while the task is already blocked starts nothing: the wait runs from the first
-block. A pause ends the wait (Needs you no longer lists a paused task). A task that left blocked without a task event
-(old history) has no time.
+Two tables show the **median** and the **90th percentile** (p90, nearest rank) of each timed group per kind, with how
+many items of the kind fell in each group:
+
+| Kind | Appears | Resolved by you | Left otherwise | Unresolved | Recorded in |
+| --- | --- | --- | --- | --- | --- |
+| Questions | The agent asks a [question set](questions.md) | You answer it | | Closed unanswered: its agent left, or its task went to another agent or ended | `question_sets` (`created_at`, `answered_at`) |
+| Authorization requests | The agent asks for [authorization](authorization-rules.md) | You approve, deny or answer in words | | Closed unanswered, as a question | `question_sets` |
+| Blocked tasks | The worker blocks a task that was not blocked (`task_event` `block`) | You pause or cancel it | The worker accepts again or submits a result, or the brain revises it | Old history: the task left blocked without a task event | `task_events` |
+| Not listening | Needs you lists the agent (its threshold passed) | It listens again (or its mail is read) within 5 minutes of a Wake up whose line was sent | It listens again (or its mail is read) otherwise | It went offline, was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
+| Disconnected sessions | Needs you lists the session (its threshold passed) | | The agent reconnects or the session ends | The agent was archived or removed; you raised the threshold; a restart | `needs_you_episodes` |
+| Host problems | Needs you lists the host (after its grace period) | | The host is fine again | You removed the host; a restart | `needs_you_episodes`, over all projects only |
+
+Questions and authorization requests wait for you alone, so they are in the first table only. Disconnected sessions and
+host problems are resolved outside Hivemind (a session stopped in its terminal, a host repaired), so nothing attributes
+them to you, and they are in the second only.
+
+A block while the task is already blocked starts nothing: the wait runs from the first block. A pause takes the task out
+of Needs you, but a resume that puts it back to blocked (at once after a soft pause, once the worker relaunched after a
+hard one) continues the same wait, as Needs you lists it again under the same block: the wait then ends with whoever took
+it out of blocked for good, and its time includes the pause. A pause that stays (and a relaunch that failed leaves the
+task paused) ends it as yours.
+
+A not-listening episode that left Needs you only because you raised the threshold, or because its agent went offline, is
+unresolved: the agent did not start listening, whatever Wake up did before.
 
 ### Authorization requests
 
@@ -59,8 +76,12 @@ Multiple-choice question sets (authorization requests apart): asked, answered by
 ### Status checks
 
 Your chat messages to agents in the window (join notices, answers to questions, task controls and launches are not
-chat), and how many were **short status checks**: messages that ask where the work stands instead of saying anything
-new, which Needs you is meant to make unnecessary. A message is one when, once its mentions are dropped, it has at most
+chat), and how many were **short status checks**. A message is to agents when delivery takes it to one, as for the
+agents' own mail: it mentions or targets an agent, or it is untargeted in a DM, or in a private channel or #brains that an
+agent is a member of or has written in. Untargeted chat in a public channel wakes no one, and a private channel with no
+agent (your notes) has no one to ask; neither counts. A short status check is a message that asks where the work stands
+instead of saying anything new, which Needs you is meant to make unnecessary. A message is one when, once its mentions
+are dropped, it has at most
 120 characters and matches one of a fixed set of patterns, in English or Italian: "status?", "what's the status",
 "any update?", "update?", "ETA?", "ping", "how is it going?", "where are you with…", "are you still there?", "done
 yet?", "what are you working on?", "a che punto sei?", "come va?", "come procede?", "aggiornamenti?", "novità?",
@@ -80,9 +101,10 @@ down per template and revision.
 
 ### Not listening
 
-The not-listening episodes Needs you listed, how many were **woken** (a Wake up line was sent), how many **ended after a
-wake-up** (they left Needs you within 5 minutes of a line that was sent), and your clicks of **Wake up** on them by
-outcome: sent, typed but not sent, unknown, and refused with nothing typed.
+The not-listening episodes Needs you listed in the window, how many were **woken** (a Wake up line was sent), and how
+many **ended after a wake-up** (the agent listened again within 5 minutes of a line that was sent; not an agent that
+went offline, nor one you raised the threshold for). Your clicks of **Wake up** count in the window you made them in,
+whichever episode they were for, by outcome: sent, typed but not sent, unknown, and refused with nothing typed.
 
 ## What is recorded
 
@@ -92,13 +114,23 @@ Hivemind Server.app reports (its sessions and hosts), so Needs you now records t
 version on; the view says since when.
 
 - **`needs_you_episodes`**: one row per not-listening, disconnected or host item Needs you listed: its id (the item's
-  id), its kind, its project (none for a host), when it began, when Needs you first listed it, and when it left. Needs
-  you writes it only when what it lists changes. An item absent only for want of evidence (Hivemind
-  Server.app has not reported its sessions or hosts yet, after a restart) has not left. An item an earlier server listed
-  and this one never did ended while no server watched it, or with the evidence a restart forgot (a stall): it is closed
-  as **interrupted**, counted but not timed. An item listed again under the same id after it left is open again.
-- **`needs_you_wake_ups`**: each click of Wake up on a not-listening item and its outcome. Hivemind.app records it once
-  the broker answered; a click the page never sent to the broker is not recorded.
+  id), its kind, its project (none for a host), when it began, when Needs you first listed it, when it left and how
+  (`outcome`): `resolved` (its problem is over), `gone` (its agent went offline or was archived or removed, its host was
+  removed), `threshold` (still there, under a threshold you raised) or `interrupted`. Only `resolved` is timed. An item
+  absent only for want of evidence (Hivemind Server.app has not reported its sessions or hosts yet, after a restart) has
+  not left. A server with no agent listener knows there is no host to report (Server.app runs one while it has a host,
+  and restarts the server when you remove the last), so a removed last host's problem does not wait forever. An item an
+  earlier server listed and this one never did ended while no server watched it, or with the evidence a restart forgot (a
+  stall): it is closed as **interrupted**, counted but not timed. An item listed again under the same id after it left is
+  open again.
+
+  Needs you writes only when the episodes change (an item listed or gone, a kind's evidence known), not when anything
+  else it shows does, and never waits for the database: when another process holds it (`hivemind gc`, a backup), the
+  write is skipped at once and the next pass (at most 15 seconds later) writes it, with the times Needs you saw.
+- **`needs_you_wake_ups`**: each click of Wake up on a not-listening item, when you clicked and its outcome.
+  Hivemind.app sends it once the broker answered (up to 75 seconds later), with the time of the click, which the server
+  takes when it is at most 5 minutes old (a time after its own clock counts as now); a click the page never sent to the
+  broker is not recorded.
 
 Rows go with their project; nothing else deletes them. See [Storage, backup and restore](storage-and-backup.md).
 
@@ -109,8 +141,10 @@ are bounded by the window: question sets by when they were asked (`idx_question_
 their partial index (`idx_task_events_block`, which holds every block: blocks are few) and, for each wait, the task's
 events from the block to its end only (`task_event_task`),
 the tasks updated in the window (`idx_task_updated_page`) with their reviews and decisions (`idx_task_events_review`),
-your chat messages (`idx_messages_human_chat`), and the episodes (`idx_needs_you_episodes_listed`) with their wake-ups.
-Recording an episode is one small write when what Needs you lists changes.
+your chat messages (`idx_messages_human_chat`), with the channels they went to (each once), and the episodes
+(`idx_needs_you_episodes_listed`) with their wake-ups, and the wake-ups by when they were clicked
+(`idx_needs_you_wake_ups_at`). The walk from a block reads its task's events a page at a time, to the end of the wait.
+Recording an episode is one small write when the episodes change, and never waits for a busy database.
 
 ## API
 
@@ -128,7 +162,8 @@ Human UI (Human only; agents get 403):
   Each window's metrics:
 
   ```json
-  { "resolution": { "question": { "appeared": 4, "resolved": 3, "waiting": 1, "medianMs": 1200000, "p90Ms": 7200000 },
+  { "resolution": { "question": { "appeared": 5, "waiting": 1, "untimed": 1,
+        "byYou": { "count": 3, "medianMs": 1200000, "p90Ms": 7200000 }, "otherwise": { "count": 0, "medianMs": null, "p90Ms": null } },
       "authorization": {}, "blocked": {}, "stalled": {}, "disconnected": {}, "host": {} },
     "authorizations": { "asked": 5, "approved": 3, "denied": 1, "inWords": 0, "waiting": 1, "closed": 0 },
     "questions": { "asked": 4, "answered": 3, "waiting": 1, "closed": 0 },
@@ -139,24 +174,34 @@ Human UI (Human only; agents get 403):
       "wakeUps": { "total": 2, "sent": 1, "not-sent": 0, "unknown": 0, "refused": 1 } } }
   ```
 
-  `medianMs`, `p90Ms`, `share` and `reworkShare` are null without values. `episodesSince` is when Needs you listed its
+  `medianMs`, `p90Ms`, `share` and `reworkShare` are null without values. A kind's `appeared` is `waiting` plus
+  `byYou.count`, `otherwise.count` and `untimed`. `episodesSince` is when Needs you listed its
   first recorded episode, null before.
-- `POST /api/ui/needs-you/wake-ups` with `{ "itemId": "stalled:<agent id>:<since ms>", "outcome": "sent" }` (`sent`,
-  `not-sent`, `unknown` or `refused`) records one click of Wake up; 404 for an item Needs you never listed, 400 for any
-  other id or outcome. The answer is `{ "ok": true }` (201).
+- `POST /api/ui/needs-you/wake-ups` with `{ "itemId": "stalled:<agent id>:<since ms>", "outcome": "sent", "at": <ms> }`
+  (`sent`, `not-sent`, `unknown` or `refused`; `at` when you clicked) records one click of Wake up; 404 for an item Needs
+  you never listed, 400 for any other id or outcome, or a click more than 5 minutes old. The answer is `{ "ok": true }`
+  (201).
 
 ## Verification
 
 - `src/server/supervision.test.ts`: questions and authorization requests (answered with their times, waiting, closed
   when the agent leaves or the task is cancelled, each in the window it was asked), blocks by reason and their waits (a
-  block while blocked, one that began before the window, one still waiting), tasks and rework, status checks per project
-  (join notices and answers apart), not-listening episodes with their wake-ups and one closed as interrupted by a
-  restart, disconnected sessions and host problems that wait for Hivemind Server.app's evidence after a restart and go
-  with their project, the HTTP routes, and the query plans (every read through its index).
+  block while blocked, one that began before the window, one still waiting, one ended by Human or by the worker), a
+  blocked task paused and resumed (soft, hard relaunched, hard relaunch failed), tasks and rework, status checks per
+  project (join notices and answers apart; untargeted public chat, a mention in a public channel, a private channel with
+  and without agents), not-listening episodes with their wake-ups, one closed as interrupted by a restart, and ones left
+  unresolved (a threshold raised, an agent gone offline), wake-ups counted by when they were clicked (a report that
+  arrives after the agent listened again, one too old, one from the future), recording that never waits for a database
+  another connection holds and writes only when the episodes change, a removed last host's episode closed by a server
+  without an agent listener, disconnected sessions and host problems that wait for Hivemind Server.app's evidence after
+  a restart and go with their project, the HTTP routes, and the query plans (every read through its index).
+- `src/server/storage.test.ts`: a best-effort write (`wait: false`) fails at once on a held database and restores the
+  busy timeout; `src/server/agent-listener.test.ts`: a server without an agent listener knows its host catalog is empty.
 - `src/shared/supervision.unit.test.ts`: the status-check heuristic (English and Italian, and the instructions it must
   not count), the 90th percentile, and the wake-up record's contract.
-- `src/server/migrations/runner.test.ts`: migration 58 adds its tables and indexes and changes no row.
+- `src/server/migrations/runner.test.ts`: migration 58 adds its tables and indexes and changes no row; an episode that
+  left says how, and one listed has not left.
 - `web/supervision.test.tsx`: the view on a real hive (each window, a project's scope without host problems, the link to
-  the template statistics, Refresh); `web/needs-you.test.tsx`: each click of Wake up recorded with its outcome, and
-  Statistics opening the view.
+  the template statistics, Refresh); `web/needs-you.test.tsx`: each click of Wake up recorded with its outcome and
+  the time of the click, and Statistics opening the view.
 - `tests/browser/needs-you.spec.ts`: the view in a browser, its project scope and accessibility checks.

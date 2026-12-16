@@ -75,10 +75,12 @@ const tcpServers = () => process.getActiveResourcesInfo().filter(name => name ==
 test("without an agent port nothing else listens, and the Human listener answers as before", async t => {
   for (const agentPort of [undefined, null]) {
     const before = tcpServers();
-    const { started, port, agent, human } = await serve(t, agentPort);
+    const { hive, started, port, agent, human } = await serve(t, agentPort);
     assert.equal(agent, null);
     assert.equal(started.agentServer, null);
     assert.equal(started.agentPort, null);
+    // No listener, no remote host (Server.app passes --agent-port while it has one): the empty host catalog is known.
+    assert.equal(hive.hosts.known, true);
     assert.equal(tcpServers() - before, 1, "only the Human listener is bound");
     // The same answers the Human listener has always given.
     const session = await raw(port, "POST", "/api/ui/session", { origin: human, "content-type": "application/json" }, "{}");
@@ -98,6 +100,7 @@ test("the agent listener serves the agent API, its join and claim, through the c
   const { hive, started, port, agent, agentOrigin } = await serve(t, 0);
   assert.ok(agent && agent !== port);
   assert.equal(started.agentServer?.listening, true);
+  assert.equal(hive.hosts.known, false, "with a host configured, the catalog is known once Server.app sends it");
   assert.equal((await raw(agent, "GET", "/api/health")).body, JSON.stringify({ ok: true, name: "hivemind" }));
 
   // The same client code the MCP runs, pointed at the listener as on a remote host.

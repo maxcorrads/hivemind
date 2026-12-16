@@ -56,6 +56,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     lock.release();
     throw error;
   }
+  // No agent listener, no remote host: Server.app passes --agent-port while it has one.
+  if (agentPort === null) hive.hosts.noneConfigured();
   const { app, agentApp } = createApps(hive, {
     serverOrigin: () => {
       const address = server.address();

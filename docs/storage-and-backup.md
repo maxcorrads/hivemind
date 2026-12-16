@@ -45,10 +45,10 @@ The schema has a single source: the ordered, versioned migrations in `src/server
 - Migration 56 (`authorization_rules`) adds the `authorization_rules` table for [authorization rules](authorization-rules.md): one row per project with its whole list and a revision, deleted with its project. It adds no row, so no project has rules and nothing is allowed until Human saves some. It also adds the nullable `question_sets.authorization` column, which marks a question set that asks Human to authorize one action; existing sets stay ordinary question sets.
 - Migration 57 (`needs_you_stalled`) adds the nullable `needs_you_policy.stalled_after_ms` column for [Needs you](needs-you.md): how long an agent must have been not listening (mail queued, no wait in flight) before it is listed. It writes no value, so the default (10 minutes) applies until Human picks another, and a disconnected threshold already saved keeps its value.
 - Migration 58 (`supervision_statistics`) adds two tables for [supervision statistics](supervision.md#what-is-recorded):
-  `needs_you_episodes` (each not-listening, disconnected or host item Needs you listed, with when it was listed and when
-  it left; deleted with its project) and `needs_you_wake_ups` (each click of Wake up and its outcome, deleted with its
-  episode). It also adds the indexes the statistics read: `idx_question_sets_created` on `question_sets(created_at)`,
-  and three partial ones, `idx_messages_human_chat` on Human's chat messages by time, `idx_task_events_review` on review
+  `needs_you_episodes` (each not-listening, disconnected or host item Needs you listed, with when it was listed, when it
+  left and how; deleted with its project) and `needs_you_wake_ups` (each click of Wake up, when it was made and its
+  outcome, deleted with its episode). It also adds the indexes the statistics read: `idx_question_sets_created` on
+  `question_sets(created_at)`, `idx_needs_you_wake_ups_at` on the wake-ups by time, and three partial ones, `idx_messages_human_chat` on Human's chat messages by time, `idx_task_events_review` on review
   events (with each decision) and `idx_task_events_block` on block events. It writes no row and changes no existing
   one. Building the index on messages reads the whole `messages` table once, so the upgrade of a large hive takes a few
   seconds more.
