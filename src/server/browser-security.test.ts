@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { childEnv } from "../test-support/child-process.ts";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
@@ -9,7 +9,7 @@ import { createServer as createViteServer } from "vite";
 import { Hive } from "./hive.ts";
 import { listRows } from "./test-fixtures.ts";
 import { startServer } from "./serve.ts";
-import { registerBotDefinition, projectBotConfigurations } from "./bot-definitions.ts";
+import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 // Uses the runner's installed Chrome/ChromeDriver through the standard WebDriver
 // protocol: no downloaded browsers, npm dependencies, or browser-security flags.
@@ -105,31 +105,14 @@ async function browser(t: TestContext, executable: string) {
   };
 }
 
+const SPEC: WorkerTemplateSpec = { label: "Browser worker", description: "Browser acceptance", software: "codex", model: "",
+  effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "", maxConcurrent: 1, enabled: true };
+
 async function instance(t: TestContext) {
   const home = mkdtempSync(path.join(os.tmpdir(), "hive-browser-server-"));
-  const pkg = path.join(home, "browser-bot"); mkdirSync(pkg);
-  const manifest = path.join(pkg, "hivemind-bot.json");
-  writeFileSync(manifest, JSON.stringify({ version: 1, kind: 'bot', capabilities: ['publish'], tools: [], id: "browser-fixture", name: "Browser Fixture",
-    command: "tool", instructions: "TOOLS.md", settings: "settings.json" }));
-  writeFileSync(path.join(pkg, "TOOLS.md"), "Use {{command}} only for this project.");
-  writeFileSync(path.join(pkg, "settings.json"), JSON.stringify({ version: 1,
-    fields: [{ key: "host", label: "Host", type: "string", required: true }] }));
-  writeFileSync(path.join(pkg, "tool"), `#!${process.execPath}
-const fs = require('node:fs'), path = require('node:path');
-if (process.argv[2] !== 'configure' || process.argv[3] !== '--home') process.exit(3);
-const home = process.argv[4]; let text = '';
-process.stdin.on('data', chunk => text += chunk);
-process.stdin.on('end', () => {
-  const count = path.join(home, 'executions');
-  fs.writeFileSync(count, String((fs.existsSync(count) ? Number(fs.readFileSync(count, 'utf8')) : 0) + 1));
-  fs.writeFileSync(path.join(home, 'config.json'), JSON.stringify(JSON.parse(text).config));
-  console.log(JSON.stringify({ configured: true }));
-});
-`, { mode: 0o700 });
-  registerBotDefinition(home, manifest);
   const db = path.join(home, "hive.db");
   let hive = new Hive(db);
-  let server = startServer({ port: 0, hive, telegram: false });
+  let server = startServer({ port: 0, hive });
   t.after(async () => { await server.shutdown(); hive.db.close(); rmSync(home, { recursive: true, force: true }); });
   const port = await server.ready;
   const base = `http://127.0.0.1:${port}`;
@@ -153,16 +136,12 @@ process.stdin.on('end', () => {
   return {
     base, port, page: `http://127.0.0.1:${address.port}/__human_security_test__`,
     get hive() { return hive; },
-    profile() { return projectBotConfigurations(home, hive.projects.listProjects()[0]!)[0]!; },
-    executions() {
-      const file = path.join(projectBotConfigurations(home, hive.projects.listProjects()[0]!)[0]!.home, "executions");
-      return existsSync(file) ? Number(readFileSync(file, "utf8")) : 0;
-    },
+    templates() { return listRows(hive, "worker_templates", { columns: ["id", "slug", "revision", "spec"], orderBy: "id" }); },
     async restart() {
       await server.shutdown();
       hive.db.close();
       hive = new Hive(db);
-      server = startServer({ port, hive, telegram: false });
+      server = startServer({ port, hive });
       assert.equal(await server.ready, port);
     },
   };
@@ -214,29 +193,27 @@ test("Chrome: real cookies isolate tabs/instances, reject cross-origin attacks, 
   await chrome.select(tabB);
   const native = a.hive.identity.join({ role: "worker", seniority: "mid" });
   const identities = () => listRows(a.hive, "agents", { columns: ["id", "token_hash"], orderBy: "id" });
-  const victim = a.hive.bots.createBot(a.hive.identity.getAgent("human"), "acme", { name: "BrowserVictim" });
-  const before = identities();
-  const victimPath = `/api/ui/projects/acme/bots/${victim.bot.id}/credential`;
-  for (const action of ["rotate", "revoke"]) {
-    await chrome.evaluate(`
-      await fetch(${JSON.stringify(`${a.base}${victimPath}`)}, {
-        method: 'POST', mode: 'no-cors', credentials: 'include',
-        headers: { 'content-type': 'text/plain' },
-        body: ${JSON.stringify(JSON.stringify({ action, expectedRevision: 1 }))}
-      }).catch(() => {});
-      return true;
-    `);
-    assert.equal(JSON.stringify(identities()) === JSON.stringify(before), true);
-    assert.equal(a.hive.bots.botCredential(a.hive.identity.getAgent("human"), "acme", victim.bot.id).credential.revision, 1);
-  }
+  const victim = a.hive.workerTemplates.create(a.hive.identity.getAgent("human"), a.hive.projects.getProjectBySlug("acme").id,
+    { slug: "browser-victim", spec: SPEC });
+  const before = identities(), templates = a.templates();
+  // A simple cross-site request reaches the server without the Human session; a JSON one is stopped by preflight.
   await chrome.evaluate(`
-    await fetch(${JSON.stringify(`${a.base}/api/ui/projects/acme/bots/catalog/browser-fixture`)}, {
-      method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ enabled: true, values: { host: 'hostile' }, expectedRevision: 0 })
+    await fetch(${JSON.stringify(`${a.base}/api/ui/projects/acme/worker-templates`)}, {
+      method: 'POST', mode: 'no-cors', credentials: 'include',
+      headers: { 'content-type': 'text/plain' },
+      body: ${JSON.stringify(JSON.stringify({ slug: "hostile", spec: SPEC }))}
     }).catch(() => {});
     return true;
   `);
-  assert.equal(a.executions(), 0); assert.equal(a.profile().revision, 0);
+  await chrome.evaluate(`
+    await fetch(${JSON.stringify(`${a.base}/api/ui/worker-templates/${victim.id}`)}, {
+      method: 'PUT', credentials: 'include', headers: { 'content-type': 'application/json' },
+      body: ${JSON.stringify(JSON.stringify({ expectedRevision: 1, spec: { ...SPEC, label: "Hostile" } }))}
+    }).catch(() => {});
+    return true;
+  `);
+  assert.deepEqual(a.templates(), templates);
+  assert.deepEqual(identities(), before);
   for (const body of [{ role: "brain" }, { resume: native.agent.name, project: "acme" }]) {
     await chrome.evaluate(`
       await fetch(${JSON.stringify(`${a.base}/api/agent/join`)}, {
@@ -266,34 +243,27 @@ test("Chrome: real cookies isolate tabs/instances, reject cross-origin attacks, 
     return { status: response.status, body: await response.text() };
   `), { status: 200, body: "browser upload" });
   assert.deepEqual(await chrome.evaluate(`
-    window.browserBot = await window.client.api.createBot('acme', 'BrowserFeed');
-    const configured = await window.client.api.saveProjectBotConfiguration('acme', 'browser-fixture', {
-      enabled: true, values: { host: 'browser-before-restart' }, expectedRevision: 0
-    });
-    const rotated = await window.client.api.changeBotCredential('acme', window.browserBot.bot.id, 'rotate', 1);
-    const state = await window.client.api.botCredential('acme', window.browserBot.bot.id);
-    return { revision: state.credential.revision, tokenHidden: !('token' in state),
-      changed: rotated.token !== window.browserBot.token, configured: configured.configuration.revision };
-  `), { revision: 2, tokenHidden: true, changed: true, configured: 1 });
-  assert.equal(a.executions(), 1); assert.equal(b.executions(), 0);
+    const spec = ${JSON.stringify(SPEC)};
+    window.browserTemplate = await window.client.api.createWorkerTemplate('acme', { slug: 'browser-feed', spec });
+    const updated = await window.client.api.updateWorkerTemplate(window.browserTemplate.id,
+      { expectedRevision: 1, spec: { ...spec, label: 'Before restart' } });
+    return { revision: updated.revision, label: updated.spec.label };
+  `), { revision: 2, label: "Before restart" });
+  assert.deepEqual(b.templates(), []);
   await a.restart();
   assert.equal(await chrome.evaluate(`
     await Promise.all([
       window.client.api.createProject('After restart', 'after-restart'),
-      window.client.api.changeBotCredential('acme', window.browserBot.bot.id, 'revoke', 2),
-      window.client.api.saveProjectBotConfiguration('acme', 'browser-fixture', {
-        enabled: true, values: { host: 'browser-after-restart' }, expectedRevision: 1
-      })
+      window.client.api.updateWorkerTemplate(window.browserTemplate.id,
+        { expectedRevision: 2, spec: { ...${JSON.stringify(SPEC)}, label: 'After restart' } }),
     ]);
     await window.untilLive(2);
     return (await window.client.api.snapshot()).you.name;
   `), "Human");
   assert.equal(a.hive.projects.listProjects().filter(project => project.slug === "after-restart").length, 1);
-  const browserBot = a.hive.identity.listAgents(a.hive.identity.getAgent("human")).find(agent => agent.name === "BrowserFeed")!;
-  assert.deepEqual(a.hive.bots.botCredential(a.hive.identity.getAgent("human"), "acme", browserBot.id).credential, { revision: 3, revoked: true });
-  assert.equal(a.executions(), 2); assert.equal(a.profile().revision, 2);
-  assert.equal(a.profile().values.host, "browser-after-restart");
-  assert.equal(b.executions(), 0); assert.equal(b.profile().revision, 0);
+  const template = a.hive.workerTemplates.list(a.hive.projects.getProjectBySlug("acme").id).find(item => item.slug === "browser-feed")!;
+  assert.deepEqual([template.revision, template.spec.label], [3, "After restart"]);
+  assert.deepEqual(b.templates(), []);
   await chrome.select(tabA2);
   assert.equal(await chrome.evaluate(`await window.untilLive(2); return (await window.client.api.snapshot()).you.name;`), "Human");
   await chrome.select(tabB);

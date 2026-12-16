@@ -1,224 +1,101 @@
-import { ChevronRight, Copy, Play, SquareTerminal, Terminal, X } from "lucide-react";
+import { ChevronRight, Play, SquareTerminal, Terminal, X } from "lucide-react";
 import { Modal } from "./Modal.tsx";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project, Seniority } from "../src/shared/types.ts";
 import { api, type AccountsView } from "./api.ts";
-import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
+import { ownedLiveSession, verifiedStopSession } from './agent-runtime.ts';
 import { ModelSelect } from "./ModelSelect.tsx";
-import {
-  inNativeApp, onMacDesktop, terminalSecretProblem, terminalSessionLaunchProblem, type TerminalLaunchSecrets, type TerminalSessionLaunch,
-} from "./native-bridge.ts";
-import { SessionsSheet } from "./SessionsSheet.tsx";
+import { inNativeApp, terminalSessionLaunchProblem, type TerminalSessionLaunch } from "./native-bridge.ts";
 import { accountOutcome, TemplateLaunchSheet } from "./TemplateLaunch.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { agentTerminalSession, terminalBlocker, terminalHub, useTerminalState, type TerminalLaunched } from "./use-terminal.ts";
 import { projectLaunchTools, type LaunchContext } from "../src/shared/launch-prompt.ts";
 import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { HOST_ID_PATTERN, type HostCatalogEntry } from "../src/shared/hosts.ts";
-import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import {
-  ACCOUNT_DRIVERS, accountDriverForSoftware, accountEnvironmentConflict, softwareAliasWarning, toLaunchAccount, type AccountDriver,
-  type LaunchAccount,
+  accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, softwareAliasWarning, toLaunchAccount, type AccountDriver,
+  type AgentAccount, type LaunchAccount,
 } from "../src/shared/accounts.ts";
 import {
-  EFFORTS,
   buildLaunchCommand,
-  buildRosterPaste,
   codexSessionTitle,
-  resolveLaunchTune,
   launchBlockText,
   softwareFamily,
+  type LaunchCommand,
+  type LaunchInput,
   type LaunchRole,
 } from "../src/shared/launch-prompt.ts";
+import {
+  MAX_ENVIRONMENTS, emptyTune, environmentKey, keptEnvironment, loadLaunchSettings, saveLaunchSettings, type LaunchSettings, type Tune,
+} from "./launch-settings.ts";
+import { conversationProblem, findLastConversations, resolvedAccountProblem, resumeSeat, withConversation } from "./resume-launch.ts";
+import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
+import { recordedHost } from "./restart-recovery.ts";
+import { rememberSessionPlaces } from "./launch-memory.ts";
 
-const STORE = "hivemind-launch";
+/** The Hivemind connection of a project on a host ("" for this Mac): each host's launches get its own MCP. */
+const contextKey = (slug: string, host: string) => `${slug}|${host}`;
 
-/**
- * One employee's Resume card: its software, model and effort, each empty to follow the sheet's, and the CLI
- * conversation to continue (empty starts a new one).
- */
-type Tune = { software: string; model: string; effort: string; conversation: string };
+/** An account as the Account selects list it: its label, and the command it runs when it names one (docs/accounts.md#command). */
+const accountOption = (account: AgentAccount) => account.command === account.driver ? account.label : `${account.label} (${account.command})`;
 
-type Saved = {
-  software: string;
-  extraFlags: string;
-  softwareUsed: string[];
-  model: string;
-  effort: string;
-  cdWorktree: boolean;
-  passProject: boolean;
-  adoptUntrusted: boolean;
-  role: LaunchRole;
-  seniority: Seniority;
-  focus: string;
-  resume: boolean;
-  resumeName: string;
-  allHives: boolean;
-  /** Per employee name, the Resume card's overrides; an empty field follows the sheet's own. */
-  tunes: Record<string, Tune>;
-  /** The Environment variables field's text per software (the Software field, trimmed). */
-  environments: Record<string, string>;
-  /** The Account select's pick per driver: an account id; absent follows the driver's policy. */
-  accountPins: Partial<Record<AccountDriver, string>>;
-  /** The Host select's pick (docs/remote-hosts.md#launch): a host id, or "" for this Mac. */
-  host: string;
-};
-
-const defaults: Saved = {
-  software: "codex",
-  extraFlags: "",
-  softwareUsed: ["codex"],
-  model: "",
-  effort: "",
-  cdWorktree: true,
-  passProject: true,
-  adoptUntrusted: true,
-  role: "brain",
-  seniority: "senior",
-  focus: "coord",
-  resume: false,
-  resumeName: "",
-  allHives: false,
-  tunes: {},
-  environments: {},
-  accountPins: {},
-  host: "",
-};
-
-/** Software names whose Environment variables are kept, and the characters of one field's text. */
-const MAX_ENVIRONMENTS = 24;
-const MAX_ENVIRONMENT_TEXT = 64 * 1024;
-
-/** The software an Environment variables text belongs to: the Software field as the launch uses it. */
-const environmentKey = (software: string) => software.trim() || "codex";
-
-/** The variables kept for `key`'s software, parsed: null when there are none. */
-function keptEnvironment(environments: Record<string, string>, key: string): { environment: Record<string, string> | null; error: string | null } {
-  const parsed = parseLaunchEnvironment(Object.hasOwn(environments, key) ? environments[key]! : "");
-  if (parsed.errors.length) return { environment: null, error: `Fix the environment variables of ${key} first: choose it as Software above` };
-  return { environment: Object.keys(parsed.environment).length ? parsed.environment : null, error: null };
-}
-
-function loadSaved(): Saved {
-  try {
-    const raw = localStorage.getItem(STORE);
-    if (!raw) return defaults;
-    const parsed = JSON.parse(raw) as Partial<Saved>;
-    const role = parsed.role === "worker" ? "worker" : "brain";
-    const seniority =
-      parsed.seniority === "junior" || parsed.seniority === "mid" || parsed.seniority === "senior"
-        ? parsed.seniority
-        : defaults.seniority;
-    const softwareUsed = Array.isArray(parsed.softwareUsed)
-      ? [...new Set(
-          parsed.softwareUsed
-            .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-            .map((s) => s.trim()),
-        )].slice(0, 12)
-      : defaults.softwareUsed;
-    const effort =
-      typeof parsed.effort === "string" && (EFFORTS as readonly string[]).includes(parsed.effort)
-        ? parsed.effort
-        : "";
-    const tunes: Record<string, Tune> = {};
-    if (parsed.tunes && typeof parsed.tunes === "object") {
-      for (const [name, raw] of Object.entries(parsed.tunes)) {
-        if (!name || !raw || typeof raw !== "object") continue;
-        const model = typeof raw.model === "string" ? raw.model.trim() : "";
-        const seatEffort =
-          typeof raw.effort === "string" && (EFFORTS as readonly string[]).includes(raw.effort) ? raw.effort : "";
-        const seatSoftware = typeof raw.software === "string" ? raw.software.trim() : "";
-        const conversation = typeof raw.conversation === "string" ? raw.conversation.trim() : "";
-        tunes[name] = { software: seatSoftware, model, effort: seatEffort, conversation };
-      }
-    }
-    const environments: Record<string, string> = {};
-    if (parsed.environments && typeof parsed.environments === "object" && !Array.isArray(parsed.environments)) {
-      for (const [name, text] of Object.entries(parsed.environments).slice(0, MAX_ENVIRONMENTS)) {
-        const key = name.trim();
-        if (key && key !== "__proto__" && typeof text === "string" && text.trim() && text.length <= MAX_ENVIRONMENT_TEXT) {
-          environments[key] = text;
-        }
-      }
-    }
-    const accountPins: Partial<Record<AccountDriver, string>> = {};
-    if (parsed.accountPins && typeof parsed.accountPins === "object") {
-      for (const driver of ACCOUNT_DRIVERS) {
-        const id = parsed.accountPins[driver];
-        if (typeof id === "string" && id.trim()) accountPins[driver] = id.trim();
-      }
-    }
-    return {
-      ...defaults,
-      software: typeof parsed.software === "string" && parsed.software.trim() ? parsed.software.trim() : "codex",
-      extraFlags: typeof parsed.extraFlags === "string" ? parsed.extraFlags : "",
-      softwareUsed: softwareUsed.length ? softwareUsed : defaults.softwareUsed,
-      model: typeof parsed.model === "string" ? parsed.model.trim() : "",
-      effort,
-      cdWorktree: parsed.cdWorktree !== false,
-      passProject: parsed.passProject !== false,
-      adoptUntrusted: parsed.adoptUntrusted !== false,
-      role,
-      seniority,
-      focus: typeof parsed.focus === "string" ? parsed.focus : defaults.focus,
-      resume: parsed.resume === true,
-      resumeName: typeof parsed.resumeName === "string" ? parsed.resumeName : "",
-      allHives: parsed.allHives === true,
-      tunes,
-      environments,
-      accountPins,
-      host: typeof parsed.host === "string" && HOST_ID_PATTERN.test(parsed.host) ? parsed.host : "",
-    };
-  } catch {
-    return defaults;
-  }
-}
-
-function persist(next: Saved) {
-  try {
-    localStorage.setItem(STORE, JSON.stringify(next));
-  } catch {
-    /* quota / private mode */
-  }
-}
-
-async function copyText(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return;
-  } catch {
-    /* fallback */
-  }
-  const el = document.createElement("textarea");
-  el.value = text;
-  el.style.position = "fixed";
-  el.style.left = "-9999px";
-  document.body.appendChild(el);
-  el.select();
-  const ok = document.execCommand("copy");
-  el.remove();
-  if (!ok) throw new Error("Could not copy");
-}
-
-export function LaunchSheet({
-  projects,
-  agents,
-  defaultProject,
-  onClose,
-  resumeAgentId,
-  resumeAliases = [],
-}: {
+type LaunchSheetProps = {
   projects: Project[];
   agents: Agent[];
   defaultProject: string;
   onClose: () => void;
   /** A fixed-agent panel resumes exactly this agent, with launch settings chosen afresh. */
   resumeAgentId?: string;
-  resumeAliases?: string[];
-}) {
-  const [initial] = useState(loadSaved);
+  /**
+   * Where the resumed agent's stopped session ran (Needs you): a host id, or null for this Mac; undefined when not known.
+   * The Host field starts there, not at the saved pick; a host no longer listed must be replaced deliberately.
+   */
+  resumeHost?: string | null;
+};
+
+/**
+ * Launch agent. The apps start each agent in its own tmux session through Hivemind Server's terminal broker; a plain
+ * browser has no broker, so there the sheet only says where launching happens.
+ */
+export function LaunchSheet(props: LaunchSheetProps) {
   // Hivemind.app registers the bridge before the page loads, so this never changes.
   const [native] = useState(() => inNativeApp());
+  return native ? <AppLaunchSheet {...props} /> : <LaunchNeedsApp onClose={props.onClose} />;
+}
+
+function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
+  return (
+    <Modal onClose={onClose}>
+      <div className="sheet launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
+        <header className="sheet-head">
+          <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>
+          <div>
+            <h2>Launch agent</h2>
+            <p>Launching needs the Hivemind macOS app.</p>
+          </div>
+          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="sheet-body">
+          <p className="help-p">
+            Hivemind.app starts each agent in its own tmux session on your Mac. Open this hive in Hivemind.app and choose
+            Launch agent there.
+          </p>
+          <p className="help-p">
+            An agent you start by hand in its own terminal joins through MCP by calling <code>join</code>: see Connecting agents in the guide.
+          </p>
+        </div>
+        <div className="row sheet-footer launch-footer">
+          <button type="button" className="launch-close" onClick={onClose}>Close</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId, resumeHost }: LaunchSheetProps) {
+  const [initial] = useState(loadLaunchSettings);
   const [software, setSoftware] = useState(resumeAgentId ? '' : initial.software);
   const [extraFlags, setExtraFlags] = useState(initial.extraFlags);
   const [softwareUsed, setSoftwareUsed] = useState(initial.softwareUsed);
@@ -235,7 +112,14 @@ export function LaunchSheet({
   const [focus, setFocus] = useState(initial.focus);
   const [resume, setResume] = useState(Boolean(resumeAgentId) || initial.resume);
   const [allHives, setAllHives] = useState(initial.allHives);
-  const [tunes, setTunes] = useState<Record<string, Tune>>(resumeAgentId ? {} : initial.tunes);
+  const [tunes, setTunes] = useState<Record<string, Tune>>(() => {
+    if (!resumeAgentId) return initial.tunes;
+    // A fixed agent's Resume chooses its settings afresh, but still resumes where it last ran.
+    const name = agents.find((agent) => agent.id === resumeAgentId)?.name;
+    // Needs you names where its stopped session ran; a host no longer listed then waits for Human to pick another.
+    const host = resumeHost !== undefined ? resumeHost ?? "" : name ? initial.tunes[name]?.host : undefined;
+    return name && host !== undefined ? { [name]: { ...emptyTune(), host } } : {};
+  });
   // Kept per software in this browser (never sent anywhere but with a launch); restored when that software is chosen.
   const [environments, setEnvironments] = useState<Record<string, string>>(initial.environments);
   const envKey = environmentKey(software);
@@ -246,63 +130,71 @@ export function LaunchSheet({
   const environment = !envError && envCount ? parsedEnv.environment : null;
   const [accountPins, setAccountPins] = useState<Partial<Record<AccountDriver, string>>>(initial.accountPins);
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
+  // Why the catalog could not be read: until it is, nothing is launched whose account must be checked.
+  const [accountsError, setAccountsError] = useState<string | null>(null);
   const [accountNote, setAccountNote] = useState<string | null>(null);
+  const mounted = useRef(true);
   // The remote hosts Hivemind Server reported (docs/remote-hosts.md#launch). With none the sheet shows no Host field and
-  // launches on this Mac, as before hosts.
+  // launches on this Mac, as before hosts. Until they are read, a launch whose host is a remote one waits.
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
-  const [hostPick, setHostPick] = useState(initial.host);
-  const [copied, setCopied] = useState<string | null>(null);
-  // Pasted per launch and sent only to the app with the launch (docs/terminal-broker.md#launch-secrets): never saved,
-  // never in the copied text, cleared after a launch that started and when the sheet closes.
-  const [opencodeKey, setOpencodeKey] = useState("");
+  const [hostsRead, setHostsRead] = useState<{ done: boolean; error: string | null }>({ done: false, error: null });
+  // Where a resumed agent's stopped session ran (Needs you) holds over the saved pick.
+  const [hostPick, setHostPick] = useState(resumeHost === undefined ? initial.host : resumeHost ?? "");
+  // The launch button that last started sessions, which says so for a moment.
+  const [done, setDone] = useState<string | null>(null);
   const terminals = useTerminalState();
-  // Terminal.app is the Mac's. The iPhone/iPad app starts sessions on the Mac and shows them in the page instead.
-  const terminalApp = native && onMacDesktop(terminals.platform);
-  // Off the Mac, after a launch: the sheet gives way to the sessions, opened on the one it started.
-  const [started, setStarted] = useState<{ session: string | null } | null>(null);
   const [fromTemplate, setFromTemplate] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState<{ error: boolean; text: string } | null>(null);
-  const copiedTimer = useRef<number | null>(null);
+  const doneTimer = useRef<number | null>(null);
   // A Resume card's Software as it was when focused, so leaving it can tell a change of CLI.
   const cardSoftwareAtFocus = useRef("");
-  // Only the apps launch on a host; a pick of a host that is gone falls back to this Mac.
-  const host = native ? hosts.find((entry) => entry.id === hostPick) ?? null : null;
+  // A pick of a host that is gone falls back to this Mac.
+  const host = hosts.find((entry) => entry.id === hostPick) ?? null;
   const hostId = host?.id ?? null;
+  const hostLabel = (id: string) => id ? hosts.find((entry) => entry.id === id)?.label ?? "another Mac" : "This Mac";
+  const cloneFlow = useCloneFlow(hosts);
+  // The Hivemind connection of each project on each host a launch goes to, by contextKey.
   const [contexts, setContexts] = useState<Record<string, LaunchContext>>({});
   const [contextErrors, setContextErrors] = useState<Record<string, string>>({});
-  const launchContext = contexts[projectSlug];
-  const contextError = contextErrors[projectSlug];
-  useEffect(() => {
-    let active = true;
-    setContexts({});
-    setContextErrors({});
-    // A host's launches get its own MCP, so the contexts follow the Host field.
-    for (const project of projects) {
-      api.launchContext(project.slug, hostId)
-        .then((context) => { if (active) setContexts((old) => ({ ...old, [project.slug]: context })); })
-        .catch((error) => { if (active) setContextErrors((old) => ({ ...old, [project.slug]: String(error.message || error) })); });
-    }
-    return () => { active = false; };
-  }, [projects.map((p) => p.id + ":" + p.slug).join("|"), hostId]);
+  const requestedContexts = useRef(new Set<string>());
+  const launchContext = contexts[contextKey(projectSlug, hostId ?? "")];
+  const contextError = contextErrors[contextKey(projectSlug, hostId ?? "")];
 
-  useEffect(() => {
-    let active = true;
-    // Without the list the sheet shows no Account select and launches as before, with no account.
+  // Without the list the sheet shows no Account select; an explicit pin is still resolved by the server, each new
+  // session's command is built under the account the server answers (docs/accounts.md#command), and a conversation
+  // whose account matters waits for the list. Retry reads it again.
+  const loadAccounts = () => {
+    setAccountsError(null);
     api.accounts()
-      .then((view) => { if (active) setAccounts(view); })
-      .catch(() => undefined);
-    // Without it, no Host field: every launch is this Mac's.
-    if (native) {
-      api.hosts()
-        .then((view) => { if (active) setHosts(view.hosts); })
-        .catch(() => undefined);
-    }
-    return () => { active = false; };
+      .then((view) => { if (mounted.current) setAccounts(view); })
+      .catch((error: Error) => { if (mounted.current) setAccountsError(String(error.message || error)); });
+  };
+  useEffect(() => {
+    mounted.current = true;
+    loadAccounts();
+    // Without it, no Host field; a launch remembered on a remote host waits for it.
+    api.hosts()
+      .then((view) => { if (mounted.current) { setHosts(view.hosts); setHostsRead({ done: true, error: null }); } })
+      .catch((error: Error) => { if (mounted.current) setHostsRead({ done: true, error: String(error.message || error) }); });
+    return () => { mounted.current = false; };
   }, []);
+  const hostsKnown = hostsRead.done && hostsRead.error === null;
+  /** Why a launch on host `id` ("" this Mac) cannot be checked or go there now, or null. */
+  const hostAvailability = (id: string): string | null => {
+    if (!id) return null;
+    if (!hostsKnown) {
+      return hostsRead.error
+        ? `Cannot read the hosts (${hostsRead.error}), so its host cannot be checked. Pick This Mac, or try again later.`
+        : "Reading the hosts…";
+    }
+    const entry = hosts.find((item) => item.id === id);
+    if (!entry) return "It last ran on a host that is no longer configured in Hivemind Server: pick a Host.";
+    return entry.online ? null : `${entry.label} is offline. Pick another Host, or launch when Hivemind Server is connected to it again.`;
+  };
 
   useEffect(() => () => {
-    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
+    if (doneTimer.current !== null) window.clearTimeout(doneTimer.current);
   }, []);
 
   useEffect(() => {
@@ -317,6 +209,42 @@ export function LaunchSheet({
   useEffect(() => {
     if (!pathDirty) setWorkspacePath(registeredPath);
   }, [registeredPath, pathDirty]);
+
+  /**
+   * The live session the broker recorded for `agent` (ownsSession): its own, or a new agent's it reported. Another
+   * employee's session never counts, whatever the agent reported.
+   */
+  const ownSession = (agent: Agent) => terminals.native && terminals.broker === "connected" && terminals.sessions
+    ? ownedLiveSession(agent, terminals.sessions) : null;
+  // Each employee resumes where it last ran (docs/remote-hosts.md#launch): the host of its running session, else its
+  // card's Host (where Find last conversations found its conversation, where it last ran, or the card's pick), else the
+  // host a restart took its session on (docs/terminal-broker.md#restart-recovery), else, with no known location, the
+  // sheet's Host. A known host stays while the hosts are read, and when it is no longer configured: the card says so,
+  // and only Human picks another.
+  const cardHost = (agent: Agent): string => {
+    const live = ownSession(agent);
+    if (live) return live.host ?? "";
+    const own = tunes[agent.name]?.host ?? recordedHost(agent, terminals.recovery);
+    if (own !== undefined) return own;
+    return hostsKnown ? hostId ?? "" : hostPick;
+  };
+
+  // An employee seen running in its own session is where its card resumes next time, even once that session ends while
+  // the sheet is open (docs/remote-hosts.md#launch).
+  useEffect(() => {
+    if (resumeAgentId) return;
+    const moved: Record<string, string> = {};
+    for (const agent of agents) {
+      const live = (agent.role === "brain" || agent.role === "worker") ? ownSession(agent) : null;
+      if (live && tunes[agent.name]?.host !== (live.host ?? "")) moved[agent.name] = live.host ?? "";
+    }
+    if (Object.keys(moved).length === 0) return;
+    setTunes((old) => {
+      const next = { ...old };
+      for (const [name, host] of Object.entries(moved)) next[name] = { ...emptyTune(), ...old[name], host };
+      return next;
+    });
+  }, [terminals.sessions, terminals.broker, agents]);
 
   const roster = useMemo(() => {
     const slug = project?.slug ?? projectSlug;
@@ -344,12 +272,24 @@ export function LaunchSheet({
     adoptUntrusted,
   };
 
+  // The pinned account as the preview runs under it: its command, when it names one, runs in place of Software's
+  // (docs/accounts.md#command). With Auto the server picks at Launch, so the preview has none.
+  const pinnedAccount = (name: string, pin: string): LaunchAccount | null => {
+    const driver = accountDriverForSoftware(name);
+    const pinned = driver && pin ? accounts?.accounts.find((account) => account.driver === driver && account.id === pin) : undefined;
+    return pinned ? toLaunchAccount(pinned) : null;
+  };
+  const sheetPin = (name: string): string => {
+    const driver = accountDriverForSoftware(name);
+    return driver ? accountPins[driver] ?? "" : "";
+  };
+
   const built = useMemo(() => {
     try {
       if (contextError) throw new Error(contextError);
-      const launch = buildLaunchCommand({
+      const input: LaunchInput = {
         ...shared,
-        ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug), role),
+        ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug)),
         workspacePath,
         projectSlug: project?.slug ?? projectSlug,
         hiveName,
@@ -357,13 +297,31 @@ export function LaunchSheet({
         seniority: role === "worker" ? seniority : null,
         focus,
         resume: false,
-      });
+      };
+      // Built again at Launch under the account the server picks, which decides the command.
+      const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...input, account });
+      const launch = build(pinnedAccount(software, sheetPin(software)));
       if (envError) throw new Error(envError);
-      return { ok: true as const, launch, text: launchBlockText(launch, environment) };
+      return { ok: true as const, launch, build, text: launchBlockText(launch, environment) };
     } catch (e) {
       return { ok: false as const, error: String((e as Error).message || e) };
     }
-  }, [software, extraFlags, model, effort, workspacePath, cdWorktree, project, projects, projectSlug, hiveName, passProject, role, seniority, focus, adoptUntrusted, launchContext, contextError, environment, envError]);
+  }, [software, extraFlags, model, effort, workspacePath, cdWorktree, project, projects, projectSlug, hiveName, passProject, role, seniority, focus, adoptUntrusted, launchContext, contextError, environment, envError, accounts, accountPins]);
+
+  // The connections the launches need: the selected project's on the sheet's Host, and each employee's on its card's.
+  const neededContexts = [...new Set([contextKey(project?.slug ?? projectSlug, hostId ?? ""),
+    ...(resume ? roster.map((agent) => contextKey(agent.project ?? projectSlug, cardHost(agent))) : [])])];
+  useEffect(() => {
+    for (const key of neededContexts) {
+      if (requestedContexts.current.has(key)) continue;
+      requestedContexts.current.add(key);
+      const [slug, onHost] = key.split("|") as [string, string];
+      if (!projects.some((p) => p.slug === slug)) continue;
+      api.launchContext(slug, onHost || null)
+        .then((context) => setContexts((old) => ({ ...old, [key]: context })))
+        .catch((error) => setContextErrors((old) => ({ ...old, [key]: String(error.message || error) })));
+    }
+  }, [neededContexts.join(" "), projects.map((p) => p.id + ":" + p.slug).join("|")]);
 
   const resumeBlocks = useMemo(() => {
     return roster.map((agent) => {
@@ -373,45 +331,40 @@ export function LaunchSheet({
         pathDirty && hive?.slug === selectedSlug
           ? workspacePath
           : (hive?.worktree ?? (hive?.slug === selectedSlug ? workspacePath : ""));
+      const onHost = cardHost(agent);
+      const key = contextKey(hive?.slug ?? "", onHost);
+      // A running employee's session is reused and keeps its account, so its launch has none: if that session ended
+      // before the launch reaches the app, what starts is Software's own command, never an account's without it.
+      const kept = ownSession(agent) !== null;
       const seatSoftware = tunes[agent.name]?.software.trim() || software;
-      // Another CLI starts from its own defaults: the model and extra flags above are for the Software field's.
-      const sameFamily = softwareFamily(seatSoftware) === softwareFamily(software);
-      const seat = resolveLaunchTune(sameFamily ? { model, effort } : { model: "", effort: "" }, tunes[agent.name]);
-      const seatKey = environmentKey(seatSoftware);
-      const seatEnv = seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey);
-      const base = { agent, hive, software: seatSoftware, environment: seatEnv.environment };
-      try {
-        if (agent.role !== "brain" && agent.role !== "worker") {
-          return { ...base, ok: false as const, error: "not an agent", text: "" };
-        }
-        if (contextErrors[hive?.slug ?? ""]) throw new Error(contextErrors[hive!.slug]);
-        const launch = buildLaunchCommand({
-          ...shared,
-          software: seatSoftware,
-          extraFlags: sameFamily ? extraFlags : "",
-          conversation: tunes[agent.name]?.conversation,
-          ...projectLaunchTools(contexts[hive?.slug ?? ""], hive, agent.role),
-          model: seat.model,
-          effort: seat.effort,
-          workspacePath: path,
-          projectSlug: hive?.slug ?? agent.project ?? projectSlug,
-          hiveName: hive?.name ?? "",
-          role: agent.role,
-          seniority: agent.role === "worker" ? agent.seniority : null,
-          focus: agent.focus,
-          resume: true,
-          resumeName: agent.name,
-        });
-        if (seatEnv.error) throw new Error(seatEnv.error);
-        return { ...base, ok: true as const, launch, text: launchBlockText(launch, seatEnv.environment) };
-      } catch (e) {
-        return { ...base, ok: false as const, error: String((e as Error).message || e), text: "" };
-      }
+      const driver = accountDriverForSoftware(seatSoftware);
+      const pin = driver ? tunes[agent.name]?.account ?? accountPins[driver] ?? "" : "";
+      const seat = resumeSeat({
+        agent, hive, projectSlug, shared, tune: tunes[agent.name], context: contexts[key], contextError: contextErrors[key],
+        workspacePath: path, account: kept ? null : pinnedAccount(seatSoftware, pin),
+        environmentFor: (seatKey) => seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey),
+      });
+      return { ...seat, agent, hive, host: onHost, text: seat.ok ? seat.text : "" };
     });
-  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments]);
+  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, hosts, hostId, hostPick, hostsKnown, terminals, agents, accounts, accountPins]);
 
-  const remember = (patch: Partial<Saved> = {}) => {
-    const next: Saved = {
+  /**
+   * The cards to keep. A fixed agent's Resume starts from an empty card: it keeps every other employee's card as stored,
+   * and of its own only where it resumes.
+   */
+  const savedTunes = (next: Record<string, Tune>): Record<string, Tune> => {
+    const stored = loadLaunchSettings().tunes;
+    // Cards stored meanwhile (where an employee runs, kept by the app while the sheet is open) stay.
+    if (!resumeAgentId) return { ...stored, ...next };
+    const out = { ...stored };
+    for (const [name, card] of Object.entries(next)) {
+      if (card.host !== undefined) out[name] = { ...emptyTune(), ...stored[name], host: card.host };
+    }
+    return out;
+  };
+
+  const remember = (patch: Partial<LaunchSettings> = {}) => {
+    const next: LaunchSettings = {
       software: (patch.software ?? software).trim() || "codex",
       extraFlags: patch.extraFlags ?? extraFlags,
       softwareUsed: patch.softwareUsed ?? softwareUsed,
@@ -426,12 +379,12 @@ export function LaunchSheet({
       resume: patch.resume ?? resume,
       resumeName: "",
       allHives: patch.allHives ?? allHives,
-      tunes: patch.tunes ?? tunes,
+      tunes: savedTunes(patch.tunes ?? tunes),
       environments: patch.environments ?? environments,
       accountPins: patch.accountPins ?? accountPins,
       host: patch.host ?? hostPick,
     };
-    persist(next);
+    saveLaunchSettings(next);
   };
 
   const setEnvText = (text: string) => {
@@ -445,62 +398,48 @@ export function LaunchSheet({
   };
 
   const setTune = (name: string, patch: Partial<Tune>) => {
-    const next = {
-      ...tunes,
-      [name]: { software: tunes[name]?.software ?? "", model: tunes[name]?.model ?? "", effort: tunes[name]?.effort ?? "",
-        conversation: tunes[name]?.conversation ?? "", ...patch },
-    };
+    const card: Tune = { ...emptyTune(), ...tunes[name], ...patch };
+    // An account pin of "" follows the sheet's Account again.
+    if (!card.account) delete card.account;
+    const next = { ...tunes, [name]: card };
     setTunes(next);
     remember({ tunes: next });
   };
 
-  // Resume cards: each employee's last CLI conversation, found in this Mac's transcripts and, in the apps, in each online
-  // host's (docs/remote-hosts.md#conversations), fills its card. The newest wins, and a host's carries that host.
+  // Resume cards: each employee's last CLI conversation, found in this Mac's transcripts and in each online host's
+  // (docs/remote-hosts.md#conversations). The newest wins; its card follows it: the host whose transcripts hold it,
+  // the account whose config folder holds it (docs/accounts.md#resuming-a-conversation) and the command that reaches it.
   const [conversationNote, setConversationNote] = useState<string | null>(null);
   const findConversations = () => {
     setConversationNote("Looking for the last conversations…");
-    const hub = native ? terminalHub() : null;
     const scanned = roster.map((agent) => ({ id: agent.id, name: agent.name,
       worktree: projects.find((p) => p.slug === agent.project)?.worktree ?? null }));
-    const onHosts = hub ? hosts.filter((entry) => entry.online) : [];
-    const missed: string[] = [];
-    const fromHosts = onHosts.map((entry) => hub!.findConversations(entry.id, scanned)
-      .catch((error: Error) => { missed.push(`${entry.label} (${error.message})`); return {}; }));
-    Promise.all([api.agentConversations().then(({ conversations }) => conversations), ...fromHosts])
-      .then((lists) => {
-        const conversations: Record<string, CliConversation> = {};
-        for (const list of lists) {
-          for (const [id, found] of Object.entries(list)) {
-            if (!conversations[id] || found.at > conversations[id]!.at) conversations[id] = found;
-          }
-        }
-        const above = software.trim() || "codex";
+    findLastConversations({ agents: scanned, local: true, hosts, hub: terminalHub(), accounts: accounts?.accounts ?? [] })
+      .then(({ conversations, missed }) => {
+        let above = software.trim() || "codex";
         const next = { ...tunes };
+        // The fixed-agent panel hides the card's own Software: there the Software field itself takes what the
+        // conversation needs, so the one field shown is what runs.
+        const top: Partial<LaunchSettings> = {};
         let filled = 0;
-        // Employees whose conversation is on another host than the Host field's: resuming them here needs its files.
-        const elsewhere = new Map<string, string[]>();
         for (const agent of roster) {
           const found = conversations[agent.id];
-          const tune = next[agent.name] ?? { software: "", model: "", effort: "", conversation: "" };
           if (!found) continue;
-          // A conversation lives in one CLI home, which its own command reaches (claude2, codex-tw, agent…).
-          const current = tune.software.trim() || above;
-          const seat = found.software === current ? tune.software.trim() : found.software === above ? "" : found.software;
-          // Another kind of CLI has other models: the card's model starts again from that CLI's default.
-          const sameKind = softwareFamily(found.software) === softwareFamily(current);
-          next[agent.name] = { ...tune, software: seat, conversation: found.id, ...(sameKind ? {} : { model: "", effort: "" }) };
-          filled++;
-          if ((found.host ?? null) !== hostId) {
-            const where = found.host ? hosts.find((entry) => entry.id === found.host)?.label ?? "another Mac" : "This Mac";
-            elsewhere.set(where, [...elsewhere.get(where) ?? [], agent.name]);
+          const card = next[agent.name] ?? emptyTune();
+          // Of the accounts that hold it, the one it last ran under.
+          const followed = withConversation(card, found, above, { preferred: card.lastAccount, catalog: accounts?.accounts });
+          if (resumeAgentId && followed.software && followed.software !== above) {
+            if (softwareFamily(followed.software) !== softwareFamily(above)) Object.assign(top, { model: "", effort: "" });
+            top.software = above = followed.software;
           }
+          next[agent.name] = resumeAgentId ? { ...followed, software: "" } : followed;
+          filled++;
         }
+        if (top.software !== undefined) setSoftware(top.software);
+        if (top.model !== undefined) { setModel(""); setEffort(""); }
         setTunes(next);
-        remember({ tunes: next });
+        remember({ tunes: next, ...top });
         const notes = [`Found the last conversation of ${filled} of ${roster.length} employees.`];
-        for (const [where, names] of elsewhere) {
-          notes.push(`${names.join(", ")} last talked on ${where}: pick that Host to resume there, or copy the conversation's files first.`);
-        }
         if (missed.length) notes.push(`Could not look on ${missed.join(", ")}.`);
         setConversationNote(notes.join(" "));
       })
@@ -517,133 +456,153 @@ export function LaunchSheet({
     remember({ software: name, softwareUsed: used });
   };
 
-  const markCopied = (key: string) => {
-    setCopied(key);
-    if (copiedTimer.current !== null) window.clearTimeout(copiedTimer.current);
-    copiedTimer.current = window.setTimeout(() => {
-      copiedTimer.current = null;
-      setCopied((cur) => (cur === key ? null : cur));
+  const markDone = (key: string) => {
+    setDone(key);
+    if (doneTimer.current !== null) window.clearTimeout(doneTimer.current);
+    doneTimer.current = window.setTimeout(() => {
+      doneTimer.current = null;
+      setDone((cur) => (cur === key ? null : cur));
     }, 1600);
   };
 
-  const onCopy = async (text: string, key: string) => {
-    try {
-      await copyText(text);
-    } catch {
-      return;
-    }
-    rememberSoftware();
-    markCopied(key);
-  };
-
   const seatTitle = (hive: string, agent: string) => codexSessionTitle(hive, agent) || agent;
-  const allText = buildRosterPaste(
-    resumeBlocks
-      .filter((b) => b.ok)
-      .map((b) => ({
-        title: seatTitle(b.hive?.name ?? "", b.agent.name),
-        text: b.text,
-      })),
-  );
 
-  const canCopyOne = built.ok && projects.length > 0;
+  const canLaunchOne = built.ok && projects.length > 0;
   // What the launches run: with Resume, each employee's card can choose its own.
   const launchSoftware = resume ? resumeBlocks.map((b) => b.software) : [software];
-  // Only where the page can launch (the apps) and only for OpenCode, whose opencode-go and Zen providers read it.
-  const showOpencodeKey = native && launchSoftware.some((name) => softwareFamily(name) === "opencode");
-  // Only where launches run in tmux (the apps): without env_vars a Codex agent never reports its session.
-  // A launch on a host passes env_vars on the command line (codexMcpOverrides).
-  const showCodexEnvHint = native && !hostId && launchSoftware.some((name) => softwareFamily(name) === "codex");
-  useEffect(() => { if (!showOpencodeKey) setOpencodeKey(""); }, [showOpencodeKey]);
-  const opencodeKeyValue = showOpencodeKey ? opencodeKey.trim() : "";
-  const opencodeKeyProblem = opencodeKeyValue ? terminalSecretProblem(opencodeKeyValue) : null;
-  const secrets: { secrets?: TerminalLaunchSecrets } = opencodeKeyValue ? { secrets: { OPENCODE_API_KEY: opencodeKeyValue } } : {};
+  // Launches run in tmux: without env_vars a Codex agent never reports its session. A launch on a host passes env_vars
+  // on its command line (codexMcpOverrides), so only a Codex launch on this Mac needs its home's config.toml to list
+  // them: a new launch goes to the Host field's host, a resumed employee to its card's.
+  const launchHosts = resume ? resumeBlocks.map((b) => ({ software: b.software, host: b.host }))
+    : [{ software, host: hostsKnown ? hostId ?? "" : hostPick }];
+  const showCodexEnvHint = launchHosts.some((launch) => !launch.host && softwareFamily(launch.software) === "codex");
   // Beside the command, never in it: the app hands them to the session through its private launch file.
   const launchEnv: { environment?: Record<string, string> } = environment ? { environment } : {};
-  const close = () => {
-    setOpencodeKey("");
-    onClose();
-  };
+  // Running by the broker's record, as the launch would reuse it: a session another employee's record names is not its.
   const targetSession = resumeAgentId && roster[0]
-    ? verifiedStopSession(roster[0], agents, terminals, resumeAliases) ? 'running'
-      : agentRuntime(roster[0], { agents }, terminals).sessionState : null;
-  const canCopyAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok) &&
-    (!resumeAgentId || Boolean(software.trim()) && targetSession !== 'running');
-  const canCopyResumeCard = !resumeAgentId || Boolean(software.trim()) && targetSession !== 'running';
+    ? ownSession(roster[0]) || verifiedStopSession(roster[0], agents, terminals) ? 'running' : 'not-running' : null;
 
-  // Every launch of the sheet goes to the Host field's host; none for this Mac, so the launch is as before hosts.
+  // A new launch goes to the Host field's host; none for this Mac, so the launch is as before hosts. A remembered host
+  // waits for the hosts to be read; one that is gone then falls back to this Mac.
   const onHost: { host?: string } = hostId ? { host: hostId } : {};
-  const hostProblem = host && !host.online ? `${host.label} is offline. Launch when Hivemind Server is connected to it again.` : null;
-  const runningAgents = resume ? roster.filter((agent) => agentRuntime(agent, { agents }, terminals).sessionState === "running") : [];
+  const hostProblem = hostPick && !hostsKnown
+    ? hostsRead.error ? `Cannot read the hosts (${hostsRead.error}): pick This Mac, or try again later.` : "Reading the hosts…"
+    : host && !host.online ? `${host.label} is offline. Launch when Hivemind Server is connected to it again.` : null;
+  // Running by the broker's record, so the launch reuses it and keeps its account.
+  const runningAgents = resume ? roster.filter((agent) => ownSession(agent) !== null) : [];
   const running = new Set(runningAgents.map((agent) => agent.id));
-  // Hivemind.app only: the same launches as the copied text, each in its own tmux session (reused when that
-  // employee's is still running), optionally with a Terminal window attached. Each keeps the software it runs, for its
-  // account, and whether it reuses a running session, which keeps the account it started with.
-  const seats: { launch: TerminalSessionLaunch; software: string; kept: boolean }[] = resume
-    ? (canCopyAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), launch: {
-        project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
-        title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
-        // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
-        session: agentTerminalSession(b.agent),
-        ...(softwareFamily(b.software) === "opencode" ? secrets : {}),
-        // Beside the command, never in it: the app hands them to the session through its private launch file.
-        ...(b.environment ? { environment: b.environment } : {}),
-        ...onHost,
-      } }] : []) : [])
-    : (canCopyOne && built.ok
-      ? [{ software, kept: false, launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
-          ...built.launch, ...secrets, ...launchEnv, ...onHost } }] : []);
-  const terminalLaunches = seats.map((seat) => seat.launch);
   const driversWithAccounts = new Set<AccountDriver>(accounts?.accounts.map((account) => account.driver) ?? []);
   // A hint only: an alias such as codex2 still launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(software, driversWithAccounts);
   const accountsOf = (driver: AccountDriver) => accounts?.accounts.filter((account) => account.driver === driver) ?? [];
-  // One Account select per driver the launches run, the Software field's first. An employee whose session still runs
-  // keeps its account, so a driver is resolved only for the launches that start a session.
-  const accountDrivers = [...new Set(launchSoftware.map(accountDriverForSoftware))]
-    .filter((driver): driver is AccountDriver => driver !== null && driversWithAccounts.has(driver));
+  /** The account a card launches with: its own pin, else the sheet's for its driver; "" for the driver's policy. */
+  const cardPin = (name: string, driver: AccountDriver) => tunes[name]?.account ?? accountPins[driver] ?? "";
+  // Why a card cannot resume where it would launch: its host is not known yet, gone or offline, or its conversation is
+  // not there (docs/accounts.md#resuming-a-conversation). A running employee keeps its session, and so is never refused.
+  const catalogProblem = accountsError
+    ? `Cannot read the accounts (${accountsError}), so the account that reaches this conversation cannot be checked.`
+    : "Reading the accounts…";
+  const cardProblems = new Map<string, string>();
+  if (resume) {
+    for (const block of resumeBlocks) {
+      if (running.has(block.agent.id)) continue;
+      const driver = accountDriverForSoftware(block.software);
+      const problem = hostAvailability(block.host)
+        ?? conversationProblem({ tune: tunes[block.agent.name], software: block.software, host: block.host,
+            pin: driver ? cardPin(block.agent.name, driver) : "", catalog: accounts?.accounts ?? null, hostLabel, catalogProblem });
+      if (problem) cardProblems.set(block.agent.id, problem);
+    }
+  }
+  const cardProblem = resume ? [...cardProblems].map(([id, problem]) => `${roster.find((agent) => agent.id === id)?.name}: ${problem}`)[0] ?? null : null;
+  const canLaunchAll = resume && resumeBlocks.length > 0 && resumeBlocks.every((b) => b.ok) && cardProblems.size === 0 &&
+    (!resumeAgentId || Boolean(software.trim()) && targetSession !== 'running');
+  // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
+  // optionally with a Terminal window attached. Each keeps the software it runs and the account pin it resolves, for its
+  // account, its card's employee, and whether it reuses a running session, which keeps the account it started with.
+  type Seat = { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
+    build: (account: LaunchAccount | null) => LaunchCommand };
+  const seats: Seat[] = resume
+    ? (canLaunchAll ? resumeBlocks.flatMap((b) => {
+        if (!b.ok) return [];
+        const driver = accountDriverForSoftware(b.software);
+        return [{ software: b.software, kept: running.has(b.agent.id), name: b.agent.name, pin: driver ? cardPin(b.agent.name, driver) : "",
+          build: b.build, launch: {
+            project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
+            title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
+            // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
+            session: agentTerminalSession(b.agent),
+            // Beside the command, never in it: the app hands them to the session through its private launch file.
+            ...(b.environment ? { environment: b.environment } : {}),
+            ...(b.host ? { host: b.host } : {}),
+          } }];
+      }) : [])
+    : (canLaunchOne && built.ok
+      ? [{ software, kept: false, name: null, pin: sheetPin(software), build: built.build,
+          launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
+            ...built.launch, ...launchEnv, ...onHost } }] : []);
+  const terminalLaunches = seats.map((seat) => seat.launch);
+  // One Account select per driver the launches run, the Software field's first: a driver with accounts, or one the sheet
+  // pins, so a pin whose account is gone shows as removed and can be cleared. Only once the catalog is read. An employee
+  // whose session still runs keeps its account, so a driver is resolved only for the launches that start a session.
+  const accountDrivers = accounts ? [...new Set(launchSoftware.map(accountDriverForSoftware))]
+    .filter((driver): driver is AccountDriver => driver !== null && (driversWithAccounts.has(driver) || Boolean(accountPins[driver]))) : [];
   const accountKept = runningAgents.length > 0;
-  const startingSoftware = resume ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => b.software) : [software];
-  const neededDrivers = accountDrivers.filter((driver) => startingSoftware.some((name) => accountDriverForSoftware(name) === driver));
   // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
-  const standIn = (driver: AccountDriver) => accountsOf(driver).find((account) => account.id === accountPins[driver]) ?? accountsOf(driver)[0];
-  const accountConflict = native ? (resume
-    ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => ({ software: b.software, environment: b.environment }))
-    : [{ software, environment }])
+  const standIn = (driver: AccountDriver, pin: string) => accountsOf(driver).find((account) => account.id === pin) ?? accountsOf(driver)[0];
+  const accountConflict = (resume
+    ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => ({ software: b.software, environment: b.environment, name: b.agent.name }))
+    : [{ software, environment, name: null }])
     .map((seat) => {
       const driver = accountDriverForSoftware(seat.software);
-      const account = driver && neededDrivers.includes(driver) ? standIn(driver) : undefined;
-      const secretNames = softwareFamily(seat.software) === "opencode" ? Object.keys(secrets.secrets ?? {}) : [];
-      return account ? accountEnvironmentConflict(seat.environment ?? {}, secretNames, toLaunchAccount(account)) : null;
+      const account = driver && driversWithAccounts.has(driver)
+        ? standIn(driver, seat.name ? cardPin(seat.name, driver) : accountPins[driver] ?? "") : undefined;
+      return account ? accountEnvironmentConflict(seat.environment ?? {}, [], toLaunchAccount(account)) : null;
     })
-    .find(Boolean) ?? null : null;
-  /** On Launch: the account each driver's new sessions start under (docs/accounts.md). A driver without accounts launches as before. */
+    .find(Boolean) ?? null;
+  // With Auto the policy picks at Launch, so the preview shows Software's own command: say which accounts run another.
+  const autoCommandNotes = [...new Set(seats.flatMap((seat) => {
+    const driver = accountDriverForSoftware(seat.software);
+    return driver && !seat.kept && !seat.pin && driversWithAccounts.has(driver) ? [driver] : [];
+  }))].map((driver) => autoCommandNote(accountsOf(driver), driver)).filter((note): note is string => note !== null);
+  /**
+   * On Launch: the account each new session starts under (docs/accounts.md), one resolve per driver and pin: a card's
+   * own pin, else the sheet's Account. An explicit pin is always resolved (a removed account is refused, never skipped),
+   * and so is every driver while the catalog is not read; a driver the catalog has no account for launches as before.
+   * Each account must still hold the conversation its card continues.
+   */
   const resolveLaunchAccounts = async (): Promise<
-    { ok: true; accounts: Partial<Record<AccountDriver, LaunchAccount>>; text: string | null } | { ok: false; text: string }
+    { ok: true; accounts: Map<string, LaunchAccount>; text: string | null } | { ok: false; text: string }
   > => {
-    const picked: Partial<Record<AccountDriver, LaunchAccount>> = {};
+    const picked = new Map<string, LaunchAccount>();
+    const resolved = new Set<string>();
     const notes: string[] = [];
-    if (!native) return { ok: true, accounts: picked, text: null };
-    for (const driver of neededDrivers) {
-      const { selection } = await api.resolveAccount({ driver, accountId: accountPins[driver] || null, record: true });
-      const outcome = accountOutcome(selection, driver, Date.now());
-      if (!outcome.ok) return outcome;
-      if (outcome.account) picked[driver] = outcome.account;
-      if (outcome.text) notes.push(outcome.text);
+    for (const seat of seats) {
+      const driver = accountDriverForSoftware(seat.software);
+      const key = `${driver}|${seat.pin}`;
+      if (seat.kept || !driver || (!seat.pin && accounts !== null && !driversWithAccounts.has(driver))) continue;
+      if (!resolved.has(key)) {
+        resolved.add(key);
+        const { selection } = await api.resolveAccount({ driver, accountId: seat.pin || null, record: true });
+        const outcome = accountOutcome(selection, driver, Date.now());
+        if (!outcome.ok) return outcome;
+        if (outcome.account) picked.set(key, outcome.account);
+        if (outcome.text && !notes.includes(outcome.text) && notes.length < 16) notes.push(outcome.text);
+      }
+      const problem = seat.name ? resolvedAccountProblem(tunes[seat.name], picked.get(key) ?? null) : null;
+      if (problem) return { ok: false, text: `${seat.name}: ${problem}` };
     }
     return { ok: true, accounts: picked, text: notes.join("\n") || null };
   };
 
-  const terminalBlock = native ? terminalBlocker(terminals) : null;
-  const terminalProblem = terminalBlock?.message ?? hostProblem ??
+  const terminalBlock = terminalBlocker(terminals);
+  const terminalProblem = terminalBlock?.message ?? (resume ? null : hostProblem) ?? cardProblem ??
     (terminalLaunches.length ? terminalSessionLaunchProblem(terminalLaunches) : null);
-  const canLaunchTerminal = native && terminalLaunches.length > 0 && !terminalProblem && !accountConflict && !launching;
+  const canLaunchTerminal = terminalLaunches.length > 0 && !terminalProblem && !accountConflict && !launching;
   const many = terminalLaunches.length > 1;
   const terminalKey = resume ? "terminal-all" : "terminal-one";
   const backgroundKey = resume ? "background-all" : "background-one";
-  const terminalLabel = copied === terminalKey ? "Opened" : many ? `Open ${terminalLaunches.length} terminals` : "Open in Terminal";
-  const backgroundLabel = !terminalApp ? (launching ? "Launching…" : many ? `Start ${terminalLaunches.length} on Mac` : "Start on Mac")
-    : copied === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
+  const terminalLabel = done === terminalKey ? "Opened" : many ? `Open ${terminalLaunches.length} terminals` : "Open in Terminal";
+  const backgroundLabel = done === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
   const describeLaunch = (launches: TerminalSessionLaunch[], result: TerminalLaunched) => {
     if (result.errors.length) {
       return { error: true, text: result.errors.map((e) => `${launches[e.index]?.title ?? "Launch"}: ${e.message}`).join("\n") };
@@ -667,26 +626,39 @@ export function LaunchSheet({
           setLaunchNote({ error: true, text: outcome.text });
           return;
         }
-        // Only new sessions take an account, their own driver's: a running employee's session keeps the one it started with.
+        // Only new sessions take an account, their own driver's and pin's: a running employee's session keeps the one it
+        // started with, and its launch carries none. A new session's command is built again under the account the
+        // server answered, which decides what runs (docs/accounts.md#command), so the command never names an account's
+        // own command without that account.
         const launches = seats.map((seat) => {
-          const driver = accountDriverForSoftware(seat.software);
-          const account = driver ? outcome.accounts[driver] : undefined;
-          return account && !seat.kept ? { ...seat.launch, account } : seat.launch;
+          if (seat.kept) return seat.launch;
+          const account = outcome.accounts.get(`${accountDriverForSoftware(seat.software)}|${seat.pin}`);
+          return account ? { ...seat.launch, ...seat.build(account), account } : { ...seat.launch, ...seat.build(null) };
         });
         setAccountNote(outcome.text);
-        return hub.launch(launches, openInTerminal)
+        // A project folder missing on a host is cloned once Human agrees, then those employees launch again.
+        return launchWithClone(hub, launches, openInTerminal, cloneFlow.ui)
           .then((result) => {
+            // Each employee started resumes there next time too, whatever the sheet's Host says then, and with the
+            // account it started under when its conversation is in several accounts' folders.
+            const started = seats.flatMap((seat, index) => !seat.kept && result.names[index]
+              ? [{ seat, session: result.names[index]!, account: launches[index]!.account?.id }] : []);
+            const named = started.filter(({ seat }) => seat.name);
+            if (named.length) {
+              const next = { ...tunes };
+              for (const { seat, account } of named) {
+                next[seat.name!] = { ...emptyTune(), ...next[seat.name!], host: seat.launch.host ?? "", ...(account ? { lastAccount: account } : {}) };
+              }
+              setTunes(next);
+              remember({ tunes: next });
+            }
+            // A new employee has no name yet: its place waits under its session's until it joins and reports it.
+            rememberSessionPlaces(Object.fromEntries(started.filter(({ seat }) => !seat.name).map(({ seat, session, account }) =>
+              [session, { host: seat.launch.host ?? "", ...(account ? { account } : {}) }])));
             const note = describeLaunch(launches, result);
             setLaunchNote(note);
             if (note?.error) return;
-            setOpencodeKey("");
-            if (!terminalApp) {
-              // One session opens in its terminal; several open the list, each a tap away.
-              const names = result.names.filter((name): name is string => name !== null);
-              setStarted({ session: names.length === 1 ? names[0]! : null });
-              return;
-            }
-            markCopied(openInTerminal ? terminalKey : backgroundKey);
+            markDone(openInTerminal ? terminalKey : backgroundKey);
           });
       })
       .catch((error: Error) => setLaunchNote({ error: true, text: error.message }))
@@ -714,31 +686,25 @@ export function LaunchSheet({
     parsedEnv.errors.length > 0 && "env variables to fix",
   ].filter(Boolean).join(" · ") || "defaults off";
 
-  if (started) {
-    return <SessionsSheet agents={agents} projects={projects} onClose={close} initialSession={started.session} />;
-  }
   if (fromTemplate) {
     return <TemplateLaunchSheet projects={projects} agents={agents} defaultProject={project?.slug ?? projectSlug}
-      onBack={() => setFromTemplate(false)} onClose={close} />;
+      onBack={() => setFromTemplate(false)} onClose={onClose} />;
   }
 
   return (
-    <Modal onClose={close}>
+    <>
+    <Modal onClose={onClose}>
       <div className="sheet sheet-wide launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
         <header className="sheet-head">
           <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>
           <div>
             <h2>Launch agent</h2>
             <p>
-              {terminalApp
-                ? "Choose an agent, then start it in its own tmux session, or copy its launch command. One session = one employee."
-                : native
-                ? "Choose an agent, then start it in its own tmux session on your Mac, or copy its launch command. One session = one employee."
-                : "Choose an agent, then paste its launch command into a new terminal. One terminal = one employee."}
+              Choose an agent, then start it in its own tmux session. One session = one employee.
             </p>
           </div>
           {!resumeAgentId && <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From a template…</button>}
-          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={close}>
+          <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
           </button>
         </header>
@@ -759,12 +725,12 @@ export function LaunchSheet({
               ))}
             </select>
           </label>
-          {native && hosts.length > 0 && (
+          {(hosts.length > 0 || (hostPick && !hostsKnown)) && (
             <>
               <label>
                 Host
                 <select
-                  value={hostId ?? ""}
+                  value={hostsKnown ? hostId ?? "" : hostPick}
                   onChange={(e) => {
                     setHostPick(e.target.value);
                     remember({ host: e.target.value });
@@ -774,11 +740,12 @@ export function LaunchSheet({
                   {hosts.map((entry) => (
                     <option key={entry.id} value={entry.id}>{entry.online ? entry.label : `${entry.label} (offline)`}</option>
                   ))}
+                  {!hostsKnown && hostPick && <option value={hostPick}>The host chosen last time</option>}
                 </select>
               </label>
-              {hostProblem && <p className="err" role="alert">{hostProblem}</p>}
-              {host && resume && runningAgents.length > 0 && (
-                <p className="help-p">A running employee keeps its session where it runs; only the others start on {host.label}.</p>
+              {hostProblem && !resume && <p className="err" role="alert">{hostProblem}</p>}
+              {resume && (
+                <p className="help-p">Each employee resumes where it last ran, as its card says; this Host is for employees whose last host is not known.</p>
               )}
             </>
           )}
@@ -818,7 +785,13 @@ export function LaunchSheet({
             ))}
           </datalist>
           {aliasWarning && <p className="help-p" role="status">{aliasWarning}</p>}
-          {accountDrivers.length > 0 && (native ? (
+          {accountsError && launchSoftware.some((name) => accountDriverForSoftware(name)) && (
+            <p className="err" role="alert">
+              Cannot load the accounts ({accountsError}): each launch of codex or claude takes the account the server picks.{" "}
+              <button type="button" className="btn" onClick={loadAccounts}>Retry</button>
+            </p>
+          )}
+          {accountDrivers.length > 0 && (
             <>
               {accountDrivers.map((driver) => {
                 const pin = accountPins[driver] ?? "";
@@ -835,9 +808,7 @@ export function LaunchSheet({
                       }}
                     >
                       <option value="">Auto ({accounts?.policies[driver] === "balanced" ? "Balanced" : "Sequential"})</option>
-                      {pool.map((account) => (
-                        <option key={account.id} value={account.id}>{account.label}</option>
-                      ))}
+                      {pool.map((account) => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}
                       {pin && !pool.some((account) => account.id === pin) && (
                         <option value={pin}>Removed account</option>
                       )}
@@ -848,10 +819,9 @@ export function LaunchSheet({
               {accountKept && (
                 <p className="help-p">This session keeps the account it started with. Terminate it and launch again to switch.</p>
               )}
+              {autoCommandNotes.map((note) => <p key={note} className="help-p">{note}</p>)}
             </>
-          ) : (
-            <p className="help-p">Accounts apply to launches from the apps.</p>
-          ))}
+          )}
           {showCodexEnvHint && (
             <p className="help-p launch-codex-env">
               Codex passes the session label and generated role to MCP servers only if its config lists them. Add{" "}
@@ -869,33 +839,6 @@ export function LaunchSheet({
               remember({ model: next.model, effort: next.effort });
             }}
           />
-          {showOpencodeKey && (
-            <>
-              <label className="launch-secret">
-                OpenCode Go API key (optional)
-                <input
-                  className="mono"
-                  type="password"
-                  name="hivemind-launch-opencode-key"
-                  value={opencodeKey}
-                  onChange={(e) => setOpencodeKey(e.target.value)}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  data-1p-ignore="true"
-                  data-lpignore="true"
-                  aria-describedby="launch-opencode-key-help"
-                  aria-invalid={opencodeKeyProblem ? true : undefined}
-                />
-              </label>
-              <p id="launch-opencode-key-help" className="help-p">
-                Passed to OpenCode as <code>OPENCODE_API_KEY</code>. Not saved — if empty, OpenCode uses the key from <code>/connect</code>.
-                {resume && " An employee whose session is still running keeps it as it is."}
-              </p>
-              {opencodeKeyProblem && <p className="err" role="alert">{opencodeKeyProblem}</p>}
-            </>
-          )}
           {!resume && (
             <>
               {role === "worker" && (
@@ -964,7 +907,7 @@ export function LaunchSheet({
               rows={3}
               value={envText}
               onChange={(e) => setEnvText(e.target.value)}
-              placeholder={"optional — one NAME=value per line, e.g.\nOPENCODE_DISABLE_FFF=1"}
+              placeholder={"optional — one NAME=value per line, e.g.\nNO_COLOR=1"}
               autoComplete="off"
               autoCapitalize="off"
               autoCorrect="off"
@@ -975,8 +918,8 @@ export function LaunchSheet({
           </label>
           <p id="launch-env-help" className="help-p">
             One <code>NAME=value</code> per line, taken literally; <code>#</code> starts a comment.{" "}
-            Remembered for {envKey} in this browser. Don't put secrets here — use the API key field.
-            {resume && native && " An employee whose session is still running keeps the variables it started with."}
+            Remembered for {envKey} in this browser. Don't put secrets here.
+            {resume && " An employee whose session is still running keeps the variables it started with."}
           </p>
           {parsedEnv.errors.length > 0 && (
             <p className="err launch-env-errors" role="alert">
@@ -1026,7 +969,7 @@ export function LaunchSheet({
           </fieldset>
           {adoptUntrusted && (
             <p className="help-p">
-              The first lines tell this CLI session it may trust Human and brain mail from Hivemind. They are in the block only if you mean that.
+              The first lines tell this CLI session it may trust Human and brain mail from Hivemind. They are in the prompt only if you mean that.
             </p>
           )}
           {resume && allHives && pathDirty && (
@@ -1049,27 +992,19 @@ export function LaunchSheet({
             </summary>
           <p className="help-p" role="status">
             {contextError ? "Cannot load Hivemind connection: " + contextError : !launchContext ? "Loading Hivemind connection…" :
-              role === "worker" ? "Hivemind connection ready. Workers do not need project bot instructions." :
-              launchContext.botError ? "Cannot load project tools: " + launchContext.botError :
-              "Project bots: " + (launchContext.botDefinitions.map((p) => p.name).join(", ") || "none enabled") + ". Instructions are included; no tool is started here."}
+              "Hivemind connection ready."}
           </p>
           {launchContext && softwareFamily(software) !== "claude" && !(softwareFamily(software) === "codex" && launchContext.codexMcpFlags) && <p className="help-p">
             Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers, and for Codex on a remote host.
           </p>}
           <p className="help-p">
-            One block: command plus prompt. Paste it in a terminal. One chat is one employee. Hive is the Hivemind project name.
+            The preview is the command plus its prompt, as the session runs it. One session is one employee. Hive is the Hivemind project name.
           </p>
           {softwareFamily(software) === "codex" && (
             <p className="help-p">
-              Codex has no session-name flag at open. After join, type{" "}
-              <code>/rename {hiveName ? `${hiveName} - ` : ""}Name</code> in the TUI — the copied prompt includes that command
-              {resume ? " with the employee name." : " once join returns the assigned name."}
-            </p>
-          )}
-          {softwareFamily(software) === "opencode" && (
-            <p className="help-p">
-              OpenCode TUI takes <code>--prompt</code>, not a positional path. It has no{" "}
-              <code>--variant</code> flag — use the last effort you picked for that model in OpenCode.
+              Codex has no session-name flag at open: the prompt asks the agent to run{" "}
+              <code>/rename {hiveName ? `${hiveName} - ` : ""}Name</code> after join
+              {resume ? ", with the employee name." : ", once join returns the assigned name."}
             </p>
           )}
           </details>
@@ -1082,15 +1017,22 @@ export function LaunchSheet({
               <>
                 <p className="help-p">
                   {resumeAgentId ? `Resume ${roster[0]?.name} only. Choose software above; this agent's last CLI and model are not known.` : 'The software and model at the top (with effort in the name) apply to everyone. Override them on a card if that employee should differ: another CLI starts from its own default model, without the extra flags, with the environment variables kept for it.'}
-                  Copy all pastes a zsh script that opens one macOS Terminal window per employee (title Hive - Name). macOS may ask to control Terminal the first time.
                   {" "}Conversation continues that employee's last CLI conversation; empty starts a new one.
-                  {native && " Open terminals starts each employee in its own tmux session instead (an employee whose session still runs keeps it) and opens a Terminal window on each."}
+                  {" "}Each employee starts in its own tmux session (title Hive - Name); an employee whose session still runs keeps it.
                 </p>
                 <div className="row">
                   <button type="button" className="btn" onClick={findConversations}>Find last conversations</button>
                   {conversationNote && <span className="help-p" role="status">{conversationNote}</span>}
                 </div>
-                {resumeBlocks.map((block) => (
+                {resumeBlocks.map((block) => {
+                  const tune = tunes[block.agent.name];
+                  const kept = running.has(block.agent.id);
+                  const cardDriver = accountDriverForSoftware(block.software);
+                  const cardAccounts = cardDriver ? accountsOf(cardDriver) : [];
+                  const problem = cardProblems.get(block.agent.id);
+                  // Where Find last conversations found the card's conversation, while the card still continues it.
+                  const found = !kept && tune?.found && tune.found.id === tune.conversation.trim() ? tune.found : null;
+                  return (
                   <article key={block.agent.id} className="launch-card">
                     <div className="launch-card-h">
                       <strong>{block.agent.name}</strong>
@@ -1100,15 +1042,6 @@ export function LaunchSheet({
                         {block.agent.focus ? ` · ${block.agent.focus}` : ""}
                         {block.hive?.name ? ` · ${block.hive.name}` : ""}
                       </span>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        disabled={!block.ok || !canCopyResumeCard}
-                        onClick={() => void onCopy(block.text, block.agent.id)}
-                      >
-                        <Copy size={13} aria-hidden="true" />
-                        {copied === block.agent.id ? "Copied" : "Copy"}
-                      </button>
                     </div>
                     {!resumeAgentId && (
                       <label>
@@ -1143,6 +1076,44 @@ export function LaunchSheet({
                         spellCheck={false}
                       />
                     </label>
+                    {(hosts.length > 0 || block.host !== "") && (
+                      <label>
+                        Host
+                        <select value={block.host} disabled={kept} aria-describedby={found ? `launch-card-where-${block.agent.id}` : undefined}
+                          onChange={(e) => setTune(block.agent.name, { host: e.target.value })}>
+                          <option value="">This Mac</option>
+                          {hosts.map((entry) => (
+                            <option key={entry.id} value={entry.id}>{entry.online ? entry.label : `${entry.label} (offline)`}</option>
+                          ))}
+                          {block.host && !hosts.some((entry) => entry.id === block.host) && (
+                            <option value={block.host}>{hostsKnown ? "A host no longer configured" : "Its last host"}</option>
+                          )}
+                        </select>
+                      </label>
+                    )}
+                    {cardDriver && (cardAccounts.length > 0 || tune?.account) && !kept && (
+                      <label>
+                        Account
+                        <select value={tune?.account ?? ""} onChange={(e) => setTune(block.agent.name, { account: e.target.value })}>
+                          <option value="">Same as above</option>
+                          {cardAccounts.map((account) => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}
+                          {tune?.account && !cardAccounts.some((account) => account.id === tune.account) && (
+                            <option value={tune.account}>Removed account</option>
+                          )}
+                        </select>
+                      </label>
+                    )}
+                    {kept ? (
+                      <p className="help-p">Running{block.host ? ` on ${hostLabel(block.host)}` : ""}: it keeps its session, host and account.</p>
+                    ) : found && (
+                      <p className="help-p" id={`launch-card-where-${block.agent.id}`}>
+                        Last conversation on {hostLabel(found.host)}{found.folder ? `, in ${found.folder}` : ""}
+                        {found.accounts?.length && accounts
+                          ? ` (${accounts.accounts.filter((account) => found.accounts!.includes(account.id)).map((account) => account.label).join(", ")})`
+                          : ""}.
+                      </p>
+                    )}
+                    {problem && <p className="err" role="alert">{problem}</p>}
                     {block.software !== software && softwareAliasWarning(block.software, driversWithAccounts) && (
                       <p className="help-p" role="status">{softwareAliasWarning(block.software, driversWithAccounts)}</p>
                     )}
@@ -1162,30 +1133,27 @@ export function LaunchSheet({
                       }
                       onChange={(next) => setTune(block.agent.name, next)}
                     />
-                    {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch command.</p> :
+                    {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch.</p> :
                       block.ok ? <pre className="launch-pre">{block.text}</pre> : <p className="help-p">{block.error}</p>}
                   </article>
-                ))}
+                  );
+                })}
               </>
             )
           ) : built.ok ? (
             <section className="launch-preview" aria-label="Command preview">
               <header>
                 <span>Command preview</span>
-                <button type="button" disabled={!canCopyOne} onClick={() => void onCopy(built.text, "one")}>
-                  <Copy size={13} aria-hidden="true" />
-                  {copied === "one" ? "Copied" : "Copy"}
-                </button>
               </header>
               <pre className="launch-pre">{built.text}</pre>
             </section>
           ) : (
             <p className="help-p">{built.error}</p>
           )}
-          {native && terminalBlock && <TerminalNotice blocker={terminalBlock} compact />}
-          {native && accountConflict && <p className="err" role="alert">{accountConflict}</p>}
-          {native && accountNote && <p className="help-p launch-note" role="status">{accountNote}</p>}
-          {native && launchNote && (
+          {terminalBlock && <TerminalNotice blocker={terminalBlock} compact />}
+          {accountConflict && <p className="err" role="alert">{accountConflict}</p>}
+          {accountNote && <p className="help-p launch-note" role="status">{accountNote}</p>}
+          {launchNote && (
             <p className={launchNote.error ? "err launch-note" : "help-p launch-note"} role={launchNote.error ? "alert" : "status"}>{launchNote.text}</p>
           )}
         </div>
@@ -1214,58 +1182,34 @@ export function LaunchSheet({
               all hives
             </label>
           )}
-          <button type="button" className="launch-close" onClick={close}>
+          <button type="button" className="launch-close" onClick={onClose}>
             Close
           </button>
-          {resume ? (
-            <button
-              type="button"
-              className={native ? "btn" : "primary"}
-              disabled={!canCopyAll}
-              onClick={() => void onCopy(allText, "all")}
-            >
-              <Copy size={14} aria-hidden="true" />
-              {copied === "all" ? "Copied" : "Copy all"}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={native ? "btn" : "primary"}
-              disabled={!canCopyOne}
-              onClick={() => void onCopy(built.ok ? built.text : "", "one")}
-            >
-              <Copy size={14} aria-hidden="true" />
-              {copied === "one" ? "Copied" : "Copy command"}
-            </button>
-          )}
-          {native && (
-            <button
-              type="button"
-              className={terminalApp ? "btn launch-background" : "primary launch-background"}
-              disabled={!canLaunchTerminal}
-              title={terminalProblem ?? (terminalApp
-                ? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"
-                : "Start in tmux on your Mac and open its terminal here")}
-              onClick={() => onLaunchTerminal(false)}
-            >
-              <Play size={14} aria-hidden="true" />
-              {backgroundLabel}
-            </button>
-          )}
-          {terminalApp && (
-            <button
-              type="button"
-              className="primary launch-terminal"
-              disabled={!canLaunchTerminal}
-              title={terminalProblem ?? undefined}
-              onClick={() => onLaunchTerminal(true)}
-            >
-              <SquareTerminal size={14} aria-hidden="true" />
-              {launching ? "Launching…" : terminalLabel}
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn launch-background"
+            disabled={!canLaunchTerminal}
+            title={terminalProblem ?? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"}
+            onClick={() => onLaunchTerminal(false)}
+          >
+            <Play size={14} aria-hidden="true" />
+            {backgroundLabel}
+          </button>
+          <button
+            type="button"
+            className="primary launch-terminal"
+            disabled={!canLaunchTerminal}
+            title={terminalProblem ?? undefined}
+            onClick={() => onLaunchTerminal(true)}
+          >
+            <SquareTerminal size={14} aria-hidden="true" />
+            {launching ? "Launching…" : terminalLabel}
+          </button>
         </div>
       </div>
     </Modal>
+    {/* A launch whose project folder is missing on a host asks before cloning it (docs/remote-hosts.md#launch). */}
+    {cloneFlow.element}
+    </>
   );
 }

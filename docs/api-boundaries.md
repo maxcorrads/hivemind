@@ -9,14 +9,14 @@ server clamp to 200. Optional null values retained for native join compatibility
 mean absence, not an invalid enum value. MCP arguments remain explicit optionals.
 
 Message bodies are at most 20,000 UTF-16 units (`BODY_MAX`) for every sender:
-Human UI, Telegram, agents via MCP/HTTP/CLI and bots. One more unit is rejected
+Human UI and agents via MCP/HTTP/CLI. One more unit is rejected
 with 400 `Invalid request field: body` (or `Message too long (n > 20000)` from the
 service layer). A JSON-escaped body costs at most 6 bytes per unit (120,000 bytes),
 so the JSON caps below keep headroom for the other request fields.
 
 Ordinary JSON is measured while streaming (256 KiB, 10 seconds, 32 simultaneous
-body readers), rather than trusting Content-Length. Bot/configuration/credential routes
-retain their own narrower byte budgets. Missing bodies are accepted only for
+body readers), rather than trusting Content-Length. Configuration routes retain their
+own narrower byte budgets. Missing bodies are accepted only for
 explicit empty actions/mark-all-seen; malformed/null bodies are not replaced by
 empty objects. Mark-all-seen is still an explicit Human action. Validation happens
 before agent presence/mutation; permission checks continue to precede validation
@@ -51,9 +51,9 @@ reused PID fails conservatively rather than granting extra capacity. Stalled rea
 and cancellation release the writable file handle, owned temporary file and
 reservation without awaiting an uncooperative producer's cancel promise. Each
 write observes backpressure and holds a bounded stream chunk, not the full file.
-Credentials are rechecked after a JSON body or file upload finishes, so a Human
-bot-credential rotation, or an agent session superseded by a resume, during the
-request cannot authorize its later mutation with an old key.
+Credentials are rechecked after a JSON body or file upload finishes, so an agent
+session superseded by a resume during the request cannot authorize its later
+mutation with an old key.
 
 ## Compatibility and evidence
 

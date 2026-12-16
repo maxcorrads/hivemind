@@ -13,7 +13,7 @@ public struct TerminalLaunch: Equatable, Sendable {
   public let title: String
   /// Folder to start in: absolute, or "~" / "~/…". Nil: the login shell's own.
   public let cwd: String?
-  /// Shell text run in the folder, as the sheet's Copy would copy it.
+  /// Shell text run in the folder, as the sheet's command preview shows it.
   public let command: String
 
   public static let maxCommandBytes = 8 * 1024

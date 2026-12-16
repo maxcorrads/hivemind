@@ -62,11 +62,24 @@ struct BrokerRequestTests {
       .init(.resize(stream: 3, size: TerminalSize(columns: 2, rows: 1)!)),
       .init(.detach(stream: 3)),
       .init(id: "k", .kill(session: atlas)),
+      .init(id: "k2", .kill(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: 1_700_000_001_000))),
+      .init(id: "k3", .kill(session: atlas, expect: BrokerSessionExpectation(host: "20000000-0000-4000-8000-000000000001", createdAt: 5))),
+      .init(id: "h", .hostRetry(host: "20000000-0000-4000-8000-000000000001")),
       .init(id: "c", .attachCommand(session: atlas)),
       .init(id: "p", .accountPrepare(account: claudeWork)),
       .init(id: "p", .accountPrepare(account: claudeWork, host: "20000000-0000-4000-8000-000000000001")),
       .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001",
                                         agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")])),
+      .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)])),
+      .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)],
+                                        homes: [ConversationHome(driver: .codex, path: "~/accounts/codex")])),
+      .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [],
+                                        accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")])),
+      .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [], since: 1_700_000_000_000)),
+      .init(id: "r", .recoveryList),
+      .init(id: "d", .recoveryDismiss(sessions: [atlas])),
+      .init(id: "g", .clone(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", tag: "w1")),
+      .init(.cloneCancel(tag: "w1")),
     ]
     for frame in frames {
       let line = try frame.line()
@@ -155,7 +168,7 @@ struct BrokerRequestTests {
       (#"{"project":"acme","title":"\#(String(repeating: "t", count: 201))","cwd":"/x","command":"c"}"#, "launches[1].title"),
       (#"{"project":"acme","cwd":"/x","command":"c"}"#, "launches[1].title: is missing"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":"a1"}"#, "launches[1].account: must be an object"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"opencode","label":"x","homePath":"","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"cursor","label":"x","homePath":"","shadowPath":""}}"#,
        "launches[1].account: must be an object"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","shadowPath":""}}"#,
        "launches[1].account: must be an object"),
@@ -169,6 +182,12 @@ struct BrokerRequestTests {
        "launches[1].account.homePath: a path cannot end with /"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"~/.claude"}}"#,
        "launches[1].account.shadowPath: a shadow is its own directory, not the shared tree"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"claude --yolo"}}"#,
+       "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"$(id)"}}"#,
+       "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":7}}"#,
+       "launches[1].account: must be an object"),
     ]
     for (item, reason) in bad {
       let error = refusal(#"{"type":"launch","launches":[\#(good),\#(item)]}"#)
@@ -197,6 +216,17 @@ struct BrokerRequestTests {
     }
     #expect(throws: BrokerProtocolError.invalid("launch.account.shadowPath", "a path starts with / or ~/")) {
       try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "codex"))
+    }
+    // The command an account names (docs/accounts.md, "Command") travels with it; the driver's own is not on the wire.
+    let wrapped = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude-work", command: "claude-work")
+    let named = try BrokerRequestFrame(id: "l", .launch([try launch(command: "claude-work", account: wrapped)])).line()
+    let sent = (try JSONSerialization.jsonObject(with: named) as? [String: Any])?["launches"] as? [[String: Any]]
+    #expect(sent?[0]["account"] as? [String: String]
+      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "", "shadowPath": "~/.claude-work", "command": "claude-work"])
+    guard case .launch(let back) = try BrokerRequestFrame.decode(named.dropLast()).request else { Issue.record("not a launch"); return }
+    #expect(back.map(\.account) == [wrapped])
+    #expect(throws: BrokerProtocolError.invalid("launch.account.command", "a command is one name or path (letters, digits, . _ + - /)")) {
+      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "", command: "codex work"))
     }
   }
 
@@ -236,7 +266,7 @@ struct BrokerRequestTests {
       (#"{"type":"account.prepare"}"#, "account: is missing"),
       (#"{"type":"account.prepare","account":null}"#, "account: is missing"),
       (#"{"type":"account.prepare","account":"a1"}"#, "account: must be an object"),
-      (#"{"type":"account.prepare","account":{"id":"a1","driver":"opencode","label":"x","homePath":"","shadowPath":""}}"#,
+      (#"{"type":"account.prepare","account":{"id":"a1","driver":"cursor","label":"x","homePath":"","shadowPath":""}}"#,
        "account: must be an object"),
       (#"{"type":"account.prepare","account":"# + String(format: account, "codex_work") + "}", "account.shadowPath: a path starts with / or ~/"),
       (#"{"type":"account.prepare","account":"# + String(format: account, "~/.codex") + "}",
@@ -332,17 +362,48 @@ struct BrokerEventTests {
       .init(.exit(stream: 1, status: 0)),
       .init(.exit(stream: 1, status: nil)),
       .init(id: "k", .killed(session: atlas)),
+      .init(id: "h", .hostRetried(host: "20000000-0000-4000-8000-000000000001")),
       .init(id: "c", .attachCommand(session: atlas, command: "exec '/usr/bin/ssh' '-tt' 'user@mini.local' 'tmux attach'")),
       .init(id: "a", .error(code: .noSuchSession, message: "hm-acme-atlas is not running", stream: nil)),
       .init(.error(code: .noSuchStream, message: "no stream 4", stream: 4)),
       .init(id: "p", .accountPrepared(AccountPreparation(loggedIn: false))),
       .init(id: "c", .conversations(["a1": BrokerConversation(cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
                                                               cwd: "/Users/me/acme", at: 1_700_000_000_000, host: "20000000-0000-4000-8000-000000000001")])),
+      .init(id: "c", .conversations(["a1": BrokerConversation(cli: "codex", software: "codex", id: "01a13757-5872-7e90-8bde-22d6bdb43926",
+                                                              cwd: nil, at: 1_700_000_000_000, host: nil, size: 5_368_709_120)])),
       .init(id: "p", .accountPrepared(AccountPreparation(loggedIn: true, error: "`/Users/me/.codex_work/sessions` is a real file"))),
+      .init(id: "c", .conversations(["a1": BrokerConversation(cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
+                                                              cwd: nil, at: 1, host: nil, folder: "~/.claude", accounts: ["acc-1"])])),
+      .init(id: "l", .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .cloneRequired, message: "missing",
+        clone: BrokerCloneOffer(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", bytes: 4096))])),
+      .init(id: "r", .recovery([RecordedSession(name: atlas, project: "acme", agent: "Atlas", host: nil, account: "acc-1", driver: .codex,
+                                                createdAt: 1, lostAt: 2)])),
+      .init(.recovery([])),
+      .init(id: "g", .cloned(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme")),
+      .init(.cloneProgress(tag: "w1", text: "Receiving objects:  45% (556/1234)")),
     ]
     for frame in frames {
       let line = try frame.line()
       #expect(try BrokerEventFrame.decode(line.dropLast()) == frame, "\(frame)")
+    }
+  }
+
+  @Test func recoveryAndCloneRequestsAreCheckedWhole() {
+    // docs/terminal-broker.md#restart-recovery and docs/remote-hosts.md#launch.
+    let host = "20000000-0000-4000-8000-000000000001"
+    let bad = [
+      #"{"type":"recovery.dismiss","sessions":[]}"#,
+      #"{"type":"recovery.dismiss","sessions":["not a session"]}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"relative","tag":"t"}"#,
+      #"{"type":"clone","host":"Build Mac","cwd":"/x","tag":"t"}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"/x"}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"/x","tag":""}"#,
+      #"{"type":"clone.cancel"}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"cursor","homePath":"","shadowPath":""}]}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"rel","shadowPath":""}]}"#,
+    ]
+    for line in bad {
+      #expect(throws: BrokerProtocolError.self, "\(line)") { try BrokerRequestFrame.decode(Data(line.utf8)) }
     }
   }
 

@@ -134,7 +134,7 @@ private actor RedactionHTTPFake: LauncherHTTP {
 
   init(_ responses: [[String]]) { self.responses = responses }
 
-  func probe(set: [(name: String, value: String)], unset: [String]) async -> [String] {
+  func probe(command: String, set: [(name: String, value: String)], unset: [String]) async -> [String] {
     if responses.count > 1 { return responses.removeFirst() }
     return responses.first ?? []
   }

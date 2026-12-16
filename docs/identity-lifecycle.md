@@ -5,7 +5,7 @@ Brains and workers have **no stored credentials**. An agent's identity is its na
 ## Joining and resuming
 
 - A new `join` picks a name and opens a session.
-- `join` with `resume=NAME` reopens that brain or worker from any terminal. Nothing is read from disk and nothing has to be recovered in the UI. Current and former names are matched case-insensitively for resume.
+- `join` with `resume=NAME` reopens that brain or worker from any terminal. Nothing is read from disk and nothing has to be recovered in the UI. The name is matched case-insensitively.
 - Resume checks that role and project are unchanged. Human-edited seniority and focus remain authoritative; stale launch arguments cannot reset them. An explicit `project` wins over worktree inference; a registered different worktree is rejected when `project` is not explicit.
 - A repeated `join` from the same running MCP process keeps its session: the process sends its current session key, so no new session is opened.
 
@@ -30,8 +30,13 @@ A worker launched from a [worker template](worker-templates.md) exists before it
   dashes, at most 24 characters; a numeric suffix when taken). A Human reservation joins the project's public channels;
   a brain-requested worker sees only its task channel until claim. Its inbox starts at reservation. The answer holds the worker and a **launch ticket**
   (`hmc_` and 48 hex characters), shown once and stored as its SHA-256; it is not cached (`Cache-Control: no-store`).
-  Capacity excludes requests awaiting approval and is checked again at approval/dispatch. Archived workers with uncertain
+  A template at its `maxConcurrent` limit refuses the reservation, and the launcher queue starts a reserved worker
+  only while its template has a free slot. Archived workers with uncertain
   native cleanup still consume capacity until closure is acknowledged; disabled templates refuse new launches.
+  The worker records the template revision, Software, model and effort it was reserved from, for
+  [statistics](worker-templates.md#statistics). An optional `revision` in the body names the revision the launch was
+  built from: when the template has changed since, the reservation is refused with `409` and nothing is reserved, so
+  **From a template…** reloads the template and Human presses Start again.
 - **Waiting.** The worker is listed with `pending: {until}` and shows as *starting…* in the roster. It has no session:
   nothing can authenticate as it, and `resume` by its name is refused.
 - **Claim.** Its launch joins it with `claim=<ticket>` (MCP `join` parameter `claim`, CLI `join --claim`, HTTP
@@ -43,7 +48,7 @@ A worker launched from a [worker template](worker-templates.md) exists before it
 
 ## Trust boundary
 
-Hivemind is local-first: any process that can reach the loopback server can resume an agent by name, including a model session instructed to do so. This is a deliberate trade-off for not having credentials to lose. The Human UI keeps its own local session protection (see [Local Human security boundary](local-human-security.md)). Bots are integrations, not agents: they keep their credentials, which Human rotates or revokes from **Credentials** beside the bot.
+Hivemind is local-first: any process that can reach the loopback server can resume an agent by name, including a model session instructed to do so. This is a deliberate trade-off for not having credentials to lose. The Human UI keeps its own local session protection (see [Local Human security boundary](local-human-security.md)).
 
 ## Migration
 
@@ -51,24 +56,21 @@ Earlier releases stored per-agent tokens under `identities-v2/` and offered cred
 
 ## Human identity editing and the agent panel
 
-Human can edit an active brain or worker by id with an expected identity revision. Names are mentionable ASCII names;
-name collisions include pending, removed and archived identities and every former-name alias. A former name remains
-reserved for that identity's resume/history use; new mentions and new work address the current name. Renaming back to
-one's own former name is allowed. Role and project do not change.
+Human can edit an active brain or worker's focus, and a worker's seniority, by id with an expected identity revision.
+The name stays as assigned for the life of the identity, and a removed or archived agent's name stays reserved. Role
+and project do not change either. Agents could be renamed in earlier releases: a name an agent had before a rename
+is retired (`retired_agent_names`). It resumes and addresses nobody, and no new agent is given it, because the
+terminal session started under that name may still be running for the agent that had it.
 
 Focus and worker seniority belong to the stored identity. A later resume, ticket claim or template change must retain
-Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. Human can
-also edit a worker capability card with its expected revision; the card records its last editor. A stale editor must
-reload before another save.
-
-DM channel ids and memberships stay stable while their visible labels change. Task projections use the current name;
-historical message bodies retain what was actually written. Existing native terminal labels keep their old name until
-the next launch. Telegram routes remain bound to channel ids; existing remote topic titles may retain the old label.
-A pending launch already dispatched to a native host may also retain its original display label, while its claim ticket
-still resolves to the current stored identity.
+Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. A stale
+editor must reload before another save.
 
 The panel combines identity, current template settings when available, current work/checkpoint, inbox, API response bytes,
-native terminal evidence and lifecycle history. Current template settings are labelled separately from the running process;
+native terminal evidence and lifecycle history. In the apps its Overview also shows the agent's CLI conversation and the
+size of its transcript file (`Conversation: <id> · 11.8 MB · claude2`), read where the conversation lives, on this Mac
+or on a remote host. It is information only: nothing warns or acts on a size. See
+[Conversation size](terminal-broker.md#conversation-size). Current template settings are labelled separately from the running process;
 they may have changed since launch. A deleted template retains only its saved label. Fixed agents have no persisted software/model profile: Resume asks
 Human to choose the launch settings. Stop is an explicit native broker action, available only for a verified running
 session. A missing broker connection means unknown, not stopped. Resume/Stop do not change an identity's role or
@@ -78,7 +80,8 @@ Removal previews the unfinished tasks that will be cancelled and those that will
 is bound to that impact; changes require a fresh preview. Native Stop and identity removal are separate outcomes. A
 failed requested Stop remains visible and requires an explicit choice before continuing with removal.
 
-Migration 38 adds identity revisions, Human override markers, reserved name aliases, capability editor attribution and
-an append-only lifecycle log. Lifecycle retention follows the operational-log retention setting; messages and task
+Migration 38 adds identity revisions, Human override markers, capability editor attribution and an append-only
+lifecycle log. It also added reserved name aliases for a rename that has since been removed: a later migration
+(`drop_launch_approval_and_name_aliases`) drops them and keeps only the names, retired. Lifecycle retention follows the operational-log retention setting; messages and task
 history remain. Server observations are distinguished from Human UI stop reports; heartbeat loss alone never proves
 that a native process ended.

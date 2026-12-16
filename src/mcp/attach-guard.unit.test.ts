@@ -43,6 +43,21 @@ test("attach refuses credential stores, dotenv files and private keys", t => {
   assert.throws(() => attachablePath(path.join(f.home, ".ssh", "config").replace(".ssh", ".SSH"), f.roots), /attach refused|File not found/);
 });
 
+test("attach refuses deploy backups of the data directory", t => {
+  const f = fixture(t);
+  const blocked = [
+    path.join(f.work, "hive-backup-1.2.3-abc1234-20261216T100000", "hive.db"),
+    path.join(f.home, ".hivemind-backup-1.2.3-abc1234-20261216T100000", "attachments", "blob"),
+  ];
+  for (const target of blocked) {
+    mkdirSync(path.dirname(target), { recursive: true });
+    f.file(target);
+    assert.throws(() => attachablePath(target, { home: f.home, hiveHome: path.join(f.work, "hive") }), /backup directory/, target);
+  }
+  const other = f.file(path.join(f.work, "hive-backups.txt"));
+  assert.equal(attachablePath(other, { home: f.home, hiveHome: path.join(f.work, "hive") }), other);
+});
+
 test("symlinks cannot bypass the denylist in either direction", t => {
   const f = fixture(t);
   const key = f.file(path.join(f.home, ".ssh", "deploy"), "PRIVATE");

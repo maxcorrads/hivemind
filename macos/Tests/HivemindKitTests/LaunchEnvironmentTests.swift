@@ -11,7 +11,7 @@ private let json = #"{"snapshot":false,"x":"\#(marker)"}"#
 private let awkward = #"it's $HOME $(id) `id` "\#(marker)" 😀"#
 private let atlas = SessionName("hm-acme-atlas")!
 
-private func environment(_ values: [String: String] = ["OPENCODE_CONFIG_CONTENT": json, "OPENCODE_DISABLE_FFF": "1"]) -> LaunchEnvironment {
+private func environment(_ values: [String: String] = ["TOOL_CONFIG_CONTENT": json, "TOOL_DISABLE_CACHE": "1"]) -> LaunchEnvironment {
   try! LaunchEnvironment(values)
 }
 
@@ -97,7 +97,7 @@ struct LaunchEnvironmentRulesTests {
   @Test func anErrorNeverQuotesTheValue() {
     let cases: [[String: String]] = [
       ["A": "\(marker)\n"], ["A": String(repeating: marker, count: 1000)], ["\(marker) x": "v"], ["1\(marker)": "v"],
-      ["PATH": marker], ["HIVEMIND_X": marker], ["OPENCODE_API_KEY": marker],
+      ["PATH": marker], ["HIVEMIND_X": marker],
     ]
     for values in cases {
       do {
@@ -111,9 +111,9 @@ struct LaunchEnvironmentRulesTests {
   }
 
   @Test func noDescriptionOrDumpShowsAValue() throws {
-    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "opencode",
+    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "codex",
                                   environment: environment())
-    let page = TerminalSessionLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "~/acme", command: "opencode",
+    let page = TerminalSessionLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "~/acme", command: "codex",
                                      environment: environment())!
     let values: [Any] = [
       environment(), launch, page, BrokerRequest.launch([launch]), BrokerRequestFrame(id: "l", .launch([launch])),
@@ -122,13 +122,13 @@ struct LaunchEnvironmentRulesTests {
     for value in values {
       for text in described(value) { #expect(!text.contains(marker), "\(text)") }
     }
-    #expect(environment().description == "LaunchEnvironment(OPENCODE_CONFIG_CONTENT: <redacted>, OPENCODE_DISABLE_FFF: <redacted>)")
+    #expect(environment().description == "LaunchEnvironment(TOOL_CONFIG_CONTENT: <redacted>, TOOL_DISABLE_CACHE: <redacted>)")
   }
 }
 
 struct LaunchEnvironmentWireTests {
   @Test func aLaunchCarriesItsEnvironmentOverTheWire() throws {
-    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "opencode",
+    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "codex",
                                   environment: environment(["A": awkward]))
     let frame = BrokerRequestFrame(id: "l", .launch([launch, brokerLaunch(nil)]))
     let line = try frame.line()
@@ -141,10 +141,10 @@ struct LaunchEnvironmentWireTests {
   }
 
   @Test func refusesABadEnvironmentWithoutEchoingIt() {
-    let item = #"{"project":"acme","title":"t","cwd":"/Users/me/acme","command":"opencode","environment":%@}"#
+    let item = #"{"project":"acme","title":"t","cwd":"/Users/me/acme","command":"codex","environment":%@}"#
     let cases = [
       #"{"PATH":"\#(marker)"}"#, #"{"path":"\#(marker)"}"#, #"{"HIVEMIND_TMUX_SESSION":"\#(marker)"}"#, #"{"DYLD_X":"\#(marker)"}"#,
-      #"{"OPENCODE_API_KEY":"\#(marker)"}"#, #"{"1A":"\#(marker)"}"#, #"{}"#, #"{"A":"\#(marker)\n"}"#, #"{"A":"\#(marker)\r"}"#,
+      #"{"1A":"\#(marker)"}"#, #"{}"#, #"{"A":"\#(marker)\n"}"#, #"{"A":"\#(marker)\r"}"#,
       #"{"A":"\#(marker)\u0000"}"#, #"{"A":"\#(String(repeating: "k", count: 8193))"}"#, #"{"A":7}"#, #"["\#(marker)"]"#, #""\#(marker)""#,
     ]
     for environment in cases {
@@ -159,10 +159,10 @@ struct LaunchEnvironmentWireTests {
   @Test func thePageMayPassOnlyValidVariables() {
     func message(_ environment: Any) -> BridgeMessage? {
       BridgeMessage(body: ["type": "terminal-launch", "openInTerminal": false, "launches": [
-        ["project": "acme", "agent": "Atlas", "title": "t", "cwd": "~/acme", "command": "opencode", "environment": environment],
+        ["project": "acme", "agent": "Atlas", "title": "t", "cwd": "~/acme", "command": "codex", "environment": environment],
       ]])
     }
-    guard case .terminalLaunch(_, let launches, _)? = message(["OPENCODE_CONFIG_CONTENT": json, "OPENCODE_DISABLE_FFF": "1"]) else {
+    guard case .terminalLaunch(_, let launches, _)? = message(["TOOL_CONFIG_CONTENT": json, "TOOL_DISABLE_CACHE": "1"]) else {
       Issue.record("dropped")
       return
     }
@@ -182,31 +182,31 @@ struct LaunchEnvironmentFileTests {
 
   @Test func theFileHoldsOneLinePerVariableEnvironmentFirst() throws {
     let bytes = LaunchSecretStore.contents(environment: environment(["B": awkward, "A": "", "C": "  x  "]),
-                                           secrets: try LaunchSecrets(["OPENCODE_API_KEY": "sk-go"]))
-    #expect(String(decoding: bytes, as: UTF8.self) == "A=\nB=\(awkward)\nC=  x  \nOPENCODE_API_KEY=sk-go\n")
-    #expect(LaunchSecretStore.contents(environment: nil, secrets: nil).isEmpty)
+                                           templateSecrets: ["TOOL_TOKEN": "sk-test"])
+    #expect(String(decoding: bytes, as: UTF8.self) == "A=\nB=\(awkward)\nC=  x  \nTOOL_TOKEN=sk-test\n")
+    #expect(LaunchSecretStore.contents(environment: nil).isEmpty)
   }
 
   @Test func writesTheVariablesToAFresh0600File() throws {
     let paths = HivemindPaths(home: try temporaryHome())
     let store = LaunchSecretStore(folder: paths.launchSecrets)
     let file = store.file()
-    try store.write(environment: environment(), secrets: nil, to: file)
+    try store.write(environment: environment(), to: file)
     #expect(mode(paths.launchSecrets.path) == 0o700)
     #expect(mode(file.path) == 0o600)
-    #expect(try String(contentsOfFile: file.path, encoding: .utf8) == "OPENCODE_CONFIG_CONTENT=\(json)\nOPENCODE_DISABLE_FFF=1\n")
+    #expect(try String(contentsOfFile: file.path, encoding: .utf8) == "TOOL_CONFIG_CONTENT=\(json)\nTOOL_DISABLE_CACHE=1\n")
     #expect(!file.path.contains(marker))
   }
 
   @Test func argvHoldsThePathNeverAValue() throws {
-    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "opencode",
-                                  environment: environment(["A": awkward, "OPENCODE_CONFIG_CONTENT": json]))
+    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "t", cwd: "/Users/me/acme", command: "codex",
+                                  environment: environment(["A": awkward, "TOOL_CONFIG_CONTENT": json]))
     let file = LaunchEnvironmentFile(path: "/Users/me/Library/Application Support/Hivemind/launch-secrets/B.env")
     let arguments = tmux.newSession(TmuxNewSession(name: atlas, launch: launch, environmentFile: file))
-    #expect(!arguments.contains { $0.contains(marker) || $0.contains("OPENCODE_CONFIG_CONTENT") })
+    #expect(!arguments.contains { $0.contains(marker) || $0.contains("TOOL_CONFIG_CONTENT") })
     #expect(arguments.contains { $0.hasPrefix("if builtin test -r '\(file.path)'; then") })
     #expect(arguments.filter { $0 == "-e" }.count == 1, "the only -e is the session name")
-    let script = TmuxCommand.script(cwd: "/Users/me/acme", command: "opencode", environmentFile: file)
+    let script = TmuxCommand.script(cwd: "/Users/me/acme", command: "codex", environmentFile: file)
     #expect(script.range(of: "/bin/rm -f -- '\(file.path)'")!.lowerBound < script.range(of: "cd -- ")!.lowerBound, "loaded before the cd")
   }
 
@@ -218,7 +218,6 @@ struct LaunchEnvironmentFileTests {
       title: String(repeating: wide, count: BrokerLimits.maxTitleCharacters),
       cwd: "/" + String(repeating: "'", count: BrokerLimits.maxCwdBytes - 1),
       command: String(repeating: "x", count: BrokerLimits.maxCommandBytes),
-      secrets: try LaunchSecrets(["OPENCODE_API_KEY": String(repeating: "k", count: LaunchSecrets.maxValueBytes)]),
       environment: try LaunchEnvironment(full))
     let longest = TmuxCommand(executable: "/opt/homebrew/bin/tmux", configPath: "/" + String(repeating: "c", count: BrokerPaths.maxSocketPathBytes))
     // The folder sits next to the socket, whose path the broker keeps within 103 bytes.
@@ -243,24 +242,23 @@ struct BrokerLaunchEnvironmentTests {
     ((try? FileManager.default.contentsOfDirectory(atPath: store.folder.path)) ?? []).map { store.folder.appendingPathComponent($0).path }
   }
 
-  func openCode(_ agent: String? = "Atlas", secrets: LaunchSecrets? = nil) throws -> BrokerLaunch {
-    try BrokerLaunch(project: "acme", agent: agent, title: "Acme - \(agent ?? "new")", cwd: "/Users/me/acme", command: "opencode",
-                     secrets: secrets, environment: environment(["A": awkward, "OPENCODE_CONFIG_CONTENT": json]))
+  func withVariables(_ agent: String? = "Atlas") throws -> BrokerLaunch {
+    try BrokerLaunch(project: "acme", agent: agent, title: "Acme - \(agent ?? "new")", cwd: "/Users/me/acme", command: "codex",
+                     environment: environment(["A": awkward, "TOOL_CONFIG_CONTENT": json]))
   }
 
-  @Test func aNewSessionGetsItsVariablesAndTheSecretInOneFileNeverArgv() async throws {
+  @Test func aNewSessionGetsItsVariablesInOneFileNeverArgv() async throws {
     let (h, store) = try harness()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try openCode(secrets: try LaunchSecrets(["OPENCODE_API_KEY": "sk-go-\(marker)"])), brokerLaunch(nil)]),
-                 id: "go")
+    await h.send(connection, .launch([try withVariables(), brokerLaunch(nil)]), id: "go")
     let names = [atlas, SessionName("hm-acme-new-1")!]
     #expect(transport.take().first == BrokerEventFrame(id: "go", .launched(names: names, created: names, errors: [])))
     let written = files(store)
     #expect(written.count == 1, "one file, for the launch that has variables")
     #expect(mode(written[0]) == 0o600)
     #expect(try String(contentsOfFile: written[0], encoding: .utf8)
-      == "A=\(awkward)\nOPENCODE_CONFIG_CONTENT=\(json)\nOPENCODE_API_KEY=sk-go-\(marker)\n")
+      == "A=\(awkward)\nTOOL_CONFIG_CONTENT=\(json)\n")
     let created = h.tmux.calls("new-session")
     #expect(!h.tmux.calls.joined().contains { $0.contains(marker) }, "no tmux argument holds a value")
     #expect(created[0].contains { $0.hasPrefix("if builtin test -r '\(written[0])'; then") })
@@ -275,7 +273,7 @@ struct BrokerLaunchEnvironmentTests {
     h.tmux.add("hm-acme-atlas", agent: "Atlas")
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try openCode()]))
+    await h.send(connection, .launch([try withVariables()]))
     #expect(transport.events().first == .launched(names: [atlas], created: [], errors: []))
     #expect(h.tmux.calls("new-session").isEmpty)
     #expect(files(store).isEmpty, "nothing is written for a session that is not started")
@@ -286,7 +284,7 @@ struct BrokerLaunchEnvironmentTests {
     await h.start()
     let (transport, connection) = await h.client()
     h.tmux.scripted["new-session"] = TmuxResult(status: 1, stderr: "create window failed: fork failed\n")
-    await h.send(connection, .launch([try openCode()]))
+    await h.send(connection, .launch([try withVariables()]))
     #expect(transport.events().first == .launched(
       names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .tmuxFailed, message: "create window failed: fork failed")]))
     #expect(files(store).isEmpty)
@@ -296,7 +294,7 @@ struct BrokerLaunchEnvironmentTests {
     let h = BrokerHarness()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try openCode(), brokerLaunch(nil)]))
+    await h.send(connection, .launch([try withVariables(), brokerLaunch(nil)]))
     #expect(transport.events().first == .launched(
       names: [nil, SessionName("hm-acme-new-1")!], created: [SessionName("hm-acme-new-1")!],
       errors: [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].environment: this broker cannot pass environment variables")]))

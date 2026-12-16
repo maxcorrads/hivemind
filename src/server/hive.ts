@@ -5,35 +5,35 @@ import { ROUTINE_BATCH_MS } from "../shared/notifications.ts";
 import { AccountStore } from "./accounts.ts";
 import { AccountUsageStore } from "./account-usage.ts";
 import { HostCatalog } from "./host-catalog.ts";
+import { TerminalSessionCatalog } from "./session-catalog.ts";
 import { WorkerTemplateStore } from "./worker-templates.ts";
 import { LauncherQueue } from "./launcher-queue.ts";
 import { AgentActivityService } from './services/agent-activity.ts';
+import { AuthorizationRuleService } from './services/authorization.ts';
 import { AgentLifecycleLog } from './services/agent-lifecycle-log.ts';
 import { AgentManagement } from './services/agent-management.ts';
 import { TaskViews } from './services/task-views.ts';
+import { TemplateStatistics } from './services/template-stats.ts';
 import { JobStore } from './services/jobs.ts';
 import { WorkerOrchestration } from "./services/worker-orchestration.ts";
 import { AgentTraffic } from "./agent-traffic.ts";
+import { ChannelArchiveStore } from "./channel-archives.ts";
 import { HiveBus } from "./hive-events.ts";
 import { InboxDeliveryStore } from "./inbox-delivery.ts";
 import { InboxReader } from "./inbox-reader.ts";
 import { removeLegacyIdentityDirs } from "./legacy-identities.ts";
-import { applyMigrations, assertSupportedVersion } from "./migrations/index.ts";
-import { NotificationStore } from "./notifications.ts";
+import { InstanceLockError, acquireInstanceLock, type InstanceLock } from "./instance-lock.ts";
+import { applyMigrations, assertSupportedVersion, hasPendingMigrations, LATEST_VERSION } from "./migrations/index.ts";
+import { NotificationRouter } from "./notifications.ts";
 import { hiveHome } from "./paths.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
 import { ReadState } from "./read-state.ts";
-import { RoomStore } from "./rooms.ts";
-import { RoutingStore } from "./routing.ts";
 import { SendRequests } from "./send-requests.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
-import { pruneTelegramUpdates } from "./telegram-inbox.ts";
-import { pruneTelegramFailures } from "./telegram-outbox.ts";
 import { TimelineStore } from "./timeline.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
-import { BotService } from "./services/bots.ts";
 import { ChannelService } from "./services/channels.ts";
 import { DeliveryService } from "./services/delivery.ts";
 import { FileService } from "./services/files.ts";
@@ -42,8 +42,9 @@ import { MessageQueries } from "./services/message-queries.ts";
 import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
+import { QuestionService } from "./services/questions.ts";
+import { NeedsYouService } from "./services/needs-you.ts";
 import { ReadService } from "./services/reads.ts";
-import { TelegramAdminService } from "./services/telegram-admin.ts";
 import { Waiters } from "./services/waiters.ts";
 
 export { hiveHome } from "./paths.ts";
@@ -67,14 +68,16 @@ type ServiceRegistry = Core & {
   accountUsage: AccountUsageStore;
   launcherQueue: LauncherQueue;
   hosts: HostCatalog;
+  terminalSessions: TerminalSessionCatalog;
+  needsYou: NeedsYouService;
+  authorization: AuthorizationRuleService;
   workerOrchestration: WorkerOrchestration;
   jobs: JobStore;
   taskViews: TaskViews;
+  templateStats: TemplateStatistics;
   activity: AgentActivityService;
   lifecycleLog: AgentLifecycleLog;
   management: AgentManagement;
-  routing: RoutingStore;
-  telegramAdmin: TelegramAdminService;
   files: FileService;
   projects: ProjectService;
   identity: IdentityService;
@@ -83,16 +86,26 @@ type ServiceRegistry = Core & {
   messageQueries: MessageQueries;
   delivery: DeliveryService;
   messages: MessageService;
-  bots: BotService;
+  questions: QuestionService;
   readState: ReadState;
   sendRequests: SendRequests;
   inbox: InboxDeliveryStore;
   inboxReader: InboxReader;
   tasks: TaskStore;
-  rooms: RoomStore;
-  notifications: NotificationStore;
+  archives: ChannelArchiveStore;
   timeline: TimelineStore;
 };
+
+/** The home's instance lock, for a standalone upgrade; refused while a (necessarily older) server serves the home. */
+function ownHomeForUpgrade(home: string, version: number): InstanceLock {
+  try {
+    return acquireInstanceLock(home);
+  } catch (error) {
+    if (!(error instanceof InstanceLockError)) throw error;
+    throw new InstanceLockError(`This Hivemind must upgrade the database in ${home} from schema ${version} to ${LATEST_VERSION}, ` +
+      `and a running older server would fail on the new schema; the database was not modified. ${error.message}`);
+  }
+}
 
 /**
  * The hive: opens and migrates the database, wires the domain services
@@ -110,9 +123,10 @@ export class Hive {
   readonly traffic = new AgentTraffic();
   /** The remote hosts Server.app last reported (docs/remote-hosts.md#hosts); in memory, empty with no host. */
   readonly hosts = new HostCatalog();
+  /** The tmux sessions Server.app's broker last reported (docs/needs-you.md); in memory, unknown until it reports. */
+  readonly terminalSessions = new TerminalSessionCatalog();
   readonly home: string;
 
-  readonly telegramAdmin!: TelegramAdminService;
   readonly files!: FileService;
   readonly projects!: ProjectService;
   readonly identity!: IdentityService;
@@ -122,12 +136,16 @@ export class Hive {
   readonly messages!: MessageService;
   readonly delivery!: DeliveryService;
   readonly reads!: ReadService;
-  readonly bots!: BotService;
+  /** Multiple-choice questions from agents to Human (docs/questions.md). */
+  readonly questions!: QuestionService;
+  /** What waits for Human, per project (docs/needs-you.md). */
+  readonly needsYou!: NeedsYouService;
+  /** What each project's agents may do without asking Human (docs/authorization-rules.md). */
+  readonly authorization!: AuthorizationRuleService;
 
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
   readonly tasks!: TaskStore;
-  readonly routing!: RoutingStore;
   readonly workerTemplates!: WorkerTemplateStore;
   readonly accounts!: AccountStore;
   readonly accountUsage!: AccountUsageStore;
@@ -135,33 +153,47 @@ export class Hive {
   readonly workerOrchestration!: WorkerOrchestration;
   readonly jobs!: JobStore;
   readonly taskViews!: TaskViews;
+  readonly templateStats!: TemplateStatistics;
   readonly activity!: AgentActivityService;
   readonly lifecycleLog!: AgentLifecycleLog;
   readonly management!: AgentManagement;
-  readonly rooms!: RoomStore;
-  readonly notifications!: NotificationStore;
+  readonly archives!: ChannelArchiveStore;
+  /** Which mail wakes an agent: the default delivery routing. */
+  readonly notifications = new NotificationRouter();
   readonly timeline!: TimelineStore;
 
-  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits> } = {}) {
+  /**
+   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`). It applies
+   * pending migrations only while it owns the home: an older server still running on it would query tables a
+   * migration dropped or changed. While such a server holds the home it throws InstanceLockError instead, with the
+   * database unmodified. With nothing pending it never takes the lock, so it still runs beside a current server.
+   */
+  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits>; standalone?: boolean } = {}) {
     this.home = path.dirname(dbPath);
     mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     preparePrivateDatabase(dbPath);
     this.db = new DatabaseSync(dbPath);
     this.storage = Storage.for(this.db);
     this.bus.bindStorage(this.storage);
-    const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts };
+    const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts,
+      terminalSessions: this.terminalSessions };
     const services = partial as ServiceRegistry;
     try {
       // Refuse a newer or unknown schema before anything (even the journal mode) writes to the file.
-      assertSupportedVersion(this.db);
-      this.db.exec("PRAGMA journal_mode = WAL");
-      this.db.exec("PRAGMA foreign_keys = ON");
-      this.db.exec("PRAGMA busy_timeout = 5000");
-      // Every table, index and trigger comes from the versioned migrations; stores only prepare statements.
-      applyMigrations(this.db);
+      const version = assertSupportedVersion(this.db);
+      const upgrade = options.standalone && hasPendingMigrations(version) ? ownHomeForUpgrade(this.home, version) : null;
+      try {
+        this.db.exec("PRAGMA journal_mode = WAL");
+        this.db.exec("PRAGMA foreign_keys = ON");
+        this.db.exec("PRAGMA busy_timeout = 5000");
+        // Every table, index and trigger comes from the versioned migrations; stores only prepare statements.
+        applyMigrations(this.db);
+      } finally {
+        // Once migrated, an older server refuses this schema at startup, so the lock is no longer needed.
+        upgrade?.release();
+      }
       // Constructing a domain service has no side effects.
       this.uploads = services.uploads = new UploadBudget({ db: this.db, transaction: work => this.storage.transaction(work) }, options.uploadLimits);
-      this.telegramAdmin = services.telegramAdmin = new TelegramAdminService(services);
       this.files = services.files = new FileService(services);
       this.workerTemplates = services.workerTemplates = new WorkerTemplateStore(services);
       this.accountUsage = services.accountUsage = new AccountUsageStore(services);
@@ -170,6 +202,7 @@ export class Hive {
       this.lifecycleLog = services.lifecycleLog = new AgentLifecycleLog(services);
       this.launcherQueue = services.launcherQueue = new LauncherQueue(services);
       this.projects = services.projects = new ProjectService(services);
+      this.authorization = services.authorization = new AuthorizationRuleService(services);
       this.identity = services.identity = new IdentityService(services);
       this.lifecycle = services.lifecycle = new AgentLifecycle(services);
       this.channels = services.channels = new ChannelService(services);
@@ -177,10 +210,9 @@ export class Hive {
       this.activity = services.activity = new AgentActivityService(services);
       this.delivery = services.delivery = new DeliveryService(services);
       this.messages = services.messages = new MessageService(services);
+      this.questions = services.questions = new QuestionService(services);
       this.reads = new ReadService(services);
-      this.bots = services.bots = new BotService(services);
       this.storage.transaction(() => this.bootstrap());
-      this.storage.transaction(() => { pruneTelegramUpdates(this.db); pruneTelegramFailures(this.db); });
       services.readState = new ReadState(this.db);
       services.sendRequests = new SendRequests(this.db);
       // The coordination stores take the same registry, each typed down to its slice (services/ports.ts).
@@ -188,13 +220,13 @@ export class Hive {
       this.workerOrchestration = services.workerOrchestration = new WorkerOrchestration(services);
       this.jobs = services.jobs = new JobStore(services);
       this.taskViews = services.taskViews = new TaskViews(services);
-      this.rooms = services.rooms = new RoomStore(services);
-      this.notifications = services.notifications = new NotificationStore(services);
-      this.routing = services.routing = new RoutingStore(services);
+      this.templateStats = services.templateStats = new TemplateStatistics(services);
+      this.archives = services.archives = new ChannelArchiveStore(services);
       this.timeline = services.timeline = new TimelineStore(services);
       this.inbox = services.inbox = new InboxDeliveryStore(this.db);
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);
       this.management = services.management = new AgentManagement(services);
+      this.needsYou = services.needsYou = new NeedsYouService(services);
     } catch (error) {
       try { this.db.close(); } catch { /* preserve the initialization failure */ }
       throw error;
@@ -215,7 +247,7 @@ export class Hive {
     this.channels.addHumanToAllChannels();
   }
 
-  /** Closes the database. Stop the runtimes that use it (HTTP, Telegram) first. */
+  /** Closes the database. Stop the runtimes that use it (HTTP) first. */
   close() {
     this.db.close();
   }

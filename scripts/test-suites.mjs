@@ -4,7 +4,7 @@ import path from "node:path";
 // Mixed files default to integration. A new test is NEVER omitted for lacking
 // an entry here; these exceptions only classify existing pure-function tests.
 const pure = new Set([
-  "src/server/names.test.ts", "src/server/telegram-rate-limit.test.ts",
+  "src/server/names.test.ts",
   "src/mcp/wait-loop.test.ts", "src/mcp/wait-retry-budget.test.ts",
   "src/shared/join-args.test.ts", "src/shared/launch-models.test.ts",
   "src/shared/mime.test.ts", "src/shared/project.test.ts", "src/shared/read-client.test.ts",

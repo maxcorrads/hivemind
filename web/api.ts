@@ -1,24 +1,23 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
-import type { RoutingRequest, RoutingSuggestions } from '../src/shared/routing.ts';
-import type { TelegramHealth } from "./telegram-health.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
+import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/template-stats.ts";
+import type { AuthorizationRule, AuthorizationRules } from "../src/shared/authorization.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
-import type { Agent, AgentTrafficView, BotCredentialView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
+import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
+import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
+import type { NeedsYouSettings, NeedsYouSummary, NeedsYouView } from "../src/shared/needs-you.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import type { ProjectBotConfiguration, SettingsValues } from "../src/shared/bot-settings.ts";
-import type { BotAccess } from '../src/shared/bot-capabilities.ts';
+import type { PermissionProfile } from "../src/shared/permission-profiles.ts";
 import { humanSession, connectHumanWs } from "./human-session.ts";
 import type { AgentWork, ChannelTaskPage, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
-import type { RoomView, Room } from '../src/shared/rooms.ts';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
-import type { CapabilityCard, CapabilityView } from '../src/shared/routing.ts';
 
 export class ApiError extends Error {
   /** `body` is the parsed error response, for errors that carry more than a message (e.g. a thread's real channel). */
@@ -40,7 +39,7 @@ export type Snapshot = ReadSnapshot & {
   projects: Project[];
   agents: Agent[];
   channels: Channel[];
-  /** Room lifecycle metadata; all channels remain addressable, including archived ones. */
+  /** Archived channels leave the sidebar; all channels remain addressable, including archived ones. */
   archivedChannelIds?: string[];
   /** Human policy: archive a task-bound worker's channel once its task finishes. */
   autoArchiveTaskChannels?: boolean;
@@ -50,55 +49,14 @@ export type Snapshot = ReadSnapshot & {
   agentWork?: Record<string, AgentWork>;
   /** Bytes the agent API returned per brain/worker since the server started. */
   agentTraffic?: Record<string, AgentTrafficView>;
-  telegram?: { running: boolean; configured: boolean } & TelegramHealth;
-  /** A verified Hivemind Server.app can receive launcher commands. */
-  launcherAvailable?: boolean;
-};
-
-export type LaunchRequestView = {
-  id: string;
-  projectId: string;
-  brainId: string;
-  templateId: string;
-  /** Saved with the request so historical cards keep their label after the template is deleted. */
-  templateLabel: string;
-  taskId: string | null;
-  jobId: string | null;
-  agentId: string;
-  state: "awaiting_approval" | "approved" | "launching" | "launched" | "failed" | "rejected" | "cancelled" | "expired";
-  reason: string | null;
-  requestedAt: number;
-  decidedBy: string | null;
-  decidedAt: number | null;
-  session: string | null;
-  error: string | null;
-  capBlocked: boolean;
-  /** The remote host the worker runs on (docs/remote-hosts.md#launch), null for this Mac; `hostWaiting` while it is offline. */
-  hostId: string | null;
-  hostWaiting: boolean;
-};
-
-export type ProjectBotsView = {
-  bots: { bot: Agent; access: BotAccess; credential: BotCredentialView['credential'] }[];
-  definitions: ProjectBotConfiguration[];
-  catalogError?: string;
-  channels: Channel[];
+  /** How much waits for Human in Needs you; `needs-you` events keep it current. */
+  needsYou?: NeedsYouSummary;
 };
 
 /** Roster status lines. */
 export type NavStatus = {
   /** Open work per agent id; agents without any are omitted. */
   agentWork: Record<string, AgentWork>;
-};
-
-export type TelegramSettings = TelegramHealth & {
-  running: boolean;
-  configured: boolean;
-  tokenSet: boolean;
-  tokenHint: string | null;
-  allowUserIds: number[];
-  projects: Record<string, number>;
-  diagnosticsPruned?: number; failures?: number;
 };
 
 export type UnreadTarget = { channelId: string; threadId: string | null; seq: number };
@@ -136,22 +94,6 @@ export const api = {
     req<{ timeline: TimelineView }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline`, { signal }),
   exportTaskTimeline: (id: string, signal?: AbortSignal) =>
     req<{ fixture: TimelineExport }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline/export`, { signal }),
-  suggestWorkers: (id: string, body: RoutingRequest, signal?: AbortSignal) => req<RoutingSuggestions>(`/api/ui/tasks/${encodeURIComponent(id)}/routing`, { method: 'POST', body: JSON.stringify(body), signal }),
-  recordRoutingChoice: (id: string, body: { expectedRevision: number; workerId: string; reason: string; requestId: string }, signal?: AbortSignal) => req<{ assigned: false }>(`/api/ui/tasks/${encodeURIComponent(id)}/routing-override`, { method: 'POST', body: JSON.stringify(body), signal }),
-  botCredential: (project: string, bot: string) => req<BotCredentialView>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/credential`),
-  projectBots: (project: string, signal?: AbortSignal) => req<ProjectBotsView>(`/api/ui/projects/${encodeURIComponent(project)}/bots`, { signal }),
-  setBotAccess: (project: string, bot: string, access: Omit<BotAccess, 'revision'> & { expectedRevision: number }) =>
-    req<BotAccess>(`/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/access`, { method: 'PUT', body: JSON.stringify(access) }),
-  setupBot: (project: string, name: string, definitionId: string) => req<{ bot: Agent; connected: boolean; error?: string }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/setup`, { method: 'POST', body: JSON.stringify({ name, definitionId }) }),
-  controlBot: (project: string, bot: string, action: string, expectedAccessRevision: number) => req<{ result: unknown }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/control`, { method: 'POST', body: JSON.stringify({ action, expectedAccessRevision }) }),
-  connectBot: (project: string, bot: string, expectedRevision: number, expectedAccessRevision: number) => req<{ connected: boolean }>(
-    `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/connect`, { method: 'POST', body: JSON.stringify({ expectedRevision, expectedAccessRevision }) }),
-  changeBotCredential: (project: string, bot: string, action: 'rotate' | 'revoke', expectedRevision: number) =>
-    req<BotCredentialView & { token?: string }>(`/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/credential`,
-      { method: 'POST', body: JSON.stringify({ action, expectedRevision }) }),
   channelTasks: (channel: string, signal?: AbortSignal) =>
     req<ChannelTaskPage>(`/api/ui/channels/${encodeURIComponent(channel)}/tasks`, { signal }),
   tasks: (project: string | null, cursor?: string | null, signal?: AbortSignal) => {
@@ -163,9 +105,6 @@ export const api = {
   task: (id: string, signal?: AbortSignal) => req<{ item: TaskOverview }>(`/api/ui/tasks/${encodeURIComponent(id)}`, { signal }),
   controlTask: (id: string, body: TaskControlInput) =>
     req<{ task: TaskSnapshot }>(`/api/ui/tasks/${encodeURIComponent(id)}/control`, { method: 'POST', body: JSON.stringify(body) }),
-  room: (channel: string) => req<RoomView>(`/api/ui/channels/${encodeURIComponent(channel)}/room`),
-  roomHistory: (channel: string, before?: number) => req<{ history: Room[] }>(`/api/ui/channels/${encodeURIComponent(channel)}/room/history?before=${before ?? Number.MAX_SAFE_INTEGER}`),
-  roomEvent: (channel: string, body: unknown) => req<RoomView>(`/api/ui/channels/${encodeURIComponent(channel)}/room`, { method: 'POST', body: JSON.stringify(body) }),
   setAutoArchiveTaskChannels: (enabled: boolean) =>
     req<{ enabled: boolean; archived: number }>('/api/ui/settings/auto-archive-task-channels', { method: enabled ? 'POST' : 'DELETE' }),
   setChannelArchived: (channel: string, archived: boolean) =>
@@ -175,29 +114,34 @@ export const api = {
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
-  projectBotConfigurations: (slug: string) => req<{ configurations: ProjectBotConfiguration[] }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog`),
-  setBotAvailability: (slug: string, id: string, body: { enabled: boolean; expectedRevision: number }) =>
-    req<{ configuration: ProjectBotConfiguration }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog/${encodeURIComponent(id)}`,
-      { method: "PATCH", body: JSON.stringify(body) }),
-  saveProjectBotConfiguration: (slug: string, id: string, body: { enabled: boolean; values: SettingsValues; expectedRevision: number }) =>
-    req<{ configuration: ProjectBotConfiguration }>(`/api/ui/projects/${encodeURIComponent(slug)}/bots/catalog/${encodeURIComponent(id)}`,
+  /** The project's authorization rules (docs/authorization-rules.md): revision 0 and none before the first save. */
+  authorizationRules: (project: string) =>
+    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`),
+  /** Replaces the whole list; 409 when it changed since `expectedRevision`. */
+  updateAuthorizationRules: (project: string, body: { expectedRevision: number; rules: AuthorizationRule[] }) =>
+    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`,
       { method: "PUT", body: JSON.stringify(body) }),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
-  launchRequests: () => req<{ requests: LaunchRequestView[] }>("/api/ui/launch-requests"),
+  /** Statistics per template over a window (docs/worker-templates.md#statistics). */
+  workerTemplateStats: (project: string, window: TemplateStatsWindow) =>
+    req<TemplateStatsView>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates/stats?window=${encodeURIComponent(window)}`),
   createWorkerTemplate: (project: string, body: { slug: string; spec: WorkerTemplateSpec }) =>
     req<WorkerTemplate>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkerTemplate: (id: string, body: { expectedRevision: number; slug?: string; spec: WorkerTemplateSpec }) =>
     req<WorkerTemplate>(`/api/ui/worker-templates/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
-  /** A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). */
-  reserveWorker: (id: string, label: string | null) =>
+  /**
+   * A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). `revision` is the
+   * one the launch was built from: the server refuses (409) when the template changed since.
+   */
+  reserveWorker: (id: string, label: string | null, revision: number) =>
     req<{ agent: Agent; ticket: string }>(`/api/ui/worker-templates/${encodeURIComponent(id)}/reserve`,
-      { method: "POST", body: JSON.stringify({ label }) }),
+      { method: "POST", body: JSON.stringify({ label, revision }) }),
   deleteWorkerTemplate: (id: string, revision: number) =>
     req<{ ok: true }>(`/api/ui/worker-templates/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   accounts: () => req<AccountsWithUsage>("/api/ui/accounts"),
   createAccount: (body: AccountSpec) => req<AgentAccount>("/api/ui/accounts", { method: "POST", body: JSON.stringify(body) }),
-  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; shadowPath?: string }) =>
+  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; shadowPath?: string; command?: string }) =>
     req<AgentAccount>(`/api/ui/accounts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteAccount: (id: string, revision: number) =>
     req<{ ok: true }>(`/api/ui/accounts/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
@@ -209,11 +153,10 @@ export const api = {
   /** The account a launch uses: the pin, else the driver's policy. `record` counts it as used (docs/accounts.md). */
   resolveAccount: (body: { driver: AccountDriver; accountId?: string | null; record?: boolean }) =>
     req<{ selection: AccountSelection }>("/api/ui/accounts/resolve", { method: "POST", body: JSON.stringify(body) }),
-  createBot: (projectId: string, name: string) => req<{ bot: Agent; token: string }>(
-    `/api/ui/projects/${encodeURIComponent(projectId)}/bots`, { method: "POST", body: JSON.stringify({ name }) },
-  ),
   snapshot: (signal?: AbortSignal) => req<Snapshot>("/api/ui/snapshot", { signal }),
-  agentConversations: () => req<{ conversations: Record<string, CliConversation> }>("/api/ui/agents/conversations"),
+  /** Each employee's last conversation on this Mac; `since` (Unix ms) looks further back than the last week. */
+  agentConversations: (since?: number) => req<{ conversations: Record<string, CliConversation> }>(
+    `/api/ui/agents/conversations${since === undefined ? "" : `?since=${Math.max(0, Math.floor(since))}`}`),
   readState: (signal?: AbortSignal) => req<ReadSnapshot>("/api/ui/read-state", { signal }),
   navStatus: (signal?: AbortSignal) => req<NavStatus>("/api/ui/nav-status", { signal }),
   markMessagesSeen: (channelId: string, threadId: string | null, messageSeqs: number[], signal?: AbortSignal) =>
@@ -239,7 +182,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, slug, worktree }),
     }),
-  updateProject: (slug: string, patch: { name?: string; worktree?: string | null }) =>
+  /** `expectedMaxPermissionProfile`: the maximum the change was made against; another value now is refused (409). */
+  updateProject: (slug: string, patch: { name?: string; worktree?: string | null; maxPermissionProfile?: PermissionProfile;
+    expectedMaxPermissionProfile?: PermissionProfile }) =>
     req<{ project: Project }>(`/api/ui/projects/${encodeURIComponent(slug)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),
@@ -250,13 +195,10 @@ export const api = {
     req<{ ok: true; name: string }>(`/api/ui/agents/${encodeURIComponent(name)}`, { method: "DELETE" }),
   agentOverview: (id: string, signal?: AbortSignal) =>
     req<AgentOverview>(`/api/ui/agents/${encodeURIComponent(id)}/overview`, { signal }),
-  editAgentIdentity: (id: string, body: { expectedRevision: number; name?: string; focus?: string | null;
+  editAgentIdentity: (id: string, body: { expectedRevision: number; focus?: string | null;
     seniority?: 'junior' | 'mid' | 'senior' }) =>
     req<{ agent: Agent; identityRevision: number }>(`/api/ui/agents/${encodeURIComponent(id)}/identity`,
       { method: 'PATCH', body: JSON.stringify(body) }),
-  editAgentCapability: (id: string, body: { expectedRevision: number; card: CapabilityCard }) =>
-    req<{ capability: CapabilityView & { lastEditorId: string | null } }>(
-      `/api/ui/agents/${encodeURIComponent(id)}/capability`, { method: 'PUT', body: JSON.stringify(body) }),
   agentRemoveImpact: (id: string) => req<AgentRemoveImpact>(
     `/api/ui/agents/${encodeURIComponent(id)}/remove-impact`),
   removeAgentWithImpact: (id: string, impactToken: string) =>
@@ -267,20 +209,6 @@ export const api = {
   agentRuntimeEvent: (id: string, kind: 'stop_requested' | 'stop_observed', session: string) =>
     req<{ event: AgentLifecycleEvent }>(`/api/ui/agents/${encodeURIComponent(id)}/runtime-event`,
       { method: 'POST', body: JSON.stringify({ kind, session }) }),
-  setAgentLaunchMode: (name: string, mode: "approval" | "auto") =>
-    req<{ agent: Agent }>(`/api/ui/agents/${encodeURIComponent(name)}/launch-mode`, {
-      method: "PATCH", body: JSON.stringify({ mode }),
-    }),
-  telegram: () => req<TelegramSettings>("/api/ui/telegram"),
-  saveTelegram: (body: {
-    botToken?: string;
-    allowUserIds: Array<number | string>;
-    projects: Record<string, { groupChatId: number | string }>;
-  }) =>
-    req<TelegramSettings>("/api/ui/telegram", {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
   search: (q: string, project: string, beforeSeq?: number, limit?: number, signal?: AbortSignal) => {
     const params = new URLSearchParams({ q, project });
     if (beforeSeq) params.set("beforeSeq", String(beforeSeq));
@@ -322,6 +250,31 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ emoji, present }),
     }),
+  /**
+   * The question sets that wait for Human's answer, oldest first (docs/questions.md); with `project`, that project's.
+   * With `hasMore`, the next page starts after the last item's `seq` (`afterSeq`).
+   */
+  openQuestions: (options: { project?: string; afterSeq?: number } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (options.project) query.set("project", options.project);
+    if (options.afterSeq !== undefined) query.set("afterSeq", String(options.afterSeq));
+    const search = query.toString();
+    return req<OpenQuestionsPage>(`/api/ui/questions${search ? `?${search}` : ""}`, { signal });
+  },
+  /**
+   * Answers a question set, once: one choice per question, in order. Returns the set's message and the reply that
+   * carries the answer. A refusal because the set was answered or closed meanwhile (409) carries the set's message as
+   * it stands, in the error's `body.message`.
+   */
+  answerQuestions: (id: string, answers: QuestionChoice[]) =>
+    req<{ message: Message; answer: Message }>(`/api/ui/questions/${encodeURIComponent(id)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
+    }),
+  /** What waits for Human, per project, with what runs there (docs/needs-you.md). */
+  needsYou: (signal?: AbortSignal) => req<NeedsYouView>("/api/ui/needs-you", { signal }),
+  setNeedsYouSettings: (settings: NeedsYouSettings) =>
+    req<{ settings: NeedsYouSettings }>("/api/ui/needs-you/settings", { method: "PUT", body: JSON.stringify(settings) }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
   /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
   fileText: async (id: string, maxBytes: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {

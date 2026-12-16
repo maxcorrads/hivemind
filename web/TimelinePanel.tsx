@@ -7,7 +7,12 @@ import { Disclosure } from './Disclosure.tsx';
 function label(event: TimelineView['events'][number]) {
   if (event.kind === 'delivery') return `${event.stage} → ${event.agentName} · ${event.wakeReason}`;
   const action = event.taskAction ? ` · ${event.taskAction}` : '';
-  return `${event.authorName} · ${event.eventType ?? 'message'}${action}`;
+  // An authorization request and Human's decision on it (docs/authorization-rules.md): who, when (the time) and what.
+  // Both name the request by its seq, so two alike requests in one task and their decisions stay apart.
+  const auth = event.authorization;
+  const state = !auth?.decision ? 'requested' : auth.decision === 'other' ? 'answered in words' : auth.decision;
+  const authorization = auth ? ` · authorization ${state}: ${auth.action} (request #${auth.questionSeq ?? event.seq})` : '';
+  return `${event.authorName} · ${event.eventType ?? 'message'}${action}${authorization}`;
 }
 
 export function TimelinePanel({ taskId }: { taskId: string }) {
@@ -47,6 +52,8 @@ export function TimelinePanel({ taskId }: { taskId: string }) {
           {event.kind === 'message' && event.relation && <small>
             Cause: {event.relation.kind === 'explicit' ? 'explicit reference' : 'inferred thread parent'} · {event.relation.messageId}
           </small>}
+          {event.kind === 'message' && event.authorization && <small><bdi>{event.authorization.request}</bdi></small>}
+          {event.kind === 'message' && event.authorization?.other !== undefined && <small>Human's words: <bdi>{event.authorization.other}</bdi></small>}
           {event.kind === 'delivery' && <small>delivery {event.deliveryId.slice(0, 8)} · attempt {event.attempt}</small>}
         </li>)}
       </ol>

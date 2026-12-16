@@ -1,20 +1,27 @@
-import { Copy, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ChevronRight, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
-import { buildLaunchCommand } from "../src/shared/launch-prompt.ts";
+import { buildLaunchCommand, effectiveSoftware, softwareFamily } from "../src/shared/launch-prompt.ts";
 import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { accountDriverForSoftware, softwareAliasWarning, type AccountDriver } from "../src/shared/accounts.ts";
+import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView,
+  type TemplateStatsWindow } from "../src/shared/template-stats.ts";
+import { DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES,
+  claudePermissions, isPermissionProfile, permissionProfileApplied, permissionProfileEffect, permissionProfileSummary, templatePermissionProfile,
+  type TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { templateSecretValueProblem } from "./native-bridge.ts";
 import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
+import { blockSummary, formatDuration, formatRate, formatShare, MIXED_REVISIONS_LABEL, revisionLabel, statsSummary }
+  from "./template-stats.ts";
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
   return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
-    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true };
+    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
 }
 
 /**
@@ -33,14 +40,17 @@ export function secretNamesFrom(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
-/** What the template will run (without the prompt Hivemind adds at launch), or why it cannot. */
-export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<Project, "slug" | "worktree">):
-  { ok: true; text: string } | { ok: false; error: string } {
+/**
+ * What the template will run (without the prompt Hivemind adds at launch), or why it cannot. `account` is the
+ * template's pinned account: its command, when it names one, runs in place of Software's (docs/accounts.md#command).
+ */
+export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<Project, "slug" | "worktree">,
+  account: Pick<AgentAccount, "driver" | "command"> | null = null): { ok: true; text: string } | { ok: false; error: string } {
   try {
     const { command } = buildLaunchCommand({ software: spec.software, model: spec.model, effort: spec.effort,
       extraFlags: spec.extraFlags, workspacePath: project.worktree, cdWorktree: Boolean(project.worktree),
       projectSlug: project.slug, passProject: true, role: "worker", seniority: spec.seniority, focus: spec.focus || null,
-      adoptUntrusted: true });
+      adoptUntrusted: true, account, permissionProfile: spec.permissionProfile });
     const prefix = launchEnvironmentPrefix(spec.environment);
     return { ok: true, text: prefix ? `${prefix} ${command}` : command };
   } catch (error) {
@@ -50,7 +60,8 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
 
 const describe = (spec: WorkerTemplateSpec) =>
   [spec.software, spec.model && (spec.effort ? `${spec.model} · ${spec.effort}` : spec.model), spec.seniority,
-    `up to ${spec.maxConcurrent} at once`].filter(Boolean).join(" · ");
+    `up to ${spec.maxConcurrent} at once`,
+    permissionProfileSummary(effectiveSoftware(spec.software), softwareFamily(spec.software), templatePermissionProfile(spec))].filter(Boolean).join(" · ");
 
 type Editing = { template: WorkerTemplate | null; slug: string; spec: WorkerTemplateSpec };
 
@@ -62,6 +73,9 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
   const [editing, setEditing] = useState<Editing | null>(null);
   const [deleting, setDeleting] = useState<WorkerTemplate | null>(null);
   const [reload, setReload] = useState(0);
+  const [statsWindow, setStatsWindow] = useState<TemplateStatsWindow>("30d");
+  const [stats, setStats] = useState<TemplateStatsView | null>(null);
+  const [statsError, setStatsError] = useState("");
   useEffect(() => {
     let active = true;
     setError("");
@@ -70,6 +84,17 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       .catch(failure => { if (active) setError(String(failure.message || failure)); });
     return () => { active = false; };
   }, [project.slug, reload]);
+  // Statistics load apart: the list and the editor work without them.
+  useEffect(() => {
+    let active = true;
+    setStatsError("");
+    api.workerTemplateStats(project.slug, statsWindow)
+      .then(view => { if (active) setStats(view); })
+      .catch(failure => { if (active) { setStats(null); setStatsError(String(failure.message || failure)); } });
+    return () => { active = false; };
+  }, [project.slug, statsWindow, reload]);
+  const statsOf = (template: WorkerTemplate) => stats?.window === statsWindow
+    ? stats.templates.find(entry => entry.templateId === template.id) ?? null : null;
 
   const remove = async () => {
     if (!deleting) return;
@@ -109,6 +134,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
           {error && <p className="err" role="alert">{error}</p>}
           {editing ? (
             <TemplateEditor project={project} editing={editing} busy={busy} onBusy={setBusy}
+              statistics={editing.template ? { stats: statsOf(editing.template), view: stats, error: statsError, window: statsWindow,
+                onWindow: setStatsWindow } : null}
               onCancel={() => setEditing(null)}
               onSaved={() => { setEditing(null); setReload(value => value + 1); }} />
           ) : <>
@@ -116,9 +143,11 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
             {templates?.length === 0 && (
               <p className="help-p">No templates yet. Add one for each kind of worker brains should be able to launch.</p>
             )}
+            {Boolean(templates?.length) && <StatsWindowSelect value={statsWindow} onChange={setStatsWindow} />}
+            {statsError && <p className="err" role="alert">Statistics: {statsError}</p>}
             {templates?.map(template => (
-              <section key={template.id} className="bot-settings-card" aria-label={template.spec.label}>
-                <div className="bot-settings-heading">
+              <section key={template.id} className="settings-card" aria-label={template.spec.label}>
+                <div className="settings-heading">
                   <strong>{template.spec.label}</strong>
                   <code>{template.slug}</code>
                   <span>{template.spec.enabled ? describe(template.spec) : `Disabled · ${describe(template.spec)}`}</span>
@@ -137,6 +166,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                   </button>
                 </div>
                 <p className="help-p">{template.spec.description}</p>
+                <TemplateStatsLine stats={statsOf(template)} window={statsWindow} />
+                <LaunchProblem spec={template.spec} project={project} />
                 {template.spec.secretNames.length > 0 && (
                   <p className="help-p">Secrets: {template.spec.secretNames.join(", ")}</p>
                 )}
@@ -173,6 +204,87 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
   );
 }
 
+function StatsWindowSelect({ value, onChange }: { value: TemplateStatsWindow; onChange: (window: TemplateStatsWindow) => void }) {
+  return (
+    <label className="template-stats-window">
+      Statistics
+      <select value={value} onChange={event => onChange(event.target.value as TemplateStatsWindow)}>
+        {TEMPLATE_STATS_WINDOWS.map(window => <option key={window} value={window}>{TEMPLATE_STATS_WINDOW_LABELS[window]}</option>)}
+      </select>
+    </label>
+  );
+}
+
+/** The template list's compact statistics: tasks, acceptance, rework, time to acceptance and blocks in the window. */
+function TemplateStatsLine({ stats, window }: { stats: TemplateStats | null; window: TemplateStatsWindow }) {
+  if (!stats) return null;
+  return <p className="help-p template-stats-line">{statsSummary(stats, window)}</p>;
+}
+
+type Statistics = { stats: TemplateStats | null; view: TemplateStatsView | null; error: string; window: TemplateStatsWindow;
+  onWindow: (window: TemplateStatsWindow) => void };
+
+/** The editor's statistics (docs/worker-templates.md#statistics): every metric, for all launches and per template revision. */
+function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Statistics; currentRevision: number }) {
+  const { stats, view, error, window } = statistics;
+  const cell = (value: number | null, format: (value: number) => string) => value === null ? "–" : format(value);
+  const row = (label: string, metrics: TemplateStatsMetrics) => (
+    <tr key={label}>
+      <th scope="row">{label}</th>
+      <td>{metrics.tasks}</td>
+      <td>{metrics.accepted}</td>
+      <td>{cell(metrics.reworkShare, formatShare)}</td>
+      <td>{cell(metrics.reviewRounds, formatRate)}</td>
+      <td>{cell(metrics.medianAcceptMs, formatDuration)}</td>
+      <td>{cell(metrics.blocks.perTask, formatRate)}</td>
+    </tr>
+  );
+  return (
+    <section className="template-stats" aria-label="Statistics">
+      <header>
+        <span>Statistics</span>
+        <StatsWindowSelect value={window} onChange={statistics.onWindow} />
+      </header>
+      {error && <p className="err" role="alert">{error}</p>}
+      {!stats && !error && <p className="help-p" role="status">Loading…</p>}
+      {stats && stats.tasks === 0 && <p className="help-p">{statsSummary(stats, window)}</p>}
+      {stats && stats.tasks > 0 && <>
+        <div className="template-stats-scroll">
+          <table className="template-stats-table">
+            <thead>
+              <tr><th scope="col">Launched with</th><th scope="col">Tasks</th><th scope="col">Accepted</th><th scope="col">Rework</th>
+                <th scope="col">Review rounds</th><th scope="col">Median to acceptance</th><th scope="col">Blocks per task</th></tr>
+            </thead>
+            <tbody>
+              {row("All revisions", stats)}
+              {stats.revisions.map(group => row(revisionLabel(group, currentRevision), group))}
+              {stats.mixed && row(MIXED_REVISIONS_LABEL, stats.mixed)}
+            </tbody>
+          </table>
+        </div>
+        <p className="help-p">{stats.open} open, {stats.closed} ended without acceptance. Blocks: {blockSummary(stats)}</p>
+        {stats.revisions.some(group => !group.recorded) && (
+          <p className="help-p">Earlier launches did not record the template revision they ran; they are shown with the current
+            settings.</p>
+        )}
+        {stats.mixed && (
+          <p className="help-p">{MIXED_REVISIONS_LABEL}: tasks whose workers ran more than one revision (a hard resume after an edit,
+            or a replacement started from another revision). They count once in All revisions and in no revision row.</p>
+        )}
+      </>}
+      {view && <p className="help-p">Account usage: {view.accountUsage.reason}</p>}
+      <p className="help-p">A task counts once, however many of the template's workers had it. Rework is the share of tasks with at
+        least one change request; time to acceptance runs from when a worker of the template was first given the task.</p>
+    </section>
+  );
+}
+
+/** Why a saved template can no longer launch: a rule changed after it was saved (its Software is no longer supported). */
+function LaunchProblem({ spec, project }: { spec: WorkerTemplateSpec; project: Project }) {
+  const launch = templateCommandPreview(spec, project);
+  return launch.ok ? null : <p className="err">{launch.error}. Brains cannot use this template until it is edited.</p>;
+}
+
 /** What the page says when the app cannot keep template secrets, from the hub's error. */
 export function secretsErrorText(error: unknown): string {
   if (error instanceof TerminalRequestError && error.code === "unknown-type") return "Update Hivemind Server to keep template secrets.";
@@ -203,7 +315,7 @@ function SecretValues({ template }: { template: WorkerTemplate }) {
 
   if (declared.length === 0) return null;
   if (!terminals.native) {
-    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac or in the iPhone/iPad app, and kept in Hivemind
+    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac, and kept in Hivemind
       Server's Keychain. Hivemind never stores them.</p>;
   }
   const run = async (work: () => Promise<string[]>) => {
@@ -262,11 +374,13 @@ function SecretValues({ template }: { template: WorkerTemplate }) {
   );
 }
 
-function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
+function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, onSaved }: {
   project: Project;
   editing: Editing;
   busy: boolean;
   onBusy: (busy: boolean) => void;
+  /** The saved template's statistics; null for a new one. */
+  statistics: Statistics | null;
   onCancel: () => void;
   onSaved: () => void;
 }) {
@@ -279,11 +393,14 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const parsedEnv = useMemo(() => parseLaunchEnvironment(envText), [envText]);
   const draft: WorkerTemplateSpec = { ...spec, environment: parsedEnv.environment, secretNames: secretNamesFrom(secretsText) };
-  const preview = templateCommandPreview(draft, project);
   const set = (patch: Partial<WorkerTemplateSpec>) => setSpec(old => ({ ...old, ...patch }));
   const driver = accountDriverForSoftware(spec.software);
   // A driver without accounts shows no select: its launches run as they did before accounts.
   const driverAccounts = driver ? accounts?.accounts.filter(account => account.driver === driver) ?? [] : [];
+  // The pinned account decides the command the preview shows; without a pin the policy picks when a worker starts.
+  const pinnedAccount = driverAccounts.find(account => account.id === spec.accountId) ?? null;
+  const preview = templateCommandPreview(draft, project, pinnedAccount);
+  const commandNote = driver && !pinnedAccount ? autoCommandNote(driverAccounts, driver) : null;
   // A hint only: an alias such as codex2 still saves and launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(spec.software, new Set<AccountDriver>(accounts?.accounts.map(account => account.driver) ?? []));
   useEffect(() => {
@@ -307,6 +424,8 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
     return { ...old, software, ...(moved ? { accountId: null } : {}) };
   });
   const canSave = !busy && slug.trim() && spec.label.trim() && spec.description.trim() && parsedEnv.errors.length === 0 && preview.ok;
+  // A template saved before profiles reads as Unmanaged, which stays on offer; a new one starts with Development.
+  const profile = templatePermissionProfile(spec);
 
   const save = async () => {
     onBusy(true);
@@ -342,7 +461,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <label>
         Software
         <input className="mono" value={spec.software} onChange={event => setSoftware(event.target.value)}
-          placeholder="codex2, opencode-hm, claude…" autoComplete="off" spellCheck={false} />
+          placeholder="codex, codex2, claude…" autoComplete="off" spellCheck={false} />
       </label>
       {aliasWarning && <p className="help-p" role="status">{aliasWarning}</p>}
       {driver && accounts && driverAccounts.length > 0 && (
@@ -350,7 +469,11 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
           Account
           <select value={spec.accountId ?? ""} onChange={event => set({ accountId: event.target.value || null })}>
             <option value="">Follow the {accounts.policies[driver] === "balanced" ? "Balanced" : "Sequential"} policy</option>
-            {driverAccounts.map(account => <option key={account.id} value={account.id}>{account.label}</option>)}
+            {driverAccounts.map(account => (
+              <option key={account.id} value={account.id}>
+                {account.command === driver ? account.label : `${account.label} (${account.command})`}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -371,6 +494,26 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
         <input className="mono" value={spec.extraFlags} onChange={event => set({ extraFlags: event.target.value })}
           placeholder="optional, e.g. --auto" autoComplete="off" spellCheck={false} />
       </label>
+      <label>
+        Permissions
+        <select value={profile} aria-describedby="template-permission-help"
+          onChange={event => set({ permissionProfile: event.target.value as TemplatePermissionProfile })}>
+          {TEMPLATE_PERMISSION_PROFILES.map(value => <option key={value} value={value}>{PERMISSION_PROFILE_LABELS[value]}</option>)}
+        </select>
+      </label>
+      <p className="help-p" id="template-permission-help">
+        {/* A profile its CLI does not get promises nothing: only the effect, which says so, is shown. */}
+        {permissionProfileApplied(softwareFamily(spec.software), profile) ? `${PERMISSION_PROFILE_DESCRIPTIONS[profile]} ` : ""}
+        {permissionProfileEffect(softwareFamily(spec.software), profile)}
+      </p>
+      {isPermissionProfile(profile) && softwareFamily(spec.software) === "claude" && (
+        <details className="settings-disclosure sheet-disclosure">
+          <summary><ChevronRight size={14} aria-hidden="true" /><span>Claude's permission rules</span></summary>
+          <section className="launch-preview" aria-label="Claude's permission rules">
+            <pre className="launch-pre">{JSON.stringify({ permissions: claudePermissions(profile) }, null, 2)}</pre>
+          </section>
+        </details>
+      )}
       <fieldset className="launch-seg">
         <legend>Seniority</legend>
         <div className="seg">
@@ -404,7 +547,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <label>
         Secret names
         <textarea className="mono" rows={2} value={secretsText} onChange={event => setSecretsText(event.target.value)}
-          placeholder={"optional — one per line, e.g. OPENCODE_API_KEY"} autoComplete="off" spellCheck={false} />
+          placeholder={"optional — one per line, e.g. GITHUB_TOKEN"} autoComplete="off" spellCheck={false} />
       </label>
       {editing.template
         ? <SecretValues template={editing.template} />
@@ -416,8 +559,10 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <section className="launch-preview" aria-label="Command preview">
         <header><span>Command preview</span></header>
         {preview.ok ? <pre className="launch-pre">{preview.text}</pre> : <p className="err">{preview.error}</p>}
+        {commandNote && <p className="help-p">{commandNote}</p>}
         <p className="help-p">Hivemind adds the prompt that joins the worker to its task when a brain launches it.</p>
       </section>
+      {statistics && editing.template && <TemplateStatsDetails statistics={statistics} currentRevision={editing.template.revision} />}
       {error && <p className="err" role="alert">{error}</p>}
       <div className="row">
         <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>

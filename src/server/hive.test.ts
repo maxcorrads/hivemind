@@ -4,7 +4,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Hive } from "./hive.ts";
-import { countRows, findRow, insertRow, readValue, setAgentPresence } from "./test-fixtures.ts";
+import { setAgentPresence } from "./test-fixtures.ts";
 import { BODY_MAX } from "../shared/types.ts";
 
 function tempHive() {
@@ -613,22 +613,13 @@ test("Human can delete an idle project but not one with online or waiting agents
   ac.abort();
   await pending;
   hive.identity.setOffline(brain.agent.id);
-  insertRow(hive, "telegram_hold", { telegram_chat_id: -1003, telegram_message_id: 7, telegram_thread_id: 2, payload: "{}" });
-  insertRow(hive, "telegram_state", { key: "mute:-1003", value: "1" });
-  insertRow(hive, "telegram_state", { key: "offset", value: "9" });
   const chapterGeneral = hive.channels.getChannel("general", hive.projects.getProjectBySlug("acme").id);
   hive.messages.postMessage(human, { channel: chapterGeneral.id, body: "acme stays" });
-  hive.projects.deleteProject(human, "altro", { telegramChatId: -1003 });
+  hive.projects.deleteProject(human, "altro");
   assert.equal(hive.projects.listProjects().some((p) => p.slug === "altro"), false);
   assert.equal(hive.identity.getAgentByName(brain.agent.name), null);
   assert.equal(hive.projects.listProjects()[0]?.slug, "acme");
   assert.ok(hive.channels.getChannel("general", hive.projects.listProjects()[0]!.id));
-  assert.equal(
-    countRows(hive, "telegram_hold", { telegram_chat_id: -1003 }),
-    0,
-  );
-  assert.equal(findRow(hive, "telegram_state", { key: "mute:-1003" }), undefined);
-  assert.equal(readValue(hive, "telegram_state", "value", { key: "offset" }), "9");
   assert.ok(hive.messageQueries.listMessages(human, chapterGeneral.id).messages.some((m) => /acme stays/.test(m.body)));
   assert.equal(hive.projects.findProjectBySlug("altro"), null);
   assert.equal(hive.projects.findProjectBySlug("!!!"), null);

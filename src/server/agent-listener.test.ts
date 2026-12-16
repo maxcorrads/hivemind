@@ -35,7 +35,7 @@ function hiveDir(t: TestContext, stop: () => Promise<unknown> = async () => {}) 
 async function serve(t: TestContext, agentPort: number | null | undefined, secret = false) {
   const { hive, onStop } = hiveDir(t);
   if (secret) process.env[INSTANCE_SECRET_ENV] = SECRET.toString("hex");
-  const started = startServer({ port: 0, hive, telegram: false, ...(agentPort === undefined ? {} : { agentPort }) });
+  const started = startServer({ port: 0, hive, ...(agentPort === undefined ? {} : { agentPort }) });
   onStop(() => started.shutdown());
   const port = await started.ready, agent = await started.agentReady;
   return { hive, started, port, agent, human: `http://127.0.0.1:${port}`, agentOrigin: `http://127.0.0.1:${agent}` };
@@ -129,12 +129,11 @@ test("the agent listener serves the agent API, its join and claim, through the c
   assert.equal((await raw(port, "GET", "/api/agent/me", { authorization: `Bearer ${joined.token}` })).status, 200);
 });
 
-test("every Human, launcher, bot, UI and WebSocket route answers 404 on the agent listener", async t => {
-  const { hive, port, agent, human, agentOrigin } = await serve(t, 0, true);
+test("every Human, launcher, UI and WebSocket route answers 404 on the agent listener", async t => {
+  const { port, agent, human, agentOrigin } = await serve(t, 0, true);
   const session = await raw(port, "POST", "/api/ui/session", { origin: human, "content-type": "application/json" }, "{}");
   const cookie = String(session.headers["set-cookie"]).split(";")[0]!;
   const secret = cookie.split("=")[1]!;
-  const brain = hive.identity.join({ role: "brain", project: "project" });
   const nonce = "c".repeat(64);
   let counter = 0;
   const launcher = (method: string, target: string) => signed(method, target, (counter++).toString(16).padStart(64, "0"));
@@ -142,12 +141,10 @@ test("every Human, launcher, bot, UI and WebSocket route answers 404 on the agen
   const humanRoutes: Array<[string, string, Record<string, string>]> = [
     ["GET", "/api/ui/snapshot", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/ui/accounts", { cookie, "x-hivemind-human": secret }],
-    ["GET", "/api/ui/launch-requests", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/ui/read-state", { cookie, "x-hivemind-human": secret }],
     ["GET", "/api/health/instance?nonce=" + nonce, {}],
-    ["GET", "/api/launcher/approvals", launcher("GET", "/api/launcher/approvals")],
+    ["GET", "/api/launcher/next?timeoutMs=0", launcher("GET", "/api/launcher/next?timeoutMs=0")],
     ["GET", "/api/launcher/accounts", launcher("GET", "/api/launcher/accounts")],
-    ["GET", "/api/bot/channels/general/messages", { authorization: `Bearer ${brain.token}` }],
   ];
   for (const [method, target, headers] of humanRoutes) {
     const there = await raw(port, method, target, headers);
@@ -181,7 +178,7 @@ test("an agent port already in use fails the start, and shutdown closes both lis
   t.after(() => new Promise<void>(resolve => blocker.close(() => resolve())));
   const taken = (blocker.address() as { port: number }).port;
   const { hive, onStop } = hiveDir(t);
-  const failed = startServer({ port: 0, hive, telegram: false, agentPort: taken });
+  const failed = startServer({ port: 0, hive, agentPort: taken });
   onStop(() => failed.shutdown());
   await assert.rejects(failed.ready, { code: "EADDRINUSE" });
   await assert.rejects(failed.agentReady, { code: "EADDRINUSE" });

@@ -18,8 +18,7 @@ Object.assign(globalThis, { window, document: window.document, localStorage: win
   requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0), cancelAnimationFrame: (id: number) => clearTimeout(id) });
 window.HTMLElement.prototype.getClientRects = function () { return [{}] as unknown as DOMRectList; } as never;
 const { createRoot } = await import("react-dom/client");
-const { TERMINAL_EVENT, BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TMUX_INSTALL_HINT, REMOTE_BROKER_UNAVAILABLE_HINT,
-  REMOTE_TMUX_INSTALL_HINT, appLinks, parseTerminalEvent, resetNativePlatform, runNativeCommand } = await import("./native-bridge.ts");
+const { TERMINAL_EVENT, BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TMUX_INSTALL_HINT, appLinks, parseTerminalEvent } = await import("./native-bridge.ts");
 const opened: string[] = [];
 appLinks.open = url => { opened.push(url); };
 const terminal = await import("./use-terminal.ts");
@@ -43,7 +42,6 @@ const sent = <T extends NativeMessage["type"]>(type: T) => posted.filter((m): m 
 /** An event from the app, dispatched as the app evaluates it (HivemindKit BridgeTerminalEvent.javaScript). */
 const fromApp = (detail: object) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
 const connected = { type: "terminal-status", tmux: "available", broker: "connected" } as const;
-const onIosStatus = { ...connected, platform: "ios" } as const;
 const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
 /** Past a test's reconnectDelays of [QUICK]. */
 const QUICK = 15;
@@ -64,7 +62,6 @@ beforeEach(() => {
   posted = [];
   delete win.webkit;
   resetTerminalHub();
-  resetNativePlatform();
   document.documentElement.className = "";
 });
 afterEach(() => {
@@ -137,7 +134,7 @@ test("the session list is subscribed while anyone watches it, and follows the ap
   assert.deepEqual(posted.slice(1), [{ type: "sessions-unsubscribe" }]);
 
   const state = () => h.state;
-  assert.deepEqual(state(), { native: true, platform: "macos", tmux: null, broker: null, sessions: null,
+  assert.deepEqual(state(), { native: true, tmux: null, broker: null, sessions: null,
     lastKnownSessions: null, lastError: null });
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas")] });
@@ -333,7 +330,7 @@ test("kill is answered with killed and drops the session from the list", async (
 
 test("helpers: blockers, session mapping, keys and colors", () => {
   const state = (patch: Partial<ReturnType<typeof createTerminalHub>["state"]>) =>
-    ({ native: true, platform: "macos" as const, tmux: null, broker: null, sessions: null, lastError: null, ...patch });
+    ({ native: true, tmux: null, broker: null, sessions: null, lastError: null, ...patch });
   assert.equal(terminalBlocker({ ...state({}), native: false }), null);
   assert.equal(terminalBlocker(state({}))?.kind, "connecting");
   assert.equal(terminalBlocker(state({ broker: "unavailable", tmux: "unknown" }))?.message, BROKER_UNAVAILABLE_HINT);
@@ -620,11 +617,10 @@ test("the panel keeps a shown terminal through a broker blip, and replaces it wh
   assert.match(view.host.textContent ?? "", /couldn't verify/);
 });
 
-test("the Terminal sessions entry shows on phone widths in the iPhone/iPad app only", async () => {
+test("the Terminal sessions entry shows in Hivemind.app only, and not on phone widths", async () => {
   const css = readFileSync(new URL("./styles/terminal.css", import.meta.url), "utf8");
   const phone = css.slice(css.indexOf("@media (max-width: 960px)"));
   assert.match(phone, /\.rail > \.sessions-cta \{ display: none; \}/);
-  assert.match(phone, /\.rail > \.sessions-cta\[data-platform="ios"\] \{ display: flex;/);
   const { Sidebar } = await import("./Sidebar.tsx");
   const render = () => <Sidebar snap={{ projects: [], agents: [], channels: [] } as never} sel={{ kind: "inbox", project: "" } as never}
     go={() => {}} live unified={false} query="" setQuery={() => {}} onSearchNow={() => {}} onLaunch={() => {}} selectedProject=""
@@ -635,9 +631,7 @@ test("the Terminal sessions entry shows on phone widths in the iPhone/iPad app o
   browser.unmount();
   installBridge();
   const mac = await mount(render);
-  assert.equal(mac.host.querySelector(".sessions-cta")?.getAttribute("data-platform"), "macos");
-  await fromApp(onIosStatus);
-  assert.equal(mac.host.querySelector(".sessions-cta")?.getAttribute("data-platform"), "ios");
+  assert.ok(mac.host.querySelector(".sessions-cta"), "the entry in Hivemind.app");
 });
 
 test("the panel shows why there is no terminal, and nothing at all in a browser", async () => {
@@ -981,7 +975,7 @@ test("a session on a remote host shows its host and opens here, in Terminal.app 
 test("the roster marks agents running in a live session, inside the app only", async () => {
   const agents = [agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" }), agent("a2", "Bea", { role: "worker", seniority: "mid" }),
     agent("a3", "Cleo", { terminalSession: "hm-acme-cleo" })];
-  const render = () => <AgentList agents={agents} projectName="Acme" onCreateBot={() => {}} queued={{}} onOpen={() => {}}
+  const render = () => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
     onAskClear={() => {}} onAskRemove={() => {}} />;
   const browser = await mount(render);
   assert.equal(browser.host.querySelectorAll(".person-term").length, 0);
@@ -1007,9 +1001,9 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   const dm: Channel = { id: "dm1", name: "Atlas", type: "dm", topic: null, createdBy: "human", createdAt: 0, memberIds: ["human", "a1"],
     projectId: "p1", project: "acme" };
   const ref = <T,>(current: T) => ({ current });
-  const render = () => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} roomAgents={[human, atlas]}
+  const render = () => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} projectAgents={[human, atlas]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
-    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} roomTick={0}
+    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
     onInvite={() => {}}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={() => {}} onBack={() => {}} />;
   const tabs = (host: HTMLElement) => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);
@@ -1043,108 +1037,48 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   assert.equal(host.querySelector("#channel-panel-terminal"), null);
 });
 
-// ---- The iPhone/iPad app ------------------------------------------------------------------------------------------
-// The same bridge, but the broker is the Mac's (docs/remote-access.md): the app says "ios" in every terminal-status,
-// and the page offers nothing that runs on the Mac's desktop (Terminal.app, Start Hivemind Server).
+// ---- Broker loss, the sessions sheet's initial session, touch keys -----------------------------------------------
 
-const onIos = { ...connected, platform: "ios" } as const;
-
-test("terminal-status names the platform; Hivemind.app on the Mac, which sends none, is macos", () => {
-  const status = (platform?: unknown) => parseTerminalEvent({ type: "terminal-status", tmux: "available", broker: "connected",
-    ...(platform === undefined ? {} : { platform }) });
-  assert.deepEqual(status(), { type: "terminal-status", tmux: "available", broker: "connected", platform: "macos" });
-  assert.equal((status(null) as { platform: string }).platform, "macos");
-  assert.equal((status("macos") as { platform: string }).platform, "macos");
-  assert.equal((status("ios") as { platform: string }).platform, "ios");
-  // Anything else is not the Mac, so it is offered no Mac desktop action.
-  assert.equal((status("ipados") as { platform: string }).platform, "ios");
-  assert.equal((status(7) as { platform: string }).platform, "ios");
-});
-
-test("the hub takes the platform from the iOS app's answer to ready, before or after it exists", async () => {
-  const handlers = { jump() {}, forYou() {}, newChannel() {}, settings() {}, toggleTheme() {}, navigate() {} };
-  const before = hub();
-  assert.equal(before.state.platform, "macos", "the Mac app never says");
-  runNativeCommand({ command: "ready", platform: "ios" }, handlers);
-  assert.equal(before.state.platform, "ios");
-  const after = hub();
-  assert.equal(after.state.platform, "ios");
-});
-
-test("on iOS the hub never asks for Terminal.app, and says where the broker and tmux are", async () => {
+test("a dropped broker ends the page's requests with its hint; an attach on its way is lost, to try again", async () => {
   const h = hub();
-  await fromApp(onIos);
-  assert.equal(h.state.platform, "ios");
-  const launch = { project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: null, command: "claude" };
-  void h.launch([launch], true).catch(() => {});
-  assert.equal(sent("terminal-launch")[0]?.openInTerminal, false, "a launch goes without a Terminal.app window");
+  await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas")] });
-  assert.equal(h.open("hm-acme-atlas"), false);
-  assert.deepEqual(sent("terminal-open"), []);
-
-  const state = (patch: object) => ({ ...h.state, ...patch });
-  const server = terminalBlocker(state({ broker: "unavailable", tmux: "unknown" }));
-  assert.deepEqual(server, { kind: "server", message: REMOTE_BROKER_UNAVAILABLE_HINT, canStart: false });
-  assert.equal(terminalBlocker(state({ tmux: "missing" }))?.message, REMOTE_TMUX_INSTALL_HINT);
-  assert.equal(terminalBlocker(state({ platform: "macos", broker: "unavailable" }))?.canStart, true);
-
-  // A dropped broker ends the page's requests with the device's hint; an attach on its way is lost, to try again.
   const killed = h.kill("hm-acme-atlas").then(() => "killed", (error: Error) => error.message);
   const attached = new Promise<string>(resolve => {
     h.attach("hm-acme-atlas", 80, 24, { output() {}, exit() {}, lost: () => resolve("lost"), error: error => resolve(error.message) });
   });
-  await fromApp({ ...onIos, broker: "unavailable" });
-  assert.equal(await killed, REMOTE_BROKER_UNAVAILABLE_HINT);
+  await fromApp({ ...connected, broker: "unavailable" });
+  assert.equal(await killed, BROKER_UNAVAILABLE_HINT);
   assert.equal(await attached, "lost");
 });
 
-test("on iOS the panel explains a missing broker without offering to start it", async () => {
-  installBridge();
-  const fake = fakeScreen();
-  const view = await mount(() => <TerminalPanel session="hm-acme-atlas" loadScreen={fake.load} />);
-  await fromApp({ type: "terminal-status", tmux: "unknown", broker: "unavailable", platform: "ios" });
-  assert.match(view.host.textContent ?? "", /Terminals need Hivemind Server running on your Mac/);
-  assert.equal(view.host.querySelector(".term-notice button"), null, "a device cannot start the Mac's server");
-  await fromApp({ type: "terminal-status", tmux: "missing", broker: "connected", platform: "ios" });
-  await fromApp({ type: "sessions", items: [] });
-  assert.match(view.host.textContent ?? "", /hm-acme-atlas is not running/, "a missing tmux does not hide a panel");
-});
-
-test("on iOS the sessions sheet opens sessions only here, and can open straight on one", async () => {
+test("the sessions sheet can open straight on one session, and goes back to that session's project", async () => {
   installBridge();
   const fake = fakeScreen();
   const atlas = agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" });
   const view = await mount(() => <SessionsSheet agents={[atlas]} projects={[project, beta]} onClose={() => {}} loadScreen={fake.load}
     initialSession="hm-acme-atlas" />);
-  await fromApp(onIos);
+  await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas"), session("hm-acme-new-1"), session("hm-beta-eve", { project: "beta" })] });
   await flush();
   assert.equal(sent("terminal-attach")[0]?.session, "hm-acme-atlas", "the initial session's terminal is shown");
   assert.match(view.host.querySelector(".sheet-head h2")?.textContent ?? "", /Atlas/);
-  assert.equal(Array.from(view.host.querySelectorAll(".sheet-head button")).some(b => /Open in Terminal/.test(b.textContent ?? "")), false);
 
   const back = view.host.querySelector('[aria-label="All sessions"]') as unknown as HTMLButtonElement;
   await act(async () => { back.click(); });
   assert.equal(rowsOf(view.host).length, 2, "without a project given, the initial session's project");
   assert.match(view.host.querySelector(".sheet-head p")?.textContent ?? "", /^Acme · 2 sessions/);
   assert.equal(rowsOf(view.host)[0]!.getAttribute("aria-current"), "true");
-  assert.ok(view.host.querySelector('[aria-label="Open hm-acme-atlas"]'), "Open stays");
-  assert.equal(view.host.querySelector('[aria-label="Open hm-acme-atlas in Terminal"]'), null, "no Terminal.app on iOS");
-  assert.equal(byText(view.host, /Terminal\.app/), undefined);
-  assert.ok(view.host.querySelector('[aria-label="More actions for hm-acme-atlas"]'), "Terminate stays, in the row menu");
-  assert.equal(byText(view.host, "Launch agent"), undefined, "no Launch agent without a way to open it");
+  assert.ok(view.host.querySelector('[aria-label="Open hm-acme-atlas in Terminal"]'), "Terminal.app in Hivemind.app");
 });
 
-test("on iOS the touch row always shows, and a key tap keeps the focus in the terminal", async () => {
+test("a touch key tap keeps the focus in the terminal", async () => {
   installBridge();
   const h = terminal.terminalHub()!;
-  await fromApp(onIos);
+  await fromApp(connected);
   const fake = fakeScreen();
   const view = await mount(() => <TerminalView session="hm-acme-atlas" hub={h} loadScreen={fake.load} autoFocus={false} />);
   await flush();
-  assert.equal(view.host.querySelector(".term")?.getAttribute("data-platform"), "ios");
-  const css = readFileSync(new URL("./styles/terminal.css", import.meta.url), "utf8");
-  assert.match(css, /\.term\[data-platform="ios"\] \.term-keys \{ display: flex; \}/);
   const esc = Array.from(view.host.querySelectorAll(".term-keys button")).find(b => b.textContent === "Esc")!;
   for (const type of ["pointerdown", "mousedown"]) {
     const event = new window.Event(type, { bubbles: true, cancelable: true });
@@ -1159,12 +1093,12 @@ const TEMPLATE = "0f8fad5b-d9cb-469f-a165-70867728950e";
 
 test("template secrets go to the app and come back as names, matched by id", async () => {
   const h = hub();
-  const set = h.setTemplateSecret(TEMPLATE, "OPENCODE_API_KEY", "sk-live-1");
+  const set = h.setTemplateSecret(TEMPLATE, "GITHUB_TOKEN", "sk-live-1");
   const [message] = sent("template-secrets-set");
-  assert.deepEqual(message, { type: "template-secrets-set", id: message!.id, template: TEMPLATE, name: "OPENCODE_API_KEY", value: "sk-live-1" });
+  assert.deepEqual(message, { type: "template-secrets-set", id: message!.id, template: TEMPLATE, name: "GITHUB_TOKEN", value: "sk-live-1" });
   await fromApp({ type: "template-secrets", id: "someone-else", template: TEMPLATE, names: ["WRONG_ANSWER"] });
-  await fromApp({ type: "template-secrets", id: message!.id, template: TEMPLATE, names: ["OPENCODE_API_KEY"] });
-  assert.deepEqual(await set, ["OPENCODE_API_KEY"]);
+  await fromApp({ type: "template-secrets", id: message!.id, template: TEMPLATE, names: ["GITHUB_TOKEN"] });
+  assert.deepEqual(await set, ["GITHUB_TOKEN"]);
 
   const listed = h.templateSecrets(TEMPLATE);
   await fromApp({ type: "template-secrets", id: sent("template-secrets-list")[0]!.id, template: TEMPLATE, names: [] });
@@ -1180,11 +1114,11 @@ test("template secrets go to the app and come back as names, matched by id", asy
 
 test("a template secret the app would refuse is not sent, and malformed answers are ignored", async () => {
   const h = hub();
-  await assert.rejects(h.setTemplateSecret(TEMPLATE, "OPENCODE_API_KEY", "has a space"), /printable ASCII/);
+  await assert.rejects(h.setTemplateSecret(TEMPLATE, "GITHUB_TOKEN", "has a space"), /printable ASCII/);
   await assert.rejects(h.setTemplateSecret(TEMPLATE, "PATH", "x"), /PATH/);
   assert.deepEqual(sent("template-secrets-set"), []);
   assert.equal(parseTerminalEvent({ type: "template-secrets", id: "p1", template: "NOT-A-UUID", names: [] }), null);
   assert.equal(parseTerminalEvent({ type: "template-secrets", id: "p1", template: TEMPLATE, names: ["PATH"] }), null);
-  assert.deepEqual(parseTerminalEvent({ type: "template-secrets", id: "p1", template: TEMPLATE, names: ["OPENCODE_API_KEY"] }),
-    { type: "template-secrets", id: "p1", template: TEMPLATE, names: ["OPENCODE_API_KEY"] });
+  assert.deepEqual(parseTerminalEvent({ type: "template-secrets", id: "p1", template: TEMPLATE, names: ["GITHUB_TOKEN"] }),
+    { type: "template-secrets", id: "p1", template: TEMPLATE, names: ["GITHUB_TOKEN"] });
 });

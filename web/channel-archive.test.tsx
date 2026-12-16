@@ -29,9 +29,9 @@ async function mount(t: TestContext, channel: Channel, archived: boolean) {
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   const render = (isArchived: boolean) => act(async () => root.render(<ChannelDesk channelId={channel.id} activeChannel={channel}
-    archived={isArchived} agents={[human]} roomAgents={[human]}
+    archived={isArchived} agents={[human]} projectAgents={[human]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
-    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} roomTick={0}
+    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
     onInvite={() => {}}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={error => errors.push(error)} onBack={() => {}} />));
   t.after(async () => { await act(async () => root.unmount()); host.remove(); });

@@ -65,6 +65,47 @@ test("the driver cannot change, and a bad path is refused with its field and rea
   assert.equal(hive.accounts.get(account.id).revision, 1, "refused edits change nothing");
 });
 
+test("an account names the command it runs; left empty, or the driver's own name, it runs the driver", t => {
+  const { hive, human, events } = fixture(t);
+  const stored = (id: string) => String(hive.db.prepare("SELECT command FROM agent_accounts WHERE id = ?").get(id)!.command);
+  const plain = hive.accounts.create(human, spec());
+  assert.equal(plain.command, "codex");
+  assert.equal(stored(plain.id), "", "the driver's own is stored empty, as every account before the column");
+  const wrapped = hive.accounts.create(human, spec({ label: "Codex wrapped", homePath: "~/.codex-wrapped", command: "  codex-work " }));
+  assert.equal(wrapped.command, "codex-work", "trimmed, like the label");
+  assert.equal(stored(wrapped.id), "codex-work");
+  assert.deepEqual(hive.accounts.get(wrapped.id), wrapped);
+  const named = hive.accounts.create(human, spec({ driver: "claude", label: "Claude", homePath: "", command: "claude" }));
+  assert.equal(named.command, "claude");
+  assert.equal(stored(named.id), "", "typing the driver's name is the driver's own");
+  assert.equal(hive.accounts.create(human, spec({ driver: "claude", label: "Claude path", homePath: "~/.claude-path",
+    command: "/opt/tools/claude-work" })).command, "/opt/tools/claude-work");
+
+  // An edit that leaves the command out keeps it; one that names it changes it, and "" goes back to the driver's own.
+  const relabelled = hive.accounts.update(human, wrapped.id, { expectedRevision: 1, label: "Codex wrapper" });
+  assert.deepEqual([relabelled.command, relabelled.revision], ["codex-work", 2]);
+  const renamed = hive.accounts.update(human, wrapped.id, { expectedRevision: 2, command: "codex2" });
+  assert.deepEqual([renamed.command, renamed.revision, renamed.label], ["codex2", 3, "Codex wrapper"]);
+  const reset = hive.accounts.update(human, wrapped.id, { expectedRevision: 3, command: "" });
+  assert.deepEqual([reset.command, stored(wrapped.id)], ["codex", ""]);
+  assert.equal(hive.accounts.update(human, plain.id, { expectedRevision: 1, command: "codex" }).command, "codex");
+  assert.equal(stored(plain.id), "");
+
+  // A command is one plain word: anything the shell would read as more is refused with its field and reason.
+  const before = events.length;
+  for (const command of ["codex work", "codex --yolo", "codex;rm", "$(id)", "~/bin/codex", "-codex", "../codex", "codex/", "c".repeat(201)]) {
+    assert.throws(() => hive.accounts.create(human, spec({ label: "Bad", homePath: "~/.codex-bad", command })), refused(400, /command: a command is /), command);
+    assert.throws(() => hive.accounts.update(human, plain.id, { expectedRevision: 2, command }), refused(400, /command: a command is /), command);
+  }
+  assert.throws(() => hive.accounts.create(human, spec({ label: "Bad", homePath: "~/.codex-bad", command: "opencode" })),
+    refused(400, /command: OpenCode is no longer supported/));
+  assert.equal(events.length, before, "refused commands change nothing");
+  assert.equal(hive.accounts.get(plain.id).revision, 2);
+  // Two accounts may run the same command: it names an executable, not a login.
+  assert.equal(hive.accounts.create(human, spec({ label: "Codex twin", homePath: "~/.codex-twin", command: "codex2" })).command, "codex2");
+  assert.equal(hive.accounts.update(human, wrapped.id, { expectedRevision: 4, command: "codex2" }).command, "codex2");
+});
+
 test("reorder takes exactly the driver's ids, sets positions 0 to n-1 and bumps each moved revision", t => {
   const { hive, human, events } = fixture(t);
   const a = hive.accounts.create(human, spec({ label: "A", homePath: "~/.codex-a" }));

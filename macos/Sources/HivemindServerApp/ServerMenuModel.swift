@@ -9,15 +9,10 @@ final class ServerMenuModel: ObservableObject {
   /// The terminal broker: tmux sessions and the PTYs attached to them. It
   /// runs for the life of the app, whether or not the server does.
   let terminals: TerminalBrokerService
-  /// Remote access for paired iPhones and iPads (off by default). It
-  /// forwards to this app's server and terminal broker.
-  let remote: RemoteAccessService
-  let approvalNotifier = ServerApprovalNotifier()
   lazy var launcher = LauncherService(
     server: { [weak self] in self?.launcherServer },
     broker: InProcessLauncherBroker(current: { [weak self] in self?.terminals.inProcessBroker }),
-    journal: FileLauncherJournal(folder: controller.paths.appSupport.appendingPathComponent("launcher-journal")),
-    notifier: approvalNotifier)
+    journal: FileLauncherJournal(folder: controller.paths.appSupport.appendingPathComponent("launcher-journal")))
   /// Every account's quota windows, read at start and every 5 minutes for the policy and the Accounts sheet
   /// (docs/accounts.md, "Usage probe"). The catalog's Claude accounts also go to the broker's live-session check.
   lazy var usage = UsageProbeService(
@@ -36,6 +31,15 @@ final class ServerMenuModel: ObservableObject {
       dependencies: .live(paths: paths, server: controller.server),
       log: { log.append($0) })
   }()
+  /// Needs you (docs/needs-you.md): the broker's sessions go to the server, and what waits for Human comes back as
+  /// macOS notifications, one per item.
+  let needsYouNotifier = ServerNeedsYouNotifier()
+  lazy var needsYou = NeedsYouNotices(
+    server: { [weak self] in self?.launcherServer }, presenter: needsYouNotifier,
+    log: { [weak self] in self?.needsYouLogLine($0) })
+  lazy var sessionReport = SessionReportService(
+    server: { [weak self] in self?.launcherServer }, sessions: { [weak self] in self?.terminals.inProcessBroker?.sessions },
+    log: { [weak self] in self?.needsYouLogLine($0) })
   private let loginItem: any LoginItemControlling
   private let installer: CommandLineInstaller
 
@@ -49,30 +53,22 @@ final class ServerMenuModel: ObservableObject {
       log: RotatingLog(file: paths.serverLog), dependencies: .live())
     loginItem = MainAppLoginItem()
     installer = CommandLineInstaller(paths: paths)
-    let terminals = TerminalBrokerService(paths: paths)
+    let terminals = TerminalBrokerService(paths: paths, server: server)
     self.terminals = terminals
-    let controller = self.controller
-    remote = RemoteAccessService(
-      paths: paths,
-      // Only a server this app runs and that is up, with its secret: the
-      // gateway never forwards to whatever else might listen on the port.
-      server: { controller.gatewayUpstream },
-      brokerRunning: { terminals.isRunning })
-    terminals.launcherDecision = { [weak self] requestId, templateId, approve in
-      guard let self else { return .failure(.init(.internal, "launcher approval is unavailable")) }
-      return await self.launcher.decide(requestId: requestId, templateId: templateId, approve: approve)
-    }
-    // The moment the supervisor sees the server exit or stop being ready,
-    // the gateway stops forwarding to it (docs/remote-access.md#verified-server).
+    // The moment the supervisor sees the server exit or become ready.
     controller.onStateChange = { [weak self] _ in
-      self?.remote.serverChanged()
       self?.launcher.serverChanged()
       self?.usage.serverChanged()
       self?.hosts.serverChanged()
+      self?.needsYou.serverChanged()
+      self?.sessionReport.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
-    terminals.onChange = { [weak self] in self?.objectWillChange.send() }
-    remote.onChange = { [weak self] in self?.objectWillChange.send() }
+    terminals.onChange = { [weak self] in
+      self?.objectWillChange.send()
+      // The broker's session list may have changed: the server's copy follows.
+      self?.sessionReport.changed()
+    }
     hosts.onChange = { [weak self] in self?.objectWillChange.send() }
     // Launches on a host, and its sessions, go over its connection (docs/remote-hosts.md#launch).
     terminals.remoteHosts = hosts
@@ -85,6 +81,10 @@ final class ServerMenuModel: ObservableObject {
   }
 
   private var paths: HivemindPaths { controller.paths }
+
+  /// What the Needs you services could not send or fetch, retried meanwhile.
+  private lazy var needsYouLog = RotatingLog(file: paths.logsDirectory.appendingPathComponent("needs-you.log"))
+  private func needsYouLogLine(_ line: String) { needsYouLog.append(line) }
 
   /// The launcher channel's server: only the one this app runs, while it is up, with its secret.
   private var launcherServer: LauncherService.Server? {

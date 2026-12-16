@@ -14,7 +14,7 @@ Object.assign(globalThis, { window, document: window.document, localStorage: win
   HTMLElement: window.HTMLElement, MutationObserver: window.MutationObserver, IS_REACT_ACT_ENVIRONMENT: true,
   requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0), cancelAnimationFrame: (id: number) => clearTimeout(id) });
 const { createRoot } = await import("react-dom/client");
-const { TERMINAL_EVENT, resetNativePlatform } = await import("./native-bridge.ts");
+const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { agentLiveSession, recordedSession, resetTerminalHub } = await import("./use-terminal.ts");
 const { AgentList } = await import("./AgentList.tsx");
 const { ChannelDesk } = await import("./ChannelDesk.tsx");
@@ -27,7 +27,7 @@ const agent = (name: string, patch: Partial<Agent> = {}): Agent =>
   ({ id: name.toLowerCase(), name, role: "worker", seniority: "mid", focus: null, online: true, lastSeenAt: 0, createdAt: 0,
     projectId: "p1", project: "acme", ...patch });
 const state = (sessions: TerminalSessionInfo[] | null): TerminalState =>
-  ({ native: true, platform: "macos", tmux: "available", broker: "connected", sessions, lastError: null });
+  ({ native: true, tmux: "available", broker: "connected", sessions, lastError: null });
 
 test("the reported label wins over the recorded name", () => {
   const listed = state([session("hm-acme-atlas", { agent: "Atlas" }), session("hm-acme-new-1", { agent: "Atlas" })]);
@@ -91,7 +91,6 @@ let unmounts: Array<() => void> = [];
 beforeEach(() => {
   delete win.webkit;
   resetTerminalHub();
-  resetNativePlatform();
 });
 afterEach(() => {
   for (const unmount of unmounts.reverse()) unmount();
@@ -112,7 +111,7 @@ async function mount(render: () => ReactNode) {
 test("the roster marks an unlabelled agent by the session recorded for it", async () => {
   const agents = [agent("Atlas", { role: "brain", seniority: null }), agent("Bea"), agent("Cleo", { terminalSession: "hm-acme-cleo" })];
   installBridge();
-  const host = await mount(() => <AgentList agents={agents} projectName="Acme" onCreateBot={() => {}} queued={{}} onOpen={() => {}}
+  const host = await mount(() => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
     onAskClear={() => {}} onAskRemove={() => {}} />);
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { agent: "atlas" }), session("hm-acme-b1", { agent: "Bea" }),
@@ -133,9 +132,9 @@ test("a DM with an unlabelled agent has a Terminal tab for its recorded session,
     projectId: "p1", project: "acme" };
   const ref = <T,>(current: T) => ({ current });
   installBridge();
-  const host = await mount(() => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} roomAgents={[human, atlas]}
+  const host = await mount(() => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} projectAgents={[human, atlas]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
-    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} roomTick={0}
+    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
     onInvite={() => {}}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={() => {}} onBack={() => {}} />);
   const tabs = () => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);

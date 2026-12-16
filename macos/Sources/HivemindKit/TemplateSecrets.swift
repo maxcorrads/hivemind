@@ -25,7 +25,7 @@ public struct TemplateID: Hashable, Sendable, CustomStringConvertible {
 public struct TemplateSecretValue: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
   public let value: String
 
-  /// Nil unless 1–512 printable ASCII characters without spaces (LaunchSecrets' rule).
+  /// Nil unless 1–512 printable ASCII characters without spaces (TemplateSecrets.isValidValue).
   public init?(_ value: String) {
     guard TemplateSecrets.isValidValue(value) else { return nil }
     self.value = value
@@ -40,15 +40,23 @@ public enum TemplateSecrets {
   /// A template holds at most this many secrets (src/shared/worker-templates.ts).
   public static let maxNames = 8
 
-  /// An environment variable name a launch may set (LaunchEnvironment's rules), or OPENCODE_API_KEY.
+  /// UTF-8 bytes of one value, at most.
+  public static let maxValueBytes = 512
+
+  /// An environment variable name a launch may set (LaunchEnvironment's rules).
   public static func isValidName(_ name: String) -> Bool {
-    name == "OPENCODE_API_KEY" || (LaunchEnvironment.isValidName(name) && !LaunchEnvironment.isDenied(name))
+    LaunchEnvironment.isValidName(name) && !LaunchEnvironment.isDenied(name)
   }
 
-  public static func isValidValue(_ value: String) -> Bool { LaunchSecrets.isValidValue(value) }
+  /// 1–512 bytes, each printable ASCII (0x21–0x7E): no space, tab, newline,
+  /// NUL or other control character, nothing outside ASCII.
+  public static func isValidValue(_ value: String) -> Bool {
+    let bytes = value.utf8
+    return !bytes.isEmpty && bytes.count <= maxValueBytes && bytes.allSatisfy { (0x21...0x7E).contains($0) }
+  }
 
-  static let nameRule = "must be an environment variable name a launch may set, or OPENCODE_API_KEY"
-  static let valueRule = "must be 1–\(LaunchSecrets.maxValueBytes) printable ASCII characters without spaces"
+  static let nameRule = "must be an environment variable name a launch may set"
+  static let valueRule = "must be 1–\(maxValueBytes) printable ASCII characters without spaces"
 }
 
 /// Where Hivemind Server.app keeps template secrets: the macOS Keychain in

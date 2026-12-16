@@ -48,21 +48,22 @@ test('task timeline traces assignment through delivery acknowledgement result an
   assert.deepEqual(replay.transitions,['assign','accept','result','review:accepted']);
 });
 
-test('Telegram source and explicit/inferred causality survive restart', t => {
+test('message source and explicit/inferred causality survive restart', t => {
   const f=fixture(t);
-  const telegram=f.hive.messages.postMessage(f.human,{channel:f.channel.id,threadId:f.task.id,body:'Telegram-origin answer',source:'telegram'});
+  const answer=f.hive.messages.postMessage(f.human,{channel:f.channel.id,threadId:f.task.id,body:'Human answer'});
   const inferred=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,threadId:f.task.id,body:'Follow-up with thread causality'});
-  const explicit=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,threadId:f.task.id,body:'Follow-up with explicit cause',causeMessageId:telegram.id});
+  const explicit=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,threadId:f.task.id,body:'Follow-up with explicit cause',causeMessageId:answer.id});
   let timeline=f.hive.timeline.traceForTask(f.brain.agent,f.task.id);
   const byId=(id:string)=>timeline.events.find(event=>event.kind==='message'&&event.messageId===id);
-  assert.equal(byId(telegram.id)?.kind,'message');
-  assert.equal((byId(telegram.id) as any).source,'telegram');
+  assert.equal(byId(answer.id)?.kind,'message');
+  assert.equal((byId(answer.id) as any).source,'hive');
   assert.deepEqual((byId(inferred.id) as any).relation,{kind:'inferred',messageId:f.task.id});
-  assert.deepEqual((byId(explicit.id) as any).relation,{kind:'explicit',messageId:telegram.id});
+  assert.deepEqual((byId(explicit.id) as any).relation,{kind:'explicit',messageId:answer.id});
   f.reopen();
-  assert.equal(f.hive.messages.fromTelegram(telegram.id),true);
   timeline=f.hive.timeline.traceForTask(f.brain.agent,f.task.id);
-  assert.equal((timeline.events.find(event=>event.kind==='message'&&event.messageId===telegram.id) as any).source,'telegram');
+  assert.equal((timeline.events.find(event=>event.kind==='message'&&event.messageId===answer.id) as any).source,'hive');
+  assert.deepEqual((timeline.events.find(event=>event.kind==='message'&&event.messageId===explicit.id) as any).relation,
+    {kind:'explicit',messageId:answer.id});
 });
 
 test('generic trace metadata is opt-in and rejects invisible cross-project causal references', t => {

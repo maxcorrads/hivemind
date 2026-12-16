@@ -3,6 +3,7 @@ import { HiveError, HUMAN_ID, HUMAN_NAME, PRESENCE_IDLE_MS, RESERVATION_MS, type
 import { joinInputSchema, validated } from "../../shared/api-contract.ts";
 import { agentIdentityEditSchema } from '../../shared/agent-management.ts';
 import { canonicalWorktree, resolveJoinProject } from "../../shared/project.ts";
+import { templateLaunchSnapshot } from "../../shared/template-stats.ts";
 import { pickName } from "../names.ts";
 import type { AgentDirectory, Core, MessagePoster, WaiterRegistry } from "./ports.ts";
 import { now, type AgentRow } from "./rows.ts";
@@ -17,7 +18,6 @@ export function newToken(): string {
 
 export function describeAgent(agent: Agent): string {
   if (agent.role === "human") return "Human";
-  if (agent.role === "bot") return "bot (context only)";
   if (agent.role === "brain") return agent.focus ? `brain (${agent.focus})` : "brain";
   const sen = agent.seniority ?? "mid";
   return agent.focus ? `${sen} worker (${agent.focus})` : `${sen} worker`;
@@ -37,12 +37,14 @@ export type JoinInput = {
   claim?: string | null;
 };
 
-/** What reserve() needs of a worker template. */
+/** What reserve() needs of a worker template; the worker records its revision and settings (docs/worker-templates.md#statistics). */
 export type ReservationTemplate = {
   id: string;
   projectId: string;
   slug: string;
-  spec: { enabled: boolean; seniority: Seniority; focus: string; maxConcurrent: number };
+  revision: number;
+  spec: { enabled: boolean; seniority: Seniority; focus: string; maxConcurrent: number; label: string; software: string; model: string;
+    effort: string };
 };
 
 /** A name part from free text: lowercase letters, digits and single dashes, at most 24 characters. */
@@ -67,7 +69,6 @@ export type IdentityServiceDeps = Core & {
     channelsOfProject(projectId: string): Array<{ id: string; type: ChannelType }>;
     generalChannelId(projectId: string): string | null;
     openDm(actor: Agent, otherName: string): { id: string };
-    updateDmLabelsForAgent(agentId: string): void;
   };
   readonly messages: Pick<MessagePoster, "postMessage" | "postSystem">;
   readonly waiters: WaiterRegistry;
@@ -117,13 +118,6 @@ export class IdentityService implements AgentDirectory {
     return agent && agent.removedAt === undefined && agent.archivedAt === undefined ? agent : null;
   }
 
-  /** Ids of a project's workers (removed ones excluded). */
-  projectWorkerIds(projectId: string): string[] {
-    return (this.db.prepare("SELECT id FROM agents WHERE project_id = ? AND role = 'worker' AND removed_at IS NULL AND archived_at IS NULL")
-      .all(projectId) as { id: string }[])
-      .map((row) => row.id);
-  }
-
   /** An agent that can still be addressed by name; removed agents are not found. */
   getAgentByName(name: string): Agent | null {
     const agent = this.findAgentByName(name);
@@ -138,28 +132,22 @@ export class IdentityService implements AgentDirectory {
     return row ? this.mapAgent(row) : null;
   }
 
-  /** Former names are accepted only for resume/history, never for mentions or new work. */
+  /** The agent a resume names, without case; a removed one is found too, so the caller can say why it cannot resume. */
   private resumeRow(name: string): AgentRow | undefined {
-    return this.db.prepare(`SELECT a.* FROM agents a WHERE lower(a.name)=lower(?)
-      UNION ALL SELECT a.* FROM agent_name_aliases aliases JOIN agents a ON a.id=aliases.agent_id
-      WHERE aliases.name=? LIMIT 1`).get(name, name) as AgentRow | undefined;
+    return this.db.prepare("SELECT * FROM agents WHERE lower(name)=lower(?)").get(name) as AgentRow | undefined;
   }
 
-  private nameTaken(name: string, exceptAgentId?: string): boolean {
-    return Boolean(this.db.prepare(`SELECT 1 FROM agents WHERE lower(name)=lower(?) AND id!=?
-      UNION ALL SELECT 1 FROM agent_name_aliases WHERE name=? AND agent_id!=? LIMIT 1`)
-      .get(name, exceptAgentId ?? '', name, exceptAgentId ?? ''));
-  }
-
-  /** Allocation-only check; old aliases never become addressable people. */
-  isNameReserved(name: string): boolean { return this.nameTaken(name); }
-
+  /**
+   * The names new agents may not get: a name stays reserved after its agent is removed or archived. So does a name an
+   * agent had before a rename (`retired_agent_names`; agents are no longer renamed): the terminal session started under
+   * it may still run, so no other agent may get it. A retired name addresses and resumes nobody.
+   */
   private reservedNames(): Set<string> {
     return new Set((this.db.prepare(`SELECT lower(name) AS name FROM agents
-      UNION SELECT lower(name) AS name FROM agent_name_aliases`).all() as { name: string }[]).map(row => row.name));
+      UNION SELECT lower(name) AS name FROM retired_agent_names`).all() as { name: string }[]).map(row => row.name));
   }
 
-  /** Human edits one active identity; stored fields, not stale join arguments, remain authoritative. */
+  /** Human edits one active identity's focus and seniority; stored fields, not stale join arguments, remain authoritative. */
   editIdentity(actor: Agent, agentId: string, raw: unknown): Agent {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human edits agent identities');
     const parsed = agentIdentityEditSchema.safeParse(raw);
@@ -171,34 +159,24 @@ export class IdentityService implements AgentDirectory {
         throw new HiveError(404, 'Active agent not found');
       if (row.identity_revision !== input.expectedRevision) throw new HiveError(409, 'Identity changed; reload before editing');
       if (input.seniority !== undefined && row.role !== 'worker') throw new HiveError(400, 'Only workers have seniority');
-      const name = input.name ?? row.name;
-      if (this.nameTaken(name, row.id)) throw new HiveError(409, 'Agent name is already reserved');
-      const renamed = name !== row.name;
-      if (renamed) {
-        // Renaming back to one's own former alias promotes it to the current name.
-        this.db.prepare('DELETE FROM agent_name_aliases WHERE name=? AND agent_id=?').run(name, row.id);
-        this.db.prepare('INSERT OR IGNORE INTO agent_name_aliases(name,agent_id,created_at) VALUES(?,?,?)')
-          .run(row.name, row.id, Date.now());
-      }
-      this.db.prepare(`UPDATE agents SET name=?,focus=?,seniority=?,identity_revision=identity_revision+1,
-        focus_overridden=?,seniority_overridden=? WHERE id=?`).run(name,
+      this.db.prepare(`UPDATE agents SET focus=?,seniority=?,identity_revision=identity_revision+1,
+        focus_overridden=?,seniority_overridden=? WHERE id=?`).run(
         input.focus === undefined ? row.focus : input.focus,
         input.seniority === undefined ? row.seniority : input.seniority,
         input.focus === undefined ? row.focus_overridden : 1,
         input.seniority === undefined ? row.seniority_overridden : 1, row.id);
-      if (renamed) this.deps.channels.updateDmLabelsForAgent(row.id);
       const changed = this.getAgent(row.id);
       const dm = this.deps.channels.openDm(actor, changed.name);
       this.deps.messages.postMessage(actor, { channel: dm.id, kind: 'control',
-        body: 'CONTROL identity_changed: Human updated your Hivemind identity. Call whoami with orders=true now and use the returned name, focus and seniority. Previous terminal labels and message text may show the former name.' });
+        body: 'CONTROL identity_changed: Human updated your Hivemind identity. Call whoami with orders=true now and use the returned focus and seniority.' });
       this.deps.lifecycleLog?.record({ agentId: row.id, projectId: row.project_id, actorId: actor.id,
-        kind: 'identity_edited', summary: renamed ? `Human changed this agent's name to ${name}.` : 'Human updated this agent identity.', source: 'server' });
+        kind: 'identity_edited', summary: 'Human updated this agent identity.', source: 'server' });
       this.deps.storage.afterCommit(() => this.deps.bus.emit('agent', changed));
       return changed;
     });
   }
 
-  /** The current session-key hash: it changes when the agent resumes or a bot credential rotates. */
+  /** The current session-key hash: it changes when the agent resumes. */
   sessionFingerprint(agentId: string): string | undefined {
     return (this.db.prepare("SELECT token_hash FROM agents WHERE id=?").get(agentId) as { token_hash: string } | undefined)?.token_hash;
   }
@@ -226,7 +204,6 @@ export class IdentityService implements AgentDirectory {
       identityRevision: row.identity_revision,
       ...(row.removed_at != null ? { removedAt: row.removed_at } : {}),
       ...(row.archived_at != null ? { archivedAt: row.archived_at } : {}),
-      ...(row.role === "brain" ? { launchMode: row.launch_mode } : {}),
       ...(row.terminal_session ? { terminalSession: row.terminal_session } : {}),
       ...(row.pending_until != null && row.removed_at == null ? { pending: { until: row.pending_until,
         ...(row.reserved_by_brain_id ? { brainId: row.reserved_by_brain_id } : {}) } } : {}),
@@ -253,18 +230,6 @@ export class IdentityService implements AgentDirectory {
     return rows.map((row) => this.agentFromRow(row, row.project_slug));
   }
 
-  setLaunchMode(actor: Agent, name: string, mode: "approval" | "auto"): Agent {
-    if (actor.role !== "human") throw new HiveError(403, "Only Human changes a brain's launch mode");
-    return this.deps.storage.transaction(() => {
-      const brain = this.getAgentByName(name);
-      if (!brain || brain.role !== "brain" || brain.archivedAt !== undefined) throw new HiveError(404, "Brain not found");
-      this.db.prepare("UPDATE agents SET launch_mode=? WHERE id=?").run(mode, brain.id);
-      const changed = this.getAgent(brain.id);
-      this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", changed));
-      return changed;
-    });
-  }
-
   archiveTaskWorker(agentId: string): Agent {
     return this.deps.storage.transaction(() => {
       const agent = this.getAgent(agentId);
@@ -273,7 +238,6 @@ export class IdentityService implements AgentDirectory {
         this.db.prepare("UPDATE agents SET archived_at=?, online=0, token_hash=?, claim_hash=NULL, pending_until=NULL WHERE id=?")
           .run(now(), hashToken(newToken()), agentId);
         this.db.prepare("DELETE FROM channel_members WHERE agent_id=?").run(agentId);
-        this.db.prepare("DELETE FROM notification_subscriptions WHERE agent_id=?").run(agentId);
         this.deps.storage.afterCommit(() => this.deps.waiters.supersede(agentId));
         this.deps.lifecycleLog?.record({ agentId, projectId: agent.projectId, actorId: null,
           kind: 'archived', summary: 'Task-bound worker archived after its task ended.', source: 'server' });
@@ -363,6 +327,10 @@ export class IdentityService implements AgentDirectory {
     // and supersedes the previous one, whose key stops working.
     if (input.resumeName) {
       const row = this.resumeRow(input.resumeName);
+      // A retired name leads to no agent. Its old session is told so, not sent off to join as somebody new.
+      if (!row && this.db.prepare("SELECT 1 FROM retired_agent_names WHERE name=?").get(input.resumeName)) {
+        throw new HiveError(404, `No brain or worker named ${input.resumeName}: it is a former name and no longer resumes its agent. Resume by the agent's current name`);
+      }
       if (!row) throw new HiveError(404, `No brain or worker named ${input.resumeName}; join without resume to get a new name`);
       if (row.role !== 'brain' && row.role !== 'worker') throw new HiveError(404, `No brain or worker named ${input.resumeName}`);
       if (row.removed_at != null) {
@@ -454,14 +422,14 @@ export class IdentityService implements AgentDirectory {
    * the project's public channels and with its inbox starting now, so mail sent while it starts reaches it. It has no
    * session until its launch joins with the returned single-use ticket, within RESERVATION_MS.
    */
-  reserve(actor: Agent, template: ReservationTemplate, label?: string | null, deferCap = false): { agent: Agent; ticket: string } {
+  reserve(actor: Agent, template: ReservationTemplate, label?: string | null): { agent: Agent; ticket: string } {
     if (actor.role !== "human" && (actor.role !== "brain" || actor.projectId !== template.projectId))
       throw new HiveError(403, "Only Human or a brain in this project reserves a worker");
     if (!template.spec.enabled) throw new HiveError(409, `Worker template ${template.slug} is disabled`);
     const { storage, channels, bus } = this.deps;
     return storage.transaction(() => {
       const running = this.templateWorkerCount(template.id);
-      if (!deferCap && running >= template.spec.maxConcurrent) {
+      if (running >= template.spec.maxConcurrent) {
         throw new HiveError(409, `Worker template ${template.slug} already has ${running} of at most ${template.spec.maxConcurrent} workers`);
       }
       const taken = this.reservedNames();
@@ -473,10 +441,10 @@ export class IdentityService implements AgentDirectory {
       const maxSeq = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM messages").get() as { n: number };
       this.db.prepare(
         `INSERT INTO agents (id, name, role, seniority, focus, token_hash, online, last_seen_at, created_at, inbox_cursor, project_id,
-           pending_until, claim_hash, template_id, reserved_by_brain_id)
-         VALUES (?, ?, 'worker', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           pending_until, claim_hash, template_id, reserved_by_brain_id, template_snapshot)
+         VALUES (?, ?, 'worker', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, name, template.spec.seniority, template.spec.focus || null, hashToken(newToken()), t, t, maxSeq.n, template.projectId,
-        t + RESERVATION_MS, hashToken(ticket), template.id, actor.role === "brain" ? actor.id : null);
+        t + RESERVATION_MS, hashToken(ticket), template.id, actor.role === "brain" ? actor.id : null, templateLaunchSnapshot(template));
       // Brain-reserved identities see only their task channel until claim; retain legacy Human reservations.
       if (actor.role === "human") for (const ch of channels.channelsOfProject(template.projectId))
         if (ch.type === "public") channels.addMember(ch.id, id);
@@ -485,32 +453,23 @@ export class IdentityService implements AgentDirectory {
     });
   }
 
-  /** Active reserved or joined workers; callers subtract requests still awaiting approval for capacity. */
+  /** A template's workers that count against its limit: reserved or joined, and archived ones whose session is not confirmed closed. */
   templateWorkerCount(templateId: string): number {
+    return this.templateWorkers(templateId, "'approved','launching','launched'");
+  }
+
+  /** The same without the workers whose launch is still queued: the slots already taken when the queue starts another. */
+  templateWorkersStarted(templateId: string): number {
+    return this.templateWorkers(templateId, "'launching','launched'");
+  }
+
+  private templateWorkers(templateId: string, states: string): number {
     return Number((this.db.prepare(`SELECT COUNT(*) AS n FROM agents a WHERE a.template_id = ? AND a.removed_at IS NULL
       AND ((a.archived_at IS NULL AND (NOT EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id)
-        OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.state IN ('approved','launching','launched'))))
+        OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.state IN (${states}))))
         OR EXISTS (SELECT 1 FROM launch_requests r WHERE r.agent_id=a.id AND r.session IS NOT NULL
           AND NOT EXISTS (SELECT 1 FROM launcher_commands k WHERE k.request_id=r.id AND k.kind='kill' AND k.state='done')))`)
       .get(templateId) as { n: number }).n);
-  }
-
-  /** Human changes a pending worker's template before approving its launch. */
-  retargetReservation(actor: Agent, agentId: string, template: ReservationTemplate): Agent {
-    if (actor.role !== "human") throw new HiveError(403, "Only Human changes a reserved worker's template");
-    return this.deps.storage.transaction(() => {
-      const agent = this.getAgent(agentId);
-      if (!agent.pending || agent.removedAt !== undefined || agent.archivedAt !== undefined) throw new HiveError(409, "Worker is no longer pending");
-      if (agent.projectId !== template.projectId || !template.spec.enabled) throw new HiveError(409, "Template must be enabled in the same project");
-      const row = this.db.prepare('SELECT seniority_overridden,focus_overridden FROM agents WHERE id=?')
-        .get(agentId) as Pick<AgentRow, 'seniority_overridden' | 'focus_overridden'>;
-      this.db.prepare("UPDATE agents SET template_id = ?, seniority = CASE WHEN ? THEN seniority ELSE ? END, focus = CASE WHEN ? THEN focus ELSE ? END WHERE id = ?")
-        .run(template.id, row.seniority_overridden, template.spec.seniority,
-          row.focus_overridden, template.spec.focus || null, agentId);
-      const changed = this.getAgent(agentId);
-      this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", changed));
-      return changed;
-    });
   }
 
   /** A launch joins its reserved worker with the ticket reserve() returned; the ticket works once. */
@@ -602,7 +561,11 @@ export class IdentityService implements AgentDirectory {
     this.touch(agentId, false);
   }
 
-  /** Marks idle brains/workers offline; an agent blocked in a wait counts as present. */
+  /**
+   * Marks idle brains/workers offline; an agent blocked in a wait counts as present. An idle agent keeps its real last
+   * contact: the sweep saw nothing of it, so last_seen_at stays when it was last heard from (Needs you measures how
+   * long an agent has been disconnected from it, also across a server that slept or restarted).
+   */
   sweepPresence(maxIdleMs = PRESENCE_IDLE_MS) {
     this.expireReservations();
     const cutoff = now() - maxIdleMs;
@@ -614,7 +577,8 @@ export class IdentityService implements AgentDirectory {
         this.touch(r.id, true);
         continue;
       }
-      this.setOffline(r.id);
+      const expired = this.db.prepare("UPDATE agents SET online = 0 WHERE id = ? AND online = 1").run(r.id);
+      if (Number(expired.changes) > 0) this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", this.getAgent(r.id)));
     }
   }
 

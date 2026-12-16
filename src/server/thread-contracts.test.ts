@@ -58,7 +58,7 @@ test("thread creation/list/update/reset stays camelCase across Hive HTTP and Web
   assert.equal((created as unknown as Record<string, unknown>).channel_id, undefined);
 
   const reader = hive.identity.join({ role: "brain", focus: "thread-reader" });
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
   let ws: WebSocket | undefined;

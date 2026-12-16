@@ -76,7 +76,8 @@ bundle_id() {
 UI_BUNDLE_ID="$(bundle_id ui)"
 SERVER_BUNDLE_ID="$(bundle_id server)"
 SERVER_URL_SCHEME="$(bundle_id serverURLScheme)"
-[ -n "$UI_BUNDLE_ID" ] && [ -n "$SERVER_BUNDLE_ID" ] && [ -n "$SERVER_URL_SCHEME" ] \
+UI_URL_SCHEME="$(bundle_id uiURLScheme)"
+[ -n "$UI_BUNDLE_ID" ] && [ -n "$SERVER_BUNDLE_ID" ] && [ -n "$SERVER_URL_SCHEME" ] && [ -n "$UI_URL_SCHEME" ] \
   || die "no BundleID in Identity.swift"
 
 # --- Swift executables ------------------------------------------------------
@@ -272,15 +273,17 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 
 if [ "$build_ui" = 1 ]; then
   step "Hivemind.app"
+  # hivemind://needs-you is what Hivemind Server.app opens when one of its Needs
+  # you notifications is clicked (HivemindKit/UIAppURLCommand.swift).
   assemble "Hivemind" "$UI_BUNDLE_ID" Hivemind Hivemind "$UI_MIN_MACOS" \
-    '  <key>NSSupportsAutomaticTermination</key><false/>
+    "  <key>NSSupportsAutomaticTermination</key><false/>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>
-      <key>CFBundleURLName</key><string>com.maxcorrads.hivemind</string>
-      <key>CFBundleURLSchemes</key><array><string>hivemind</string></array>
+      <key>CFBundleURLName</key><string>$UI_BUNDLE_ID</string>
+      <key>CFBundleURLSchemes</key><array><string>$UI_URL_SCHEME</string></array>
     </dict>
-  </array>'
+  </array>"
   sign "$APP"
   publish "$APP"
 fi
@@ -295,15 +298,14 @@ if [ "$build_server" = 1 ]; then
   # hivemind-server://start is how Hivemind.app asks a running copy to start
   # its server (HivemindKit/ServerAppURLCommand.swift). Agents in the terminal
   # broker's tmux sessions count as this app's for macOS privacy prompts, so
-  # it says why it may reach protected folders. The opt-in remote gateway
-  # (docs/remote-access.md) listens on private addresses and advertises
-  # _hivemind._tcp; macOS 15+ local network privacy needs both keys for that.
+  # it says why it may reach protected folders. Its ssh connections to remote
+  # hosts (docs/remote-hosts.md) count as its own for macOS 15+ local network
+  # privacy, so it says why it reaches the local network.
   assemble "Hivemind Server" "$SERVER_BUNDLE_ID" HivemindServer "Hivemind Server" "$SERVER_MIN_MACOS" \
     "  <key>LSUIElement</key><true/>
   <key>NSSupportsAutomaticTermination</key><false/>
   <key>NSSupportsSuddenTermination</key><false/>
-  <key>NSLocalNetworkUsageDescription</key><string>With Remote Access turned on, Hivemind Server lets the iPhones and iPads you paired reach Hivemind over your local network.</string>
-  <key>NSBonjourServices</key><array><string>_hivemind._tcp</string></array>
+  <key>NSLocalNetworkUsageDescription</key><string>Hivemind Server connects over SSH to the remote hosts you add, Macs on your local network that run agents for you.</string>
   <key>NSDocumentsFolderUsageDescription</key><string>Agents you launch from Hivemind run in terminal sessions of Hivemind Server and may work on projects in your Documents folder.</string>
   <key>NSDesktopFolderUsageDescription</key><string>Agents you launch from Hivemind run in terminal sessions of Hivemind Server and may work on projects on your Desktop.</string>
   <key>NSDownloadsFolderUsageDescription</key><string>Agents you launch from Hivemind run in terminal sessions of Hivemind Server and may work on projects in your Downloads folder.</string>

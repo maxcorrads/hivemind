@@ -10,8 +10,7 @@ import { backdate, countRows, countTables, insertRows, readValue } from './test-
 
 const DAY = 86_400_000;
 /** What retention must never delete (#217). */
-const DURABLE = ['messages', 'threads', 'task_records', 'task_events', 'rooms', 'room_events',
-  'inbox_receipts', 'inbox_receipt_totals'] as const;
+const DURABLE = ['messages', 'threads', 'task_records', 'task_events', 'inbox_receipts', 'inbox_receipt_totals'] as const;
 
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-retention-')), file = path.join(dir, 'hive.db');
@@ -20,12 +19,6 @@ async function fixture(t: TestContext) {
   const human = hive.identity.getAgent('human'), brain = hive.identity.join({ role: 'brain' }).agent;
   const a = hive.identity.join({ role: 'worker', seniority: 'mid' }).agent, b = hive.identity.join({ role: 'worker', seniority: 'senior' }).agent;
   const room = hive.channels.createChannel(brain, { name: 'retention-fixture', type: 'private', memberNames: [a.name, b.name] });
-  // A room contract lives in its own channel (a contracted room only takes room-keyed assignments).
-  const contracted = hive.channels.createChannel(brain, { name: 'retention-room', type: 'private', memberNames: [a.name, b.name] });
-  hive.rooms.event(brain, contracted.id, { requestId: 'room-1', expectedRevision: 0, humanInstructionSeq:
-    hive.messages.postMessage(human, { channel: contracted.id, body: 'Keep monitoring the fixture.' }).seq,
-    action: { type: 'configure', reason: 'Human request', contract: { instructions: 'Fixture rule.',
-      coordinator: brain.name, participants: [a.name, b.name] } } });
   const task = hive.tasks.assign(brain, { requestId: 'task', worker: a.name, channel: room.id,
     contract: { objective: 'Pick a boundary', scope: ['src'], nonGoals: [], acceptanceCriteria: ['Decided'], dependencies: [], evidenceSeqs: [] } }).task;
   const answered = hive.messages.postMessage(human, { channel: room.id, body: 'Take X.', recipients: [a.name, b.name] });
@@ -47,13 +40,12 @@ async function fixture(t: TestContext) {
     backdate(hive, table, column);
   backdate(hive, 'inbox_deliveries', 'acknowledged_at', { agent_id: a.id }, 1);
   assert.equal(new Map(receipts()).get(b.name), 'offered');
-  return { hive, human, a, b, room, contracted, task, answered, pending, receipts, dir };
+  return { hive, human, a, b, room, task, answered, pending, receipts, dir };
 }
 
-test('retention prunes only finished inbox deliveries; messages, tasks and contracts stay', async t => {
+test('retention prunes only finished inbox deliveries; messages and tasks stay', async t => {
   const f = await fixture(t);
-  const durable = countTables(f.hive, DURABLE), receipts = f.receipts(), room = f.hive.rooms.view(f.human, f.contracted.id);
-  const history = f.hive.rooms.history(f.human, f.contracted.id), task = f.hive.tasks.get(f.human, f.task.id);
+  const durable = countTables(f.hive, DURABLE), receipts = f.receipts(), task = f.hive.tasks.get(f.human, f.task.id);
   assert.ok(Object.values(durable).every(n => n > 0), 'the fixture populates every durable table');
   const deliveries = countRows(f.hive, 'inbox_deliveries');
   const result = runMaintenance(f.hive, { retentionDays: 30 });
@@ -63,8 +55,6 @@ test('retention prunes only finished inbox deliveries; messages, tasks and contr
   assert.equal(readValue(f.hive, 'inbox_deliveries', 'id'), f.pending.id, 'the live delivery is never pruned');
   // Receipts survive the ledger: per-recipient delivery stages and the Human views are unchanged.
   assert.deepEqual(f.receipts(), receipts);
-  assert.deepEqual(f.hive.rooms.view(f.human, f.contracted.id), room);
-  assert.deepEqual(f.hive.rooms.history(f.human, f.contracted.id), history);
   assert.deepEqual(f.hive.tasks.get(f.human, f.task.id), task);
   assert.equal(f.hive.messageQueries.getMessageById(f.answered.id).body, 'Take X.');
   // The pending delivery can still be acknowledged.

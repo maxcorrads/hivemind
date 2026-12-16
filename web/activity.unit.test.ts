@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ActivityItem, ActivityReason } from "../src/shared/read-state.ts";
 import type { Message } from "../src/shared/types.ts";
-import { filterReasons, mergeActivity, receiveActivity } from "./activity.ts";
+import { filterReasons, mergeActivity, receiveActivity, updateActivity } from "./activity.ts";
 
 const item = (id: string, seq: number, fields: { reason?: ActivityReason; read?: boolean; project?: string } = {}): ActivityItem => ({
   message: { id, seq, channelId: "general", threadId: null } as Message,
@@ -32,4 +32,16 @@ test("merging the newest page keeps older loaded pages and takes fresher read st
   assert.equal(merged.find(entry => entry.message.id === "c")?.read, true);
   assert.deepEqual(filterReasons("all"), []);
   assert.deepEqual(filterReasons("direct"), ["direct"]);
+});
+
+test("a fresher state of a message reaches every loaded page that holds it, and adds no entry", () => {
+  // Three pages loaded: the question set's entry sits on the oldest.
+  const loaded = [item("c", 90), item("b", 50), item("q", 3)];
+  const answered = { ...loaded[2]!.message, questionSet: { askerId: "atlas", status: "answered" as const, questions: [] } };
+  const updated = updateActivity(loaded, answered);
+  assert.deepEqual(ids(updated), ["c", "b", "q"]);
+  assert.equal(updated[2]!.message.questionSet!.status, "answered");
+  assert.equal(updated[2]!.read, false, "the entry keeps its read state and reason");
+  assert.equal(updated[0], loaded[0], "other entries are untouched");
+  assert.equal(updateActivity(loaded, { ...answered, id: "elsewhere" }), loaded, "a message no page holds adds nothing");
 });

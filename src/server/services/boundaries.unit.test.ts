@@ -40,19 +40,22 @@ const serverModules = modules(server, relative => relative === "migrations" || r
  * layer in services/, which composes the core domain) that may reference them in SQL.
  */
 const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
-  // Identity, projects, channels, messages, reads, files, bots and inbox delivery. Owned by the
-  // services layer (services/*) and its stores; everything else goes through a service method.
+  // Identity, projects (with their authorization rules), channels, messages (with their question sets), reads, files,
+  // inbox delivery and Needs you's settings. Owned by the services layer (services/*) and its stores; everything else
+  // goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
-    tables: ["projects", "agents", "agent_name_aliases", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
-      "message_reads", "ui_read_revision", "attachments", "bot_credentials", "bot_access", "bot_events", "inbox_sessions",
-      "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
+    tables: ["projects", "authorization_rules", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
+      "message_reads", "ui_read_revision", "attachments", "question_sets", "inbox_sessions",
+      "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
+      "needs_you_policy"],
   },
-  // Structured tasks, advisory claims, rooms and routing evidence (plus the dropped Human decision tables of baseline v20).
+  // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
+  // decision tables of baseline v20).
   coordination: {
-    modules: ["tasks.ts", "task-coordination.ts", "rooms.ts", "routing.ts"],
-    tables: ["task_records", "task_events", "task_request_aliases", "rooms", "room_acks", "room_events", "room_tasks",
-      "source_links", "channel_archives", "archive_policy", "decision_requests", "decision_mutations", "routing_outcomes", "worker_capabilities"],
+    modules: ["tasks.ts", "task-coordination.ts", "channel-archives.ts"],
+    tables: ["task_records", "task_events", "task_request_aliases", "channel_archives", "archive_policy", "decision_requests",
+      "decision_mutations"],
   },
   timeline: { modules: ["timeline.ts"], tables: ["message_provenance", "timeline_deliveries"] },
   // Brain-launched, task-bound workers (docs/agent-management-roadmap.md).
@@ -60,18 +63,24 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
   orchestration: { modules: ["worker-templates.ts", "launcher-queue.ts", "accounts.ts", "account-usage.ts"],
     tables: ["worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events", "agent_accounts", "agent_account_policies",
       "agent_account_usage"] },
-  notifications: { modules: ["notifications.ts"], tables: ["notification_subscriptions"] },
-  // The removed Jev advice: shipped migrations still create these tables and migration 46 drops them. No module owns them.
+  // Removed features: shipped migrations still create these tables and a later one drops them. No module owns them.
   removed: {
     modules: [],
-    tables: ["adaptive_topology_executions", "adaptive_topology_locks", "adaptive_topology_events", "adaptive_topology_evaluated",
-      "adaptive_topology_tasks", "adaptive_topology_messages", "adaptive_evidence_runs", "adaptive_evidence_attempts", "jev_calls"],
-  },
-  telegram: {
-    modules: ["telegram-store.ts", "telegram-inbox.ts", "telegram-outbox.ts", "telegram-routing.ts"],
-    tables: ["telegram_state", "telegram_bot_state", "telegram_bot_identities", "telegram_routing_migrations", "telegram_topics",
-      "telegram_out", "telegram_in", "telegram_hold", "telegram_pending", "telegram_delivery_parts", "telegram_failures",
-      "telegram_update_failures"],
+    tables: [
+      // The Jev advice (drop_jev, migration 46).
+      "adaptive_topology_executions", "adaptive_topology_locks", "adaptive_topology_events", "adaptive_topology_evaluated",
+      "adaptive_topology_tasks", "adaptive_topology_messages", "adaptive_evidence_runs", "adaptive_evidence_attempts", "jev_calls",
+      // Telegram (drop_telegram, migration 47).
+      "telegram_state", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
+      "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
+      // Rooms, source links, notification subscriptions and worker matching (drop_unused_coordination, migration 48).
+      "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
+      "worker_capabilities",
+      // Project bots (drop_project_bots, migration 49).
+      "bot_events", "bot_credentials", "bot_access",
+      // The resume aliases of the removed agent rename (drop_launch_approval_and_name_aliases, migration 50); their names
+      // stay reserved in retired_agent_names.
+      "agent_name_aliases"],
   },
 };
 

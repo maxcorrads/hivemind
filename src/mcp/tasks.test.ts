@@ -16,7 +16,7 @@ test('real MCP clients assign/receive/accept/result/review and CLI reads the sam
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-task-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ port: 0, hive, telegram: false }); const port = await server.ready;
+  const server = startServer({ port: 0, hive }); const port = await server.ready;
   const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const clients: Client[] = [];
   const env = (token: string) => childEnv({ PATH: process.env.PATH ?? '', HIVEMIND_TOKEN: token,

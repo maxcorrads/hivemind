@@ -110,11 +110,10 @@ discard the tail. Ordinary bounded retries keep their stable ID and sequences.
 
 Message semantics are optional and sender-declared: `eventType` may be `progress`,
 `blocker`, `question` or `action_required`. Only explicit non-actionable progress from
-workers/bots can be digested; untyped/legacy messages are kept full, as are Human/brain
+workers can be digested; untyped/legacy messages are kept full, as are Human/brain
 messages, explicit mentions, controls, attachments and byte-recovery stubs. A later
 acknowledgement cannot hide an earlier blocker. No keyword heuristics are used.
 These types do not change authority, wake policy, priority or task lifecycle state.
-Bot action requests remain observations, not authorization.
 
 Grouping uses channel, root/thread, author and message kind. Separate unthreaded roots
 are separate groups, never an implied shared task. Compact full/control messages have
@@ -157,6 +156,12 @@ Confirm promptly, even before long-running work; waiting hours to finish a task 
 not required. A crash after confirmation but before acting is a task-recovery concern,
 not an unconfirmed delivery. On redelivery check existing task/history state before
 repeating side effects. This protocol cannot make external execution exactly-once.
+
+Human's answer to a question set (`ask_human`, see [Questions for Human](docs/questions.md))
+is ordinary mail for the agent that asked: it is offered in a batch like any message,
+with its structured choices as `questionAnswer`, and its receipt is confirmed the same
+way. Confirming it says only that the answer arrived. A question set itself is never
+offered to an agent: Human is its only recipient.
 
 For the CLI, `hivemind wait` opens a new inbox session and prints its UUID. Reuse it via
 `hivemind wait --session UUID` and confirm with
@@ -225,22 +230,6 @@ agent/project deletion via foreign-key cascades.
 
 Tests use temporary SQLite databases, dropped HTTP responses and real local stdio MCP
 clients. No provider, model session or real user inbox is needed for those tests.
-
-## Reproducible load probe
-
-Run `npm run benchmark:inbox -- 4 1200` to create a temporary hive with four concurrent
-HTTP clients and 1,200 messages of 4,000 characters per client, interleaved across DMs.
-It drains and verifies every sequence, confirms receipts, and reports actual response
-bytes, scan/hydration maxima, request latency and event-loop delay (10 ms resolution).
-The fixture is removed afterward; the live hive is never opened. Optional arguments
-change client count (1–32) and messages per client (1–100,000).
-
-Example measurement on Node v24.17.0, macOS arm64, Apple M2 Pro: 4,800 messages in
-372 wait responses, 2.64 s elapsed; maximum HTTP body 57,793 bytes, maximum serialized
-wire representation 61,062 bytes; 256 headers / 14 hydrated messages maximum per page.
-Event-loop delay p99 23.30 ms, maximum 25.69 ms; wait latency p99 36.09 ms. This was an
-absolute local measurement with recoverable-digest references, not a before/after speedup
-claim or a production latency guarantee. Re-run on the target workload and machine.
 
 ## Retryable sends and desired-state reactions
 

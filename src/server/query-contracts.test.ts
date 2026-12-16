@@ -21,17 +21,17 @@ function setup(t: TestContext) {
   return { hive, human, worker, project, other };
 }
 
-type Call = { sql: string; args: SQLInputValue[]; count: number };
+type Call = { sql: string; args: SQLInputValue[]; count: number; method: "all" | "get" | "run" };
 function record(t: TestContext, hive: Hive) {
   const calls: Call[] = [];
   const prepare = hive.db.prepare.bind(hive.db);
   const mock = t.mock.method(hive.db, "prepare", (sql: string) => {
     const statement = prepare(sql);
-    for (const method of ["all", "get"] as const) {
+    for (const method of ["all", "get", "run"] as const) {
       const original = statement[method].bind(statement);
       Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => {
         const result = original(...args);
-        calls.push({ sql, args, count: Array.isArray(result) ? result.length : Number(Boolean(result)) });
+        calls.push({ sql, args, method, count: Array.isArray(result) ? result.length : Number(Boolean(result)) });
         return result;
       } });
     }
@@ -76,6 +76,23 @@ test("50,000 unrelated agents and 2,000 channels do not enter scoped hydration; 
   assert.match(explain, /SEARCH a USING INDEX idx_agents_project_role/);
   assert.doesNotMatch(explain, /SCAN a\b/);
   assert.ok(expectedAgents.every((a) => a.role === "human" || (a.projectId === project.id && a.project === project.slug)));
+});
+
+test("a brain's roster and channel listing run exactly one roster and two channel statements, none of them writes", (t) => {
+  const { hive, project, other } = setup(t);
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  fillAgents(hive, other.id, 500, "foreign-");
+  const observed = record(t, hive);
+  hive.identity.listAgents(brain);
+  const roster = observed.calls.length;
+  hive.channels.listChannels(brain);
+  const channels = observed.calls.length - roster;
+  const byMethod = (method: Call["method"]) => observed.calls.filter((call) => call.method === method).length;
+  const runs = byMethod("run");
+  observed.restore();
+  assert.equal(roster, 1, "one roster statement for a brain");
+  assert.equal(channels, 2, "two channel statements for a brain");
+  assert.equal(runs, 0, "listing must not execute prepared writes");
 });
 
 test("33,000 visible channels hydrate in two constant-parameter statements and inbox reads avoid the SQLite bind limit", async (t) => {
@@ -208,13 +225,10 @@ for (const compact of [false, true]) {
       /FROM messages m LEFT JOIN agents a ON a.id = m.author_id WHERE m.seq = \?/.test(call.sql));
     const attachmentLoads = calls.filter((call) =>
       /SELECT id, name, mime, bytes FROM attachments/.test(call.sql));
-    const botLoads = calls.filter((call) =>
-      /SELECT substr\(metadata, 1, 16384\)/.test(call.sql));
     const reactionLoads = calls.filter((call) => /FROM reactions/.test(call.sql));
     assert.ok(scans.length <= 18, `unexpected header-scan fanout: ${scans.length}`);
     assert.equal(hydrates.length, 600);
     assert.equal(attachmentLoads.length, 600);
-    assert.equal(botLoads.length, 600);
     assert.equal(reactionLoads.length, 0, "wait delivery must not hydrate reaction rosters");
     assert.ok(calls.every((call) => call.args.length <= 16));
     assert.ok(calls.every((call) => !call.args.includes("outsider-0")));
@@ -249,16 +263,39 @@ test("channel pages scope thread aggregates to their window and read them throug
   assert.doesNotMatch(plan(hive, counts), /SCAN messages/);
 });
 
-test("the UI snapshot estimates each agent's inbox once, and room history uses its index", async (t) => {
-  const { hive, human, project } = setup(t);
+test("the UI snapshot estimates each agent's inbox once", async (t) => {
+  const { hive, project } = setup(t);
   hive.identity.join({ role: "brain", project: project.slug });
   const agents = hive.identity.listAgents().filter(agent => agent.role === "brain" || agent.role === "worker").length;
   const estimate = t.mock.method(InboxReader.prototype, "estimate");
   const snapshot = await (await createApp(hive).request("/api/ui/snapshot")).json() as { queued: Record<string, number>; inbox: Record<string, unknown> };
   assert.equal(estimate.mock.callCount(), agents);
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
+});
+
+test("template statistics read a template's workers, their tasks and the tasks' events through indexes, in a fixed number of statements", (t) => {
+  const { hive, human } = setup(t);
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-stats-worktree-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const project = hive.projects.createProject(human, { name: "Stats", slug: "stats", worktree: dir });
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
+    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    maxConcurrent: 8, enabled: true } });
+  for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
+    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
   const observed = record(t, hive);
-  hive.rooms.history(human, "general");
-  const history = observed.calls.find(call => /FROM room_events/.test(call.sql))!; observed.restore();
-  assert.match(plan(hive, history), /SEARCH room_events USING INDEX idx_room_events_channel_revision \(channel_id=\? AND revision<\?\)/);
+  const view = hive.templateStats.forProject(human, project.id, "all");
+  const calls = [...observed.calls]; observed.restore();
+  assert.equal(view.templates[0]!.tasks, 3);
+  assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
+  assert.equal(calls.length, 3, "the templates, the tasks given to their workers and the tasks' events");
+  const assignments = calls.find(call => /FROM agents a/.test(call.sql))!;
+  const events = calls.find(call => /FROM task_events e/.test(call.sql))!;
+  assert.match(plan(hive, assignments), /SEARCH a USING INDEX idx_agents_template \(template_id=\?\)/);
+  assert.match(plan(hive, assignments), /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
+  assert.match(plan(hive, assignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
+  assert.doesNotMatch(plan(hive, assignments), /SCAN (?:a|e|m|t|c)\b/);
+  assert.match(plan(hive, events), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
+  assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m|r)\b/);
 });

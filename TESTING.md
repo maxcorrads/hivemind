@@ -36,19 +36,13 @@ its effective scope:
   from server integration shards.
 - Cross-platform shell argument contracts run with bash on Linux; zsh-only syntax
   validation remains in the focused native macOS job, avoiding repeated package-manager setup on ephemeral Linux runners.
-- One focused native macOS job runs the launch/bot shell contracts with the real
+- One focused native macOS job runs the launch shell contracts with the real
   macOS zsh environment. `Tests / Node 24` requires that job as well as every Node 24 shard.
 - A separate `macOS apps` job runs `swift test --package-path macos` and
   `./macos/build.sh`, then uploads both app bundles as zipped workflow artifacts.
   Only the Node.js release tarballs are cached, and the build re-verifies them
   against their pinned checksums. No gate requires this job yet. See
   [macOS apps](docs/macos.md).
-- A separate `iOS app` job selects Xcode 26 or later, runs `./ios/build.sh`
-  (XcodeGen pinned in `macos/Tools`, unsigned device and Simulator builds),
-  runs `xcodebuild test` for `ios/Tests` on an available iPhone Simulator and
-  uploads the unsigned `.ipa` and the Simulator app. It is the only job that
-  boots a Simulator. No gate requires this job yet. See
-  [iOS and iPadOS app](docs/ios.md#tests).
 - npm's download cache is used; `node_modules` is not cached.
 
 See [ci-performance.md](docs/ci-performance.md) for the measured baseline, shard
@@ -122,13 +116,3 @@ fixture (tests/browser/fixtures.ts) aborts, and fails the test on, any request t
 a non-local host. Keep it that way: never feed real data into a browser fixture.
 No raw environments, credentials, provider reasoning or user workspace files are
 fixture inputs.
-
-## Synthetic storage performance evidence
-
-`node --import tsx scripts/benchmark-storage-matrix.mjs` runs nine independent
-fixture shapes (12 samples by default) in temporary databases. Read
-[storage-benchmark.md](docs/storage-benchmark.md) for the exact #64 before/after
-commands, retained raw results, counter limitations and current HTTP receipt
-probe. The heavy matrix is opt-in; a bounded smoke/metadata test is discovered in
-CI. SQL rows returned are not rows examined, and synthetic latency is not model
-quality or cost evidence.

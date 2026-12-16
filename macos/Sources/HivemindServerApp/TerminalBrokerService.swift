@@ -10,9 +10,11 @@ import HivemindKit
 final class TerminalBrokerService {
   let paths: HivemindPaths
   var onChange: (@MainActor () -> Void)?
-  var launcherDecision: (@MainActor (String, TemplateID?, Bool) async -> Result<Void, BrokerProtocolError>)?
   /// The remote hosts the broker launches on and lists (docs/remote-hosts.md#launch): HostsService, set before start.
   var remoteHosts: (any BrokerRemoteHosts)?
+  /// The server this app bundles, whose `hivemind conversations` scans this Mac's transcripts
+  /// (docs/terminal-broker.md#conversation-size); nil outside a built bundle, where they cannot be read.
+  private let server: BundledServer?
 
   private var broker: TerminalBroker?
   var inProcessBroker: TerminalBroker? { broker }
@@ -20,13 +22,11 @@ final class TerminalBrokerService {
   private var failure: String?
   private let log: RotatingLog
 
-  init(paths: HivemindPaths) {
+  init(paths: HivemindPaths, server: BundledServer? = nil) {
     self.paths = paths
+    self.server = server
     log = RotatingLog(file: paths.logsDirectory.appendingPathComponent("broker.log"))
   }
-
-  /// Whether the broker listens: the remote gateway only offers terminals then.
-  var isRunning: Bool { broker != nil }
 
   var status: BrokerStatus {
     if let failure { return BrokerStatus(state: .failed(failure), tmuxPath: broker?.tmuxPath, sessionCount: nil) }
@@ -50,6 +50,12 @@ final class TerminalBrokerService {
     }
     // accept(_:) runs on the main queue, after this returns: it finds the broker.
     let log = self.log
+    // This Mac's conversations for the agent panel: the bundled server's own scan, off the main thread.
+    var localConversations: (@MainActor (Data) async -> SSHResult)?
+    if let server {
+      let spec = ConversationScan(server: server).spec(home: paths.home.path)
+      localConversations = { agents in await SSHProcessRunner().run(spec, stdin: agents, timeout: ConversationScan.timeout) }
+    }
     let broker = TerminalBroker(
       token: token, configPath: paths.tmuxConfig.path,
       dependencies: .init(
@@ -68,14 +74,12 @@ final class TerminalBrokerService {
         originURL: { folder in await Self.origin(of: folder) },
         // The same-account check of a launch or a Prepare on a host (docs/remote-hosts.md#accounts).
         accountIdentity: LocalAccountIdentity(codex: CodexAppServerProbe()),
+        localConversations: localConversations,
+        // Which sessions run, so the next start can offer the ones a restart took (docs/terminal-broker.md#restart-recovery).
+        sessionRecord: SessionRecordStore(paths: paths),
+        repositorySize: { folder in await Self.repositorySize(of: folder) },
         log: { log.append($0) }))
     broker.onChange = { [weak self] in self?.onChange?() }
-    broker.launcherDecision = { [weak self] requestId, templateId, approve in
-      guard let handler = self?.launcherDecision else {
-        return .failure(.init(.internal, "launcher approval is unavailable"))
-      }
-      return await handler(requestId, templateId, approve)
-    }
     self.broker = broker
     self.listener = listener
     broker.start()
@@ -112,11 +116,24 @@ final class TerminalBrokerService {
   /// `git remote get-url origin` in `folder` on this Mac, for a host that has no copy of the project to clone it from;
   /// nil when the folder has no origin or git cannot tell.
   private static func origin(of folder: String) async -> String? {
+    guard let output = await git(["-C", folder, "remote", "get-url", "origin"]) else { return nil }
+    let url = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !url.isEmpty && !url.contains("\n") ? url : nil
+  }
+
+  /// What a clone of `folder`'s checkout downloads, about: its objects as `git count-objects -v` counts them.
+  private static func repositorySize(of folder: String) async -> Int64? {
+    guard let output = await git(["-C", folder, "count-objects", "-v"]) else { return nil }
+    return RemoteHostScripts.repositoryBytes(countObjects: output)
+  }
+
+  /// `/usr/bin/git` with `arguments`, off the main thread: its output when it succeeded, else nil.
+  private static func git(_ arguments: [String]) async -> String? {
     await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .utility).async {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", folder, "remote", "get-url", "origin"]
+        process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_TERMINAL_PROMPT": "0"]
         let out = Pipe()
         process.standardOutput = out
@@ -125,8 +142,7 @@ final class TerminalBrokerService {
         do { try process.run() } catch { return continuation.resume(returning: nil) }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let url = String(decoding: data.prefix(4096), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        continuation.resume(returning: process.terminationStatus == 0 && !url.isEmpty && !url.contains("\n") ? url : nil)
+        continuation.resume(returning: process.terminationStatus == 0 ? String(decoding: data.prefix(4096), as: UTF8.self) : nil)
       }
     }
   }

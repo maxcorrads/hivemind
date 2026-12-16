@@ -68,13 +68,8 @@ const DEMOS = [
   },
 ];
 
-/**
- * Install before page.goto(); the mock exists only in each new page navigation. `platform: 'ios'` speaks as the
- * iPhone/iPad app does (HivemindKit RemoteClientBridge): it answers `ready` with its platform and names it in every
- * terminal-status. The default is Hivemind.app on the Mac, whose page reads as "macos".
- */
-export async function installTerminalDemo(page, { agents = [], project = 'paperplane', now = Date.now(), platform = 'macos' } = {}) {
-  if (!['macos', 'ios'].includes(platform)) throw new Error(`Unknown demo platform ${platform}`);
+/** Install before page.goto(); the mock exists only in each new page navigation. It speaks as Hivemind.app on the Mac. */
+export async function installTerminalDemo(page, { agents = [], project = 'paperplane', now = Date.now() } = {}) {
   const projectSlug = typeof project === 'string' ? project : project.slug;
   if (projectSlug !== 'paperplane') throw new Error('The README terminal demo expects project paperplane');
   const agentList = Array.isArray(agents) ? agents : Object.values(agents);
@@ -88,8 +83,8 @@ export async function installTerminalDemo(page, { agents = [], project = 'paperp
   }));
   const demos = Object.fromEntries(DEMOS.map(demo => [demo.name, demo]));
 
-  await page.addInitScript(({ sessions, demos, platform }) => {
-    // The session redraws at the width the page attaches with, as a CLI in tmux does: a phone gets wrapped lines.
+  await page.addInitScript(({ sessions, demos }) => {
+    // The session redraws at the width the page attaches with, as a CLI in tmux does: a narrow one gets wrapped lines.
     const wrap = (line, cols) => {
       if (line.length <= cols) return [line];
       const lead = line.match(/^ */)[0];
@@ -134,15 +129,12 @@ export async function installTerminalDemo(page, { agents = [], project = 'paperp
         if (!message || typeof message !== 'object') { unexpected(message); return; }
         switch (message.type) {
           case 'ready':
-            if (platform === 'ios') queueMicrotask(() => window.dispatchEvent(new CustomEvent('hivemind:native',
-              { detail: { command: 'ready', platform } })));
-            return;
           case 'badge':
           case 'notify':
             return;
           case 'sessions-subscribe':
             queueMicrotask(() => {
-              emit({ type: 'terminal-status', tmux: 'available', broker: 'connected', platform });
+              emit({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
               emit({ type: 'sessions', items: sessions });
             });
             return;
@@ -186,5 +178,5 @@ export async function installTerminalDemo(page, { agents = [], project = 'paperp
     };
     Object.defineProperty(window, 'webkit', { configurable: true,
       value: { messageHandlers: { hivemind: handler } } });
-  }, { sessions, demos, platform });
+  }, { sessions, demos });
 }

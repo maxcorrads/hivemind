@@ -218,6 +218,27 @@ test("task messages render as compact cards with the raw text behind Contract de
   assert.equal(kinds(streamRows([message(), legacy], { now: NOON })).at(-1), "grouped", "it groups like any chat message");
 });
 
+test("a claim event of the removed advisory claims still renders as a task card, read-only", () => {
+  const body = "Task claim · 3f2a9c1e-0000-4000-8000-000000000000 · revision 2 / contract 1\nAdvisory claim version 1\nDeclared intent: src/parser";
+  for (const [type, label] of [["claim", "Claimed"], ["renew_claim", "Claim renewed"], ["release_claim", "Claim released"], ["reconcile_claim", "Claim reconciled"]] as const) {
+    // As task_events stored it before the removal, with fields the current envelope no longer has.
+    const stored = { taskId: "3f2a9c1e-0000-4000-8000-000000000000", channelId: "c1", revision: 2, contractVersion: 1, actorId: "b",
+      actorRole: "brain", assignerId: "b", workerId: "w", claimVersion: 1, action: { type, leaseSeconds: 60, paths: ["src/parser"], overlapAcknowledgements: [] } };
+    const card = renderToStaticMarkup(<Msg m={message({ taskEvent: stored as Message["taskEvent"], body })} replies={0} status={null}
+      taskRoute="Atlas → Forge" onThread={() => undefined} />);
+    assert.match(card, new RegExp(`class="tone-chip accent">${label}<`));
+    assert.match(card, /class="card-title">Advisory claim · a removed feature, kept as history</);
+    assert.match(card, /<div class="card-raw">Task claim · 3f2a9c1e/, "the original text stays behind Contract details");
+  }
+  // An action this build has never heard of is named by its type instead of failing the stream.
+  const unknown = { taskId: "t", channelId: "c1", revision: 3, contractVersion: 1, actorId: "b", actorRole: "brain", assignerId: "b",
+    workerId: "w", action: { type: "some_future_action" } };
+  const other = renderToStaticMarkup(<Msg m={message({ taskEvent: unknown as unknown as Message["taskEvent"], body: "Task some_future_action" })}
+    replies={0} status={null} onThread={() => undefined} />);
+  assert.match(other, /class="tone-chip accent">some future action</);
+  assert.match(other, /class="card-title">Task event</);
+});
+
 test("the hover toolbar replies in thread, copies a thread link, marks unread and reacts from the bigger picker", async () => {
   const copies: string[] = [];
   Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copies.push(text); } } });

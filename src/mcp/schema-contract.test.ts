@@ -40,7 +40,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
   });
   const database = new Hive(path.join(dir, "hive.db"));
   hive = database;
-  server = startServer({ hive: database, port: 0, telegram: false });
+  server = startServer({ hive: database, port: 0 });
   const port = await server.ready;
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -66,14 +66,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
   await t.test("all advertised production inputs retain types, required fields and enums", async () => {
     const { tools } = await connected.listTools({}, { timeout: 5000, signal: t.signal });
     const expected: Record<string, [string[], Record<string, string>]> = {
-      bot_tools: [[], {}],
-      call_bot_tool: [['botId', 'tool', 'arguments'], { botId: 'string', tool: 'string', arguments: 'object' }],
       join: [["role"], { role: "string", seniority: "string", focus: "string", resume: "string", project: "string", claim: "string" }],
-      get_worker_capabilities: [["workerId"], { workerId: "string" }],
-      set_capabilities: [["expectedRevision", "card"], { expectedRevision: "integer", card: "object" }],
-      worker_match_suggest: [["taskId", "mode", "category"], { taskId: "string", requiredCapabilities: "array", mode: "string", category: "string", minContext: "integer", minReviewedResults: "integer", minimumAcceptedRate: "number", offset: "integer" }],
-      worker_match_outcome: [["taskId", "expectedRevision", "category", "capabilityRevision"], { taskId: "string", expectedRevision: "integer", category: "string", capabilityRevision: "integer" }],
-      worker_match_override: [["taskId", "expectedRevision", "workerId", "reason", "requestId"], { taskId: "string", expectedRevision: "integer", workerId: "string", reason: "string", requestId: "string" }],
       whoami: [[], { orders: "boolean" }], agents: [[], {}], wait: [[], {}],
       channels: [[], { unread: "boolean" }],
       search: [["q"], { q: "string", channel: "string", limit: "integer", before: "integer" }],
@@ -88,20 +81,16 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
       expand_digest: [["channel", "messageIds"], { channel: "string", messageIds: "array", afterSeq: "integer" }],
-      subscriptions: [["mode"], { mode: "string", channel: "string", threadId: "string", eventTypes: "array" }],
-      get_room: [["channel"], { channel: "string", history: "boolean", beforeRevision: "integer", beforeTask: "string" }],
-      room_event: [["channel", "requestId", "expectedRevision", "action"], {
-        channel: "string", requestId: "string", expectedRevision: "integer", humanInstructionSeq: "integer", action: "union",
-      }],
-      assign_task: [["requestId", "worker", "contract"], { requestId: "string", worker: "string", channel: "string", contract: "object", room: "object" }],
+      ask_human: [[], { questions: "array-object", authorization: "object", channel: "string", threadId: "string", requestId: "string" }],
+      assign_task: [["requestId", "worker", "contract"], { requestId: "string", worker: "string", channel: "string", contract: "object" }],
       job_event: [["requestId", "type", "title"], { requestId: "string", type: "string", title: "string", originMessageId: "string" }],
       worker_templates: [[], {}],
       request_worker: [["requestId", "template", "contract"], { requestId: "string", template: "string", contract: "object", slug: "string", job: "union", taskId: "string", expectedRevision: "integer" }],
+      relaunch_worker: [["requestId", "worker", "permissionProfile"], { requestId: "string", worker: "string", permissionProfile: "string" }],
       release_worker: [["worker", "reason"], { worker: "string", reason: "string" }],
       get_task: [["taskId"], { taskId: "string" }],
       get_task_timeline: [["taskId"], { taskId: "string", export: "boolean" }],
       get_handoffs: [[], { taskId: "string", beforeTask: "string" }],
-      preview_task_claim: [["taskId", "paths"], { taskId: "string", paths: "array" }],
       task_event: [["taskId", "requestId", "expectedRevision", "action"], { taskId: "string", requestId: "string", expectedRevision: "integer", action: "union" }],
     };
     assert.deepEqual(tools.map((tool) => tool.name).sort(), Object.keys(expected).sort());
@@ -130,10 +119,14 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["join", "seniority", ["junior", "mid", "senior"]],
       ["create_channel", "type", ["public", "private"]],
       ["set_thread_status", "status", ["open", "in_progress", "blocked", "done"]],
-      ["subscriptions", "mode", ["list", "set", "reset"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
       ["attach", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
+    const authorization = (tools.find(entry => entry.name === "ask_human")!.inputSchema.properties!.authorization as
+      { properties: Record<string, Record<string, unknown>>; required: string[] });
+    assert.deepEqual(authorization.properties.action!.enum,
+      ["merge_pull_request", "push_branch", "open_pull_request", "deploy_non_production", "other"], "ask_human.authorization.action");
+    assert.deepEqual([...authorization.required].sort(), ["action", "request"]);
     for (const [tool, field, values] of enums) {
       const schema = tools.find((entry) => entry.name === tool)!.inputSchema.properties![field] as Record<string, unknown>;
       assert.deepEqual(schema.enum, values, `${tool}.${field}`);
@@ -187,6 +180,8 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.match(JSON.stringify(result.content), /taskId and expectedRevision must be supplied together/);
   });
 
+  const askable = { question: "Which one?", header: "Choice", options: [
+    { label: "First", description: "The first option" }, { label: "Second", description: "The second option" }] };
   const invalid: Array<[string, Record<string, unknown>]> = [
     ["join", {}], ["join", { role: "human" }], ["join", { role: 42 }],
     ["join", { role: "brain", seniority: null }], ["join", { role: "brain", focus: null }],
@@ -210,15 +205,13 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["ack_delivery", {}], ["ack_delivery", { deliveryId: "not-a-delivery-uuid" }],
     ["expand_digest", { channel: "general", messageIds: [] }],
     ["expand_digest", { channel: "general", messageIds: ["invalid"] }],
-    ["subscriptions", {}], ["subscriptions", { mode: "mute", channel: "general" }],
-    ["subscriptions", { mode: "set", channel: "general", eventTypes: ["administrator"] }],
-    ["subscriptions", { mode: "reset", channel: "general", threadId: "invalid" }],
     ["whoami", { orders: "yes" }],
-    ["get_room", { channel: "general", beforeRevision: 0 }],
-    ["room_event", { channel: "general", requestId: "r", expectedRevision: 0, action: { type: "configure" } }],
     ["assign_task", { requestId: "r", worker: "Nobody", contract: {} }],
+    ["task_event", { taskId: "00000000-0000-4000-8000-000000000001", requestId: "r", expectedRevision: 1,
+      action: { type: "claim", leaseSeconds: 60, paths: [], overlapAcknowledgements: [] } }],
     ["request_worker", { requestId: "r", template: "builder", contract: {} }],
     ["request_worker", { requestId: "00000000-0000-4000-8000-000000000001", template: "", contract: {} }],
+    ["relaunch_worker", { requestId: "00000000-0000-4000-8000-000000000001", worker: "Atlas", permissionProfile: "unmanaged" }],
     ["release_worker", { worker: "", reason: "done" }],
     ["get_task", { taskId: "invalid" }],
     ["get_task_timeline", { taskId: "invalid" }],
@@ -229,6 +222,19 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["send", { channel: "general", body: "x", eventType: "admin" }],
     ["send", { channel: "general", body: "x", traceId: "invalid" }],
     ["send", { channel: "general", body: "x", causeMessageId: "invalid" }],
+    ["ask_human", {}], ["ask_human", { questions: [] }], ["ask_human", { questions: "Which one?" }],
+    ["ask_human", { questions: [askable], channel: "general", threadId: "invalid" }],
+    ["ask_human", { questions: [{ ...askable, header: "Thirteen chars" }] }],
+    ["ask_human", { questions: [{ ...askable, options: [askable.options[0]] }] }],
+    ["ask_human", { questions: [{ ...askable, options: [askable.options[0], { label: "Other", description: "Something else" }] }] }],
+    ["ask_human", { questions: [askable, askable] }],
+    ["ask_human", { questions: [{ ...askable, multiSelect: "no" }] }],
+    ["ask_human", { questions: [askable], to: "Human" }],
+    // An authorization request replaces the questions; it names a known action and says what (docs/authorization-rules.md).
+    ["ask_human", { questions: [askable], authorization: { action: "push_branch", request: "Push feature-x" } }],
+    ["ask_human", { authorization: { action: "delete_repository", request: "Delete the repository" } }],
+    ["ask_human", { authorization: { action: "push_branch" } }],
+    ["ask_human", { authorization: { action: "push_branch", request: "Push feature-x", reason: "Ready" } }],
   ];
   const count = () => countTables(database, ["agents", "messages", "channels"]);
   const before = count();

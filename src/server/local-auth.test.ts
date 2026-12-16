@@ -66,7 +66,7 @@ test("the agent listener admits the agent API and health by the decoded path, no
     assert.equal(isAgentListenerPath(target), true, target);
   }
   for (const target of ["/", "/index.html", "/ws", "/api", "/api/", "/api/ui/session", "/api/ui/snapshot", "/api/launcher/next",
-    "/api/bot/channels/x/messages", "/api/health/instance", "/api/agentx", "/api/agents", "//api/agent/me", "api/agent/me",
+    "/api/health/instance", "/api/agentx", "/api/agents", "//api/agent/me", "api/agent/me",
     "/api/agent/../ui/session", "/api/agent/%2e%2e/ui/session", "/api/agent/..%2Fui/session", "/api/agent%2F..%2Fui/session",
     "/api/agent\\..\\ui", "/api/agent/%E0%A4%A", "/api/health/../ui/session", "http://127.0.0.1/api/agent/me"]) {
     assert.equal(isAgentListenerPath(target), false, target);

@@ -35,7 +35,7 @@ test("Hono dependency preserves live HTTP routes, JSON errors and authenticated 
     }
   });
   hive = new Hive(path.join(dir, "hive.db"));
-  server = startServer({ hive, port: 0, telegram: false });
+  server = startServer({ hive, port: 0 });
   const port = await server.ready;
   const base = `http://127.0.0.1:${port}`;
   const health = await fetch(`${base}/api/health`, { signal: t.signal });

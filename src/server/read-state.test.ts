@@ -416,7 +416,7 @@ test("Activity pages newest first through read and unread entries, per project a
 
 test("the running server publishes every committed For you message on the bus as activity", async (t) => {
   const f = fixture(t);
-  const server = startServer({ hive: f.hive, port: 0, telegram: false });
+  const server = startServer({ hive: f.hive, port: 0 });
   t.after(() => server.shutdown());
   await server.ready;
   const published: ActivityItem[] = [];
@@ -494,7 +494,7 @@ test("an archived channel leaves the unread counts and For you, and comes back w
   const before = f.hive.reads.readSnapshot(f.human);
   assert.equal(before.unread[side.id], 1);
   assert.ok(before.mentions.some((m) => m.id === mention.id));
-  f.hive.rooms.setArchived(f.human, side.id, true);
+  f.hive.archives.setArchived(f.human, side.id, true);
   const archived = f.hive.reads.readSnapshot(f.human);
   assert.equal(archived.unread[side.id] ?? 0, 0, "the sidebar keeps archived channels out of attention; so do the counts");
   assert.ok(!archived.mentions.some((m) => m.id === mention.id));
@@ -504,7 +504,7 @@ test("an archived channel leaves the unread counts and For you, and comes back w
   assert.ok(f.hive.reads.activity(f.human, { unreadOnly: false }).items.some((item) => item.message.id === mention.id),
     "Activity's every-entry view still lists it");
   f.hive.reads.markMentionsSeen(f.human);
-  f.hive.rooms.setArchived(f.human, side.id, false);
+  f.hive.archives.setArchived(f.human, side.id, false);
   const back = f.hive.reads.readSnapshot(f.human);
   assert.ok((back.unread[side.id] ?? 0) >= 1, "Mark all read left the archived channel's mail as it was");
   assert.ok(back.mentions.some((m) => m.id === mention.id));

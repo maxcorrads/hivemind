@@ -1,4 +1,5 @@
 import type { ActivityItem, ActivityReason } from "../src/shared/read-state.ts";
+import type { Message } from "../src/shared/types.ts";
 
 /** The For you type filters and the server reasons each one shows (empty: every reason). */
 export const ACTIVITY_FILTERS = [
@@ -38,4 +39,13 @@ export function receiveActivity(items: ActivityItem[], view: ActivityView, item:
   if (view.reasons.length && !view.reasons.includes(item.reason)) return items;
   if (items.some(existing => existing.message.id === item.message.id)) return items;
   return newestFirst([item, ...items]);
+}
+
+/**
+ * A fresher state of a message (a question set answered in another window, a reaction) in every loaded page that
+ * holds it; the same list when none does. It never adds an entry: what For you lists is the server's to decide.
+ */
+export function updateActivity(items: ActivityItem[], message: Message): ActivityItem[] {
+  if (!items.some(item => item.message.id === message.id)) return items;
+  return items.map(item => item.message.id === message.id ? { ...item, message } : item);
 }

@@ -121,8 +121,8 @@ test("planted secrets reach no answer, log line or stored row: usage post, Human
   // A launch pinned to each shadow: the broker's command carries the account's own variables and nothing else.
   for (const [software, account, slug] of [["codex", personal, "codex-personal"], ["claude", claude, "claude-work"]] as const) {
     const template = f.hive.workerTemplates.create(f.human, f.project.id, { slug, spec: templateSpec(software, account.id) });
-    const { agent, ticket } = f.hive.identity.reserve(f.human, template, "task", false);
-    f.hive.launcherQueue.create({ requestId: randomUUID(), brain: f.brain, template, agent, ticket, approval: false });
+    const { agent, ticket } = f.hive.identity.reserve(f.human, template, "task");
+    f.hive.launcherQueue.create({ requestId: randomUUID(), brain: f.brain, template, agent, ticket });
     const next = await answer(await f.signed("GET", "/api/launcher/next?timeoutMs=0"));
     assert.equal(next.status, 200);
     assert.equal(next.body.command.kind, "launch");

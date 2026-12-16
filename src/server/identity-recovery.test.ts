@@ -49,7 +49,7 @@ test("resuming by name needs no credential, supersedes the old session and redel
 
 test("resume keeps project and worktree constraints; agent credential recovery is gone from the Human API", { timeout: 15_000 }, async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-resume-http-"));
-  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0, telegram: false });
+  const hive = new Hive(path.join(dir, "hive.db")), service = startServer({ hive, port: 0 });
   t.after(async () => { await service.shutdown(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const human = hive.identity.getAgent("human"), first = hive.identity.join({ role: "brain" });
   hive.projects.createProject(human, { name: "Other", slug: "other", worktree: path.join(dir, "other") });

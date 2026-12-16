@@ -25,7 +25,7 @@ Once, on the remote Mac:
    on "Allow full disk access for remote users". Without it, agents fail there with
    `Operation not permitted`.
 3. **Install the tools your agents use:** `tmux` and the agent CLIs (`codex`,
-   `claude`, Cursor's `agent`, `opencode`…), plus `git`, `gh` and whatever your
+   `claude`, Cursor's `agent`…), plus `git`, `gh` and whatever your
    projects build with (Xcode, the Android SDK, Node.js…). Hivemind needs no install
    of its own there: it copies its runtime over SSH.
 
@@ -107,9 +107,14 @@ Hivemind is updated (prepared accounts are updated by Hivemind itself).
 
 Each project must be at the **same path** on the remote Mac as on the control Mac.
 
-- **A clean checkout is enough:** do nothing. The first launch on the host clones
-  the project there, from the control Mac's `origin`, with the remote Mac's own git
-  credentials.
+- **A clean checkout is enough:** do nothing. The first launch on the host from
+  Hivemind.app asks first: **Clone the project on <host>?**, with the folder it
+  creates there and about how much it downloads (this Mac's checkout's size).
+  **Clone and launch** clones it from the control Mac's `origin`, with the remote
+  Mac's own git credentials, shows git's progress, then starts the agents.
+  **Cancel clone**, closing the sheet or a dropped connection stops the clone on
+  the host and removes what it had cloned. A brain's request for a worker there
+  does not clone: it fails until the project is there.
 - **The project has unpublished work** (local commits, uncommitted changes, stashes,
   worktrees) that the agents rely on: copy the whole working copy once instead,
   leaving out build caches, which are tied to the machine and rebuilt on the first
@@ -125,6 +130,17 @@ Each project must be at the **same path** on the remote Mac as on the control Ma
 ## 5. Launch on the host
 
 - **Launch** and **Resume…** have a **Host** field once a host exists: pick it.
+  With **Resume same employees** each employee's card has its own **Host**, which
+  defaults to where its last conversation is (**Find last conversations**) or where
+  it last ran; the sheet's Host is for employees whose host is not known. A card
+  never moves to This Mac by itself: while the hosts are read it waits, and when
+  its host is no longer configured it asks you to pick one.
+- A project folder missing on the host is cloned only once you agree, into a
+  hidden folder beside it that becomes the project folder when the clone is done.
+  The host clones with its own git credentials: a token in this Mac's origin URL
+  stays on this Mac.
+- After the remote Mac restarts, Hivemind.app offers to resume the agents that ran
+  there once the host is back ([Restart recovery](terminal-broker.md#restart-recovery)).
 - **Worker templates** have a **Host** too. Set it on a project's templates when its
   brains run on the remote Mac, so their workers start there with the same copy of
   the project.
@@ -143,8 +159,9 @@ An agent keeps its conversation if you move its transcript with it:
    - **Codex:** `sessions/<yyyy>/<mm>/<dd>/rollout-…-<session id>.jsonl`.
 
    Also copy any files of its own it names (notes, a memory folder, a working folder).
-3. Open the agent's **Resume…**, pick the **Host**, the same **Software**, and its
-   **Conversation** ID (**Find last conversations** fills it from the transcripts).
+3. Open **Launch agent → Resume same employees** and click **Find last
+   conversations**: the agent's card finds the conversation on the remote Mac and
+   takes that **Host**, its account and its **Conversation** ID.
 
 ## 6. Reach private networks through the control Mac
 

@@ -167,16 +167,6 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
   func kill(_ session: SessionName) async throws
 }
 
-public struct LauncherApproval: Decodable, Equatable, Sendable {
-  public let id: String
-  public let reason: String?
-  public init(id: String, reason: String?) { self.id = id; self.reason = reason }
-}
-
-@MainActor public protocol LauncherApprovalNotifying: AnyObject {
-  func notify(_ approval: LauncherApproval)
-}
-
 /// Performs exactly one queue command at a time, then acknowledges its saved
 /// result. A failed acknowledgement is retried by the server's durable queue.
 @MainActor public final class LauncherService {
@@ -191,9 +181,7 @@ public struct LauncherApproval: Decodable, Equatable, Sendable {
   private let http: any LauncherHTTP
   private let broker: any LauncherBrokering
   private let journal: any LauncherJournaling
-  private let notifier: (any LauncherApprovalNotifying)?
   private let now: @Sendable () -> Date
-  private var notifiedApprovals = Set<String>()
   private var loop: Task<Void, Never>?
   /// A replacement loop waits for the old one to finish any in-flight
   /// broker effect before it may reconcile the same durable command.
@@ -201,10 +189,9 @@ public struct LauncherApproval: Decodable, Equatable, Sendable {
 
   public init(server: @escaping @MainActor () -> Server?, http: any LauncherHTTP = URLSessionLauncherHTTP(),
               broker: any LauncherBrokering, journal: any LauncherJournaling,
-              notifier: (any LauncherApprovalNotifying)? = nil,
               now: @escaping @Sendable () -> Date = Date.init) {
     self.server = server; self.http = http; self.broker = broker; self.journal = journal
-    self.notifier = notifier; self.now = now
+    self.now = now
   }
 
   public func start() {
@@ -239,7 +226,6 @@ public struct LauncherApproval: Decodable, Equatable, Sendable {
   public func pollOnce() async throws {
     guard let current = server() else { return }
     guard await verify(current) else { throw BrokerFiles.Failure("launcher server verification failed") }
-    if notifier != nil { try? await refreshApprovals(current) }
     try Task.checkCancellation()
     let path = "/api/launcher/next?timeoutMs=25000"
     let (status, data) = try await signed(current, method: "GET", path: path, body: nil, timeout: 30)
@@ -255,37 +241,6 @@ public struct LauncherApproval: Decodable, Equatable, Sendable {
     let resultPath = "/api/launcher/\(command.id)/result"
     let (posted, _) = try await signed(current, method: "POST", path: resultPath, body: body, timeout: 5)
     guard posted == 200 else { throw BrokerFiles.Failure("launcher result HTTP \(posted)") }
-  }
-
-  private func refreshApprovals(_ current: Server) async throws {
-    struct Response: Decodable { let requests: [LauncherApproval] }
-    let (status, data) = try await signed(current, method: "GET", path: "/api/launcher/approvals", body: nil, timeout: 5)
-    guard status == 200, server() == current, await verify(current) else { return }
-    let requests = try JSONDecoder().decode(Response.self, from: data).requests
-    guard !Task.isCancelled else { return }
-    for approval in requests where UUID(uuidString: approval.id) != nil {
-      if notifiedApprovals.insert(approval.id).inserted { notifier?.notify(approval) }
-    }
-  }
-
-  /// Approve/reject comes only from the verified native bridge via the
-  /// broker, including the iOS gateway. A browser has no signed endpoint.
-  public func decide(requestId: String, templateId: TemplateID?, approve: Bool) async -> Result<Void, BrokerProtocolError> {
-    guard UUID(uuidString: requestId) != nil, let current = server(), await verify(current) else {
-      return .failure(.init(.unauthorized, "Hivemind Server is unavailable or unverified"))
-    }
-    let action = approve ? "approve" : "reject"
-    let path = "/api/launcher/requests/\(requestId)/\(action)"
-    do {
-      let values: [String: String] = approve ? templateId.map { ["templateId": $0.rawValue] } ?? [:] : [:]
-      let body = try JSONEncoder().encode(values)
-      let (status, _) = try await signed(current, method: "POST", path: path, body: body, timeout: 5)
-      guard server() == current else { return .failure(.init(.unauthorized, "Hivemind Server changed")) }
-      guard (200..<300).contains(status) else { return .failure(.init(.internal, "Approval request failed (HTTP \(status))")) }
-      return .success(())
-    } catch {
-      return .failure(.init(.internal, "Approval request could not be delivered"))
-    }
   }
 
   private func verify(_ current: Server) async -> Bool {

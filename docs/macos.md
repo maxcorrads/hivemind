@@ -14,9 +14,7 @@ server you started yourself with `hivemind serve`.
 
 The apps are **unsigned** for now: they carry only an ad-hoc signature (see
 [Opening unsigned apps](#opening-unsigned-apps)). Developer ID signing and
-notarization come in later changes. Hivemind Server.app can also let paired
-iPhones and iPads in, through an opt-in [remote gateway](#remote-access) that
-is off by default.
+notarization come in later changes.
 
 ## Hivemind Server.app
 
@@ -37,12 +35,18 @@ listens on, and the last error line when there is one. From the menu you can:
   to approve it, the item reads "(needs approval)" and the app opens
   System Settings → General → Login Items.
 - **Install command-line tool**: see [Command-line tool](#command-line-tool).
-- **Remote Access**, **Pair a Device…**, **Devices (N)…** and **Remote Access
-  Settings** (Port…, Show Remote Access Log, Reset Identity…): see
-  [Remote access](#remote-access).
 - **Hosts (N)**: each remote host with its status, **Reconnect** and
   **Remove…**, then **Add Host…** and **Show Hosts Log**: see
   [Remote hosts](#remote-hosts).
+
+It also posts the [Needs you](needs-you.md) notifications: one macOS
+notification for each new item that waits for Human (a blocked task, a
+question, a session left behind, a host with a problem), whether or not a
+Hivemind.app window is open, and none while Hivemind.app is in front. macOS asks
+for permission on the first one; a refusal is respected. Clicking one opens
+Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
+are still open, the app sends the server the terminal broker's session list
+whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)).
 
 A second status line, **Terminals: …**, shows the [terminal broker](terminal-broker.md):
 how many Hivemind tmux sessions run and how many are open in Hivemind.app, or
@@ -113,7 +117,11 @@ Native parts of the app:
   permission on the first one, not at launch. Clicking one focuses the window
   and opens the message it refers to. System Settings → Notifications controls
   whether they are shown; the web UI's own notification toggle is hidden in the
-  app.
+  app. Question sets and the rest of [Needs you](needs-you.md) are notified by
+  Hivemind Server.app instead, once per item.
+- **`hivemind://needs-you`**: the only URL the app opens from outside, which
+  Hivemind Server.app's notifications use. It shows Needs you in the frontmost
+  window (or a new one); any other `hivemind://` URL is ignored.
 - **Dock badge**: shows the same attention count as the browser tab title.
 - **Window state**: macOS restores open windows when the app is reopened.
 
@@ -124,10 +132,7 @@ handler exists, so a normal browser behaves exactly as before. The contract is
 
 - Page → app: `{type: "ready"}`, `{type: "badge", count}` and
   `{type: "notify", title, body, tag, target}`, where `target` is a `#/…` route.
-  Only the main frame of the local server's origin is heard. The iOS app also
-  takes `{type: "switch-mac"}` (the Settings menu's **Switch Mac…**) and
-  `{type: "device-session-expired"}` ([Device sessions](remote-access.md#device-sessions));
-  Hivemind.app ignores both, and the page sends neither there.
+  Only the main frame of the local server's origin is heard.
 - App → page: `window.dispatchEvent(new CustomEvent("hivemind:native", {detail:
   {command, hash?}}))` with `command` one of `jump`, `for-you`, `new-channel`,
   `settings`, `toggle-theme` and `navigate` (with `hash`).
@@ -138,7 +143,10 @@ handler exists, so a normal browser behaves exactly as before. The contract is
 - The page starts Hivemind Server (for **Start Hivemind Server** on a terminal
   notice) by opening `hivemind-server://start` in its main frame. The app
   cancels that navigation and does what the connect screen's button does; it is
-  not a bridge message.
+  not a bridge message. Needs you's **Show Hosts Log** opens
+  `hivemind-server://hosts-log` the same way, which the app forwards to
+  Hivemind Server. Needs you's **Retry** of a host is a bridge message
+  (`host-retry`), which goes to the broker over its authenticated socket.
 
 ### Verifying the server
 
@@ -151,7 +159,7 @@ you. So Hivemind.app verifies the server before it loads the page:
 1. On every start, including restarts, Hivemind Server.app makes a fresh
    256-bit random secret (`InstanceSecret`). It reaches node only in the
    environment variable `HIVEMIND_INSTANCE_SECRET`, which the server reads once
-   and deletes from its environment, so bots, agents and anything else it
+   and deletes from its environment, so agents and anything else it
    spawns never inherit it. It is also written into the
    [discovery file](#discovery-file), and never logged.
 2. Hivemind.app reads `server.json` only when it is a regular file (not a
@@ -197,10 +205,10 @@ Agents launched from Hivemind.app always run in **tmux sessions** that Hivemind
 Server.app's [terminal broker](terminal-broker.md) owns, on a tmux server of
 Hivemind's own (`tmux -L hivemind`). Your own tmux sessions are never touched.
 tmux comes from Homebrew (`brew install tmux`); Hivemind never bundles it. A
-browser shows none of this: it has no bridge, and the Launch sheet offers only
-**Copy** there.
+browser shows none of this: it has no bridge, and the Launch sheet only says
+there that launching needs the macOS app.
 
-**Launch agent sheet.** Next to **Copy command** there are two buttons:
+**Launch agent sheet.** There are two buttons:
 
 - **Open in Terminal** starts the agent in its own tmux session and opens a
   Terminal.app window attached to it.
@@ -215,47 +223,42 @@ started again. Both buttons are disabled with
 a notice while the app connects to the broker, with **Start Hivemind Server to
 use terminals** (and a button that starts it) when Hivemind Server is not
 running, and with **Install tmux: `brew install tmux`** when tmux is missing.
-There is no launch outside tmux. **Copy** and **Copy all** work as before: the
-pasted text opens plain Terminal windows, not tmux.
+There is no launch outside tmux.
 
 Once Hivemind Server has a [remote host](remote-hosts.md#launch), the sheet has a
-**Host** field: **This Mac** (the default) or a host. Every session the sheet
-starts goes to that host, with its MCP; **Open in Terminal** then opens a
-Terminal.app window attached to it over SSH, and the Terminals sheet lists it
-"on <host>" and opens it in the app like this Mac's
-([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). With no host
-there is no field and nothing changes.
+**Host** field: **This Mac** (the default) or a host. A new agent starts on that
+host, with its MCP; with **Resume same employees** each card has its own **Host**,
+where that employee last ran ([Resume where it ran](remote-hosts.md#resume-where-it-ran)),
+and the sheet's is for employees whose host is not known. **Open in Terminal** then
+opens a Terminal.app window attached to a host's session over SSH, and the
+Terminals sheet lists it "on <host>" and opens it in the app like this Mac's
+([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). A launch on a
+host whose project folder is missing there asks before cloning it, with its size
+and git's progress ([Launch](remote-hosts.md#launch)). With no host there is no
+field and nothing changes.
 
-When the software is OpenCode (`opencode`, or any name containing it), the sheet
-has an **OpenCode Go API key (optional)** field, a masked input. A key pasted
-there reaches the agents of this launch as `OPENCODE_API_KEY`, which OpenCode's
-`opencode-go` and Zen providers read; left empty, OpenCode uses the key saved
-with `/connect`. It is **not saved** anywhere: not in the sheet's remembered
-settings, not in the copied command (**Copy** never includes it), and it is
-cleared once the launch started and when the sheet closes. The broker hands it
-to the new session through a private file that the session deletes on reading
-it, never on a command line ([Launch secrets](terminal-broker.md#launch-secrets)).
-An employee whose session is still running is reused as it is, so it keeps the
-key it started with; terminate its session to relaunch it with a new one. A
-browser has no such field, since it cannot launch.
+**After a restart.** When the Mac (or a remote host) restarted, the agents'
+tmux sessions are gone. Hivemind.app then shows **N agents were running before
+Hivemind stopped**, all selected: **Resume selected** starts each one again where
+it ran, with its account and its last conversation, and **Dismiss** stops
+offering them ([Restart recovery](terminal-broker.md#restart-recovery)).
 
 **Advanced launch options** have an **Environment variables** field for any
-software: one `NAME=value` per line (for example `OPENCODE_DISABLE_FFF=1` or
-`OPENCODE_CONFIG_CONTENT={"snapshot":false}`), blank lines and `#` comments
+software: one `NAME=value` per line (for example `NO_COLOR=1` or
+`TOOL_CONFIG_CONTENT={"snapshot":false}`), blank lines and `#` comments
 skipped, the value taken literally after the first `=` (one pair of matching
 quotes around it is dropped). A name set twice keeps its last value, with a
 warning under the field. Names the shell, the terminal or Hivemind own (`PATH`,
 `HOME`, `TERM`, `TMUX`, `LD_*`, `DYLD_*`, `HIVEMIND_*` and the rest of the
-[denylist](terminal-broker.md#launch-environment)) and `OPENCODE_API_KEY` (use
-the key field) are refused, as are more than 32 variables, a value over 8 KiB
+[denylist](terminal-broker.md#launch-environment)) are refused, as are more than 32 variables, a value over 8 KiB
 or 32 KiB in all; the sheet names the line and the variable, never the value,
-and offers neither Copy nor a launch until it is fixed. The text is remembered
+and offers no launch until it is fixed. The text is remembered
 per software in this browser (the sheet says so under the field, with a
 reminder not to put secrets there) and comes back when that software is chosen
-again. **Copy** puts the variables before the command, each single-quoted
-(`cd -- '<path>' && NAME='value' opencode …`); a launch sends them beside the
-command instead, and the broker hands them to the new session through the same
-private file as the key, loaded before the `cd`, never on a command line or in
+again. The command preview shows the variables before the command, each single-quoted
+(`cd -- '<path>' && NAME='value' codex …`); a launch sends them beside the
+command, and the broker hands them to the new session through a
+private file, loaded before the `cd`, never on a command line or in
 tmux's environment
 ([Launch environment](terminal-broker.md#launch-environment)). **Resume same
 employees** gives each employee the variables kept for its software: the field's
@@ -265,7 +268,7 @@ the environment it started with.
 
 Each session is named `hm-<project>-<agent>`, or `hm-<project>-new-<n>` for a
 new agent whose name is not known yet. It starts in the workspace folder and
-runs the same command **Copy** would copy, in a login `zsh`, then stays open in
+runs the command the sheet previews, in a login `zsh`, then stays open in
 a login shell after the agent exits. The session's shell carries
 `HIVEMIND_TMUX_SESSION=<name>`, which the agent's `hivemind mcp` reports on
 join; the UI maps agents to sessions by that label
@@ -306,9 +309,8 @@ and opens it with Terminal.app, as if you had double-clicked it. The script
 deletes itself (`rm -f -- "$0"`), sets the window title and runs
 `exec tmux -L hivemind … attach-session -t =<name>`. The app builds that line
 itself; the page never supplies what the script runs. Opening a file with
-Terminal needs no Apple Events, so macOS does not ask for Automation permission
-(the pasted **Copy all** script, which drives Terminal with AppleScript, still
-does). Closing the window detaches it; the session keeps running.
+Terminal needs no Apple Events, so macOS does not ask for Automation permission.
+Closing the window detaches it; the session keeps running.
 
 Processes in the sessions are started by Hivemind Server.app, so macOS privacy
 prompts (for example for the Documents folder) name **Hivemind Server**.
@@ -345,9 +347,6 @@ trusted as the UI itself is. What limits this:
   bytes, a title of at most 200 characters and an absolute folder (`/…` or
   `~/…`). The broker checks everything again, and refuses a launch whose tmux
   command would pass 15 KiB (tmux itself stops at about 16 KiB).
-- A launch may carry only one secret, `OPENCODE_API_KEY`, of at most 512
-  printable ASCII characters without spaces; any other name drops the message.
-  It never reaches a command line or a log.
 - A launch's environment variables follow the
   [same rules as the sheet](terminal-broker.md#launch-environment) (at most 32,
   shell names off the denylist, values of at most 8 KiB without control
@@ -367,8 +366,7 @@ trusted as the UI itself is. What limits this:
   cannot read your files; the page never sees the token.
 - The Node server has no terminal API at all, so a client that only talks HTTP
   to it (another app, a browser tab, an agent) cannot reach a terminal; only a
-  page loaded in Hivemind.app can, or in the iOS app of a paired device through
-  the [remote gateway](#remote-access). See the
+  page loaded in Hivemind.app can. See the
   [broker's security notes](terminal-broker.md#security-notes).
 
 The page itself is the local server's own UI. The protections that keep other
@@ -380,38 +378,6 @@ code out of it, and so out of this feature, are the ones in
 To debug the page, run
 `defaults write com.maxcorrads.hivemind webInspector -bool true` and reopen the
 window: it can then be inspected from Safari's Develop menu (macOS 13.3+).
-
-## Remote access
-
-Off by default. When you turn on **Remote Access** in the Hivemind Server menu
-(it asks for confirmation first), the app runs a **remote gateway**: a TLS
-listener (port `7443` by default, **Remote Access Settings → Port…**) on the
-Mac's private network addresses only, so paired iPhones and iPads can use
-Hivemind through the [iOS and iPadOS app](ios.md). **Pair a Device…** shows a QR
-code that is valid for 5 minutes and used once; **Devices (N)…** lists the
-paired devices and revokes them. **Reset Identity…** makes a new certificate
-and revokes every device. While it is on, a status line in the menu shows it.
-
-The first time it listens, macOS may ask to allow incoming connections
-(Firewall) and Local Network access. Because the app is signed ad hoc, macOS
-also asks once after each update whether it may use its Keychain key ("Hivemind
-Server remote access"); choose **Always Allow**. See
-[What you see on the Mac](remote-access.md#what-you-see-on-the-mac).
-
-> [!WARNING]
-> A paired device has the full Human UI **and the terminals**: it can start
-> agents running commands of its choosing and type into their sessions. That
-> is remote command execution on this Mac, as you, by design.
-
-The Node server is not changed by any of this: it still listens on `127.0.0.1`
-only, and the gateway reaches it as one more local native client, the way
-Hivemind.app does, and like Hivemind.app it forwards nothing until the server
-has [proved](#verifying-the-server) it is the one Hivemind Server started
-([Verified server](remote-access.md#verified-server)). Terminals go from the device to the same
-[terminal broker](terminal-broker.md), through the gateway, which holds the
-broker token itself. The protocol, network scope, certificate pinning, tokens,
-revocation, what the gateway rewrites and its limits are in
-[Remote access](remote-access.md).
 
 ## Remote hosts
 
@@ -449,16 +415,20 @@ server about hosts.
 | Terminal broker log | `~/Library/Logs/Hivemind/broker.log` |
 | Terminal broker socket and token | `~/Library/Application Support/Hivemind/broker.sock` (`0600`) and `broker.token` (`0600`), new on every broker start |
 | Hivemind's tmux config | `~/Library/Application Support/Hivemind/tmux.conf`, rewritten on every broker start |
+| Session record ([restart recovery](terminal-broker.md#restart-recovery)) | `~/Library/Application Support/Hivemind/sessions.json` (`0600`): the Hivemind sessions that run and the ones a restart took, with their agent, host and account id; no command or secret |
 | App settings | Each app's own preferences (`com.maxcorrads.hivemind`, `com.maxcorrads.hivemind.server`) |
 | Open in Terminal scripts | `$TMPDIR/Hivemind/terminal/`, each deleted when Terminal runs it |
-| Paired devices ([remote access](remote-access.md#devices-and-revocation)) | `~/Library/Application Support/Hivemind/devices.json` (`0600`), token hashes only |
-| Remote gateway identity | The login Keychain: a self-signed certificate and its P-256 private key, labelled "Hivemind Server remote access" |
-| Remote gateway log | `~/Library/Logs/Hivemind/gateway.log` (**Show Remote Access Log**) |
-| Remote access settings | `remoteAccess` and `remoteAccessPort` in `com.maxcorrads.hivemind.server`'s preferences |
 | Remote hosts ([remote hosts](remote-hosts.md#hosts)) | `~/Library/Application Support/Hivemind/hosts.json` (`0600`) |
 | Host connections' control sockets | `~/Library/Application Support/Hivemind/ssh/` (`0700`), or `/tmp/hivemind-ssh-<uid>/` when that path is too long for a socket |
 | Host connections log | `~/Library/Logs/Hivemind/hosts.log` (**Show Hosts Log**) |
+| Needs you log (failed reports and polls, retried) | `~/Library/Logs/Hivemind/needs-you.log` |
 | Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
+
+Versions that had remote access for the removed iPhone and iPad app also left
+`~/Library/Application Support/Hivemind/devices.json`,
+`~/Library/Logs/Hivemind/gateway.log`, a login Keychain item labelled "Hivemind
+Server remote access" and the `remoteAccess` and `remoteAccessPort`
+preferences. Nothing reads them any more; you can delete them.
 
 Backup and restore of the data folder work the same as for any other server:
 see [Storage, backup and restore](storage-and-backup.md). Stop the server from
@@ -485,7 +455,7 @@ session still comes from the browser flow described in
 ## Command-line tool
 
 **Install command-line tool** writes a small `hivemind` shell script. It runs
-the app's bundled Node.js on the bundled CLI, so `hivemind bots …` and the
+the app's bundled Node.js on the bundled CLI, so `hivemind doctor` and the
 other commands work without installing Node or the npm package. There are two
 destinations to choose from:
 
@@ -505,10 +475,7 @@ the discovery file, unless `HIVEMIND_URL` or `HIVEMIND_HOME` is already set.
 The apps do not change the [Local Human security boundary](local-human-security.md):
 
 - The server still listens on `127.0.0.1` only, and there is no account
-  system. The only way in from another machine is the opt-in
-  [remote gateway](#remote-access), which is part of Hivemind Server.app, not
-  of the server, and reaches the server as a local native client
-  ([Local Human security boundary](local-human-security.md#remote-gateway)).
+  system.
 - Hivemind.app loads the UI from `http://127.0.0.1:<port>/`, never from `file://`
   or a custom URL scheme. The Human session therefore passes the same exact
   Origin/Host checks as in a browser. The app does not add or weaken any server
@@ -528,6 +495,10 @@ The apps do not change the [Local Human security boundary](local-human-security.
   a token on every connection ([Terminal broker](terminal-broker.md#authentication)).
 - `hivemind-server://start` can be opened by any app or page (a browser asks
   first). It only starts the server, as the menu's **Start Server** does.
+  `hivemind-server://hosts-log` only opens the Hosts log, as the menu's **Show
+  Hosts Log** does, and `hivemind://needs-you` only shows the Needs you view in
+  Hivemind.app. No URL reconnects a host or ends a session: those go through the
+  broker's socket.
 
 Anything that can already talk to the local server can still do so, exactly as
 before; see the threat model in the security document.
@@ -552,6 +523,8 @@ GitHub build provenance (`gh attestation verify <zip> --repo maxcorrads/hivemind
 before bypassing Gatekeeper.
 
 ## Building from source
+
+To rebuild and replace a running local install in one step (backup, restart, health check), use `npm run deploy:local`; see [Updating a local install](guide.md#updating-a-local-install).
 
 You need Xcode (Swift 6) and the repo's normal Node.js/npm setup
 (`npm ci`). From the repo root:
@@ -595,9 +568,7 @@ in `macos/build.sh` together. Take the checksum from
 The Swift code lives in `macos/`:
 
 - `HivemindKit` holds all the logic that can be tested without AppKit, a network
-  or a child process, the terminal broker's and the remote gateway's included.
-  It uses Foundation only and builds for iOS too: the
-  [iOS and iPadOS app](ios.md) reuses it.
+  or a child process, the terminal broker's included.
 - `HivemindApp` and `HivemindServerApp` are thin app shells over it.
 
 Its tests use fake processes, a fake tmux and fake PTYs, and never start node or
@@ -607,8 +578,7 @@ tmux, open a PTY or a socket:
 swift test --package-path macos
 ```
 
-CI runs those tests and `./macos/build.sh` on every PR in the `macOS apps` job
-(the iOS app has a job of its own; see [iOS and iPadOS app](ios.md#tests)).
+CI runs those tests and `./macos/build.sh` on every PR in the `macOS apps` job.
 The job uploads both bundles as zipped workflow artifacts. Each release attaches
 `Hivemind-macOS-<version>.zip` and `Hivemind-Server-macOS-<version>.zip`, lists
 them in `SHA256SUMS.txt` and records build provenance for them. See
@@ -618,5 +588,6 @@ them in `SHA256SUMS.txt` and records build provenance for them. See
 
 - Developer ID signing and notarization. Node.js will need the hardened runtime
   with JIT entitlements.
-- Connecting Hivemind.app to a Hivemind Server on another Mac. iPhones and
-  iPads already can, through the [remote gateway](#remote-access).
+- Connecting Hivemind.app to a Hivemind Server on another Mac.
+- An iPhone and iPad app. An earlier version had one, with a remote gateway in
+  Hivemind Server.app; it was removed and may come back.

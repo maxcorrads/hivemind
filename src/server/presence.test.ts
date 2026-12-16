@@ -112,7 +112,7 @@ test("presence coalescing and deletion stay independent across projects and surv
 
 test("real WebSocket connections share one ordered stream and hello gives the reconnect baseline", async (t) => {
   const f = fixture(t);
-  const service = startServer({ hive: f.hive, port: 0, telegram: false });
+  const service = startServer({ hive: f.hive, port: 0 });
   const clients: WebSocket[] = [];
   t.after(async () => {
     await Promise.all(clients.map(async (ws) => {

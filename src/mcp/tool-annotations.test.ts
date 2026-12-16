@@ -19,7 +19,7 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-read-only-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ hive, port: 0, telegram: false });
+  const server = startServer({ hive, port: 0 });
   const client = new Client({ name: 'read-only-fixture', version: '1' });
   let transport: StdioClientTransport | undefined;
   t.after(async () => {
@@ -52,19 +52,14 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const reads: Record<string, Array<Record<string, unknown>>> = {
     whoami: [{}, { orders: true }],
     agents: [{}],
-    bot_tools: [{}],
     channels: [{}, { unread: true }],
     search: [{ q: 'read' }],
     history: [{ channel: task.channelId, meta: true }, { channel: task.channelId, threadId: task.id }],
     expand_digest: [{ channel: task.channelId, messageIds: [message.id] }],
-    get_room: [{ channel: task.channelId }, { channel: task.channelId, history: true }],
     worker_templates: [{}],
-    get_worker_capabilities: [{ workerId: worker.agent.id }, { workerId: worker.agent.name }],
-    worker_match_suggest: [{ taskId: task.id, mode: 'implementation', category: 'general' }],
     get_handoffs: [{}, { taskId: task.id }],
     get_task: [{ taskId: task.id }],
     get_task_timeline: [{ taskId: task.id }, { taskId: task.id, export: true }],
-    preview_task_claim: [{ taskId: task.id, paths: ['src/parser'] }],
   };
   const declared = Object.entries(TOOL_ANNOTATIONS).filter(([, hints]) => hints.readOnlyHint).map(([name]) => name);
   assert.deepEqual(Object.keys(reads).sort(), declared.sort(), 'every tool declared read-only is called here');

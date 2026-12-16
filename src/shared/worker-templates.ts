@@ -2,6 +2,7 @@ import { z } from "zod";
 import { EFFORTS, sanitizeExtraFlags, sanitizeModel, sanitizeSoftware } from "./launch-prompt.ts";
 import { launchEnvironmentNameProblem, launchEnvironmentProblem } from "./launch-environment.ts";
 import { hostIdSchema } from "./hosts.ts";
+import { TEMPLATE_PERMISSION_PROFILES } from "./permission-profiles.ts";
 
 /**
  * Worker templates (docs/agent-management-roadmap.md, Phase A1): the workers Human allows brains of a project to
@@ -18,9 +19,8 @@ const sanitized = (sanitize: (raw: string) => string) => (value: string, ctx: z.
   try { sanitize(value); } catch (error) { ctx.addIssue({ code: "custom", message: (error as Error).message }); }
 };
 
-/** A secret's name: an environment variable name the launch may set, OPENCODE_API_KEY included. */
+/** A secret's name: an environment variable name the launch may set. */
 export function workerSecretNameProblem(name: string): string | null {
-  if (name.toUpperCase() === "OPENCODE_API_KEY") return name === "OPENCODE_API_KEY" ? null : "write OPENCODE_API_KEY in capitals";
   return launchEnvironmentNameProblem(name);
 }
 
@@ -50,6 +50,11 @@ export const workerTemplateSpecSchema = z.object({
   accountId: z.string().min(1).max(64).nullable().optional(),
   /** The remote host its workers run on (docs/remote-hosts.md#launch); missing or null: this Mac, as before hosts. */
   hostId: hostIdSchema.nullable().optional(),
+  /**
+   * The CLI permission profile its workers launch with (docs/worker-templates.md#permissions). The server fills it in:
+   * Development for a new template, and the saved one on an edit that leaves it out.
+   */
+  permissionProfile: z.enum(TEMPLATE_PERMISSION_PROFILES).optional(),
 }).strict().superRefine((spec, ctx) => {
   const variables = new Set(Object.keys(spec.environment).map(name => name.toUpperCase()));
   for (const name of spec.secretNames) {

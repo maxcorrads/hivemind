@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { Hive } from "./hive.ts";
 import { applyMigrations, LATEST_VERSION, MIGRATIONS } from "./migrations/index.ts";
-import { failWrites, findRow, insertRow, readValue } from "./test-fixtures.ts";
+import { failWrites, findRow } from "./test-fixtures.ts";
 
 function temp(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-migrations-"));
@@ -79,21 +79,27 @@ function assertRolledBackStep(t: TestContext, file: string, before: ReturnType<t
 }
 
 for (const chatColumn of [false, true]) {
-  test(`legacy mappings, row contents and relationships survive upgrade and restart (chat column: ${chatColumn})`, (t) => {
+  test(`legacy mappings are reshaped, then dropped with Telegram; rows and relationships survive upgrade and restart (chat column: ${chatColumn})`, (t) => {
     const { file } = temp(t);
     legacy(file, chatColumn);
-    const hive = new Hive(file);
+    const db = new DatabaseSync(file);
     try {
-      // schema-level assertion: migrated table shapes and rewritten legacy rows.
-      assert.equal((hive.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, LATEST_VERSION);
+      // schema-level assertion: the baseline's table shapes and rewritten legacy rows, before drop_telegram.
+      applyMigrations(db, { target: versionOf("drop_telegram") - 1, validate: false });
       const expectedChat = chatColumn ? -123 : 0;
-      assert.deepEqual(hive.db.prepare("SELECT telegram_chat_id, telegram_message_id, payload FROM telegram_hold ORDER BY telegram_message_id").all().map((r) => ({ ...r })), [
+      assert.deepEqual(db.prepare("SELECT telegram_chat_id, telegram_message_id, payload FROM telegram_hold ORDER BY telegram_message_id").all().map((r) => ({ ...r })), [
         { telegram_chat_id: expectedChat, telegram_message_id: 7, payload: '{"fixture":1}' },
         { telegram_chat_id: expectedChat, telegram_message_id: 8, payload: '{"fixture":2}' },
       ]);
-      assert.equal(hive.db.prepare("SELECT channel_id FROM telegram_out WHERE thread_id = 'root'").get()?.channel_id, "general");
-      assert.equal(hive.db.prepare("SELECT telegram_chat_id FROM telegram_topics WHERE channel_id = 'general'").get()?.telegram_chat_id, chatColumn ? -123 : null);
+      assert.equal(db.prepare("SELECT channel_id FROM telegram_out WHERE thread_id = 'root'").get()?.channel_id, "general");
+      assert.equal(db.prepare("SELECT telegram_chat_id FROM telegram_topics WHERE channel_id = 'general'").get()?.telegram_chat_id, chatColumn ? -123 : null);
+    } finally { db.close(); }
+    const hive = new Hive(file);
+    try {
+      assert.equal((hive.db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, LATEST_VERSION);
+      assert.deepEqual(hive.db.prepare("SELECT name FROM sqlite_master WHERE name LIKE 'telegram%'").all(), []);
       assert.equal(hive.identity.getAgent("worker").projectId, hive.channels.getChannel("general").projectId);
+      assert.equal(hive.db.prepare("SELECT body FROM messages WHERE id = 'root'").get()?.body, "fixture");
     } finally { hive.db.close(); }
     const once = snapshot(file);
     new Hive(file).db.close();
@@ -178,10 +184,9 @@ for (const table of ["telegram_hold", "telegram_out", "telegram_topics"]) {
 
 for (const mutation of [
   "PRAGMA user_version = 99",
-  "DROP TABLE telegram_hold",
-  "ALTER TABLE telegram_out RENAME TO old_out; CREATE TABLE telegram_out AS SELECT * FROM old_out; DROP TABLE old_out",
-  "CREATE TABLE _hive_migrate_telegram_hold (unexpected TEXT)",
-  "CREATE UNIQUE INDEX invalid_global_topic ON telegram_topics(telegram_thread_id)",
+  "DROP TABLE reactions",
+  "ALTER TABLE reads RENAME TO old_reads; CREATE TABLE reads AS SELECT * FROM old_reads; DROP TABLE old_reads",
+  "CREATE TABLE _hive_migrate_messages (unexpected TEXT)",
 ]) {
   test(`reject inconsistent/version-unknown current schemas without mutations: ${mutation}`, (t) => {
     const { file } = temp(t);
@@ -195,16 +200,21 @@ for (const mutation of [
 }
 
 test("unversioned lookalike tables without the composite key are rejected rather than marked migrated", (t) => {
-  const { file } = temp(t);
+  const { dir, file } = temp(t);
   const hive = new Hive(file);
-  // schema-level assertion
-  hive.db.exec("PRAGMA user_version = 0; ALTER TABLE telegram_hold RENAME TO old_hold; CREATE TABLE telegram_hold AS SELECT * FROM old_hold; DROP TABLE old_hold");
+  // schema-level assertion: an unversioned hive with a lookalike legacy telegram_hold, the right columns but no key.
+  hive.db.exec(`PRAGMA user_version = 0; CREATE TABLE telegram_hold (telegram_chat_id INTEGER NOT NULL,
+    telegram_message_id INTEGER NOT NULL, telegram_thread_id INTEGER NOT NULL, payload TEXT NOT NULL)`);
   hive.db.close();
-  const before = snapshot(file);
+  const reference = temp(t);
+  cpSync(dir, reference.dir, { recursive: true });
   assert.throws(() => new Hive(file), /primary key/);
-  // The steps before project_storage are no-ops that commit; the failing step leaves nothing behind.
+  // The steps before project_storage commit (the baseline recreates the legacy tables it reshapes); the failing step
+  // leaves nothing behind.
+  const expected = new DatabaseSync(reference.file);
+  try { applyMigrations(expected, { target: versionOf("project_storage") - 1, validate: false }); } finally { expected.close(); }
   const after = snapshot(file);
-  assert.deepEqual({ ...after, version: undefined }, { ...before, version: undefined });
+  assert.deepEqual(after, snapshot(reference.file));
   assert.equal(after.version.user_version, versionOf("project_storage") - 1);
 });
 
@@ -261,17 +271,15 @@ test("nested creation events are emitted only after another connection can see t
   assert.equal(messages, 2);
 });
 
-test("the documented stopped-home WAL-aware backup restores messages, attachment bytes and Telegram mappings", async (t) => {
+test("the documented stopped-home WAL-aware backup restores messages and attachment bytes", async (t) => {
   const { dir, file } = temp(t);
   const restored = temp(t);
   const hive = new Hive(file);
+  let messageId: string;
   try {
     const human = hive.identity.getAgent("human");
     const attachment = await hive.files.createFileFromBytes(human, { name: "fixture.txt", mime: "text/plain", bytes: Buffer.from("backup fixture") });
-    const message = hive.messages.postMessage(human, { channel: "general", body: "backup", attachmentIds: [attachment.id] });
-    insertRow(hive, "telegram_out", { telegram_chat_id: -100, telegram_message_id: 7, seq: message.seq, channel_id: "general", thread_id: null });
-    insertRow(hive, "telegram_topics", { channel_id: "general", telegram_thread_id: 11, telegram_chat_id: -100 });
-    insertRow(hive, "telegram_hold", { telegram_chat_id: -100, telegram_message_id: 8, telegram_thread_id: 11, payload: "{}" });
+    messageId = hive.messages.postMessage(human, { channel: "general", body: "backup", attachmentIds: [attachment.id] }).id;
     assert.ok(existsSync(`${file}-wal`) && statSync(`${file}-wal`).size > 0);
   } finally { hive.db.close(); }
   // All connections are closed before copying the complete home, including any remaining WAL/SHM files.
@@ -282,6 +290,6 @@ test("the documented stopped-home WAL-aware backup restores messages, attachment
     const row = findRow(copy, "attachments", {}, ["id", "sha256"]) as { id: string; sha256: string };
     assert.equal(readFileSync(path.join(restored.dir, "files", row.sha256), "utf8"), "backup fixture");
     assert.equal(copy.files.getAttachment(copy.identity.getAgent("human"), row.id).channelId, "general");
-    assert.equal(readValue(copy, "telegram_out", "seq", { telegram_message_id: 7 }), copy.messageQueries.getVisibleMessage(copy.identity.getAgent("human"), 1).seq);
+    assert.equal(copy.messageQueries.getMessageById(messageId).body, "backup");
   } finally { copy.db.close(); }
 });

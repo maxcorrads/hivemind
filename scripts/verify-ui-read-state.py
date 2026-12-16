@@ -22,7 +22,7 @@ import path from "node:path";
 import { Hive } from "./src/server/hive.ts";
 import { startServer } from "./src/server/serve.ts";
 const hive = new Hive(path.join(process.env.UI_TEST_HOME, "hive.db"));
-const service = startServer({ hive, port: 0, telegram: false });
+const service = startServer({ hive, port: 0 });
 console.log(JSON.stringify({ port: await service.ready }));
 let closing = false;
 process.on("SIGTERM", () => {

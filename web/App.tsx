@@ -9,22 +9,21 @@ import { useDesktopNotifications } from "./desktop-notifications.ts";
 import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
+import { NeedsYou } from "./NeedsYou.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
-import { LaunchRequests, useLaunchRequests } from "./LaunchRequests.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
-import { ProjectBots } from "./ProjectBots.tsx";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
+import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
+import { RestartRecovery } from "./RestartRecovery.tsx";
 import { SearchDesk } from "./SearchDesk.tsx";
 import { hashFor, type Sel } from "./selection.ts";
 import { Sidebar } from "./Sidebar.tsx";
-import { newerTelegramHealth } from "./telegram-health.ts";
-import { TelegramSheet } from "./TelegramSheet.tsx";
 import { TaskViews } from "./TaskViews.tsx";
 import { ThreadAside } from "./ThreadAside.tsx";
 import { ThreadResizer } from "./ThreadResizer.tsx";
@@ -39,7 +38,7 @@ import { useRealtime } from "./use-realtime.ts";
 import { useSearch } from "./use-search.ts";
 import { useChangeSelection, useSelection, useSelectionRepair } from "./use-selection.ts";
 import { useSend } from "./use-send.ts";
-import { useAgentConfirm, useChannelSheets, useProjectSheets, useTelegramSheet } from "./use-sheets.ts";
+import { useAgentConfirm, useChannelSheets, useProjectSheets } from "./use-sheets.ts";
 import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
@@ -53,7 +52,7 @@ export function App() {
   const selection = useSelection();
   const { sel, threadId, setThreadId, selRef } = selection;
   const hive = useHiveSnapshot(setErr);
-  const { snap, setSnap, refreshSnap, latestTelegramHealth } = hive;
+  const { snap, setSnap, refreshSnap } = hive;
   const channelPane = useChannelPane(selRef, selection.unreadLookup);
   const threadState = useThreadPane(selection, setErr);
   const { pane } = channelPane;
@@ -82,7 +81,6 @@ export function App() {
     go(next);
   };
   const notifications = useDesktopNotifications(channels, navigate);
-  const launchRequests = useLaunchRequests(projects, snap?.agents ?? []);
   const [taskTick, setTaskTick] = useState(0);
   const taskRefreshTimer = useRef<number | null>(null);
   const requestTaskRefresh = () => {
@@ -90,11 +88,11 @@ export function App() {
     taskRefreshTimer.current = window.setTimeout(() => { taskRefreshTimer.current = null; setTaskTick(value => value + 1); }, 80);
   };
   useEffect(() => () => { if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current); }, []);
-  const { live, roomTick, accountsTick } = useRealtime({
+  const { live, channelTick, accountsTick } = useRealtime({
     selection, hive, channel: channelPane, thread: threadState, inboxLoad: inbox.inboxLoad, changeSelection,
-    reopenDm: dms.reopenDm, onActivity: inbox.receive, setErr,
+    reopenDm: dms.reopenDm, onActivity: inbox.receive, onMessageUpdate: inbox.update, setErr,
     onLiveEvent: event => {
-      notifications.onLiveEvent(event); launchRequests.onLiveEvent(event);
+      notifications.onLiveEvent(event);
       if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' ||
         event.type === 'agent' || event.type === 'hello') requestTaskRefresh();
     },
@@ -129,23 +127,25 @@ export function App() {
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
-  const telegramSheet = useTelegramSheet(setErr);
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
-  const [botProject, setBotProject] = useState<string | null>(null);
-  const [credentialBot, setCredentialBot] = useState<Agent | null>(null);
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
+  /** The id (never the slug, which a new project may take) of the project whose authorization rules are open. */
+  const [rulesProject, setRulesProject] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
   const [agentPanelId, setAgentPanelId] = useState<string | null>(null);
   const [resumeAgentId, setResumeAgentId] = useState<string | null>(null);
-  const [resumeAliases, setResumeAliases] = useState<string[]>([]);
+  /** Where a resumed agent's stopped session ran (Needs you): a host id, null for this Mac, undefined when not known. */
+  const [resumeHost, setResumeHost] = useState<string | null | undefined>(undefined);
   /** Project preselected in the Launch sheet when it is opened from a project's roster. */
   const [launchProject, setLaunchProject] = useState<string | null>(null);
   const [taskDraft, setTaskDraft] = useState<{ channelId: string; token: string; text: string } | null>(null);
-  const openLaunch = (project: string | null = null) => { setResumeAgentId(null); setResumeAliases([]); setLaunchProject(project); setLaunchOpen(true); };
+  const openLaunch = (project: string | null = null) => {
+    setResumeAgentId(null); setResumeHost(undefined); setLaunchProject(project); setLaunchOpen(true);
+  };
 
-  const roomAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
+  const projectAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
   const { inboxBox, inboxItems, inboxPage, inboxBusy } = inbox;
 
   const onAgent = async (agent: Agent) => {
@@ -159,20 +159,20 @@ export function App() {
       setErr(String((error as Error)?.message || error));
     }
   };
-  const messageTaskBrain = async (item: TaskOverview) => {
+  /** Opens the brain's DM with a link to the task in the draft (Tasks and Needs you); nothing is sent. */
+  const messageBrain = async (brainName: string, task: { id: string; channelId: string }) => {
     try {
-      const { channel } = await api.openDm(item.brain.name);
+      const { channel } = await api.openDm(brainName);
       dms.reopenDm(channel.id);
       await refreshSnap();
-      const thread = `#/c/${encodeURIComponent(item.task.channelId)}/t/${encodeURIComponent(item.task.id)}`;
-      setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${item.task.id}](${thread})` });
+      const thread = `#/c/${encodeURIComponent(task.channelId)}/t/${encodeURIComponent(task.id)}`;
+      setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${task.id}](${thread})` });
       navigate({ kind: 'channel', id: channel.id });
     } catch (error) { setErr(String((error as Error)?.message || error)); }
   };
-  const setAgentLaunchMode = async (agent: Agent, mode: "approval" | "auto") => {
-    const { agent: saved } = await api.setAgentLaunchMode(agent.name, mode);
-    setSnap(current => current ? { ...current,
-      agents: current.agents.map(item => item.id === saved.id ? saved : item) } : current);
+  const messageTaskBrain = (item: TaskOverview) => messageBrain(item.brain.name, item.task);
+  const resumeAgent = (agent: Agent, host?: string | null) => {
+    setResumeAgentId(agent.id); setResumeHost(host); setLaunchProject(agent.project); setLaunchOpen(true);
   };
   /** Error banner retry: reload the snapshot and whatever conversation or inbox is on screen. */
   const retry = () => {
@@ -207,7 +207,8 @@ export function App() {
   useEffect(() => {
     if (!knownProject) return;
     saveSelectedProject(selectedProject);
-    if (sel.kind !== 'tasks' || sel.project !== null)
+    // All tasks and Needs you span every project: neither is a project's last view.
+    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
   }, [knownProject, selectedProject, sel]);
   const attention = snap ? attentionTotal(snap) : 0;
@@ -245,12 +246,11 @@ export function App() {
 
   const settings = {
     theme, onToggleTheme: toggleTheme, layout, onLayout: setLayout, notifications, openRequest: settingsRequest,
-    telegram: snap.telegram, onTelegram: () => telegramSheet.openTelegram(snap?.projects ?? []),
     onAccounts: () => setAccountsOpen(true),
     onLaunch: () => openLaunch(), onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
       enabled: snap.autoArchiveTaskChannels,
-      // Channels it archives arrive as room events; only the flag is patched here.
+      // Channels it archives arrive as channel-archive events; only the flag is patched here.
       onToggle: () => api.setAutoArchiveTaskChannels(!snap.autoArchiveTaskChannels)
         .then(({ enabled }) => setSnap(previous => previous ? { ...previous, autoArchiveTaskChannels: enabled } : previous))
         .catch(error => setErr(String(error))),
@@ -276,7 +276,7 @@ export function App() {
         resizable={!mobile} threadOpen={threadVisible}
         query={search.query} setQuery={search.setQuery} onSearchNow={search.searchNow} onLaunch={openLaunch}
         selectedProject={selectedProject} onSwitcher={() => setSwitcher("all")} onProjectSwitcher={() => setSwitcher("projects")}
-        agentWork={snap.agentWork ?? {}}
+        agentWork={snap.agentWork ?? {}} needsYou={snap.needsYou?.count ?? 0}
         inboxBox={inboxBox} projectSheets={projectSheets}
         onNewChannel={(project) => {
           channelSheets.setCreateIn(project);
@@ -285,16 +285,20 @@ export function App() {
         dms={dms}
         agentActions={{
           onAgent, onOpenPanel: agent => setAgentPanelId(agent.id),
-          onCreateBot: id => { setCredentialBot(null); setBotProject(id); }, onManageBot: bot => { setCredentialBot(bot); setBotProject(bot.projectId!); },
           onAskAgent: (name, kind) => kind === 'remove'
             ? setAgentPanelId(snap.agents.find(agent => agent.name === name)?.id ?? null)
             : agentConfirm.setAgentConfirm({ name, kind }),
-          onSetLaunchMode: setAgentLaunchMode,
         }} />
 
       <main className="desk">
         {wasLive && !live && <div className="conn-banner" role="status">Reconnecting… Live updates are paused.</div>}
-        {projects.length === 0 ? (
+        {sel.kind === "needs-you" && !search.searching ? (
+          // Needs you belongs to no project: host problems are listed even before the first project exists.
+          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents}
+            onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
+            onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
+            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
+        ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
               <h1>No projects</h1>
@@ -322,12 +326,7 @@ export function App() {
             onAll={() => navigate({ kind: 'tasks', project: null })}
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}
             onOpenWorker={item => setAgentPanelId(item.worker.id)}
-            onMessageBrain={item => void messageTaskBrain(item)}
-            requests={<LaunchRequests requests={sel.project
-              ? launchRequests.requests.filter(request => projects.find(project => project.id === request.projectId)?.slug === sel.project)
-              : launchRequests.requests} projects={projects} agents={snap.agents}
-              launcherAvailable={Boolean(snap.launcherAvailable)} error={launchRequests.error} loading={launchRequests.loading}
-              onRetry={() => void launchRequests.refresh()} onDecide={launchRequests.decide} />} />
+            onMessageBrain={item => void messageTaskBrain(item)} />
         ) : sel.kind === "inbox" ? (
           <Inbox
             key={`${sel.project}:${inboxBox}`}
@@ -348,17 +347,14 @@ export function App() {
             }
             onOlder={inbox.loadOlder}
             onMarkSeen={inbox.markAllSeen}
-            requests={<LaunchRequests requests={launchRequests.requests} projects={projects} agents={snap.agents}
-              launcherAvailable={Boolean(snap.launcherAvailable)} error={launchRequests.error} loading={launchRequests.loading}
-              onRetry={() => void launchRequests.refresh()} onDecide={launchRequests.decide} />}
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
-        ) : sel.kind === "home" ? null : (
-          <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} roomAgents={roomAgents}
+        ) : sel.kind === "home" || sel.kind === "needs-you" ? null : (
+          <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
-            threadOpenAnchor={threadOpenAnchor} go={go} roomTick={roomTick}
+            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick}
             onReopenThread={threadState.refreshThread}
             onInvite={() => channelSheets.setInviteOpen(true)}
             compose={compose} draftInsert={taskDraft?.channelId === sel.id ? taskDraft : null}
@@ -386,7 +382,7 @@ export function App() {
             if (sel.kind === "channel") go({ kind: "channel", id: sel.id });
             else setThreadId(null);
           }}
-          roomAgents={roomAgents} compose={compose} />
+          projectAgents={projectAgents} compose={compose} />
       )}
 
       {mobileTab(screen) && (
@@ -407,12 +403,6 @@ export function App() {
           setErr={setErr} />
       )}
 
-      {botProject && projects.some((p) => p.id === botProject) && (
-        <ProjectBots key={botProject} project={projects.find((p) => p.id === botProject)!} initialBot={credentialBot?.id}
-          onChanged={() => { void refreshSnap().catch((e) => setErr(String(e.message || e))); }}
-          onClose={() => { setBotProject(null); setCredentialBot(null); }} />
-      )}
-
       {channelSheets.inviteOpen && activeChannel && (
         <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents}
           onInvited={async () => {
@@ -424,8 +414,15 @@ export function App() {
 
       {projectSheets.editingProject && (
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
-          onBots={() => { setCredentialBot(null); setBotProject(projects.find(p => p.slug === projectSheets.editingProject)!.id); projectSheets.setEditingProject(null); }}
-          onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)} refreshSnap={refreshSnap} setErr={setErr} />
+          onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
+          onAuthorizationRules={() => setRulesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
+          refreshSnap={refreshSnap} setErr={setErr} />
+      )}
+
+      {/* A deleted project takes its open sheet and unsaved rules with it, even if a new project takes its slug. */}
+      {rulesProject && projects.some((p) => p.id === rulesProject) && (
+        <AuthorizationRulesSheet key={rulesProject} project={projects.find((p) => p.id === rulesProject)!}
+          onClose={() => setRulesProject(null)} />
       )}
 
       {templatesProject && projects.some((p) => p.slug === templatesProject) && (
@@ -440,15 +437,6 @@ export function App() {
 
       {accountsOpen && <AccountsSheet tick={accountsTick} onClose={() => setAccountsOpen(false)} />}
 
-      {telegramSheet.telegramOpen && telegramSheet.telegram && (
-        <TelegramSheet form={telegramSheet} telegram={telegramSheet.telegram} projects={projects}
-          onSaved={(t) => {
-            latestTelegramHealth.current = newerTelegramHealth(latestTelegramHealth.current, t);
-            setSnap((s) => (s ? { ...s, telegram: { running: t.running, configured: t.configured, ...latestTelegramHealth.current } } : s));
-          }}
-          setErr={setErr} />
-      )}
-
       {launchOpen && (
         <LaunchSheet
           key={resumeAgentId ?? 'new'}
@@ -456,8 +444,8 @@ export function App() {
           agents={snap.agents}
           defaultProject={launchProject ?? selectedProject}
           resumeAgentId={resumeAgentId ?? undefined}
-          resumeAliases={resumeAliases}
-          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeAliases([]); }}
+          resumeHost={resumeAgentId ? resumeHost : undefined}
+          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeHost(undefined); }}
         />
       )}
 
@@ -465,8 +453,7 @@ export function App() {
         onClose={() => setAgentPanelId(current => current === agentPanelId ? null : current)} onChanged={refreshSnap}
         onMessage={agent => { setAgentPanelId(null); void onAgent(agent); }}
         onClear={agent => { setAgentPanelId(null); agentConfirm.setAgentConfirm({ name: agent.name, kind: 'clear' }); }}
-        onResume={(agent, aliases) => { setAgentPanelId(null); setResumeAgentId(agent.id); setResumeAliases(aliases);
-          setLaunchProject(agent.project); setLaunchOpen(true); }}
+        onResume={agent => { setAgentPanelId(null); resumeAgent(agent); }}
         onOpenTask={item => { setAgentPanelId(null); navigate({ kind: 'tasks', project: item.project }); }}
         onOpenThread={item => { setAgentPanelId(null); navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id }); }} />}
 
@@ -480,6 +467,9 @@ export function App() {
         onClose={() => setSwitcher(null)} />}
 
       {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} onLaunch={() => openLaunch()} />}
+
+      {/* After a restart, the agents that were running (docs/terminal-broker.md#restart-recovery); the apps only. */}
+      <RestartRecovery projects={projects} agents={snap.agents} />
     </div>
   );
 }

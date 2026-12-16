@@ -69,22 +69,28 @@ public struct AccountLogin: Equatable, Sendable {
 
 extension LaunchAccount {
   /// The command that logs the account in, its paths as stored (src/shared/accounts.ts, accountLoginCommand): the shell
-  /// expands a leading `~/` with the home of the Mac it runs on.
+  /// expands a leading `~/` with the home of the Mac it runs on. It runs the account's own command when it names one
+  /// (a plain word once validated, shown as written), else the driver's.
   public var loginCommand: String {
     func word(_ path: String) -> String { path.hasPrefix("~/") ? "~/" + shellWord(String(path.dropFirst(2))) : shellWord(path) }
+    let cli = loginExecutable
     switch driver {
     case .codex:
       guard shadowPath.isEmpty else {
         let dir = word(shadowPath), home = word(homePath.isEmpty ? driver.defaultHome : homePath)
-        return "mkdir -p \(dir) && CODEX_HOME=\(dir) CODEX_SQLITE_HOME=\(home) codex -c cli_auth_credentials_store=file login"
+        return "mkdir -p \(dir) && CODEX_HOME=\(dir) CODEX_SQLITE_HOME=\(home) \(cli) -c cli_auth_credentials_store=file login"
       }
-      return homePath.isEmpty ? "codex login" : "CODEX_HOME=\(word(homePath)) codex login"
+      return homePath.isEmpty ? "\(cli) login" : "CODEX_HOME=\(word(homePath)) \(cli) login"
     case .claude:
       let directory = shadowPath.isEmpty ? homePath : shadowPath
-      guard !directory.isEmpty else { return "claude auth login" }
-      return "mkdir -p \(word(directory)) && CLAUDE_CONFIG_DIR=\(word(directory)) claude auth login"
+      guard !directory.isEmpty else { return "\(cli) auth login" }
+      return "mkdir -p \(word(directory)) && CLAUDE_CONFIG_DIR=\(word(directory)) \(cli) auth login"
     }
   }
+
+  /// The word a login hint shows for the account's CLI: its own command when that is one plain word, else the
+  /// driver's. A hint is text Human pastes into a shell, so a command that is not a plain word never reaches it.
+  var loginExecutable: String { Self.commandProblem(command) == nil ? executable : driver.rawValue }
 
   /// The directory the account logs in to, as stored, for messages: its shadow, else its home, else the default.
   var storedDirectory: String { shadowPath.isEmpty ? (homePath.isEmpty ? driver.defaultHome : homePath) : shadowPath }
@@ -116,7 +122,7 @@ public struct LocalAccountIdentity: AccountIdentityReading {
     case .codex:
       let variables = account.environment(home: home)
       let unset = account.controlledNames.filter { name in !variables.contains { $0.name == name } }
-      let lines = await codex.probe(set: variables, unset: unset)
+      let lines = await codex.probe(command: account.command, set: variables, unset: unset)
       guard let identity = CodexUsage.parseAccountIdentity(lines: lines) else {
         return .failure(.init("codex app-server did not say which account is logged in"))
       }
@@ -217,7 +223,49 @@ public struct ConversationAgent: Codable, Equatable, Sendable {
   }
 }
 
-/// An agent's last conversation on a host (src/shared/cli-conversations.ts, CliConversation), with its host.
+/// An account home a transcript scan reads besides `~/.claude*` and `~/.codex*` (src/shared/cli-conversations.ts,
+/// ConversationHome): an account's `homePath` or `shadowPath` as the catalog stores it, absolute or `~/…`, which the
+/// scan expands with the home of the Mac it runs on (docs/terminal-broker.md#conversation-size).
+public struct ConversationHome: Codable, Equatable, Sendable {
+  public let driver: LaunchAccount.Driver
+  public let path: String
+
+  public init(driver: LaunchAccount.Driver, path: String) {
+    self.driver = driver
+    self.path = path
+  }
+
+  /// A path an account may have (LaunchAccount.pathProblem), and not the empty default, which the scan reads anyway.
+  public var isValid: Bool { !path.isEmpty && LaunchAccount.pathProblem(path) == nil }
+}
+
+/// An account Find last conversations names when its config folder holds a conversation (docs/accounts.md#resuming-a-conversation):
+/// paths as the catalog stores them, expanded with the home of the Mac the scan runs on (src/shared/cli-conversations.ts).
+public struct ConversationAccount: Codable, Equatable, Sendable {
+  public let id: String
+  public let driver: LaunchAccount.Driver
+  public let homePath: String
+  public let shadowPath: String
+
+  /// The catalog's 8 per driver.
+  public static let maxCount = 16
+
+  public init(id: String, driver: LaunchAccount.Driver, homePath: String, shadowPath: String) {
+    self.id = id
+    self.driver = driver
+    self.homePath = homePath
+    self.shadowPath = shadowPath
+  }
+
+  public var isValid: Bool {
+    (1...LaunchAccount.maxIDBytes).contains(id.utf8.count) && !BrokerText.hasControlCharacters(id)
+      && LaunchAccount.pathProblem(homePath) == nil && LaunchAccount.pathProblem(shadowPath) == nil
+  }
+}
+
+/// An agent's last conversation (src/shared/cli-conversations.ts, CliConversation): on a host with its host, on this
+/// Mac with none (docs/terminal-broker.md#conversation-size); with the CLI home it was found in and the accounts whose
+/// config folder holds it.
 public struct BrokerConversation: Codable, Equatable, Sendable {
   public let cli: String
   public let software: String
@@ -225,25 +273,40 @@ public struct BrokerConversation: Codable, Equatable, Sendable {
   public let cwd: String?
   public let at: Int64
   public let host: String?
+  /// The transcript file's size in bytes; nil when the scan gives none (a Cursor chat, or an older runtime's answer).
+  public let size: Int64?
+  /// `~/…` on the Mac or host it is on; nil from an older scan.
+  public let folder: String?
+  /// Account ids; nil from an older scan.
+  public let accounts: [String]?
 
-  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?) {
+  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?, size: Int64? = nil,
+              folder: String? = nil, accounts: [String]? = nil) {
     self.cli = cli
     self.software = software
     self.id = id
     self.cwd = cwd
     self.at = at
     self.host = host
+    self.size = size
+    self.folder = folder
+    self.accounts = accounts
   }
 
   /// As the page takes it: a CLI it knows and short plain fields.
   public var isValid: Bool {
     ["claude", "codex", "cursor"].contains(cli) && (1...64).contains(software.utf8.count) && (1...128).contains(id.utf8.count)
-      && (cwd?.utf8.count ?? 0) <= 4096 && at >= 0 && host.map(RemoteHost.isID) != false
-      && ![software, id, cwd ?? ""].contains(where: BrokerText.hasControlCharacters)
+      && (cwd?.utf8.count ?? 0) <= 4096 && at >= 0 && (size ?? 0) >= 0 && host.map(RemoteHost.isID) != false
+      && (folder?.utf8.count ?? 0) <= 4096 && (accounts?.count ?? 0) <= ConversationAccount.maxCount
+      && (accounts ?? []).allSatisfy { (1...LaunchAccount.maxIDBytes).contains($0.utf8.count) }
+      && ![software, id, cwd ?? "", folder ?? ""].contains(where: BrokerText.hasControlCharacters)
+      && !(accounts ?? []).contains(where: BrokerText.hasControlCharacters)
   }
 
-  func on(host id: String) -> BrokerConversation {
-    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id)
+  /// The same conversation on host `id`, or on this Mac with nil.
+  func on(host id: String?) -> BrokerConversation {
+    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id, size: size, folder: folder,
+                       accounts: accounts)
   }
 }
 
@@ -489,9 +552,11 @@ public enum RemoteAccountScripts {
   // MARK: identity
 
   /// Runs `codex app-server` on the host with `set` exported and `unset` removed, as a session there would, asks it
-  /// `account/read` and prints the identity's digest: the email is hashed on the host and never leaves it.
-  public static func codexIdentity(_ codex: RemoteCodexLookup, set: [(name: String, value: String)], unset: [String]) -> String {
-    let command = codex.shell + [CodexAppServerScript.script(codex: codex.codex, set: set, unset: unset)]
+  /// `account/read` and prints the identity's digest: the email is hashed on the host and never leaves it. `account`
+  /// is the account's own command (LaunchAccount.command), which runs in codex's place there as it does here; "" is codex.
+  public static func codexIdentity(_ codex: RemoteCodexLookup, account: String = "", set: [(name: String, value: String)],
+                                   unset: [String]) -> String {
+    let command = codex.shell + [CodexAppServerScript.script(codex: codex.codex, command: account, set: set, unset: unset)]
     let requests = CodexUsage.identityRequests.joined(separator: "\n") + "\n"
     return "PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; export PATH\n"
       + "exec /usr/bin/perl -e \(q(identityProgram)) \(codexAnswerTimeout) \(q(requests)) \(command.map(q).joined(separator: " "))\n"
@@ -631,7 +696,6 @@ public enum RemoteAccountScripts {
 
   /// The conversations a host's scan found, each carrying the host; or why the scan failed.
   public static func parseConversations(_ output: String, host: String) -> Result<[String: BrokerConversation], BrokerFiles.Failure> {
-    struct Answer: Decodable { let conversations: [String: BrokerConversation] }
     let lines = output.split(whereSeparator: \.isNewline).map(String.init)
     guard let marker = lines.lastIndex(where: { $0.hasPrefix("hivemind-conversations ") }) else {
       return .failure(.init(SSHTransport.reason(in: lines) ?? "the host did not answer"))
@@ -640,11 +704,18 @@ public enum RemoteAccountScripts {
     guard lines[marker] == "hivemind-conversations 0" else {
       return .failure(.init(String((after.first ?? "the scan failed").prefix(200))))
     }
-    guard let json = after.last(where: { $0.hasPrefix("{") }),
-          let answer = try? JSONDecoder().decode(Answer.self, from: Data(json.utf8)) else {
-      return .failure(.init("the host's scan could not be read"))
-    }
-    return .success(answer.conversations.mapValues { $0.on(host: host) }.filter { $0.value.isValid })
+    guard let found = scannedConversations(in: after, host: host) else { return .failure(.init("the host's scan could not be read")) }
+    return .success(found)
+  }
+
+  /// What `hivemind conversations` printed among `lines`: its JSON answer is the last line that starts one (Node.js
+  /// may print warnings before it). Each valid conversation is placed on `host`, nil for this Mac; nil when no line
+  /// is that answer.
+  static func scannedConversations(in lines: [String], host: String?) -> [String: BrokerConversation]? {
+    struct Answer: Decodable { let conversations: [String: BrokerConversation] }
+    guard let json = lines.last(where: { $0.hasPrefix("{") }),
+          let answer = try? JSONDecoder().decode(Answer.self, from: Data(json.utf8)) else { return nil }
+    return answer.conversations.mapValues { $0.on(host: host) }.filter { $0.value.isValid }
   }
 }
 

@@ -23,6 +23,10 @@ function fakeClient(bufferedAmount = 0) {
   };
 }
 
+test("the production outbound buffer cap stays at 1 MiB", () => {
+  assert.equal(WS_MAX_BUFFERED_BYTES, 1_048_576);
+});
+
 test("outbound budget includes next UTF-8 frame and fails closed on invalid accounting", () => {
   assert.equal(websocketOverloaded(WS_MAX_BUFFERED_BYTES), false);
   assert.equal(websocketOverloaded(WS_MAX_BUFFERED_BYTES, 1), true);
@@ -85,7 +89,7 @@ test("real authenticated sockets isolate backpressure and heartbeat, and shutdow
   const cleared: unknown[] = [];
   const clear = globalThis.clearInterval;
   t.mock.method(globalThis, "clearInterval", (timer: ReturnType<typeof setInterval>) => { cleared.push(timer); clear(timer); });
-  const service = startServer({ hive, port: 0, telegram: false });
+  const service = startServer({ hive, port: 0 });
   t.after(async () => {
     for (const client of clients) client.terminate();
     await service.shutdown(); hive.db.close(); rmSync(dir, { recursive: true, force: true });

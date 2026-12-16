@@ -140,7 +140,6 @@ export class DeliveryService {
 
     // A cancelled request is observational only: it must not touch presence,
     // install a waiter, advance inbox state, or consume already-queued mail.
-    if (actor.role === "bot") throw new HiveError(403, "Bots publish observations; they do not wait for work");
 
     // No session/presence/cursor side effects for work cancelled before admission.
     if (signal?.aborted) return empty();

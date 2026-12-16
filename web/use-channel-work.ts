@@ -5,7 +5,7 @@ import { api } from './api.ts';
 
 type Keyed<T> = { channelId: string; value: T };
 
-/** The selected channel's tasks, for the Tasks tab and its count. They reload on `taskTick` (task and room events of this channel). */
+/** The selected channel's tasks, for the Tasks tab and its count. They reload on `taskTick` (task and archive events of this channel). */
 export function useChannelWork(channel: Channel | undefined, taskTick: number) {
   const [tasks, setTasks] = useState<Keyed<ChannelTaskPage> | null>(null);
   const [error, setError] = useState<Keyed<string> | null>(null);

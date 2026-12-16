@@ -116,6 +116,10 @@ public final class TerminalBridgeRouter {
   private var launchThrottle = TerminalLaunchThrottle()
   private var openThrottle = TerminalLaunchThrottle()
   private var killThrottle = TerminalLaunchThrottle()
+  private var cloneThrottle = TerminalLaunchThrottle()
+  /// This page's clones running now: the broker's tag of each, to the page's id (the broker's ids are the client's own).
+  private var clones: [String: String] = [:]
+  private var nextClone = 0
   /// Bumped on every page load: answers to an earlier page are not delivered.
   private var page = 0
   /// Streams this page attached and has not seen exit.
@@ -173,10 +177,10 @@ public final class TerminalBridgeRouter {
     case .terminalAck(let stream, let bytes):
       guard streams.contains(stream), !detaching.contains(stream) else { return }
       applyFlow(flow.acked(bytes, on: stream))
-    case .terminalKill(let id, let session):
+    case .terminalKill(let id, let session, let expect):
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
       begin()
-      kill(id: id, session: session)
+      kill(id: id, session: session, expect: expect)
     case .terminalKillMany(let id, let sessions):
       // Terminate all: one request against the throttle, however many it names.
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
@@ -204,20 +208,44 @@ public final class TerminalBridgeRouter {
     case .templateSecretsDelete(let id, let template, let name):
       begin()
       relay(.secretsDelete(template: template, name: name), id: id)
-    case .launcherApprove(let id, let requestId, let templateId):
-      begin()
-      relay(.launcherApprove(requestId: requestId, templateId: templateId), id: id)
-    case .launcherReject(let id, let requestId):
-      begin()
-      relay(.launcherReject(requestId: requestId), id: id)
     case .accountPrepare(let id, let account, let host):
       begin()
       relay(.accountPrepare(account: account, host: host), id: id)
-    case .conversationsFind(let id, let host, let agents):
+    case .conversationsFind(let id, let host, let agents, let homes, let accounts, let since):
       begin()
-      relay(.conversationsFind(host: host, agents: agents), id: id)
+      relay(.conversationsFind(host: host, agents: agents, homes: homes, accounts: accounts, since: since), id: id)
+    case .recoveryList(let id):
+      begin()
+      relay(.recoveryList, id: id)
+    case .recoveryDismiss(let id, let sessions):
+      begin()
+      relay(.recoveryDismiss(sessions: sessions), id: id)
+    case .projectClone(let id, let host, let cwd):
+      guard cloneThrottle.allow(at: environment.now()) else { return throttled(id: id) }
+      begin()
+      clone(id: id, host: host, cwd: cwd)
+    case .projectCloneCancel(let id):
+      guard let tag = clones.first(where: { $0.value == id })?.key else { return }
+      client.send(.cloneCancel(tag: tag), reply: nil)
+    case .hostRetry(let id, let host):
+      begin()
+      relay(.hostRetry(host: host), id: id)
     default:
       break
+    }
+  }
+
+  /// A clone on a host (docs/remote-hosts.md#launch): its progress reaches the page with the page's id, and so does its
+  /// answer, while the page is the one that asked.
+  private func clone(id: String, host: String, cwd: String) {
+    nextClone += 1
+    let tag = "w\(nextClone)"
+    clones[tag] = id
+    let page = page
+    client.send(.clone(host: host, cwd: cwd, tag: tag)) { [weak self] event in
+      guard let self else { return }
+      self.clones[tag] = nil
+      if self.page == page { self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id)) }
     }
   }
 
@@ -322,9 +350,9 @@ public final class TerminalBridgeRouter {
     }
   }
 
-  private func kill(id: String?, session: SessionName) {
+  private func kill(id: String?, session: SessionName, expect: BrokerSessionExpectation?) {
     let page = page
-    client.send(.kill(session: session)) { [weak self] event in
+    client.send(.kill(session: session, expect: expect)) { [weak self] event in
       guard let self, self.page == page else { return }
       self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id))
     }
@@ -385,7 +413,14 @@ public final class TerminalBridgeRouter {
     case .error(_, _, let stream):
       // Errors about a stream of ours; the rest answered nothing of the page's.
       guard let stream, streams.contains(stream) else { return }
-    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .launcherDecided, .accountPrepared, .conversations:
+    case .recovery(let items):
+      // Lost sessions changed: a page that watches sessions hears it.
+      guard subscribed else { return }
+      return deliver(.recovery(id: nil, items))
+    case .cloneProgress(let tag, let text):
+      guard let id = clones[tag] else { return }
+      return deliver(.cloneProgress(id: id, text: text))
+    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned, .hostRetried:
       return
     }
     deliver(BridgeTerminalEvent(BrokerEventFrame(event)))
@@ -473,6 +508,9 @@ public final class TerminalBridgeRouter {
   /// connection stays for the next page.
   public func pageDidChange() {
     page += 1
+    // The page that asked for these clones is gone, and with it the launches they were for.
+    for tag in clones.keys.sorted() { client.send(.cloneCancel(tag: tag), reply: nil) }
+    clones = [:]
     for stream in streams.sorted() { client.send(.detach(stream: stream), reply: nil) }
     streams = []
     dropAllOutput()
@@ -486,6 +524,7 @@ public final class TerminalBridgeRouter {
   /// The window closed: closing the connection detaches everything on it.
   public func close() {
     page += 1
+    clones = [:]
     streams = []
     dropAllOutput()
     subscribed = false

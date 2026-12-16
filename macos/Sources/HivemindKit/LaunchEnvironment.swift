@@ -3,9 +3,9 @@ import Foundation
 // The Launch agent sheet's "Environment variables" (web: src/shared/
 // launch-environment.ts, which checks the same rules first; keep the two in
 // step). docs/terminal-broker.md#launch-environment has the design. They
-// travel like launch secrets: never argv, never tmux's environment, never a
-// log. The broker writes them with any secret into the launch's private file
-// (LaunchSecretStore), which the session's script loads before the cd.
+// never reach argv, tmux's environment or a log. The broker writes them with
+// any template secret into the launch's private file (LaunchSecretStore),
+// which the session's script loads before the cd.
 
 /// A launch's environment variables: 1–32 names the shell, the terminal and
 /// Hivemind do not own, each with a value of at most 8 KiB without control
@@ -22,10 +22,10 @@ public struct LaunchEnvironment: Equatable, Sendable {
   /// `cdpath` and `fpath` to the uppercase ones).
   public static let deniedNames: Set<String> = [
     "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PWD", "OLDPWD", "IFS", "ENV", "BASH_ENV", "ZDOTDIR",
-    "CDPATH", "FPATH", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "TERM", "TMUX", "TMUX_PANE", "OPENCODE_API_KEY",
+    "CDPATH", "FPATH", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "TERM", "TMUX", "TMUX_PANE",
   ]
   /// Prefixes refused the same way. HIVEMIND_* are Hivemind's own
-  /// (HIVEMIND_TMUX_SESSION among them); OPENCODE_API_KEY is a secret.
+  /// (HIVEMIND_TMUX_SESSION among them).
   public static let deniedPrefixes = ["LD_", "DYLD_", "HIVEMIND_"]
 
   private let values: [String: String]
