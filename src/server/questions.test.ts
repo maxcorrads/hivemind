@@ -5,6 +5,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { QUESTION_LIMITS, type AskHumanInput, type OpenQuestionsPage } from "../shared/questions.ts";
+import type { ReadStamp } from "../shared/read-state.ts";
 import type { Agent, AttachmentMeta, Message } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
@@ -38,9 +39,10 @@ function fixture(t: TestContext) {
 }
 
 test("a brain's question set goes to its Human DM, wakes no agent and waits in Human's list until answered once", async t => {
-  const f = fixture(t), events: Message[] = [], answered: Message[] = [];
-  f.hive.bus.on("message", message => events.push(message));
-  f.hive.bus.on("question", ({ message }) => answered.push(message));
+  const f = fixture(t), events: Message[] = [], answered: Message[] = [], order: string[] = [], stamps: ReadStamp[] = [];
+  f.hive.bus.on("message", message => { events.push(message); order.push("message"); });
+  f.hive.bus.on("question", ({ message }) => { answered.push(message); order.push("question"); });
+  f.hive.bus.on("read-state", stamp => { stamps.push(stamp); order.push("read-state"); });
   const asked = f.hive.questions.ask(f.brain.agent, ask());
   assert.equal(asked.status, "open");
   assert.equal(asked.rootId, asked.id, "a set posted outside a thread starts its own");
@@ -66,6 +68,8 @@ test("a brain's question set goes to its Human DM, wakes no agent and waits in H
   assert.deepEqual(f.hive.questions.open(f.human).items.map(item => [item.message.id, item.project, item.message.questionSet!.status]),
     [[asked.id, "acme", "open"]]);
   assert.equal(f.hive.reads.readSnapshot(f.human).unread[dm.id], 1);
+  const revision = f.hive.reads.readSnapshot(f.human).readRevision;
+  order.length = 0;
 
   const done = f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }, { selected: ["Export", "Sign-in"], other: "Search can wait" }] });
   assert.equal(done.message.questionSet!.status, "answered");
@@ -82,6 +86,12 @@ test("a brain's question set goes to its Human DM, wakes no agent and waits in H
   assert.deepEqual(answered.map(message => [message.id, message.questionSet!.status]), [[asked.id, "answered"]]);
   assert.deepEqual(events.map(message => message.id), [asked.id, done.answer.id]);
   assert.equal(f.hive.reads.readSnapshot(f.human).unread[dm.id], 0, "answering reads the question");
+  // Reading it is a read change of Human's: every window hears of it once the answer is committed, since the answer,
+  // a message of Human's own, asks none of them for the read state (#479).
+  assert.deepEqual(order, ["message", "question", "read-state"]);
+  const { readInstance, readRevision, readSeq } = f.hive.reads.readSnapshot(f.human);
+  assert.ok(readRevision > revision);
+  assert.deepEqual(stamps, [{ readInstance, readRevision, readSeq }]);
   assert.deepEqual(f.hive.questions.open(f.human), { items: [], hasMore: false });
 
   // The asking agent's wait returns the answer like other mail: its header line and the structured choices.

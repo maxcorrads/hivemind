@@ -118,6 +118,17 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
     }
   }, [viewingThread]);
 
+  /** The thread pane as last rendered, for live events that ask what it shows. */
+  const threadPaneRef = useRef(threadPane);
+  threadPaneRef.current = threadPane;
+  /** True when a live reply to `root` joins the rows the open thread shows (onThreadMessage does not hold it back). */
+  const showsLive = useCallback((channelId: string, root: string) => {
+    const pane = threadPaneRef.current;
+    return threadIdRef.current === root && viewingThread(channelId, root) && pane?.channel.id === channelId
+      && pane.threadId === root && pane.historyThrough === undefined
+      && !userReading.current && !hasSelectionInStream(threadStream.current);
+  }, [viewingThread]);
+
   /** A fresher state of a message the thread may hold (a reaction, an answered question set): replaced, never added. */
   const onThreadUpdate = useCallback((message: Message) => {
     const root = threadIdRef.current;
@@ -239,7 +250,7 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
 
   return {
     threadView, setThreadView, threadPane, setThreadPane, threadStream, threadLoad, threadJumpIntent, loadThread, onThreadMessage, onThreadUpdate,
-    refreshThread, loadEarlier, loadNewer, cancelUnreadJump, onThreadScrollIntent, onThreadScroll,
+    showsLive, refreshThread, loadEarlier, loadNewer, cancelUnreadJump, onThreadScrollIntent, onThreadScroll,
   };
 }
 

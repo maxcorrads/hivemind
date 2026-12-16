@@ -189,6 +189,122 @@ test("older rows the pane now shows (a jump) go at once, even while live rows wa
   assert.deepEqual(sent, [[500, 501], [300, 301, 502]]);
 });
 
+test("a pane that no longer shows a row it owes (older history, a jump) sends it at once (#479)", async (t) => {
+  let now = 1_000;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const sent: number[][] = [];
+  const queue = createReceiptQueue(async (_scope, seqs) => { sent.push(seqs); }, (run, delay) => {
+    const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
+  }, (error) => assert.fail(String(error)), { gapMs: 5_000, now: () => now });
+  t.after(queue.dispose);
+  const fire = async () => { timers.shift()!.run(); await setImmediate(); await setImmediate(); };
+  const scope = { channelId: "A", threadId: null };
+  queue.update(scope, [500, 501]);
+  await fire();
+  now += 1_000;
+  queue.update(scope, [500, 501, 502]);
+  assert.deepEqual(timers.map((timer) => timer.delay), [4_000], "the live row waits for the gap");
+  queue.update(scope, [300, 301]);
+  assert.deepEqual(sent, [[500, 501], [502]], "the row the replaced page showed goes at once");
+  await fire();
+  assert.deepEqual(sent, [[500, 501], [502], [300, 301]]);
+  assert.equal(timers.length, 0);
+});
+
+test("Mark unread wins over the receipts the pane still owes or has in flight, in either order (#479)", async (t) => {
+  let now = 1_000;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const calls: Array<{ seqs: number[]; done: ReturnType<typeof deferred> }> = [];
+  const queue = createReceiptQueue((_scope, seqs) => {
+    const done = deferred(); calls.push({ seqs, done }); return done.promise;
+  }, (run, delay) => {
+    const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
+  }, () => undefined, { gapMs: 5_000, now: () => now });
+  t.after(queue.dispose);
+  const fire = async () => { timers.shift()!.run(); await setImmediate(); await setImmediate(); };
+  const settle = async () => { await setImmediate(); await setImmediate(); };
+  const scope = { channelId: "A", threadId: null };
+  queue.update(scope, [500, 501]);
+  await fire();
+  calls[0]!.done.resolve(); await settle();
+  // A live row waits for the gap when the Human marks it unread: it is not acknowledged after all.
+  now += 1_000;
+  queue.update(scope, [500, 501, 502]);
+  assert.equal(timers.length, 1);
+  let marked = false;
+  void queue.markUnread(scope, 501).then(() => { marked = true; });
+  await settle();
+  assert.equal(marked, true, "nothing in flight: the mark goes at once");
+  assert.equal(timers.length, 0, "nothing is left to acknowledge");
+  queue.update(scope, [500, 501, 502]);
+  queue.update(scope, [300, 301]);
+  queue.leave();
+  assert.deepEqual(calls.map((call) => call.seqs), [[500, 501], [300, 301]], "neither replacing the page nor leaving it sends 501 or 502");
+  calls[1]!.done.resolve(); await settle();
+  // A receipt in flight when the Human marks its rows unread: the mark waits for it, and a failure does not resend them.
+  now += 60_000;
+  queue.update(scope, [500, 501, 502, 503]);
+  await fire();
+  assert.deepEqual(calls.at(-1)!.seqs, [500, 501, 502, 503]);
+  marked = false;
+  const mark = queue.markUnread(scope, 502).then(() => { marked = true; });
+  await settle();
+  assert.equal(marked, false, "the mark waits for the receipt in flight");
+  calls.at(-1)!.done.reject(new Error("offline"));
+  await mark;
+  queue.update(scope, [500, 501, 502, 503, 504]);
+  await fire();
+  assert.deepEqual(calls.at(-1)!.seqs, [500, 501, 504], "the rows before the mark and a new one, not the rows marked unread");
+  // A left pane's receipt in flight holds the mark too.
+  calls.at(-1)!.done.resolve(); await settle();
+  now += 60_000;
+  queue.update(scope, [500, 501, 502, 503, 504, 505]);
+  queue.update({ channelId: "B", threadId: null }, [1]);
+  assert.deepEqual(calls.at(-1)!.seqs, [505], "leaving A sends its live row, still not the rows marked unread");
+  marked = false;
+  const later = queue.markUnread(scope, 505).then(() => { marked = true; });
+  await settle();
+  assert.equal(marked, false);
+  calls.at(-1)!.done.resolve();
+  await later;
+  assert.equal(marked, true);
+});
+
+test("a receipt that fails on its own asks for the read state again, also a left pane's; an aborted one does not (#479)", async () => {
+  const clock = scheduler();
+  const calls: Array<{ seqs: number[]; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];
+  const errors: unknown[] = [];
+  let failures = 0;
+  const queue = createReceiptQueue((_scope, seqs, signal) => {
+    const done = deferred(); calls.push({ seqs, signal, done }); return done.promise;
+  }, clock.defer, (error) => errors.push(error), { gapMs: 5_000, onFailure: () => failures++ });
+  const settle = async () => { await setImmediate(); await setImmediate(); };
+  const A = { channelId: "A", threadId: null };
+  queue.update(A, [1, 2]); clock.flush(); await settle();
+  calls[0]!.done.reject(new Error("offline")); await settle();
+  assert.equal(failures, 1, "the pane's own receipt");
+  assert.equal(errors.length, 1);
+  // Leaving sends what the pane owes apart from it; its failure was silent.
+  queue.update(A, [1, 2, 3]);
+  queue.leave();
+  assert.deepEqual(calls.at(-1)!.seqs, [1, 2, 3]);
+  calls.at(-1)!.done.reject(new Error("offline")); await settle();
+  assert.equal(failures, 2, "a left pane's receipt");
+  assert.equal(errors.length, 1, "no banner for a pane that is gone");
+  // A receipt in flight when its pane is left fails later.
+  queue.update(A, [4]); clock.flush(); await settle();
+  queue.update({ channelId: "B", threadId: null }, [9]);
+  calls.at(-1)!.done.reject(new Error("offline")); await settle();
+  assert.equal(failures, 3, "the pane's receipt that outlived it");
+  // A reconnect aborts what is in flight: the fresh snapshot brings the read state, nothing more is asked.
+  clock.flush(); await settle();
+  queue.reset();
+  assert.ok(calls.at(-1)!.signal.aborted);
+  calls.at(-1)!.done.reject(new DOMException("aborted", "AbortError")); await settle();
+  assert.equal(failures, 3);
+  queue.dispose();
+});
+
 test("leaving a pane sends what it owes; reset and dispose drop it and abort what is in flight (#479)", async () => {
   const clock = scheduler();
   const calls: Array<{ scope: ReadScope; seqs: number[]; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];
