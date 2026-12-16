@@ -331,7 +331,7 @@ function recoveryHive(t: TestContext, names: string[]) {
     }
     return app.request(url, init);
   });
-  /** Its maximum as the server has it; the page's project keeps whatever it read. */
+  /** Its maximum as the server has it, which limits brains only. */
   const maximum = (profile: "read-only" | "development" | "full") => hive.projects.updateProject(human, project.slug, { maxPermissionProfile: profile });
   return { hive, human, project, agents, maximum };
 }
@@ -339,12 +339,11 @@ function recoveryHive(t: TestContext, names: string[]) {
 const noClone = { begin: () => ({ cancelled: () => false }), ask: async () => false, cloning: () => undefined, progress: () => undefined,
   done: () => undefined };
 
-test("each one resumes with the permission profile its lost session started with, capped at its project's maximum on the server now", async t => {
-  // #468 (docs/worker-templates.md#launch-agent).
+test("each one resumes with the permission profile its lost session started with, whatever its project's maximum", async t => {
+  // #468 (docs/worker-templates.md#launch-agent): the maximum limits brains only, so what Human chose is never capped.
   const r = recoveryHive(t, ["Atlas", "Bea", "Cy", "Dee"]);
   r.maximum("development");
-  // The page read Full, but the server's maximum is Development: the server's wins.
-  const project = { ...r.project, maxPermissionProfile: "full" as const };
+  const project = r.project;
   const launched: { agent: string | null; command: string; profile?: string }[] = [];
   const hub = {
     launch: async (launches: { agent: string | null; command: string }[]) => {
@@ -367,28 +366,37 @@ test("each one resumes with the permission profile its lost session started with
     clone: noClone, sleep: async () => undefined });
   assert.deepEqual(result.failed, {});
   const command = (name: string) => launched.find(item => item.agent === name)!.command;
-  assert.match(command("Atlas"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "its session's Full, capped at the server's maximum now");
+  assert.match(command("Atlas"), /^HIVEMIND_ROLE='worker' codex -s danger-full-access /, "its session's Full, above the Development maximum");
   assert.match(command("Bea"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "else what its card recorded");
   assert.match(command("Cy"), /^HIVEMIND_ROLE='worker' codex -s read-only /, "not known: the sheet's pick for its project");
   assert.match(command("Dee"), /^HIVEMIND_ROLE='worker' codex resume /, "Unmanaged: as before profiles");
-  assert.deepEqual(launched.map(item => item.profile), ["development", "development", "read-only", "unmanaged"], "the broker records each");
-  assert.deepEqual(["Atlas", "Bea", "Cy"].map(name => result.tunes[name]!.lastProfile), ["development", "development", "read-only"],
+  assert.deepEqual(launched.map(item => item.profile), ["full", "development", "read-only", "unmanaged"], "the broker records each");
+  assert.deepEqual(["Atlas", "Bea", "Cy"].map(name => result.tunes[name]!.lastProfile), ["full", "development", "read-only"],
     "each card records what its session started with");
   assert.equal(result.tunes.Atlas!.profile, "read-only", "Atlas's own pick stays as it was");
   assert.deepEqual(result.started.sort(), ["atlas", "bea", "cy", "dee"], "Dee runs, so she is no longer offered");
   assert.equal(result.tunes.Dee, undefined, "a session found running ran nothing of this launch: her card is left");
 });
 
-test("a maximum lowered while recovery runs holds for the next batch and for a launch again after a clone", async t => {
+test("a maximum lowered while recovery runs changes no profile Human chose; a task-bound worker's is read again before each batch", async t => {
   const r = recoveryHive(t, Array.from({ length: 25 }, (_, index) => `Worker${index + 1}`));
-  r.maximum("full");
+  // A task-bound worker launched from its template (From a template…): its session runs with the template's profile.
+  const template = r.hive.workerTemplates.create(r.human, r.project.id, { slug: "codex-task", spec: { label: "Codex task",
+    description: "A task", software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid",
+    focus: "", maxConcurrent: 2, enabled: true, permissionProfile: "read-only" } });
+  const tess = r.hive.identity.join({ role: "worker", claim: r.hive.identity.reserve(r.human, template, "Tess").ticket }).agent;
+  r.agents.push(tess);
   const settings = { ...launchDefaults, profiles: { acme: "full" as const } };
   const batches: { agent: string | null; command: string; profile?: string }[][] = [];
   const hub = {
     launch: async (launches: { agent: string | null; command: string }[]) => {
       batches.push(launches);
-      // Another window lowers the maximum while the first batch starts.
-      if (batches.length === 1) r.maximum("development");
+      // Another window lowers the maximum, and its template is widened, while the first batch starts.
+      if (batches.length === 1) {
+        r.maximum("read-only");
+        r.hive.workerTemplates.update(r.human, template.id, { expectedRevision: template.revision,
+          spec: { ...template.spec, permissionProfile: "full" } });
+      }
       const names = launches.map(item => `hm-acme-${item.agent!.toLowerCase()}`);
       return { names, created: names, errors: [] };
     },
@@ -396,14 +404,16 @@ test("a maximum lowered while recovery runs holds for the next batch and for a l
     findConversations: async () => ({}),
   };
   const result = await resumeRecovered({ picked: r.agents.map(agent => ({ agent, session: lost(`hm-acme-${agent.name.toLowerCase()}`, agent.name) })),
-    projects: [{ ...r.project, maxPermissionProfile: "full" }], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
+    projects: [r.project], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
     clone: noClone, sleep: async () => undefined });
   assert.deepEqual(result.failed, {});
-  assert.deepEqual(batches.map(batch => batch.length), [24, 1]);
+  assert.deepEqual(batches.map(batch => batch.length), [24, 2]);
   assert.ok(batches[0]!.every(item => item.profile === "full" && item.command.includes(" -s danger-full-access ")));
-  assert.equal(batches[1]![0]!.profile, "development", "the second batch is checked again right before it starts");
-  assert.match(batches[1]![0]!.command, / -s workspace-write /);
-  assert.equal(result.tunes.Worker25!.lastProfile, "development");
+  assert.equal(batches[1]![0]!.profile, "full", "the maximum lowered meanwhile does not limit Human's pick");
+  assert.equal(result.tunes.Worker25!.lastProfile, "full");
+  assert.equal(batches[1]![1]!.agent, tess.name);
+  assert.equal(batches[1]![1]!.profile, "full", "the task-bound worker's profile is read again right before its batch");
+  assert.match(batches[1]![1]!.command, / -s danger-full-access /);
 
   // On a host whose project folder is missing: the clone takes a while, and the maximum is lowered meanwhile.
   const host = r.hive.hosts;
@@ -425,12 +435,12 @@ test("a maximum lowered while recovery runs holds for the next batch and for a l
   };
   const worker = r.agents[0]!;
   const again = await resumeRecovered({ picked: [{ agent: worker, session: lost("hm-acme-worker1", worker.name, { host: buildMac.id }) }],
-    projects: [{ ...r.project, maxPermissionProfile: "full" }], hub: cloning as never, hosts: [buildMac], accounts: { accounts: [] } as never,
+    projects: [r.project], hub: cloning as never, hosts: [buildMac], accounts: { accounts: [] } as never,
     settings, clone: { ...noClone, ask: async () => true }, sleep: async () => undefined });
   assert.deepEqual(again.failed, {});
-  assert.deepEqual(tries.map(item => item.profile), ["full", "read-only"], "checked once more before it launches again");
-  assert.match(tries[1]!.command, / -s read-only /);
-  assert.equal(again.tunes[worker.name]!.lastProfile, "read-only");
+  assert.deepEqual(tries.map(item => item.profile), ["full", "full"], "launched again after the clone with the same profile");
+  assert.match(tries[1]!.command, / -s danger-full-access /);
+  assert.equal(again.tunes[worker.name]!.lastProfile, "full");
 });
 
 test("the lost sessions reach the page whichever answer comes first, and it asks again on every connection", async t => {

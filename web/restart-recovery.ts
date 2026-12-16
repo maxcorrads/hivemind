@@ -12,8 +12,8 @@ import { launchWithClone, RELAUNCH_GAP_MS, type CloneHub, type CloneUi } from ".
 import { emptyTune, keptEnvironment, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import { terminalSessionLaunchProblem, type RecoveredSession, type TerminalSessionLaunch } from "./native-bridge.ts";
 import {
-  conversationAccounts, conversationProblem, profileNow, projectMaximum, recoveredProfile, resolvedAccountProblem, resumeSeat, sheetProfile,
-  taskBound, withConversation, type ProfiledSeat,
+  conversationAccounts, conversationProblem, profileNow, recoveredProfile, resolvedAccountProblem, resumeSeat, sheetProfile, taskBound,
+  withConversation, type ProfiledSeat,
 } from "./resume-launch.ts";
 import { accountOutcome } from "./TemplateLaunch.tsx";
 import { agentTerminalSession, type TerminalHub, type TerminalState } from "./use-terminal.ts";
@@ -90,8 +90,8 @@ function batches<T extends { launch: TerminalSessionLaunch }>(seats: readonly T[
  * host it ran on (this Mac's from the server's scan, a host's from the broker's, looking back to when its session
  * started), the account it started under pinned unless the conversation lives in another account's folder, its Resume
  * card's software, model and environment (else the sheet's), and the permission profile its lost session started with
- * (recoveredProfile; a task-bound worker's as the server keeps it), capped at its project's permission maximum as the
- * server has it right before each batch (docs/worker-templates.md#launch-agent). One whose conversation is not found,
+ * (recoveredProfile, as Human chose it: the project's permission maximum limits brains only; a task-bound worker's as
+ * the server has it right before each batch, docs/worker-templates.md#launch-agent). One whose conversation is not found,
  * or whose account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same
  * employees. The others start in the background, in batches the app takes, a missing project folder on a host cloned
  * once Human agrees.
@@ -149,7 +149,7 @@ export async function resumeRecovered(input: {
     return contexts.get(key)!;
   };
 
-  // Each project's maximum and each task-bound worker's profile as the server has them, not as the page last read them.
+  // Each task-bound worker's profile as the server has it, not as the page last read it.
   const permissionsNow = async (): Promise<LaunchPermissionsView> => {
     try {
       return await api.launchPermissions();
@@ -186,8 +186,8 @@ export async function resumeRecovered(input: {
     const recorded = known(session.account) ?? known(stored.lastAccount);
     // The profile its lost session started with; a task-bound worker's is its template's launch's, which the server keeps.
     const worker = taskBound(agent) ? agent.id : null;
-    const permissionProfile = profileNow({ worker, project: project.slug, profile: recoveredProfile(session.profile, stored,
-      sheetProfile(settings.profiles, project, view.maximums), projectMaximum(project, view.maximums)) }, view);
+    const permissionProfile = profileNow({ worker, profile: recoveredProfile(session.profile, stored,
+      sheetProfile(settings.profiles, project)) }, view);
     const tune: Tune = { ...withConversation(stored, found, settings.software, { preferred: recorded, catalog: catalog ?? undefined }), host };
     const { context, error: contextError } = await contextOf(project.slug, host);
     const seat = resumeSeat({
@@ -200,7 +200,7 @@ export async function resumeRecovered(input: {
     const problem = conversationProblem({ tune, software: seat.software, host, pin, catalog, hostLabel,
       catalogProblem: "The accounts could not be read, so its account cannot be checked. Try again." });
     if (problem) { failed[agent.id] = `${problem} ${chooseInSheet}`; continue; }
-    seats.push({ agent, tune, software: seat.software, pin, build: seat.build, profile: permissionProfile, project: project.slug, worker,
+    seats.push({ agent, tune, software: seat.software, pin, build: seat.build, profile: permissionProfile, worker,
       launch: {
         project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...seat.launch,
         session: agentTerminalSession(agent),
@@ -258,7 +258,7 @@ export async function resumeRecovered(input: {
   const count = planned.batches.reduce((sum, batch) => sum + batch.length, 0);
   let done = 0;
   const remembered: Record<string, Tune> = {};
-  /** `seat` with the profile the server allows now: a maximum lowered since it was built launches at the maximum. */
+  /** `seat` with its profile as the server has it now: a task-bound worker's session's, which a brain may have changed. */
   const recheck = (seat: Seat, now: LaunchPermissionsView) => {
     const profile = profileNow(seat, now);
     if (profile === seat.profile) return;

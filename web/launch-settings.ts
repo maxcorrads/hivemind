@@ -88,7 +88,7 @@ export type LaunchSettings = {
   host: string;
   /**
    * The Permissions select's last pick per project slug (docs/worker-templates.md#launch-agent); absent: Unmanaged.
-   * A launch caps it at the project's permission maximum as it is then.
+   * The project's permission maximum does not limit it: that limits brains only.
    */
   profiles: Record<string, TemplatePermissionProfile>;
 };

@@ -702,8 +702,8 @@ test("a relaunched session that never rejoins frees its block after the startup 
   assert.equal((await f.relaunch(back, "full")).request.permissionProfile, "full", "the late acknowledgement answered only the old block");
 });
 
-test("Launch agent reads each project's maximum and each task-bound worker's own profile, as they are right now", async t => {
-  // docs/worker-templates.md#launch-agent: checked right before each launch, and what a task-bound worker resumes with.
+test("Launch agent reads each task-bound worker's own profile as it is right now, and no maximum: that limits brains only", async t => {
+  // docs/worker-templates.md#launch-agent: read right before each launch, and what a task-bound worker resumes with.
   const f = fixture(t, "development");
   const app = createApp(f.hive);
   const ask = async () => await (await app.request("/api/ui/launch-permissions")).json() as LaunchPermissionsView;
@@ -715,14 +715,12 @@ test("Launch agent reads each project's maximum and each task-bound worker's own
   const direct = f.hive.identity.join({ role: "worker", claim: reserved.ticket }).agent;
   const fixed = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.project.slug }).agent;
   let view = await ask();
-  assert.equal(view.maximums.project, "development");
-  assert.deepEqual(view.workers, { [requested.worker.id]: "read-only", [direct.id]: "full" },
-    "each its template's launch's, above the maximum too; a fixed agent's and a brain's are Launch agent's to choose");
+  assert.deepEqual(view, { workers: { [requested.worker.id]: "read-only", [direct.id]: "full" } },
+    "each its template's launch's, above the maximum too; a fixed agent's and a brain's are Human's to choose in Launch agent");
   assert.equal(view.workers[fixed.id], undefined);
-  // Another window lowers the maximum: the next answer says so, so a launch never goes above it.
+  // Another window lowers the maximum: a task-bound worker keeps its template's profile.
   f.hive.projects.updateProject(f.human, f.project.slug, { maxPermissionProfile: "read-only" });
   view = await ask();
-  assert.equal(view.maximums.project, "read-only");
   assert.equal(view.workers[direct.id], "full", "a worker template's profile is not capped by the maximum");
   // A worker that is gone is not listed.
   f.hive.identity.removeAgent(f.human, direct.name);

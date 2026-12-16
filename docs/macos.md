@@ -240,13 +240,12 @@ and git's progress ([Launch](remote-hosts.md#launch)). With no host there is no
 field and nothing changes.
 
 **Permissions** (below Model) is the [permission profile](worker-templates.md#launch-agent)
-the agent's CLI runs with: Read-only, Development or Full, up to the project's
-**Permission maximum** (Project settings), or Unmanaged, which passes nothing, as
-before profiles, and is what a project starts with. The sheet remembers the pick
-per project, the command preview shows what it adds, and a CLI flag that sets
-permissions itself is refused beside a profile. Right before each launch the
-sheet checks the maximum with the server again, so one lowered in another
-window is never exceeded. With **Resume same employees** each card has its own
+the agent's CLI runs with: Read-only, Development or Full, whatever the
+project's **Permission maximum** (Project settings), which limits brains only,
+or Unmanaged, which passes nothing, as before profiles, and is what a project
+starts with. The sheet remembers the pick per project, the command preview
+shows what it adds, and a CLI flag that sets permissions itself is refused
+beside a profile. With **Resume same employees** each card has its own
 **Permissions**: a pick of its own, else **As its last launch** (the profile
 its last launch started with), else **Same as above**. A running employee's
 card shows the permissions its session has, and a task-bound worker's its

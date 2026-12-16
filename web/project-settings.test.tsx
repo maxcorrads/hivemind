@@ -75,7 +75,7 @@ test("the Permission maximum starts at Read-only, says what a brain may do at ea
   assert.equal(f.select().value, "read-only", "a project starts at the narrowest maximum");
   assert.equal(f.select().getAttribute("aria-describedby"), "project-permission-help");
   assert.match(f.help(), /^When a worker blocks on a permission, its brain asks you\./);
-  assert.match(f.help(), /Launch agent offers the profiles up to this one, and Unmanaged\.$/);
+  assert.match(f.help(), /It limits brains only: in Launch agent you may pick any profile\.$/);
   await f.choose("full");
   assert.match(f.help(), /any wider profile, Full included, without asking you/);
   await f.choose("development");

@@ -55,15 +55,6 @@ export function permissionProfileRank(profile: PermissionProfile): number {
 }
 
 /**
- * `profile` capped by a project's permission maximum (Launch agent, docs/worker-templates.md#launch-agent): a wider
- * profile becomes the maximum. Unmanaged passes nothing and stays unmanaged.
- */
-export function cappedPermissionProfile(profile: TemplatePermissionProfile, maximum: PermissionProfile): TemplatePermissionProfile {
-  if (profile === UNMANAGED_PROFILE) return profile;
-  return permissionProfileRank(profile) > permissionProfileRank(maximum) ? maximum : profile;
-}
-
-/**
  * The variable a launch hands Hivemind's MCP process its profile in (docs/worker-templates.md#launch-agent): Claude's
  * per-launch MCP binding and Codex's `-c` override carry it, so `fetch_file` keeps a Read-only agent's attachments out of
  * its workspace even when the server does not know the profile (a launch from Launch agent).
@@ -77,18 +68,13 @@ export function launchPermissionProfile(env: Readonly<Record<string, string | un
 }
 
 /**
- * What Launch agent asks the server right before a launch (GET /api/ui/launch-permissions): each project's maximum by
- * slug, and the profile each task-bound worker's session runs with, by agent id (docs/worker-templates.md#launch-agent).
+ * What Launch agent asks the server right before a launch (GET /api/ui/launch-permissions): the profile each task-bound
+ * worker's session runs with, by agent id (docs/worker-templates.md#launch-agent). Every other launch's profile is
+ * Human's pick: the project's permission maximum limits brains only.
  */
 export type LaunchPermissionsView = {
-  maximums: Record<string, PermissionProfile>;
   workers: Record<string, TemplatePermissionProfile>;
 };
-
-/** The profiles Launch agent offers in a project: each up to its maximum, narrowest first, then Unmanaged. */
-export function launchPermissionProfiles(maximum: PermissionProfile): TemplatePermissionProfile[] {
-  return [...PERMISSION_PROFILES.filter(profile => permissionProfileRank(profile) <= permissionProfileRank(maximum)), UNMANAGED_PROFILE];
-}
 
 /** A template's profile as stored; a spec saved before profiles has none and is unmanaged. */
 export function templatePermissionProfile(spec: { permissionProfile?: TemplatePermissionProfile | null }): TemplatePermissionProfile {
