@@ -450,11 +450,11 @@ test("each one resumes with the permission profile its lost session started with
   assert.equal(result.tunes.Dee, undefined, "a session found running ran nothing of this launch: her card is left");
 });
 
-test("a maximum lowered while recovery runs changes no profile Human chose; a task-bound worker's is read again before each batch", async t => {
+test("a maximum lowered while recovery runs changes no profile Human chose, nor the one a template worker's launch recorded", async t => {
   const r = recoveryHive(t, Array.from({ length: 25 }, (_, index) => `Worker${index + 1}`));
-  // A task-bound worker launched from its template (From a template…): its session runs with the template's profile.
+  // A task-bound worker launched from its template (From a template…): it resumes with what its launch recorded (#482).
   const template = r.hive.workerTemplates.create(r.human, r.project.id, { slug: "codex-task", spec: { label: "Codex task",
-    description: "A task", software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid",
+    description: "A task", software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid",
     focus: "", maxConcurrent: 2, enabled: true, permissionProfile: "read-only" } });
   const tess = r.hive.identity.join({ role: "worker", claim: r.hive.identity.reserve(r.human, template, "Tess").ticket }).agent;
   r.agents.push(tess);
@@ -477,15 +477,17 @@ test("a maximum lowered while recovery runs changes no profile Human chose; a ta
   };
   const result = await resumeRecovered({ picked: r.agents.map(agent => ({ agent, session: lost(`hm-acme-${agent.name.toLowerCase()}`, agent.name) })),
     projects: [r.project], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
-    clone: noClone, sleep: async () => undefined });
+    clone: noClone, sleep: async () => undefined, plans: { [tess.id]: { label: "Codex task", settings: { revision: template.revision,
+      software: "codex", model: "", effort: "", extraFlags: "", permissionProfile: "read-only", accountId: null }, partial: false,
+      changed: null, current: false, currentRevision: template.revision, recordedProfile: "read-only" } } });
   assert.deepEqual(result.failed, {});
   assert.deepEqual(batches.map(batch => batch.length), [24, 2]);
   assert.ok(batches[0]!.every(item => item.profile === "full" && item.command.includes(" -s danger-full-access ")));
   assert.equal(batches[1]![0]!.profile, "full", "the maximum lowered meanwhile does not limit Human's pick");
   assert.equal(result.tunes.Worker25!.lastProfile, "full");
   assert.equal(batches[1]![1]!.agent, tess.name);
-  assert.equal(batches[1]![1]!.profile, "full", "the task-bound worker's profile is read again right before its batch");
-  assert.match(batches[1]![1]!.command, / -s danger-full-access /);
+  assert.equal(batches[1]![1]!.profile, "read-only", "the task-bound worker runs the profile its launch recorded, its template widened or not");
+  assert.match(batches[1]![1]!.command, / -s read-only /);
 
   // On a host whose project folder is missing: the clone takes a while, and the maximum is lowered meanwhile.
   const host = r.hive.hosts;
