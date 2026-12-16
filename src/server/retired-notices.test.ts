@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hive } from './hive.ts';
 import { retiredNotice } from './retired-notices.ts';
-import { inboxCursor, markInboxRead, updateRows } from './test-fixtures.ts';
+import { inboxCursor, insertRow, markInboxRead, updateRows } from './test-fixtures.ts';
 import type { Agent, Message, WaitControlItem, WaitMailItem } from '../shared/types.ts';
 
 // The notices as the removed stores wrote them (RoomStore.commit, RoomStore.reportLink and RoutingStore.save).
@@ -24,6 +24,16 @@ const firstClearBody = (name: string) =>
   `CONTROL clear_context: discard all prior task memory. Keep only your Hivemind identity (${name}) and standing orders. Then wait.`;
 const CLEAR_NOTICE = 'Clear-context orders were removed; this old order needs no action.';
 const REMOVED_TOOL = /get_room|get_worker_capabilities|clear_context/;
+// What taskBody wrote for the task actions #474 removed, under the header every task event has.
+const taskHeader = (type: string, taskId: string, revision: number) => `Task ${type} · ${taskId} · revision ${revision} / contract 1`;
+const RETIRED_TASK_LINES: Record<string, string> = {
+  pause: 'Human paused this task (soft). Save a checkpoint and stop work.',
+  resume: 'Human resumed this task. Re-read the current contract and saved handoff before continuing.',
+  hard_stop_requested: 'The hard-pause grace period ended; the worker session is being closed.',
+  hard_stopped: 'The worker session was closed after the hard-pause grace period.',
+};
+const TASK_PAUSE_REMOVED = "Task pause was removed; get_task has the task's state.";
+const STOP_ORDER = /stop work|resumed|being closed|was closed/;
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-retired-notices-'));
@@ -49,13 +59,28 @@ function fixture(t: TestContext) {
     updateRows(hive, 'messages', { control: 'clear_context', body: clearBody(worker.name) }, { id: order.id });
     return hive.messageQueries.getMessageById(order.id);
   };
+  /** A task of the brain's, with an event of a task action #474 removed as TaskStore.write stored it, to both participants. */
+  const task = hive.tasks.assign(brain, { requestId: 'notice-task', worker: worker.name, channel: channel.id, contract: {
+    objective: 'Build a view', scope: [], nonGoals: [], acceptanceCriteria: ['View works'], evidenceSeqs: [] } }).task;
+  markInboxRead(hive);
+  let revision = 1;
+  const retiredTaskEvent = (type: keyof typeof RETIRED_TASK_LINES) => {
+    const id = crypto.randomUUID(), recipients = JSON.stringify([brain.id, worker.id]);
+    hive.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: task.id, authorId: human.id,
+      body: `${taskHeader(type, task.id, ++revision)}\n${RETIRED_TASK_LINES[type]}`, eventType: 'progress', mentions: recipients, recipients,
+      createdAt: Date.now() });
+    insertRow(hive, 'task_events', { message_id: id, task_id: task.id, actor_id: human.id, request_id: `legacy-${id}`, request_hash: 'h',
+      envelope: JSON.stringify({ taskId: task.id, channelId: channel.id, revision, contractVersion: 1, actorId: human.id, actorRole: 'human',
+        assignerId: brain.id, workerId: worker.id, action: type === 'pause' ? { type, mode: 'soft' } : { type } }) });
+    return hive.messageQueries.getMessageById(id);
+  };
   const reader = (agent: Agent) => {
     const session = hive.delivery.openInboxSession(agent, crypto.randomUUID());
     return { session,
       wait: (compact = true) => hive.delivery.wait(agent, 1, undefined, { sessionId: session, compact }),
       ack: (deliveryId: string) => hive.delivery.acknowledgeInbox(agent, session, deliveryId) };
   };
-  return { hive, human, brain, worker, bot, channel, coordination, capability, clearOrder, reader };
+  return { hive, human, brain, worker, bot, channel, coordination, capability, clearOrder, task, retiredTaskEvent, reader };
 }
 
 test('only the notices the removed features wrote are shown as history, never longer than they were', () => {
@@ -98,6 +123,25 @@ test('only the notices the removed features wrote are shown as history, never lo
       actorId: 'a', actorRole: 'brain', assignerId: 'a', workerId: 'w', action: { type: 'accept' } } }),
   ];
   for (const stored of kept) assert.equal(retiredNotice(stored), stored, stored.body);
+
+  // Task pause, resume and the hard stop (#474): the header stays, the order goes, and so does the task event.
+  const envelope = (action: NonNullable<Message['taskEvent']>['action']) => ({ taskId: 't', channelId: 'c',
+    revision: 3, contractVersion: 1, actorId: 'human', actorRole: 'human', assignerId: 'a', workerId: 'w', action }) as NonNullable<Message['taskEvent']>;
+  for (const [type, line] of Object.entries(RETIRED_TASK_LINES)) {
+    const action = (type === 'pause' ? { type, mode: 'hard' } : { type }) as NonNullable<Message['taskEvent']>['action'];
+    const stored = message({ authorRole: 'human', eventType: 'progress', body: `${taskHeader(type, 't', 3)}\n${line}`, taskEvent: envelope(action),
+      recipientIds: ['a', 'w'] });
+    const { taskEvent: _event, ...rest } = stored;
+    const delivered = retiredNotice(stored);
+    assert.deepEqual(delivered, { ...rest, body: `${taskHeader(type, 't', 3)}\n${TASK_PAUSE_REMOVED}` }, type);
+    assert.doesNotMatch(delivered.body, STOP_ORDER);
+    assert.ok(delivered.body.length <= stored.body.length, type);
+  }
+  for (const action of [{ type: 'reject', reason: 'Not mine' }, { type: 'cancel', reason: 'Not needed' }, { type: 'accept' },
+    { type: 'launch', state: 'launched', requestId: 'r' }] as NonNullable<Message['taskEvent']>['action'][]) {
+    const stored = message({ eventType: 'progress', body: `${taskHeader(action.type, 't', 3)}\nStill current.`, taskEvent: envelope(action) });
+    assert.equal(retiredNotice(stored), stored, action.type);
+  }
 });
 
 test('an unread notice of a removed feature arrives as history in both wait formats; the stored message is unchanged', async t => {
@@ -158,4 +202,42 @@ test('a notice offered before the upgrade replays as history under the receipt i
   assert.equal(worker.ack(offered.id).duplicate, false);
   assert.equal(inboxCursor(f.hive, f.worker.id), order.seq);
   assert.equal((await worker.wait()).idle, true);
+});
+
+test('an unread pause, resume or hard stop of a task arrives as history in both wait formats, also when offered before the upgrade', async t => {
+  const f = fixture(t);
+  const pause = f.retiredTaskEvent('pause'), stopping = f.retiredTaskEvent('hard_stop_requested');
+  const worker = f.reader(f.worker);
+  // The receipt the earlier release left for the first two: offered, and not acknowledged.
+  const offered = f.hive.inbox.offer(f.worker.id, worker.session, [pause.seq, stopping.seq], stopping.seq);
+  const shown = (message: Message) => `${message.body.split('\n', 1)[0]}\n${TASK_PAUSE_REMOVED}`;
+  const replay = await worker.wait();
+  assert.equal(replay.delivery!.id, offered.id);
+  assert.equal(replay.delivery!.redelivered, true);
+  assert.deepEqual((replay.mail as WaitMailItem[]).map(item => [item.seq, item.body, item.taskEvent]),
+    [[pause.seq, shown(pause), undefined], [stopping.seq, shown(stopping), undefined]]);
+  assert.doesNotMatch(JSON.stringify(replay), STOP_ORDER);
+  worker.ack(offered.id);
+
+  const stopped = f.retiredTaskEvent('hard_stopped'), resumed = f.retiredTaskEvent('resume');
+  const compact = await worker.wait();
+  assert.deepEqual(compact.delivery!.messageSeqs, [stopped.seq, resumed.seq]);
+  assert.deepEqual((compact.mail as WaitMailItem[]).map(item => [item.seq, item.body, item.taskEvent]),
+    [[stopped.seq, shown(stopped), undefined], [resumed.seq, shown(resumed), undefined]]);
+  const full = await worker.wait(false);
+  assert.equal(full.delivery!.id, compact.delivery!.id);
+  assert.deepEqual([...full.mentions, ...full.messages].sort((a, b) => a.seq - b.seq).map(message => [message.seq, message.body, message.taskEvent]),
+    [[stopped.seq, shown(stopped), undefined], [resumed.seq, shown(resumed), undefined]]);
+  assert.doesNotMatch(JSON.stringify([compact, full]), STOP_ORDER);
+  worker.ack(full.delivery!.id);
+  assert.equal((await worker.wait()).idle, true);
+  // The brain was told too, and is told the same.
+  const brain = await f.reader(f.brain).wait();
+  assert.deepEqual((brain.mail as WaitMailItem[]).map(item => item.body), [pause, stopping, stopped, resumed].map(shown));
+
+  // History, and so the Human UI, keep the events as they were written.
+  const thread = f.hive.messageQueries.listMessages(f.worker, f.channel.id, { threadId: f.task.id }).messages;
+  assert.deepEqual(thread.slice(1).map(message => [message.body, message.taskEvent!.action.type]),
+    [pause, stopping, stopped, resumed].map(message => [message.body, message.taskEvent!.action.type]));
+  assert.match(thread[1]!.body, /Save a checkpoint and stop work/);
 });

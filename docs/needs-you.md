@@ -16,7 +16,7 @@ need you in a hive with no project yet. The count updates live.
 The view has a group per project, the project in the sidebar first, then the others that have something to show.
 Projects with nothing running and nothing waiting are only named at the end.
 
-Each group starts with **what is running**: the active tasks (paused ones are counted apart), the brains and workers
+Each group starts with **what is running**: the active tasks, the brains and workers
 online, and the newest checkpoint saved by a worker of an open task, with its next action. The checkpoint names the
 worker that saved it and the objective it was saved for (hover the next action); one saved before the task was
 revised or reassigned says so, since its next action may no longer hold. Click the next action to open that task's
@@ -233,7 +233,7 @@ Human UI (Human only; agents get 403):
     "hosts": [ { "kind": "host", "id": "host:<host id>:unreachable:<ms>", "since": 0, "host": { "id": "…", "label": "Build Mac" },
       "problem": { "kind": "unreachable", "message": "The SSH connection timed out." } } ],
     "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "moreQuestions": 0,
-      "running": { "tasks": 2, "paused": 0, "brains": 1, "workers": 2,
+      "running": { "tasks": 2, "brains": 1, "workers": 2,
         "checkpoint": { "taskId": "…", "channelId": "…", "workerName": "Forge", "objective": "…", "nextAction": "…", "savedAt": 0,
           "stale": false } },
       "items": [

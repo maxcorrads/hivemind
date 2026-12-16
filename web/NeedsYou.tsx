@@ -34,7 +34,7 @@ type Props = {
 /** Groups that have something to show, the sidebar's project first; quiet projects are only named. */
 export function needsYouGroups(view: NeedsYouView, current: string): { shown: NeedsYouProject[]; quiet: NeedsYouProject[] } {
   const busy = (group: NeedsYouProject) => group.items.length > 0 || group.moreQuestions > 0 ||
-    group.running.tasks + group.running.paused + group.running.workers > 0;
+    group.running.tasks + group.running.workers > 0;
   const ordered = [...view.projects].sort((a, b) => Number(b.project.slug === current) - Number(a.project.slug === current) ||
     Number(b.items.length + b.moreQuestions > 0) - Number(a.items.length + a.moreQuestions > 0));
   return { shown: ordered.filter(busy), quiet: ordered.filter(group => !busy(group)) };
@@ -42,9 +42,8 @@ export function needsYouGroups(view: NeedsYouView, current: string): { shown: Ne
 
 /** The running line of a project: open tasks, online agents and the newest checkpoint's age. */
 export function runningLine(group: NeedsYouProject): string {
-  const { tasks, paused, brains, workers } = group.running;
-  return [plural(tasks, "active task"), ...(paused ? [`${paused} paused`] : []),
-    `${plural(workers, "worker")} and ${plural(brains, "brain")} online`].join(" · ");
+  const { tasks, brains, workers } = group.running;
+  return [plural(tasks, "active task"), `${plural(workers, "worker")} and ${plural(brains, "brain")} online`].join(" · ");
 }
 
 /**

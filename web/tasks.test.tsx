@@ -13,7 +13,7 @@ import { TaskList } from './ChannelDesk.tsx';
 
 const task: TaskSnapshot = { id: 'fixture', channelId: 'room', assignerId: 'b', assignerName: 'Brain', workerId: 'w', workerName: 'Worker',
   revision: 1, contractVersion: 1, state: 'sent', dispatchSeq: 1, receivedAt: null, lastEventSeq: 1, updatedAt: 0,
-  contract: { objective: 'Parse <script>fixture</script>', scope: [], nonGoals: [], acceptanceCriteria: ['Valid result'], dependencies: [], evidenceSeqs: [] },
+  contract: { objective: 'Parse <script>fixture</script>', scope: [], nonGoals: [], acceptanceCriteria: ['Valid result'], evidenceSeqs: [] },
   result: null, review: null };
 test('task UI distinguishes each lifecycle state without inferring completion from receipt', () => {
   for (const state of ['sent', 'delivered', 'accepted', 'rejected', 'blocked', 'result_submitted', 'changes_requested', 'accepted_complete'] as const) {
@@ -234,13 +234,12 @@ test('latest checkpoint renders next action, age and stale-contract warnings wit
 });
 
 
-test('task UI labels each prerequisite, including an inaccessible one, without granting access', () => {
-  const html = renderToStaticMarkup(<TaskCard task={{ ...task,
-    contract: { ...task.contract, dependencies: ['done-task', 'unavailable-task'] },
-    coordination: { dependencies: [{ taskId: 'done-task', status: 'accepted_complete' }, { taskId: 'unavailable-task', status: 'unavailable' }] } }} />);
-  assert.match(html, /Prerequisite status at last refresh/);
-  assert.match(html, /done-task: accepted complete/); assert.match(html, /unavailable-task: unavailable/);
-  assert.ok(html.includes('Unavailable references do not grant access'));
+test('a task stored with the removed dependencies or advisory claims renders as any other, without them', () => {
+  // Task dependencies were removed (#474): a contract read back with them shows no prerequisites.
+  const stored = { ...task, contract: { ...task.contract, dependencies: ['done-task'] },
+    coordination: { dependencies: [{ taskId: 'done-task', status: 'accepted_complete' }] } };
+  const html = renderToStaticMarkup(<TaskCard task={stored} />);
+  assert.doesNotMatch(html, /Prerequisite|Dependencies|done-task/); assert.match(html, /Structured task/);
   // A task written while advisory claims existed renders as any other: the lease no longer shows.
   const legacy = { ...task, claim: { version: 1, coordinatorName: 'Old coordinator', state: 'held', paths: ['src/parser'], expiresAt: 1 } };
   const old = renderToStaticMarkup(<TaskCard task={legacy} />);
@@ -254,8 +253,6 @@ test('task stepper walks sent → accepted → blocked/result → reviewed and n
   assert.equal(shape('accepted'), 'Sent:done Accepted:current Result:todo Reviewed:todo');
   assert.equal(shape('rejected'), 'Sent:done Rejected:fail Result:todo Reviewed:todo');
   assert.equal(shape('blocked'), 'Sent:done Accepted:done Blocked:warn Reviewed:todo');
-  assert.equal(shape('paused'), 'Paused:warn Accepted:todo Result:todo Reviewed:todo',
-    'a pause does not imply the worker accepted its contract');
   assert.equal(shape('result_submitted'), 'Sent:done Accepted:done Result:current Reviewed:todo');
   assert.equal(shape('changes_requested'), 'Sent:done Accepted:done Result:done Changes requested:warn');
   assert.equal(shape('accepted_complete'), 'Sent:done Accepted:done Result:done Reviewed:done');

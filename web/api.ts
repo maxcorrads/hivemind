@@ -316,7 +316,7 @@ countCalls(api, {
   openDm: () => "action.dm.open",
   invite: () => "action.channel.invite",
   setChannelArchived: (_channel, archived) => archived ? "action.channel.archive" : "action.channel.unarchive",
-  controlTask: (_id, { action }) => action.type === "pause" ? `action.task.pause.${action.mode}` : `action.task.${action.type}`,
+  controlTask: () => "action.task.cancel",
   exportTaskTimeline: () => "action.task-timeline.export",
   reserveWorker: () => "action.agent.launch.template",
   editAgentIdentity: () => "action.agent.edit-identity",

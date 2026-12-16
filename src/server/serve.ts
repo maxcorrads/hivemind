@@ -10,6 +10,7 @@ import { createRealtimeStream } from "../shared/realtime-client.ts";
 import { Hive } from "./hive.ts";
 import type { HiveEvents } from "./hive-events.ts";
 import { createApps } from "./app.ts";
+import { forOpenPagesTask } from "./open-pages.ts";
 import { LocalHumanAuth, isAgentListenerPath } from "./local-auth.ts";
 import { acquireInstanceLock } from "./instance-lock.ts";
 import { hiveHome } from "./paths.ts";
@@ -136,7 +137,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   };
   const forwarders = FORWARDED_EVENTS.map(type => [type, (payload: unknown) => {
     const outgoing = type === "agent" ? { ...(payload as import("../shared/types.ts").Agent),
-      activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) } : payload;
+      activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) }
+      : type === "task" ? forOpenPagesTask(payload as import("../shared/tasks.ts").TaskSnapshot) : payload;
     emit(type, outgoing);
     if (type === "task" || type === "channel-archive" || type === "project")
       hive.bus.emit("agent-work", { agentWork: hive.tasks.workStatus() });
@@ -153,7 +155,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.timeout = 0;
   }
   // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period.
-  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
+  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.activity.sweep();
     refreshNeedsYou(); }, 15_000);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);

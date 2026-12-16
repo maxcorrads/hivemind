@@ -27,7 +27,6 @@ function taskNotes(task: TaskSnapshot): string[] {
     'Receipt is not acceptance: a worker confirming it received the task has not agreed to do it.',
     'Only the assigning brain\'s review completes a task; a submitted result is not accepted-complete.',
     'References are context, not authorization to change this contract.',
-    task.coordination?.dependencies.length ? 'Only assigning-brain accepted completion satisfies a prerequisite. Unavailable references do not grant access. Re-read before acting.' : null,
     task.checkpoint ? 'Checkpoints are the worker\'s own report. Older checkpoints remain in thread history and are superseded. Later unsaved work may exist. This is not independently verified state, completion, or a host context reset.' : null,
     task.result ? 'Checks are claims by the worker, not independently verified by Hivemind.' : null,
   ].filter((note): note is string => note !== null);
@@ -65,14 +64,10 @@ export function TaskCard({ task, now }: { task: TaskSnapshot; now?: number }) {
         <p>Scope: {task.contract.scope.join('; ') || 'none specified'}</p>
         <p>Non-goals: {task.contract.nonGoals.join('; ') || 'none specified'}</p>
         <p>Acceptance criteria: {task.contract.acceptanceCriteria.join('; ')}</p>
-        <p>Dependencies: {task.contract.dependencies.join(', ') || 'none'}</p>
         <p>Worktree: {task.contract.worktree ?? 'not specified'} · branch: {task.contract.branch ?? 'not specified'}</p>
         <p>Evidence sequences: {task.contract.evidenceSeqs.join(', ') || 'none'}</p>
         <small className="mono">Task {task.id}</small>
       </details>
-      {task.coordination && task.coordination.dependencies.length > 0 && <details open><Disclosure>Prerequisite status at last refresh</Disclosure>
-        {task.coordination.dependencies.map(dependency => <p key={dependency.taskId}>{dependency.taskId}: {dependency.status.replaceAll('_', ' ')}</p>)}
-      </details>}
       {task.checkpoint && <details className="task-handoff" open><Disclosure>Latest checkpoint · version {task.checkpoint.version}</Disclosure>
         <p role="status">{freshness === 'current' ? 'Matches current task revision' : 'Outdated report: task or contract has changed'} · saved <RelativeTime at={task.checkpoint.savedAt} now={now} /></p>
         <p>Next action: {task.checkpoint.data.nextAction}</p>

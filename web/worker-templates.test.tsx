@@ -371,7 +371,7 @@ test("each template shows its statistics in the list and, per revision, in the e
     templateId = template.id;
     // One task: reworked once, then accepted; one block with its reason.
     const { task } = hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex",
-      contract: { objective: "Stats", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+      contract: { objective: "Stats", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } });
     const launch = hive.launcherQueue.next("http://127.0.0.1:7520");
     assert.ok(launch && launch.kind === "launch");
     hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
@@ -388,7 +388,7 @@ test("each template shows its statistics in the list and, per revision, in the e
     // A second task, started and not reviewed yet: no change request, so rework is half the tasks.
     brainId = brain.id;
     startedTaskId = hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex",
-      contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task.id;
+      contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task.id;
     // The accepted task's worker was archived: Server.app closes its session first.
     let second = hive.launcherQueue.next("http://127.0.0.1:7520");
     while (second?.kind === "kill") {
@@ -448,7 +448,7 @@ test("each template shows its statistics in the list and, per revision, in the e
     expectedRevision: f.hive.tasks.get(brain, startedTaskId).revision, action: { type: "cancel", reason: "Retry on the new settings" } });
   f.hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex", taskId: startedTaskId,
     expectedRevision: f.hive.tasks.get(brain, startedTaskId).revision,
-    contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+    contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } });
   await chooseWindow("7d");
   await until(() => windowSelect()!.value === "7d" && rows().length === 3);
   assert.deepEqual(rows().map(row => row.slice(0, 3)), [

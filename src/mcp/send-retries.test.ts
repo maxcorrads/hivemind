@@ -13,7 +13,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { Hive } from "../server/hive.ts";
 import { createApp } from "../server/app.ts";
-import { countRows } from "../server/test-fixtures.ts";
+import { countRows, listRows } from "../server/test-fixtures.ts";
 import { BODY_MAX } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
@@ -75,9 +75,15 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await call("react", { seq: a.seq, emoji: "👍" });
   await call("react", { seq: a.seq, emoji: "👍" });
   assert.equal(countRows(hive, "reactions", { message_id: a.id }), 1);
-  await call("react", { seq: a.seq, emoji: "👍", present: false });
-  await call("react", { seq: a.seq, emoji: "👍", present: false });
-  assert.equal(countRows(hive, "reactions", { message_id: a.id }), 0);
+  // react's present went in #474: a client that still asks to remove a reaction is refused, never given an added one.
+  for (const emoji of ["👍", "👀"]) {
+    const removal: ReturnType<typeof CallToolResultSchema.parse> | Error = await client.callTool(
+      { name: "react", arguments: { seq: a.seq, emoji, present: false } }, CallToolResultSchema, { timeout: 5000, signal: t.signal })
+      .then(result => CallToolResultSchema.parse(result), (error: unknown) => error instanceof Error ? error : new Error(String(error)));
+    if (removal instanceof Error) assert.match(removal.message, /present/);
+    else { assert.equal(removal.isError, true, JSON.stringify(removal)); assert.match(JSON.stringify(removal.content), /present/); }
+  }
+  assert.deepEqual(listRows(hive, "reactions", { where: { message_id: a.id }, columns: "emoji" }), [{ emoji: "👍" }]);
   const attached = { channel: dm.id, path: file, body: "MCP file", requestId: "mcp-attachment" };
   const af = await call("attach", attached), bf = await call("attach", attached);
   assert.equal(af.id, bf.id); assert.equal(uploads, 2); assert.equal(messages.length, 3);

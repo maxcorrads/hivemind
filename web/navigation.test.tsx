@@ -208,7 +208,7 @@ test('the roster says what each agent is doing, and the sidebar has no Decisions
   let n = 0;
   let task!: ReturnType<typeof hive.tasks.assign>['task'];
   await act(async () => { task = hive.tasks.assign(brain, { requestId: 'task', worker: worker.name, contract: { objective: 'Draft the API',
-    scope: [], nonGoals: [], acceptanceCriteria: ['Reviewed'], dependencies: [], evidenceSeqs: [] } }).task; });
+    scope: [], nonGoals: [], acceptanceCriteria: ['Reviewed'], evidenceSeqs: [] } }).task; });
   const event = (actor: Agent, action: TaskAction) =>
     hive.tasks.event(actor, task.id, { requestId: `e-${++n}`, expectedRevision: hive.tasks.get(actor, task.id).revision, action });
   await act(async () => { event(worker, { type: 'accept' }); event(worker, { type: 'block', needed: 'API contract' }); });
@@ -222,7 +222,7 @@ test('project Tasks and rail All tasks open the scoped task views', async t => {
   const brain = hive.identity.join({ role: 'brain', project: home.slug }).agent;
   const worker = hive.identity.join({ role: 'worker', project: home.slug, seniority: 'mid' }).agent;
   hive.tasks.assign(brain, { requestId: 'tasks-nav', worker: worker.name, contract: { objective: 'Review the task navigation',
-    scope: [], nonGoals: [], acceptanceCriteria: ['Visible'], dependencies: [], evidenceSeqs: [] } });
+    scope: [], nonGoals: [], acceptanceCriteria: ['Visible'], evidenceSeqs: [] } });
   const view = await mount(t, hive, `#/inbox/${home.slug}`);
   await act(async () => view.navButton(/^Tasks$/)!.click());
   await settle();

@@ -12,7 +12,7 @@ import { countRows, markInboxRead } from "./test-fixtures.ts";
 import { waitWireBytes } from "./wait-format.ts";
 
 const contract: TaskContract = { objective: "Ship the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Tests pass"],
-  dependencies: [], evidenceSeqs: [] };
+  evidenceSeqs: [] };
 const merge: AuthorizationRule = { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false };
 
 function fixture(t: TestContext) {
@@ -202,7 +202,7 @@ test("an assignment and a revision with the most rules reach the worker whole, i
   const fill = (length: number, tag: string) => `${tag} ${'""""""a'.repeat(120)}`.slice(0, length);
   const big: TaskContract = { objective: fill(700, "objective"), scope: Array.from({ length: 8 }, (_, i) => fill(240, `scope ${i}`)),
     nonGoals: Array.from({ length: 8 }, (_, i) => fill(240, `non-goal ${i}`)),
-    acceptanceCriteria: Array.from({ length: 8 }, (_, i) => fill(240, `criterion ${i}`)), dependencies: [], evidenceSeqs: [] };
+    acceptanceCriteria: Array.from({ length: 8 }, (_, i) => fill(240, `criterion ${i}`)), evidenceSeqs: [] };
   const rules = Array.from({ length: 8 }, (_, i) => ({ action: "custom" as const, decision: "allow" as const, text: fill(240, `Rule ${i}`) }));
   f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules });
   const worker = () => f.hive.identity.getAgent(f.worker.agent.id);

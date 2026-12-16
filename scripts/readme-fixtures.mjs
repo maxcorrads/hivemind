@@ -70,18 +70,17 @@ const taskRows = [
 const taskItems = taskRows.map(([worker, state, objective, templateIndex], i) => ({
   task: { id: id(60 + i), channelId: shipping.id, assignerId: atlas.id, assignerName: atlas.name,
     workerId: worker.id, workerName: worker.name, revision: 3, contractVersion: 1, state,
-    contract: { objective, scope: ['Reading lists'], nonGoals: ['Public sharing'], acceptanceCriteria: ['Keyboard accessible', 'Stable ordering after retries'], dependencies: [], evidenceSeqs: [] },
+    contract: { objective, scope: ['Reading lists'], nonGoals: ['Public sharing'], acceptanceCriteria: ['Keyboard accessible', 'Stable ordering after retries'], evidenceSeqs: [] },
     dispatchSeq: 80 + i, receivedAt: now - 1200000, lastEventSeq: 110 + i, updatedAt: now - (i + 1) * 120000,
     result: state === 'accepted' ? null : { summary: 'Completed the scoped demo work.', artifacts: [], checks: [], gaps: [] },
     review: state === 'accepted_complete' ? { decision: 'accept', summary: 'Scoped changes reviewed and accepted.' } : null, jobId },
   projectId: project.id, project: project.slug, worker, brain: atlas,
   template: { id: templates[templateIndex].id, label: templates[templateIndex].spec.label },
   traffic: { since: now - 3600000, bytes: 16000 + i * 4200, calls: 12 + i * 3, routes: {} },
-  controls: { retryClose: false, resume: false },
 }));
 const taskPage = { items: taskItems, jobs: [{ id: jobId, projectId: project.id, brainId: atlas.id,
   originMessageId: id(100), title: 'Ship saved reading lists', state: 'active', revision: 1, createdAt: now - 3600000,
-  updatedAt: now - 120000, closedAt: null, counts: { total: 3, completed: 1, cancelled: 0, paused: 0, active: 2 } }],
+  updatedAt: now - 120000, closedAt: null, counts: { total: 3, completed: 1, cancelled: 0, active: 2 } }],
   hasMore: false, nextCursor: null };
 
 /** The channel page the UI reads; `snapshotSeq` fences live replies at or below it. */

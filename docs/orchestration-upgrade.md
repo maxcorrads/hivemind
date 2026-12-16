@@ -72,9 +72,8 @@ These checks require the installed native apps and real hosts; unit/browser fixt
   retry. Restart Server.app around a pending command and verify no duplicate process is launched. Never log secret values.
 - A task-bound worker joins, creates its own worktree/branch and reports progress. Accept/cancel archives it, retains
   task history and closes its native session. Verify fixed workers coexist and receiving mail causes no auto-resume.
-- Soft pause asks for a checkpoint and stops work while retaining the session. Hard pause waits for checkpoint/grace and
-  closes the session. Resume uses the same identity and handoff; a failed resume remains paused. A saved
-  checkpoint is a worker report, not proof that later unsaved work survived.
+- Task pause and resume were removed later (#474): cancel is Human's one task control. A saved checkpoint is a worker
+  report, not proof that later unsaved work survived.
 - Open project/global Tasks on the Mac: job counts, latest checkpoint, terminal, thread and brain
   DM draft. Byte counters are agent-wide API response bytes since server start, not model tokens or per-task usage.
 - With queued mail, stop host wait/action progress while heartbeats continue: after the stall window the UI must show a

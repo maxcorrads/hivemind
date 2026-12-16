@@ -278,17 +278,16 @@ export async function startMcp() {
       attachmentIds: attachmentIdsSchema.optional(),
       recipients: memberNamesSchema.min(1).optional().describe(PARAM_DESCRIPTIONS.recipients),
       eventType: z.enum(MESSAGE_EVENT_TYPES).optional().describe(PARAM_DESCRIPTIONS.eventType),
-      traceId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.traceId),
       causeMessageId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.causeMessageId),
     } },
-    async ({ body, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+    async ({ body, channel, to, threadId, attachmentIds, eventType, recipients, causeMessageId, requestId }) => {
       let channelId = channel ? normalizeChannelReference(channel) : channel;
       if (to) {
         const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());
         channelId = dm.channel.id;
       }
       if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId }, token(), requestId));
+      return text(await sendOperation({ channel: channelId, body, threadId, attachmentIds, eventType, recipients, causeMessageId }, token(), requestId));
     },
   );
 
@@ -411,10 +410,9 @@ export async function startMcp() {
       mime: z.string().optional(),
       eventType: z.enum(MESSAGE_EVENT_TYPES).optional(),
       recipients: memberNamesSchema.min(1).optional(),
-      traceId: z.string().uuid().optional(),
       causeMessageId: z.string().uuid().optional(),
     } },
-    async ({ path: filePath, body, channel, to, threadId, mime, eventType, recipients, traceId, causeMessageId, requestId }) => {
+    async ({ path: filePath, body, channel, to, threadId, mime, eventType, recipients, causeMessageId, requestId }) => {
       // Refuses credential stores, dotenv files and private keys, following symlinks (#218).
       const resolved = attachablePath(filePath);
       const name = path.basename(path.resolve(filePath));
@@ -425,7 +423,7 @@ export async function startMcp() {
         channelId = dm.channel.id;
       }
       if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, eventType, recipients, traceId, causeMessageId,
+      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, eventType, recipients, causeMessageId,
         file: { path: resolved, name, mime: guessed } }, token(), requestId));
     },
   );
@@ -470,11 +468,13 @@ export async function startMcp() {
     },
   );
 
+  // Strict: a client from before #474 may still pass present=false to remove a reaction, which a plain shape would
+  // drop, adding the reaction instead. It is refused, and the HTTP API still removes one.
   server.registerTool(
     "react",
-    { ...declared("react"), inputSchema: { seq: sequenceSchema, emoji: z.string().trim().min(1).max(64), present: z.boolean().optional() } },
-    async ({ seq, emoji, present }) => {
-      return text(await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: present ?? true }, token()));
+    { ...declared("react"), inputSchema: z.object({ seq: sequenceSchema, emoji: z.string().trim().min(1).max(64) }).strict() },
+    async ({ seq, emoji }) => {
+      return text(await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: true }, token()));
     },
   );
 

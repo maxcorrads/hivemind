@@ -158,8 +158,9 @@ export class TemplateStatistics {
 
   /**
    * One task as the template's workers had it, and the settings they ran on it. A worker ran what its launch recorded
-   * (null: it recorded none), then what each hard resume that launched recorded; a worker that never ran on the task (its
-   * launch failed or it never posted an event) adds none. A task none of them ran on belongs to what they were started with.
+   * (null: it recorded none), then what each relaunch that launched recorded (before #474, a resume after a hard pause
+   * too); a worker that never ran on the task (its launch failed or it never posted an event) adds none. A task none of
+   * them ran on belongs to what they were started with.
    */
   private task(rows: AssignmentRow[], events: EventRow[]): { task: TemplateTask; ran: Array<Settings | null> } {
     const first = rows[0]!;

@@ -14,8 +14,6 @@ export type TaskOverview = {
   template: { id: string; label: string } | null;
   /** Worker API traffic since this server started, including an archived worker; not task-specific. */
   traffic: AgentTrafficView | null;
-  /** Current native-close gates for Human controls; task control rechecks these atomically. */
-  controls: { retryClose: boolean; resume: boolean };
 };
 
 export type TaskViewsPage = {

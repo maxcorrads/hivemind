@@ -294,7 +294,7 @@ test("a set whose agent can no longer read its thread is closed: a task thread m
     extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
   f.hive.projects.updateProject(f.human, "acme", { worktree: f.dir });
   f.hive.workerTemplates.create(f.human, f.brain.agent.projectId!, { slug: "codex", spec });
-  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], dependencies: [], evidenceSeqs: [] };
+  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], evidenceSeqs: [] };
   const third = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   f.hive.channels.invite(f.brain.agent, f.room.id, [third.name]);
   const task = f.hive.tasks.assign(f.brain.agent, { requestId: crypto.randomUUID(), worker: f.worker.agent.name, channel: f.room.id, contract }).task;

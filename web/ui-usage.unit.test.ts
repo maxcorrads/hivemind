@@ -164,15 +164,14 @@ test("the API counts Human's primary actions by name only, never what they carry
   t.mock.method(globalThis, "fetch", async () => Response.json({}));
   await api.send("general", "a private message", null);
   await api.send("general", "a reply", "11111111-1111-4111-8111-111111111111");
-  await api.controlTask("task", { requestId: crypto.randomUUID(), expectedRevision: 1, action: { type: "pause", mode: "hard" } });
-  await api.controlTask("task", { requestId: crypto.randomUUID(), expectedRevision: 2, action: { type: "cancel", reason: "done" } });
+  await api.controlTask("task", { requestId: crypto.randomUUID(), expectedRevision: 1, action: { type: "cancel", reason: "done" } });
   await api.setChannelArchived("general", false);
   await api.setAutoArchiveTaskChannels(true);
   await api.snapshot();
   await api.markMessagesSeen("general", null, [1]);
   await flushUiUsage();
-  const counts: Partial<Record<UiEvent, number>> = { "action.message.send": 1, "action.thread.reply": 1, "action.task.pause.hard": 1,
-    "action.task.cancel": 1, "action.channel.unarchive": 1, "action.settings.auto-archive.on": 1 };
+  const counts: Partial<Record<UiEvent, number>> = { "action.message.send": 1, "action.thread.reply": 1, "action.task.cancel": 1,
+    "action.channel.unarchive": 1, "action.settings.auto-archive.on": 1 };
   assert.deepEqual(sent.map(batch => batch.counts), [counts], "loads and read marks are not actions");
   assert.ok(!JSON.stringify(sent).includes("private"));
 });

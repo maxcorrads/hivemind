@@ -16,7 +16,7 @@ function fixture(t: TestContext) {
   const human=hive.identity.getAgent('human'), brain=hive.identity.join({role:'brain'}), worker=hive.identity.join({role:'worker',seniority:'mid'});
   const channel=hive.channels.createChannel(brain.agent,{name:'trace-room',type:'private',memberNames:[worker.agent.name]});
   const task=hive.tasks.assign(brain.agent,{requestId:'trace-task',worker:worker.agent.name,channel:channel.id,
-    contract:{objective:'Trace a parser change',scope:['src/parser'],nonGoals:[],acceptanceCriteria:['Result reviewed'],dependencies:[],evidenceSeqs:[]}}).task;
+    contract:{objective:'Trace a parser change',scope:['src/parser'],nonGoals:[],acceptanceCriteria:['Result reviewed'],evidenceSeqs:[]}}).task;
   return { get hive(){return hive;}, file, human, brain, worker, channel, task,
     reopen(){hive.db.close(); hive=new Hive(file);} };
 }
@@ -66,11 +66,11 @@ test('message source and explicit/inferred causality survive restart', t => {
     {kind:'explicit',messageId:answer.id});
 });
 
-test('generic trace metadata is opt-in and rejects invisible cross-project causal references', t => {
-  const f=fixture(t), traceId=randomUUID();
-  const root=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,body:'trace root',traceId});
-  const child=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,threadId:root.id,body:'explicit child',traceId,causeMessageId:root.id});
-  const trace=f.hive.timeline.trace(f.brain.agent,traceId);
+test('an ordinary thread is its own trace, and causal references reject invisible cross-project messages', t => {
+  const f=fixture(t);
+  const root=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,body:'trace root'});
+  const child=f.hive.messages.postMessage(f.brain.agent,{channel:f.channel.id,threadId:root.id,body:'explicit child',causeMessageId:root.id});
+  const trace=f.hive.timeline.trace(f.brain.agent,root.id);
   assert.equal(trace.taskId,null);
   assert.deepEqual((trace.events.find(event=>event.kind==='message'&&event.messageId===child.id) as any).relation,{kind:'explicit',messageId:root.id});
 

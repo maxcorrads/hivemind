@@ -342,20 +342,6 @@ export class IdentityService implements AgentDirectory {
       }
       const agent = this.mapAgent(row);
       assertResumable(agent);
-      // A confirmed hard stop revokes the old token. Name-based resume must not
-      // bypass Human's explicit resume control while the task remains paused.
-      if (agent.templateId) {
-        const paused = this.db.prepare(`SELECT snapshot FROM task_records WHERE worker_id=?
-          AND json_extract(snapshot,'$.state')='paused'
-          AND json_extract(snapshot,'$.pause.mode')='hard' LIMIT 1`).get(agent.id) as { snapshot: string } | undefined;
-        if (paused) {
-          const task = JSON.parse(paused.snapshot) as { pause?: { resumeRequestId?: string } };
-          const request = task.pause?.resumeRequestId ? this.db.prepare(`SELECT 1 FROM launch_requests
-            WHERE id=? AND agent_id=? AND launch_kind='resume' AND state='launching' LIMIT 1`)
-            .get(task.pause.resumeRequestId, agent.id) : null;
-          if (!request) throw new HiveError(409, `${agent.name} is hard-paused until Human resumes its task`);
-        }
-      }
       return storage.transaction(() => {
         const token = this.replaceAgentSession(agent.id);
         this.touch(agent.id, true);

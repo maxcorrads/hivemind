@@ -27,18 +27,9 @@ export function groupTaskViews(page: Pick<TaskViewsPage, 'items' | 'jobs'>): Tas
   return [...byJob.values(), ...(loose.length ? [{ job: null, items: loose }] : [])];
 }
 
+/** Human's one control on a task: cancel it while it is not finished. */
 export function taskControls(item: TaskOverview) {
-  const { task, worker } = item;
-  const done = ['accepted_complete', 'cancelled', 'rejected'].includes(task.state);
-  const paused = task.state === 'paused' && Boolean(task.pause);
-  const hard = paused && task.pause?.mode === 'hard';
-  return {
-    pauseSoft: !done && !paused,
-    pauseHard: !done && !paused && Boolean(worker.templateId) && !worker.pending && worker.archivedAt === undefined,
-    retryClose: hard && item.controls.retryClose,
-    resume: paused && item.controls.resume,
-    cancel: !done,
-  };
+  return { cancel: !['accepted_complete', 'cancelled', 'rejected'].includes(item.task.state) };
 }
 
 /** This is an agent-wide API counter, never task-specific usage or a model token count. */

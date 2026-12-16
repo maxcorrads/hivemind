@@ -104,7 +104,7 @@ each with its own workers' events: events are matched by the worker their task e
 | Tasks, accepted | Tasks in the window; those the assigning brain accepted while a worker of the template had them. The editor also says how many are still open (a launch that waits counts) and how many ended without acceptance: cancelled, rejected, a launch that failed, or moved to a worker of another template or a fixed worker |
 | Rework | The share of tasks with at least one review that requested changes (`changes_requested`). A task not reviewed yet counts as not reworked: 0% when no task has a change request, none when there are no tasks |
 | Review rounds | Reviews per reviewed task: 1 is accepted at the first review |
-| Median to acceptance | The median time from when a worker of the template was first given the task to the review that accepted it. Paused time and time waiting in the launch queue count |
+| Median to acceptance | The median time from when a worker of the template was first given the task to the review that accepted it. Time waiting in the launch queue counts |
 | Blocks per task | `block` task events per task, with their reasons |
 | Account usage | Not available (see below) |
 
@@ -157,7 +157,7 @@ the template's CLI; the command preview shows it.
 ### What each CLI gets
 
 The profile is translated at launch into the CLI's own settings. It is added to the command Hivemind builds, so a
-template's launch from **From a template…**, a brain's request, a resume after a hard pause and a relaunch all get it.
+template's launch from **From a template…**, a brain's request and a relaunch all get it.
 
 | CLI | Read-only | Development | Full |
 | --- | --- | --- | --- |
@@ -259,8 +259,7 @@ since; a template you widened since does not widen a relaunch beyond what the br
 
 A relaunch answers one block, the one it was asked for (`launch_requests.block_event_id`). Right before it starts,
 after the old session closed, it is checked again, and fails with the reason in its request's `error` and in the task's
-thread (a failed launch event) when any of this changed: the task was paused, resumed, revised, cancelled or blocked
-again since; the template became Unmanaged or its CLI no longer gets the profile; the profile is above the project's
+thread (a failed launch event) when any of this changed: the task was revised, cancelled or blocked again since; the template became Unmanaged or its CLI no longer gets the profile; the profile is above the project's
 maximum now; the template moved to another host; or the template's command changed after a conversation was found for
 it. A failed relaunch leaves the worker as it was, without a session: the brain may relaunch it again for a block that
 is still current, or the worker blocks again. Retrying the same `requestId` and payload returns the same request; while
@@ -288,13 +287,10 @@ when the launch ends up under another account, the worker starts a new conversat
 on a [remote host](remote-hosts.md#launch) always starts a new conversation: only the apps read a host's transcripts,
 while the Launch sheet asks for them.
 
-**How long a widened profile lasts.** Its task: a resume after a hard pause runs with the widest profile a relaunch
-started for that task, but never above the project's maximum as it is then (nor below the template's own profile). A
-task-bound worker works only on the task it was launched for: a task revised away from it leaves it for
-`release_worker`, and no brain can assign it other work or revise another task to it. Releasing, cancelling, removing or
-hard-pausing a relaunched worker closes every session of it that is not confirmed closed, a predecessor's close that
-failed included; a hard pause counts as closed only once all of them are, and Human's **Retry close** retries each one
-that failed.
+**How long a widened profile lasts.** Its task: a task-bound worker works only on the task it was launched for, so a
+task revised away from it leaves it for `release_worker`, and no brain can assign it other work or revise another task
+to it. Releasing, cancelling or removing a relaunched worker closes every session of it that is not confirmed closed, a
+predecessor's close that failed included.
 
 The block reasons are `authorization`, `permission`, `environment`, `decision` and `other` ([Statistics](#statistics)). The reason is stored
 in the task event, shown in the thread (`Block reason: permission`) and in the worker's roster status, so statistics can
@@ -355,7 +351,7 @@ template leaves, or expires with its reservation, without holding up the launche
 in the task history. See [Terminal broker](terminal-broker.md) for the signed queue and crash recovery.
 
 Task acceptance and Human cancellation automatically close and archive task-bound workers.
-See [Jobs and task control](task-orchestration.md) for grouping, pause and resume.
+See [Jobs and task control](task-orchestration.md) for grouping and cancellation.
 
 `release_worker` closes and archives an owned task-bound worker after its task ends or is revised away. Its history
 remains, with an archived label, while it disappears from the roster. Its template slot remains occupied until the

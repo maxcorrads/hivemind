@@ -35,6 +35,7 @@ import { needsYouPolicy } from './needs-you-policy.ts';
 import { authorizationRules } from './authorization-rules.ts';
 import { needsYouStalled } from './needs-you-stalled.ts';
 import { uiUsage } from './ui-usage.ts';
+import { dropTaskPauseAndDependencies } from './drop-task-pause-and-dependencies.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -125,6 +126,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 56, name: "authorization_rules", up: authorizationRules },
   { version: 57, name: "needs_you_stalled", up: needsYouStalled },
   { version: 58, name: "ui_usage", up: uiUsage },
+  { version: 59, name: "drop_task_pause_and_dependencies", up: dropTaskPauseAndDependencies },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

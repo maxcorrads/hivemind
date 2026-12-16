@@ -23,11 +23,12 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (22 076, 22 076 and
- * 17 454, after #473 removed assign_task, expand_digest, get_task_timeline, job_event, clear_context and
- * create_channel), so a new tool or a longer definition raises it on purpose, not unnoticed.
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (21 141, 21 141 and
+ * 16 700, after #473 removed assign_task, expand_digest, get_task_timeline, job_event, clear_context and
+ * create_channel, and #474 task dependencies, the reject action, send's traceId and react's present, react's schema now
+ * strict), so a new tool or a longer definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 22_750, brain: 22_750, worker: 17_950 } as const;
+const BUDGET = { 'no role': 21_800, brain: 21_800, worker: 17_200 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

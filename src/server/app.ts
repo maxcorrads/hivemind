@@ -17,6 +17,7 @@ import { installLauncherChannel } from "./launcher-channel.ts";
 import { lastConversations } from "./cli-conversations.ts";
 import { sendAgentMessage } from './agent-send.ts';
 import { parseByteRange } from "./byte-range.ts";
+import { forOpenPagesNeedsYou, forOpenPagesTask } from "./open-pages.ts";
 
 export type AppHooks = {
   /** Trusted listener origin for launched agents' MCP clients, never proxy/request headers. */
@@ -231,13 +232,13 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       cursors: listed.cursors, threads: hive.messageQueries.threadsInChannel(ch.id, roots).map(thread => threadResponseSchema.parse(thread)),
       replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
       firstUnreadSeq: threadId ? undefined : hive.reads.firstUnreadSeq(human, ch.id),
-      task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });
+      task: threadId && hive.tasks.has(threadId) ? forOpenPagesTask(hive.tasks.view(human, threadId)) : undefined });
   });
   ui.get('/channels/:id/tasks', c => c.json(hive.tasks.listForChannel(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
   // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
-  ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
+  ui.get('/needs-you', c => c.json(forOpenPagesNeedsYou(hive.needsYou.view(hive.identity.getAgent('human')))));
   ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
     await requestJson(c.req.raw)) }));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
@@ -297,7 +298,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw), channel = hive.channels.getChannel(c.req.param('id'));
     const originalBody = String(body.body ?? ''), threadId = body.threadId ?? null;
     const messageInput = { channel: channel.id, body: originalBody, requestId: body.requestId, threadId,
-      eventType: body.eventType, traceId: body.traceId, causeMessageId: body.causeMessageId, recipients: body.recipients,
+      eventType: body.eventType, causeMessageId: body.causeMessageId, recipients: body.recipients,
       attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds.map(String) : undefined };
     return c.json({ message: hive.messages.postMessage(human, messageInput) });
   });

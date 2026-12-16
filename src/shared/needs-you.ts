@@ -126,7 +126,6 @@ export type NeedsYouHost = {
  */
 export type NeedsYouRunning = {
   tasks: number;
-  paused: number;
   brains: number;
   workers: number;
   checkpoint: {

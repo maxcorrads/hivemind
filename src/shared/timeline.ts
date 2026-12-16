@@ -3,7 +3,6 @@ import type { AuthorizationOutcome, AuthorizationRequestAction } from './authori
 import type { MessageSource } from './types.ts';
 
 export const traceMetadataSchema = z.object({
-  traceId: z.string().uuid().optional(),
   causeMessageId: z.string().uuid().optional(),
 }).strict();
 

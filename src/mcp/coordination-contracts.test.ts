@@ -30,15 +30,8 @@ test('real stdio MCP preserves HTTP task payloads across client reconnect and en
   const foreign = hive.identity.join({ role: 'brain', project: other.slug });
   const channel = hive.channels.createChannel(brain.agent, { name: 'contract-fixture', type: 'private', memberNames: [worker.agent.name] });
   const contract = { objective: 'Private fixture objective', scope: ['Fixture'], nonGoals: [],
-    acceptanceCriteria: ['Report reviewed result'], dependencies: [] as string[], evidenceSeqs: [] };
-  const prerequisite = hive.tasks.assign(brain.agent, { requestId: 'prerequisite', channel: channel.id, worker: worker.agent.name, contract });
-  for (const [actor, action] of [[worker.agent, { type: 'accept' }],
-    [worker.agent, { type: 'result', result: { summary: 'Prerequisite done', artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } }],
-    [brain.agent, { type: 'review', decision: 'accepted', summary: 'Checked', evidenceSeqs: [] }]] as const)
-    hive.tasks.event(actor, prerequisite.task.id, { requestId: `prerequisite-${action.type}`,
-      expectedRevision: hive.tasks.get(brain.agent, prerequisite.task.id).revision, action });
-  const assigned = hive.tasks.assign(brain.agent, { requestId: 'assign', channel: channel.id, worker: worker.agent.name,
-    contract: { ...contract, dependencies: [prerequisite.task.id] } });
+    acceptanceCriteria: ['Report reviewed result'], evidenceSeqs: [] };
+  const assigned = hive.tasks.assign(brain.agent, { requestId: 'assign', channel: channel.id, worker: worker.agent.name, contract });
   hive.tasks.event(worker.agent, assigned.task.id, { requestId: 'accept', expectedRevision: 1, action: { type: 'accept' } });
   const connect = async (token: string) => {
     const client = new Client({ name: 'coordination-wire-fixture', version: '1' }); clients.push(client);
@@ -63,7 +56,6 @@ test('real stdio MCP preserves HTTP task payloads across client reconnect and en
   assert.deepEqual(await call(first, 'get_task', { taskId: assigned.task.id }), task);
   assert.deepEqual(await call(first, 'get_handoffs', { taskId: assigned.task.id }), handoff);
   assert.equal(task.task.state, 'accepted');
-  assert.deepEqual(task.task.coordination, { dependencies: [{ taskId: prerequisite.task.id, status: 'accepted_complete' }] });
   await first.close();
   const resumed = await connect(worker.token);
   assert.deepEqual(await call(resumed, 'get_task', { taskId: assigned.task.id }), task);

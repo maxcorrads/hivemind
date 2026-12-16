@@ -1,12 +1,11 @@
 import { z } from 'zod';
 import { taskControlSchema } from '../shared/task-control.ts';
-import { TaskCoordination } from './task-coordination.ts';
 import { validated } from '../shared/api-contract.ts';
 import { checkpointFreshness, type HandoffSummary } from '../shared/handoffs.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { TaskStoreDeps } from './services/ports.ts';
 import { agentLabel, BODY_MAX, HiveError, HUMAN_ID, type Agent, type Channel } from '../shared/types.ts';
-import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, taskEventSchema, taskBody, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
+import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, taskEventSchema, taskBody, hashedContract, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
 
 type Row = { id: string; channel_id: string; worker_id: string; dispatch_seq: number; received_at: number | null; snapshot: string };
 type StoredEvent = { message_id: string; task_id: string; request_hash: string };
@@ -15,10 +14,7 @@ const blockReason = (value: unknown): BlockReason | null =>
   typeof value === 'string' && (BLOCK_REASONS as readonly string[]).includes(value) ? value as BlockReason : null;
 
 export class TaskStore {
-  private coordination: TaskCoordination;
-  constructor(private readonly deps: TaskStoreDeps) {
-    this.coordination = new TaskCoordination(deps);
-  }
+  constructor(private readonly deps: TaskStoreDeps) {}
   private get db() { return this.deps.storage.db; }
   private row(id: string): Row {
     const row = this.db.prepare('SELECT * FROM task_records WHERE id = ?').get(id) as Row | undefined;
@@ -46,7 +42,7 @@ export class TaskStore {
     if (!this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(row.channel_id)))
       throw new HiveError(403, 'Cannot read this task');
     const task = JSON.parse(row.snapshot) as TaskSnapshot;
-    return { ...task, coordination: this.coordination.view(actor, task), receivedAt: row.received_at,
+    return { ...task, receivedAt: row.received_at,
       state: task.state === 'sent' && row.received_at !== null ? 'delivered' : task.state };
   }
   /** The task as read by clients: removed participants are labelled "Name (removed)" (never stored). */
@@ -143,9 +139,8 @@ export class TaskStore {
       throw error;
     }
   }
-  private contract(actor: Agent, contract: TaskContract, taskId?: string) {
+  private contract(actor: Agent, contract: TaskContract) {
     this.evidence(actor, contract.evidenceSeqs);
-    this.coordination.validateDependencies(actor, contract, taskId);
   }
   private writable(actor: Agent, worker: Agent, channel: Channel) {
     if (!this.deps.channels.canSeeChannel(actor, channel) || !this.deps.channels.canPost(actor, channel) ||
@@ -158,14 +153,32 @@ export class TaskStore {
    * assignments that a room, before rooms were removed, answered with a task that already existed. Nothing adds to
    * it any more, and its IDs stay reserved.
    */
-  private retry(actor: Agent, requestId: string, hash: string) {
+  private retry(actor: Agent, requestId: string, hash: string, legacyHash?: (dependencies: unknown[]) => string) {
     const old = (this.db.prepare('SELECT message_id, task_id, request_hash FROM task_events WHERE actor_id = ? AND request_id = ?')
       .get(actor.id, requestId) ?? this.db.prepare('SELECT task_id AS message_id, task_id, request_hash FROM task_request_aliases WHERE actor_id = ? AND request_id = ?')
         .get(actor.id, requestId)) as StoredEvent | undefined;
     if (!old) return;
     const task = this.get(actor, old.task_id);
-    if (old.request_hash !== hash) throw new HiveError(409, 'requestId was already used for a different task event');
+    // An assignment or revise from before #474 was hashed with the dependencies it sent (hashedContract).
+    if (old.request_hash !== hash && !(legacyHash && old.request_hash === legacyHash(this.storedDependencies(old.message_id))))
+      throw new HiveError(409, 'requestId was already used for a different task event');
     return { task, message: this.deps.messageQueries.getMessageById(old.message_id), duplicate: true };
+  }
+  /** The dependencies the contract of a stored assign or revise event listed, written before #474; [] for any other. */
+  private storedDependencies(messageId: string): unknown[] {
+    const row = this.db.prepare("SELECT json_extract(envelope,'$.action.contract.dependencies') AS list FROM task_events WHERE message_id = ?")
+      .get(messageId) as { list: string | null } | undefined;
+    const list: unknown = row?.list ? JSON.parse(row.list) : [];
+    return Array.isArray(list) ? list : [];
+  }
+  /**
+   * The dependencies the brain's assignment or revise with one of `requestIds` listed before #474, or []: request_worker
+   * hashed its contract with them.
+   */
+  requestedDependencies(brainId: string, requestIds: string[]): unknown[] {
+    const row = this.db.prepare(`SELECT message_id FROM task_events WHERE actor_id = ? AND request_id IN (${requestIds.map(() => '?').join(',')})
+      ORDER BY rowid LIMIT 1`).get(brainId, ...requestIds) as { message_id: string } | undefined;
+    return row ? this.storedDependencies(row.message_id) : [];
   }
   private transaction<T>(f: () => T): T { return this.deps.storage.transaction(f); }
   private write(actor: Agent, task: TaskSnapshot, envelope: TaskEnvelope, requestId: string, hash: string, initial: boolean) {
@@ -180,13 +193,12 @@ export class TaskStore {
     const target = ['assign', 'revise', 'review'].includes(envelope.action.type) ? task.workerId : task.assignerId;
     const now = Date.now();
     const recipients = JSON.stringify([...new Set([target, ...(envelope.previousWorkerId ? [envelope.previousWorkerId] : []),
-      ...(['launch', 'pause', 'resume', 'cancel', 'hard_stop_requested', 'hard_stopped']
-        .includes(envelope.action.type) ? [task.assignerId, task.workerId] : [])])]);
+      ...(['launch', 'cancel'].includes(envelope.action.type) ? [task.assignerId, task.workerId] : [])])]);
     const seq = this.deps.messages.insertCoordinationMessage({ id, channelId: task.channelId, threadId: initial ? null : task.id,
       authorId: actor.id, body,
-      eventType: ['launch', 'pause', 'resume', 'hard_stop_requested', 'hard_stopped'].includes(envelope.action.type) ? 'progress' :
+      eventType: envelope.action.type === 'launch' ? 'progress' :
         envelope.action.type === 'cancel' ? 'decision' :
-        envelope.action.type === 'block' || envelope.action.type === 'reject' ? 'blocker' :
+        envelope.action.type === 'block' ? 'blocker' :
         envelope.action.type === 'assign' || envelope.action.type === 'revise' ? 'assignment' :
           envelope.action.type === 'review' ? 'decision' :
             envelope.action.type === 'accept' ? 'acknowledgement' :
@@ -200,7 +212,7 @@ export class TaskStore {
     this.db.prepare(`INSERT INTO task_records(id, channel_id, worker_id, dispatch_seq, received_at, snapshot) VALUES (?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET worker_id=excluded.worker_id, dispatch_seq=excluded.dispatch_seq,
         received_at=excluded.received_at, snapshot=excluded.snapshot`)
-      .run(task.id, task.channelId, task.workerId, task.dispatchSeq, task.receivedAt, JSON.stringify(this.record(task)));
+      .run(task.id, task.channelId, task.workerId, task.dispatchSeq, task.receivedAt, JSON.stringify(task));
     this.db.prepare('INSERT INTO task_events(message_id, task_id, actor_id, request_id, request_hash, envelope) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, task.id, actor.id, requestId, hash, JSON.stringify(envelope));
     if (task.jobId) {
@@ -209,10 +221,6 @@ export class TaskStore {
     }
     this.deps.messages.ensureThread(task.id, task.channelId);
     return id;
-  }
-  private record(task: TaskSnapshot) {
-    const { coordination: _coordination, ...record } = task;
-    return record;
   }
   private published(actor: Agent, taskId: string, messageId: string) {
     const task = this.view(actor, taskId), message = this.deps.messageQueries.getMessageById(messageId);
@@ -223,10 +231,12 @@ export class TaskStore {
     if (actor.role !== 'brain') throw new HiveError(403, 'Only a brain can assign a structured task');
     const parsed = assignTaskSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid task assignment: ' + parsed.error.message);
-    const input = parsed.data, hash = this.hash({ assign: input });
+    const input = parsed.data;
+    const hashed = (dependencies?: unknown[]) => this.hash({ assign: { ...input, contract: hashedContract(input.contract, dependencies) } });
+    const hash = hashed();
     let taskId = '', duplicate: ReturnType<TaskStore['retry']>;
     this.transaction(() => {
-      duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
+      duplicate = this.retry(actor, input.requestId, hash, hashed); if (duplicate) return;
       const worker = this.worker(actor, input.worker);
       this.contract(actor, input.contract); this.workerEvidence(worker, input.contract.evidenceSeqs);
       const channel = input.channel ? this.deps.channels.getChannel(input.channel, actor.projectId) : this.deps.channels.openDm(actor, worker.name);
@@ -248,11 +258,14 @@ export class TaskStore {
     if (actor.role !== 'brain' && actor.role !== 'worker') throw new HiveError(403, 'Only task participants submit events');
     const parsed = taskEventSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid task event: ' + parsed.error.message);
-    const input = parsed.data, action = input.action, hash = this.hash({ taskId, event: input });
+    const input = parsed.data, action = input.action;
+    const hashed = (dependencies?: unknown[]) => this.hash({ taskId,
+      event: action.type === 'revise' ? { ...input, action: { ...action, contract: hashedContract(action.contract, dependencies) } } : input });
+    const hash = hashed();
     let messageId = '', duplicate: ReturnType<TaskStore['retry']>;
     this.transaction(() => {
       const task = this.get(actor, taskId);
-      duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
+      duplicate = this.retry(actor, input.requestId, hash, action.type === 'revise' ? hashed : undefined); if (duplicate) return;
       const brainAction = action.type === 'revise' || action.type === 'review';
       if (brainAction ? actor.role !== 'brain' || actor.id !== task.assignerId : actor.role !== 'worker' || actor.id !== task.workerId)
         throw new HiveError(403, 'This event belongs to the assigning brain or the assigned worker');
@@ -260,12 +273,10 @@ export class TaskStore {
       if (input.expectedRevision !== task.revision) throw new HiveError(409, 'Task changed; get_task and use its current revision');
       if (action.type === 'revise' && this.deps.archives.archived(task.channelId)) throw new HiveError(409, 'Cannot revise work in an archived channel');
       const previousWorkerId = task.workerId;
-      if (action.type === 'accept' || action.type === 'result' || (action.type === 'review' && action.decision === 'accepted')) this.coordination.assertReady(task);
       if (action.type === 'revise') {
-        if (task.state === 'paused') throw new HiveError(409, 'Resume or cancel a paused task before revising it');
         const worker = this.worker(actor, action.worker, task.id);
         this.writable(actor, worker, this.deps.channels.getChannel(task.channelId));
-        this.contract(actor, action.contract, task.id); this.workerEvidence(worker, action.contract.evidenceSeqs);
+        this.contract(actor, action.contract); this.workerEvidence(worker, action.contract.evidenceSeqs);
         task.workerId = worker.id; task.workerName = worker.name;
         task.contract = action.contract; task.contractVersion++; task.state = 'sent'; task.result = null; task.review = null;
         delete task.cancellation;
@@ -281,12 +292,11 @@ export class TaskStore {
         }
         task.review = { reviewerId: actor.id, decision: action.decision, summary: action.summary };
         task.state = action.decision === 'accepted' ? 'accepted_complete' : 'changes_requested';
-      } else if (action.type === 'accept' || action.type === 'reject') {
-        if (!(action.type === 'accept' ? ['sent', 'delivered', 'blocked', 'changes_requested'] : ['sent', 'delivered']).includes(task.state)) throw new HiveError(409, 'Task cannot be accepted/rejected in its current state');
-        task.state = action.type === 'accept' ? 'accepted' : 'rejected';
+      } else if (action.type === 'accept') {
+        if (!['sent', 'delivered', 'blocked', 'changes_requested'].includes(task.state)) throw new HiveError(409, 'Task cannot be accepted in its current state');
+        task.state = 'accepted';
       } else {
-        if (!['accepted', 'blocked', 'changes_requested'].includes(task.state) &&
-          !(task.state === 'paused' && action.type === 'checkpoint'))
+        if (!['accepted', 'blocked', 'changes_requested'].includes(task.state))
           throw new HiveError(409, 'Accept the current contract before submitting work');
         if (action.type === 'block') task.state = 'blocked';
         else if (action.type === 'checkpoint') {
@@ -315,7 +325,7 @@ export class TaskStore {
     });
     return duplicate! ?? this.published(actor, taskId, messageId);
   }
-  /** Human task control is a structured task event, fenced by revision and idempotency key. */
+  /** Human task control is a structured task event, fenced by revision and idempotency key: Human cancels a task. */
   control(actor: Agent, taskId: string, raw: unknown) {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human controls tasks');
     const parsed = taskControlSchema.safeParse(raw);
@@ -327,120 +337,17 @@ export class TaskStore {
       duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
       if (input.expectedRevision !== task.revision) throw new HiveError(409, 'Task changed; reload its current revision');
       const action = input.action;
-      if (action.type === 'pause') {
-        if (task.state === 'paused' && action.mode === 'hard' && task.pause?.mode === 'hard' &&
-          task.pause.stopRequestedAt) {
-          this.deps.workerOrchestration.retryHardStop(task.id, task.workerId);
-        } else {
-          if (['accepted_complete', 'cancelled', 'rejected'].includes(task.state) || task.state === 'paused')
-            throw new HiveError(409, 'Task cannot be paused in its current state');
-          const worker = this.deps.identity.getAgent(task.workerId);
-          if (action.mode === 'hard' && (!worker.templateId || worker.pending || worker.archivedAt !== undefined))
-            throw new HiveError(409, 'Hard pause requires a joined task-bound worker');
-          const at = Date.now();
-          task.pause = { mode: action.mode, requestId: input.requestId, previousState: task.state,
-            requestedAt: at, graceUntil: action.mode === 'hard' ? at + 30_000 : null };
-          task.state = 'paused';
-        }
-      } else if (action.type === 'resume') {
-        if (task.state !== 'paused' || !task.pause) throw new HiveError(409, 'Task is not paused');
-        if (task.pause.mode === 'soft') {
-          task.state = task.pause.previousState;
-          delete task.pause;
-        } else {
-          if (!task.pause.closedAt) throw new HiveError(409, 'Worker session must close before hard resume');
-          if (task.pause.resumeRequestId) throw new HiveError(409, 'A resume is already pending');
-          const brain = this.deps.identity.getAgent(task.assignerId);
-          this.deps.launcherQueue.createResume({ requestId: input.requestId, brain, taskId: task.id,
-            agent: this.deps.identity.getAgent(task.workerId) });
-          task.pause.resumeRequestId = input.requestId;
-        }
-      } else {
-        if (['accepted_complete', 'cancelled', 'rejected'].includes(task.state))
-          throw new HiveError(409, 'Task is already finished');
-        task.state = 'cancelled';
-        task.cancellation = { reason: action.reason, at: Date.now() };
-        delete task.pause;
-      }
+      if (['accepted_complete', 'cancelled', 'rejected'].includes(task.state))
+        throw new HiveError(409, 'Task is already finished');
+      task.state = 'cancelled';
+      task.cancellation = { reason: action.reason, at: Date.now() };
       task.revision++;
       messageId = this.write(actor, task, { taskId, channelId: task.channelId, revision: task.revision,
         contractVersion: task.contractVersion, actorId: actor.id, actorRole: 'human', assignerId: task.assignerId,
         workerId: task.workerId, action }, input.requestId, hash, false);
-      if (action.type === 'cancel') this.deps.workerOrchestration.archiveFinishedTask(task.id, task.workerId);
+      this.deps.workerOrchestration.archiveFinishedTask(task.id, task.workerId);
     });
     return duplicate! ?? this.published(actor, taskId, messageId);
-  }
-
-  /** Durable grace sweep: a restart reads the deadline from the task snapshot. */
-  sweepHardPauses(at = Date.now()): number {
-    const rows = this.db.prepare(`SELECT id FROM task_records WHERE json_extract(snapshot,'$.state')='paused'
-      AND json_extract(snapshot,'$.pause.mode')='hard'
-      AND CAST(json_extract(snapshot,'$.pause.graceUntil') AS INTEGER) <= ?
-      AND json_extract(snapshot,'$.pause.stopRequestedAt') IS NULL`).all(at) as { id: string }[];
-    for (const row of rows) this.transaction(() => {
-      const task = this.get(this.deps.identity.getAgent(HUMAN_ID), row.id);
-      if (task.state !== 'paused' || task.pause?.mode !== 'hard' || task.pause.stopRequestedAt ||
-        task.pause.graceUntil == null || task.pause.graceUntil > at) return;
-      this.deps.workerOrchestration.stopForHardPause(task.id, task.workerId);
-      task.pause.stopRequestedAt = at;
-      task.revision++;
-      const requestId = `${task.pause.requestId}.stop`;
-      const messageId = this.write(this.deps.identity.getAgent(HUMAN_ID), task, { taskId: task.id, channelId: task.channelId,
-        revision: task.revision, contractVersion: task.contractVersion, actorId: HUMAN_ID, actorRole: 'human',
-        assignerId: task.assignerId, workerId: task.workerId, action: { type: 'hard_stop_requested' } },
-      requestId, this.hash({ taskId: task.id, requestId }), false);
-      this.deps.storage.afterCommit(() => {
-        this.deps.messages.publishTaskMessage(this.deps.messageQueries.getMessageById(messageId));
-        this.deps.bus.emit('task', this.view(this.deps.identity.getAgent(HUMAN_ID), task.id));
-      });
-    });
-    return rows.length;
-  }
-
-  hardStopCompleted(taskId: string, workerId: string): void {
-    this.transaction(() => {
-      const task = this.get(this.deps.identity.getAgent(HUMAN_ID), taskId);
-      if (task.workerId !== workerId || task.state !== 'paused' || task.pause?.mode !== 'hard' || task.pause.closedAt) return;
-      task.pause.closedAt = Date.now();
-      task.revision++;
-      const requestId = `${task.pause.requestId}.closed`;
-      const messageId = this.write(this.deps.identity.getAgent(HUMAN_ID), task, { taskId, channelId: task.channelId,
-        revision: task.revision, contractVersion: task.contractVersion, actorId: HUMAN_ID, actorRole: 'human',
-        assignerId: task.assignerId, workerId, action: { type: 'hard_stopped' } },
-      requestId, this.hash({ taskId, requestId }), false);
-      this.deps.storage.afterCommit(() => {
-        this.deps.messages.publishTaskMessage(this.deps.messageQueries.getMessageById(messageId));
-        this.deps.bus.emit('task', this.view(this.deps.identity.getAgent(HUMAN_ID), taskId));
-      });
-    });
-  }
-
-  resumeOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
-    this.transaction(() => {
-      const task = this.get(this.deps.identity.getAgent(HUMAN_ID), taskId);
-      if (task.workerId !== workerId || task.state !== 'paused' || task.pause?.resumeRequestId !== requestId) return;
-      if (state === 'launched') {
-        task.state = task.pause.previousState;
-        delete task.pause;
-      } else delete task.pause.resumeRequestId;
-      task.revision++;
-      const eventId = `${requestId}.resume.${state}`;
-      const messageId = this.write(this.deps.identity.getAgent(HUMAN_ID), task, { taskId, channelId: task.channelId,
-        revision: task.revision, contractVersion: task.contractVersion, actorId: HUMAN_ID, actorRole: 'human',
-        assignerId: task.assignerId, workerId, action: { type: 'launch', state, requestId } },
-      eventId, this.hash({ requestId, state }), false);
-      this.deps.storage.afterCommit(() => {
-        this.deps.messages.publishTaskMessage(this.deps.messageQueries.getMessageById(messageId));
-        this.deps.bus.emit('task', this.view(this.deps.identity.getAgent(HUMAN_ID), taskId));
-      });
-    });
-  }
-  canLaunchResume(taskId: string, workerId: string, requestId: string): boolean {
-    const row = this.db.prepare("SELECT snapshot FROM task_records WHERE id=?").get(taskId) as { snapshot: string } | undefined;
-    if (!row) return false;
-    const task = JSON.parse(row.snapshot) as TaskSnapshot;
-    return task.workerId === workerId && task.state === 'paused' && task.pause?.mode === 'hard' &&
-      task.pause.closedAt !== undefined && task.pause.resumeRequestId === requestId;
   }
   /** Native launcher outcomes enter the task thread as durable, server-authored task events. */
   launchOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
@@ -465,7 +372,8 @@ export class TaskStore {
   }
   /**
    * A relaunch with a wider permission profile (docs/worker-templates.md#permissions) enters the task thread like any
-   * launch outcome. The task keeps its state: the worker continues it once it has rejoined.
+   * launch outcome. The task keeps its state: the worker continues it once it has rejoined. So does a resume after a hard
+   * pause that was already starting when pause was removed (#474).
    */
   relaunchOutcome(taskId: string, requestId: string, workerId: string, state: 'launched' | 'failed' | 'expired'): void {
     this.transaction(() => {
@@ -486,8 +394,8 @@ export class TaskStore {
   /**
    * The block the task waits on while it is blocked: the worker's latest block event (its message id) and the reason it
    * gave, if any. A relaunch with a wider profile answers one block (docs/worker-templates.md#permissions): a later
-   * block replaces it, and a pause or resume by Human since (the task may be blocked again after a resume) or a
-   * revision ends it, so the worker blocks again if it still needs something.
+   * block replaces it, and a revision or a cancel since ends it, so the worker blocks again if it still needs something.
+   * So does a pause or resume by Human from before pause was removed (#474), as it did then.
    */
   currentBlock(taskId: string): { messageId: string; reason: BlockReason | null } | null {
     const block = this.db.prepare(`SELECT json_extract(t.snapshot,'$.state') AS state, e.rowid AS at, e.message_id,
@@ -557,7 +465,6 @@ export class TaskStore {
     for (const row of assigned) {
       const task = JSON.parse(row.snapshot) as TaskSnapshot;
       task.state = 'cancelled'; task.cancellation = { reason: `${agent.name} was removed from the hive`, at };
-      delete task.pause;
       task.revision++; task.updatedAt = at;
       this.db.prepare('UPDATE task_records SET snapshot=? WHERE id=?').run(JSON.stringify(task), row.id);
       if (task.jobId) this.deps.jobs?.syncForTask(task.id);
