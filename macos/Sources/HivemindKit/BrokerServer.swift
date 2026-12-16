@@ -886,8 +886,8 @@ public final class BrokerConnection {
         continue
       }
       if let account = launch.account {
-        // Usage is not worth a launch: a tap that cannot be written leaves the session with no `--settings`, and so
-        // with its own status line.
+        // Usage is not worth a launch: a tap that cannot be written leaves the session without it, and so with its own
+        // status line (Hivemind's own settings file still goes to `--settings`).
         if let tap {
           do {
             var values = fileEnvironment?.dictionary ?? [:]

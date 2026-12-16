@@ -22,9 +22,11 @@ try {
   await capture('tasks');
   await page.goto(`${origin}/#/c/${shipping.id}`);
   await page.getByRole('button', { name: 'Settings for Paperplane', exact: true }).click();
-  await page.getByRole('button', { name: 'Worker templates…', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Worker templates for Paperplane' }).getByText('Focused verification', { exact: true }).waitFor();
-  await capture('worker-templates', page.getByRole('dialog', { name: 'Worker templates for Paperplane' }));
+  await page.getByRole('button', { name: /^Worker templates/ }).click();
+  const templatesSheet = page.getByRole('dialog', { name: 'Worker templates for Paperplane' });
+  // The comparison table shows once the statistics are in.
+  await templatesSheet.getByRole('rowheader', { name: 'Focused verification', exact: true }).waitFor();
+  await capture('worker-templates', templatesSheet);
   for (const agent of agents.filter(agent => agent.role !== 'human'))
     agent.terminalSession = `hm-paperplane-${agent.name.toLowerCase()}`;
   await installTerminalDemo(page, { agents, project, now });

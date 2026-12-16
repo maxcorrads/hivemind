@@ -236,16 +236,18 @@ reserved worker records them in `agents.template_snapshot`, whoever started it; 
 `launch_requests.template_snapshot`, at request and again at dispatch, as Human may edit the template while the launch
 waits, and statistics use what Hivemind Server.app actually started. **From a template…** sends the revision it built
 the command from, and the reservation is refused when the template changed since (see
-[Reserved workers](identity-lifecycle.md#reserved-workers)). A hard resume records the revision it relaunched with.
+[Reserved workers](identity-lifecycle.md#reserved-workers)). A [relaunch](#the-projects-maximum-and-relaunches) records
+the revision it relaunched with.
 
 The editor shows one row for all revisions and one per revision, newest first, with its settings; the current revision
-is marked. A task goes to the revision its workers ran: what each worker started with, and what each hard resume that
-launched relaunched with. A worker that never ran on the task (its launch failed, or it posted no task event and no
-longer has the task) adds nothing; a failed resume adds nothing either. A task whose workers ran more than one revision,
-after a hard resume of an edited template or a replacement started from another revision, belongs to no single
-revision: it counts in **Several revisions** (`mixed`) and in the all-revisions row, once. Workers and launches from
-before Hivemind recorded the revision form one row, **Earlier launches**, shown with the template's current settings; a
-task that one of them and a worker that recorded its revision both ran counts in **Several revisions**.
+is marked. A task goes to the revision its workers ran: what each worker started with, and what each relaunch that
+launched relaunched with (before #474, a resume after a hard pause too). A worker that never ran on the task (its launch
+failed, or it posted no task event and no longer has the task) adds nothing; a failed relaunch adds nothing either. A
+task whose workers ran more than one revision, after a relaunch of an edited template or a replacement started from
+another revision, belongs to no single revision: it counts in **Several revisions** (`mixed`) and in the all-revisions
+row, once. Workers and launches from before Hivemind recorded the revision form one row, **Earlier launches**, shown with
+the template's current settings; a task that one of them and a worker that recorded its revision both ran counts in
+**Several revisions**.
 
 **Account usage.** Not available. Hivemind keeps only the latest usage reading of each [account](accounts.md#usage),
 not a history, and an account's usage is shared by every agent that runs under it, so the part one template's tasks

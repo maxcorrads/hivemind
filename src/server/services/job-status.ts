@@ -22,6 +22,8 @@ type StatusRow = { shown: string; phase: string; since: number };
 type Phase = JobTaskPhase | JobTaskOutcome;
 
 // The partial indexes' own expressions (migration 64), so SQLite reads them instead of every job, task or event.
+// idx_jobs_open still names `paused`, which no job holds since migration 72 (#474): SQLite uses a partial index only
+// for a WHERE that repeats its own, so the open jobs are read as it says.
 const OPEN_JOB = "j.state IN ('active','paused')";
 const OPEN_TASK = "json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')";
 const NOT_CHECKPOINT = "json_extract(e.envelope,'$.action.type') <> 'checkpoint'";
