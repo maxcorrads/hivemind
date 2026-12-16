@@ -225,8 +225,11 @@ test("migration 70 moves replies an older build nested under a reply to their ro
   assert.equal(thread().includes(addressed.id), false, "before: the jump's thread does not hold its target");
   const kept = () => ({ messages: listRows(f.hive, "messages", { columns: ["id", "seq", "body"] }), receipts: listRows(f.hive, "message_reads") });
   const before = kept();
+  const revision = () => f.hive.reads.readSnapshot(f.human).readRevision;
+  const unmoved = revision();
 
   rerunMigration(f.hive, "flatten_nested_replies");
+  assert.equal(revision(), unmoved + 1, "moving the replies moves the read revision, once");
   for (const nested of [progress, deeper, addressed])
     assert.equal(readValue(f.hive, "messages", "thread_id", { id: nested.id }), task.id, "every nested reply is now the root's");
   assert.equal(readValue(f.hive, "messages", "thread_id", { id: reply.id }), task.id);
@@ -238,6 +241,7 @@ test("migration 70 moves replies an older build nested under a reply to their ro
   assert.ok([progress.id, deeper.id, addressed.id].every((id) => thread().includes(id)), "the root's thread holds them all");
   rerunMigration(f.hive, "flatten_nested_replies");
   assert.deepEqual(kept(), before, "running it again changes nothing");
+  assert.equal(revision(), unmoved + 1, "not even the read revision");
 });
 
 test("mark unread answers where the divider now starts, passing over settled roots; settled roots are asked by id", async (t) => {

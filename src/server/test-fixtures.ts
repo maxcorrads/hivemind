@@ -249,9 +249,12 @@ export function seedMessages(owner: DbOwner, messages: Iterable<MessageSeed>): n
 
 /**
  * Inserts `count` plain messages by `authorId` in `channelId` with one statement, oldest first, with ids `${idPrefix}1`
- * up to `${idPrefix}${count}`: a backlog far larger than `seedMessages` fills quickly.
+ * up to `${idPrefix}${count}`: a backlog far larger than `seedMessages` fills quickly. A count of 0 inserts none.
  */
 export function seedMessageBacklog(owner: DbOwner, input: { channelId: string; authorId: string; count: number; idPrefix: string }): void {
+  if (!Number.isSafeInteger(input.count) || input.count < 0) throw new RangeError(`count must be a whole number, not ${input.count}`);
+  // The recursive count starts at 1 whatever its limit.
+  if (input.count === 0) return;
   dbOf(owner).prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
     INSERT INTO messages (id, channel_id, author_id, body, created_at) SELECT ? || i, ?, ?, 'backlog', i FROM n`)
     .run(input.count, input.idPrefix, input.channelId, input.authorId);
