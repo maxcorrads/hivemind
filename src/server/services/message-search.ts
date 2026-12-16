@@ -31,6 +31,16 @@ export type SearchScope = {
 export type SearchRow = { id: string; seq: number; channelName: string; channelType: ChannelType };
 const HIT = "m.id, m.seq, c.name AS channelName, c.type AS channelType";
 
+/**
+ * SQL over a message `m`, with one LIKE parameter: a file its question set names on a question or an option matches
+ * by name. A set's files show on its card only while their message is in the set's channel (a thread that moved left
+ * a file posted outside it behind), so only those match, as only those show.
+ */
+const QUESTION_FILE_MATCH = `SELECT 1 FROM question_sets qs, json_tree(qs.questions) ref
+  JOIN attachments qa ON qa.id = ref.value JOIN messages qm ON qm.id = qa.message_id
+  WHERE qs.message_id = m.id AND ref.type = 'text' AND ref.path LIKE '%.attachmentIds'
+    AND qm.channel_id = m.channel_id AND qa.name LIKE ? ESCAPE '\\'`;
+
 /** True when the trigram index can serve `token`: it has at least one trigram. */
 export function isIndexedTerm(token: string): boolean {
   return [...token].length >= SEARCH_INDEXED_MIN;
@@ -71,7 +81,8 @@ type Term = { token: string; like: string; agentIds: string[]; seq: number | nul
  * Finds the newest messages in `scope` that match every token, below `before`, at most `limit` (newest first).
  *
  * A message matches a token when the token is a case-insensitive (ASCII) substring of its body, author name, channel
- * name, an attachment name, a reaction, or the name of an agent it mentions, or, for digits, equals its seq. The exact
+ * name, an attachment name, the name of a file its question set names (in the set's channel), a reaction, or the name
+ * of an agent it mentions, or, for digits, equals its seq. The exact
  * check is the LIKE of before, with one correction: a mention is an agent id listed in the message's mentions, where
  * the LIKE search took any agent whose id merely occurs in that text. The index only narrows which messages the check
  * runs on:
@@ -95,9 +106,10 @@ export function findMessages(db: DatabaseSync, tokens: readonly string[], scope:
     const arms = [
       `m.body LIKE ? ESCAPE '\\'`, `a.name LIKE ? ESCAPE '\\'`, `c.name LIKE ? ESCAPE '\\'`,
       `EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.name LIKE ? ESCAPE '\\')`,
+      `EXISTS (${QUESTION_FILE_MATCH})`,
       `EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.emoji LIKE ? ESCAPE '\\')`,
     ];
-    args.push(like, like, like, like, like);
+    args.push(like, like, like, like, like, like);
     if (term.agentIds.length) {
       arms.push(`EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(m.mentions) THEN m.mentions END) j
         WHERE j.value IN (SELECT value FROM json_each(?)))`);
@@ -125,14 +137,20 @@ export function findMessages(db: DatabaseSync, tokens: readonly string[], scope:
       JOIN messages m ON m.seq = f.rowid JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
       WHERE messages_fts MATCH ? AND f.rowid < ? AND ${where}
       ORDER BY f.rowid DESC LIMIT ?`).all(match, before, ...args, take) as SearchRow[];
+    // A question set also matches by the files it names that were sent earlier, in other messages, which the index
+    // holds under those messages only (fix-needsyou): the few question sets are checked apart, each message read by its
+    // id (`+m.seq` keeps it a lookup by id).
+    const sets = db.prepare(`SELECT ${HIT} FROM question_sets qs
+      CROSS JOIN messages m ON m.id = qs.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
+      WHERE +m.seq < ? AND ${where} ORDER BY m.seq DESC LIMIT ?`).all(before, ...args, take) as SearchRow[];
     // A term of digits also matches the message with that seq, which the index cannot know.
     const extra = terms.filter(term => term.seq !== null && isIndexedTerm(term.token)).map(term => term.seq!);
-    if (!extra.length) return indexed;
-    const listed = db.prepare(`SELECT ${HIT} FROM messages m
+    if (!extra.length && !sets.length) return indexed;
+    const listed = extra.length ? db.prepare(`SELECT ${HIT} FROM messages m
       JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
       WHERE m.seq IN (SELECT value FROM json_each(?)) AND m.seq < ? AND ${where}
-      ORDER BY m.seq DESC LIMIT ?`).all(JSON.stringify(extra), before, ...args, take) as SearchRow[];
-    const merged = new Map([...indexed, ...listed].map(row => [row.seq, row]));
+      ORDER BY m.seq DESC LIMIT ?`).all(JSON.stringify(extra), before, ...args, take) as SearchRow[] : [];
+    const merged = new Map([...indexed, ...listed, ...sets].map(row => [row.seq, row]));
     return [...merged.values()].sort((x, y) => y.seq - x.seq).slice(0, take);
   }
   // Short terms only, or the index not filled yet. `+m.channel_id` keeps SQLite on the seq order, so the scan stops at

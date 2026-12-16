@@ -212,6 +212,21 @@ test("a search of three characters or more reads the index, never a scan of mess
   mock.mock.restore();
 });
 
+test("through the index too, a question set is found by a file it names that was sent earlier, in another message", async t => {
+  const hive = setup(t);
+  const { human, brain, worker } = await corpus(hive);
+  const project = hive.projects.getProject(brain.projectId!);
+  const general = hive.channels.getChannel("general", brain.projectId);
+  // As the MCP flow does: the file is sent first, then named by id in ask_human. The index holds it under its send.
+  const file = await hive.files.createFileFromBytes(worker, { name: "zebra-schema.png", mime: "image/png", bytes: new TextEncoder().encode("png") });
+  const sent = hive.messages.postMessage(worker, { channel: general.id, body: "", attachmentIds: [file.id] });
+  const asked = hive.questions.ask(brain, { channel: general.id, questions: [{ question: "Which schema should ship?", header: "Schema",
+    attachmentIds: [file.id], options: [{ label: "This one", description: "As drawn" }, { label: "Another", description: "Redraw it" }] }] });
+  const result = hive.messageQueries.searchMessages(human, { q: "zebra-schema", project: project.slug });
+  assert.deepEqual(result.hits.map(hit => hit.seq), [asked.seq, sent.seq], "the set and the send, newest first");
+  assert.deepEqual(result.hits[0]!.attachments, ["zebra-schema.png"], "the set's hit lists the file its card shows");
+});
+
 test("the index follows inserts, edits, moves, renames and deletes", async t => {
   const hive = setup(t);
   const { human, brain, worker, posted, general } = await corpus(hive);

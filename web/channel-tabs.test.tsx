@@ -9,7 +9,8 @@ import { Hive } from '../src/server/hive.ts';
 import { createApp } from '../src/server/app.ts';
 import type { TestContext } from 'node:test';
 import { App } from './App.tsx';
-import { NATIVE_EVENT } from './native-bridge.ts';
+import { NATIVE_EVENT, TERMINAL_EVENT } from './native-bridge.ts';
+import { resetTerminalHub } from './use-terminal.ts';
 
 const window = new Window({ url: 'http://localhost/' });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement,
@@ -85,7 +86,7 @@ async function mountHive(t: TestContext, hash: (fixture: { room: string; task: s
   });
   await act(async () => root.render(<App />));
   const cards = () => [...host.querySelectorAll('.task-view-card h3')].map(item => item.textContent);
-  return { host, room, task, taskDm, dm, project, other: other.slug, elsewhere: elsewhere.id, cards };
+  return { host, hive, brain, room, task, taskDm, dm, project, other: other.slug, elsewhere: elsewhere.id, cards };
 }
 
 test('a channel has no Tasks tab; its old tasks link opens the project Tasks view filtered to it, and the filter is remembered', async t => {
@@ -168,4 +169,39 @@ test('a project tile never lands on a channel of another project, and an old lin
   assert.equal(views[project], `/c/${room.id}`, 'the project keeps its last settled view');
   const filters = JSON.parse(localStorage.getItem('hivemind-task-channels') ?? '{}') as Record<string, string>;
   assert.equal(filters[project], room.id, 'and its own channel filter');
+});
+
+test('a DM behind its Terminal tab acknowledges nothing; showing Messages again reads what arrived meanwhile', async t => {
+  resetTerminalHub();
+  t.after(() => resetTerminalHub());
+  const { host, hive, brain, dm, project } = await mountHive(t, ({ dm }) => `/c/${dm}`, { native: true });
+  const human = hive.identity.getAgent('human');
+  const forYou = () => hive.reads.readSnapshot(human).forYou?.[dm.id] ?? 0;
+  const fromApp = (detail: object) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
+  // Hivemind.app started with this window: receipts may flow.
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(NATIVE_EVENT, { detail: { command: 'start' } })); });
+  // The brain runs in a tmux session the broker lists: the DM has Messages and Terminal tabs.
+  await fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+  await fromApp({ type: 'sessions', items: [{ name: `hm-${project}-${brain.name.toLowerCase()}`, project, agent: brain.name, alive: true,
+    attached: 0, createdAt: 1 }] });
+  const tab = (name: string) => [...host.querySelectorAll<HTMLButtonElement>('main [role=tab]')].find(item => item.textContent === name);
+  await until(() => Boolean(tab('Terminal')), 'the DM offers its Terminal tab');
+  const text = () => host.querySelector('main .channel-messages .stream')?.textContent ?? '';
+
+  // Read while shown.
+  await act(async () => { hive.messages.postMessage(brain, { channel: dm.id, body: 'Seen on screen' }); });
+  await until(() => text().includes('Seen on screen'), 'the message shows');
+  await until(() => forYou() === 0, 'a message on screen is read');
+
+  // Behind the Terminal tab the stream stays mounted and takes new messages, but none is read.
+  await act(async () => tab('Terminal')!.click());
+  await until(() => host.querySelector<HTMLElement>('main .channel-messages')!.hidden === true, 'Terminal hides the messages');
+  await act(async () => { hive.messages.postMessage(brain, { channel: dm.id, body: 'Posted while the terminal shows' }); });
+  await until(() => text().includes('Posted while the terminal shows'), 'the hidden stream takes the message');
+  for (let i = 0; i < 10; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.equal(forYou(), 1, 'a message behind the Terminal tab stays For you');
+
+  // Messages again: what arrived meanwhile is on screen now, and read.
+  await act(async () => tab('Messages')!.click());
+  await until(() => forYou() === 0, 'showing Messages reads it');
 });

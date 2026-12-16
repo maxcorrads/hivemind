@@ -223,6 +223,29 @@ test('a session replaced under the same name withdraws the panel\'s confirmation
   } finally { await f.cleanup(); }
 });
 
+test('Open terminal closes when the session it opened for is replaced under the same name, and never follows the new one', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  const listed = (createdAt: number) => f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
+    alive: true, attached: 0, createdAt }] });
+  const sheet = () => f.host.querySelector('[role="dialog"][aria-label="Terminals"]');
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await listed(1_000);
+    await f.click('Open terminal');
+    assert.ok(sheet(), 'the sheet opens on the session');
+    await listed(1_000);
+    await f.settle();
+    assert.ok(sheet(), 'the same session keeps it open');
+    // The session ends and another takes its name: the panel now names the new one, but the sheet was for the old.
+    await listed(2_000);
+    await f.settle();
+    assert.equal(sheet(), null, 'the sheet closes rather than attach to the replacement');
+    await f.click('Open terminal');
+    assert.ok(sheet(), 'opened again, it is for the new session');
+  } finally { await f.cleanup(); }
+});
+
 test('Stop ends only the exact session confirmed, and a confirmation goes stale when another takes its name', async () => {
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);

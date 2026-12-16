@@ -139,8 +139,9 @@ Hivemind Server menu if it is not on your `PATH`. For a data folder chosen in th
    during it. It checks the backup first (complete, a schema this Hivemind can open). It then moves the current
    database, with its `-wal`, `-shm` and `-journal` files, into a new private folder of its own,
    `~/.hivemind-backups/before-restore-<UTC time>/`, so that no file of another database stays beside the restored one
-   (SQLite would apply it to the restored file and damage it) and no earlier restore's folder is touched. If a move or
-   the copy fails, it puts back what it moved and nothing is restored. Then it copies the backup's `hive.db` in, private
+   (SQLite would apply it to the restored file and damage it) and no earlier restore's folder is touched. If a move, a
+   folder sync or the copy fails, it puts back what it moved and nothing is restored; a file it cannot put back is
+   named, with the folder it is still in. Then it copies the backup's `hive.db` in, private
    (`0600`), and opens it once as the server will. It prints where the replaced database went: keep that folder until the
    restored hive works as you expect; no backup run removes it.
 4. **Leave the rest of the data folder as it is**, `launcher-queue.key` and `files/` above all: the attachments of
@@ -196,6 +197,13 @@ The schema has a single source: the ordered, versioned migrations in `src/server
 - Migration 67 (`brain_approvals`, #467) adds five nullable columns to `question_sets` for [Brain approves](authorization-rules.md#brain-approves): `approver_id` (the brain that assigned the task, when the rules leave a worker's authorization request to it), `escalated_at` and `escalation` (when and why such a request went to Human instead: `timeout` or `offline`), `decision_reason` (the reason the brain gave with its decision) and `contract_version` (the task contract a worker's request in its task's thread was asked under; the request closes when that contract is replaced). It writes no value, so every existing set stays Human's and bound as before.
 - Migration 68 (`message_search_index`, #460) adds `messages_fts`, the FTS5 index of [message search](search.md), with its shadow tables and the triggers on messages, attachments, reactions, agents and channels that keep it current, and `message_search_backfill`, one row recording that the messages stored before the upgrade are not indexed yet. It changes no existing row and takes milliseconds. The server then indexes those messages in the background, in batches of at most 256 KB of text, merges the index and deletes the row; search works meanwhile, without the index. On a copy of a real hive with 182,000 messages (573 MB) the backfill was done about 40 seconds after the start and the index 105 MB. The index needs SQLite with FTS5: Hivemind needs Node 24, and on a Node whose SQLite has no FTS5 (22.15 and older) it refuses to start before writing anything.
 - Migration 69 (`launch_session_created_at`, #481) adds the nullable `launch_requests.session_created_at` column: the tmux creation time of the session a launch started, as Hivemind Server.app reports it, so the launch's [session close](task-orchestration.md#human-actions) stops exactly that session and never a later one that took its name. It writes no value: a launch from before the upgrade is closed by its session name, as before. Nothing is deleted.
+- Migration 70 (`flatten_nested_replies`, fix-readstate) moves each reply an older build stored under another reply (any depth down) to
+  its thread's root, as replies are posted since #461 ([threads are one level deep](unread-navigation.md#settled-task-threads)):
+  such a reply now settles with its root's task and opens in the root's thread, where the jump to it lands. Only
+  `messages.thread_id` changes; ids, sequence numbers, read receipts and the timeline's provenance stay. It changes no
+  schema. An older build refuses the upgraded database: to go back, stop Hivemind and restore the home backed up
+  before the upgrade.
+- Migration 71 (`agent_resumed_launch`, #482) adds the nullable `agents.resumed_launch` column for [resuming a template worker](worker-templates.md#resuming-a-template-worker): what Human's latest resume from the apps started the worker with (JSON `{at, settings}`), so its next resume, `whoami` and its standing orders read the profile it runs with. It writes no value. From this release on, `template_snapshot` also records the template's CLI flags, permission profile and account (JSON fields, no column).
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
@@ -259,7 +267,7 @@ Roster queries scope non-Human agents by project before hydration, using indexed
 
 The regression suite also exercises 33,000 visible channels, 600-message waits, an unrelated 10,000-message backlog, fresh/legacy/repeated startup, private/brains/project isolation, invitation and restart. Recipient ledgers, bounded delivery/ACK semantics, whole-snapshot queue projections and p50/p95 latency measurement remain separate work; this change does not introduce a competing inbox ledger or change history pagination semantics.
 
-Message search reads an FTS5 index of every message (`messages_fts`, migration 58) kept current by triggers; its
+Message search reads an FTS5 index of every message (`messages_fts`, migration 68) kept current by triggers; its
 shadow tables are part of `hive.db` and are copied, restored and backed up with it. See [Message search](search.md).
 
 API and transport input bounds, deadlines and upgrade compatibility are documented in [API boundaries](api-boundaries.md).

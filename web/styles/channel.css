@@ -156,6 +156,10 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 .question-files { display: grid; gap: 2px; margin: 12px 0 0; }
 .question-files > small { font-size: 12px; font-weight: 600; color: var(--mute); }
 .question-option .att-strip { margin-top: 4px; }
+/* A label that carries a choice (Submit: …) or a project's name (Approve and always allow in …) wraps within the card
+   rather than run past its edge: the button grows in height, never past the card's width. */
+.question-card .card-actions .btn { max-width: 100%; height: auto; min-height: 30px; padding-block: 4px; line-height: 1.35;
+  white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .question-card .card-actions .answer-attach { gap: 6px; padding: 2px 8px; font-size: 12.5px; }
 .question-card .card-actions .pending-files { flex: 1 0 100%; order: 1; margin: 0; }
 .question-card .card-actions small { color: var(--mute); }

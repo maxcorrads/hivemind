@@ -7,7 +7,8 @@ import type { ThreadPane } from "./use-thread-pane.ts";
  * (Re)loads the selected channel and thread whenever the selection or the
  * connection changes, and acknowledges only the panes React committed for it.
  */
-export function useConversationLoads({ selectedChannelId, threadId, missingChannel, searching, hive, channel, thread, setErr, receipts = true }: {
+export function useConversationLoads({ selectedChannelId, threadId, missingChannel, searching, hive, channel, thread, setErr, receipts = true,
+  channelShown = true }: {
   selectedChannelId: string | null;
   threadId: string | null;
   missingChannel: boolean;
@@ -19,6 +20,8 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   setErr: (error: string) => void;
   /** False while nothing may be acknowledged yet: the start has not settled where it lands. */
   receipts?: boolean;
+  /** False while the channel's messages are mounted but hidden (a DM's Terminal tab): nothing in them is seen. */
+  channelShown?: boolean;
 }) {
   const { channelReads, threadReads, reconnectTick } = hive;
   const { pane, setPane, channelLoad, channelJournal, channelRefreshIntent, loadChannel } = channel;
@@ -45,13 +48,15 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   }, [threadId, selectedChannelId, missingChannel, loadThread, reconnectTick]);
 
   // A read receipt is sent only after React committed a pane belonging to the
-  // current selection, and once the start has settled where it lands. HTTP GETs
-  // and obsolete panes cannot acknowledge content.
+  // current selection, once the start has settled where it lands, and while the
+  // channel's messages are on screen. HTTP GETs, obsolete and hidden panes cannot
+  // acknowledge content; showing a hidden pane again acknowledges what it holds.
   useEffect(() => {
-    const valid = receipts && !searching && !missingChannel && selectedChannelId && pane?.channel.id === selectedChannelId && pane.threadId === null;
+    const valid = receipts && channelShown && !searching && !missingChannel && selectedChannelId &&
+      pane?.channel.id === selectedChannelId && pane.threadId === null;
     channelReads.current?.update(valid ? { channelId: selectedChannelId, threadId: null } : null,
       valid ? pane.messages.filter((m) => m.authorId !== "human").map((m) => m.seq) : []);
-  }, [pane, selectedChannelId, missingChannel, searching, reconnectTick, receipts]);
+  }, [pane, selectedChannelId, missingChannel, searching, reconnectTick, receipts, channelShown]);
   useEffect(() => {
     const valid = receipts && !missingChannel && selectedChannelId && threadId && threadPane?.channel.id === selectedChannelId && threadPane.threadId === threadId;
     threadReads.current?.update(valid ? { channelId: selectedChannelId, threadId } : null,

@@ -5,16 +5,17 @@ import {
   accountDriverForSoftware, accountEnvironmentConflict, type AccountDriver, type AgentAccount, type LaunchAccount,
 } from "../src/shared/accounts.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import { codexSessionTitle, type LaunchCommand, type LaunchContext } from "../src/shared/launch-prompt.ts";
+import { codexSessionTitle, softwareFamily, type LaunchCommand, type LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { LaunchPermissionsView, TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
+import type { TemplateLaunchSettings, TemplateResume } from "../src/shared/recorded-launch.ts";
 import { ownedLiveSession, ownsSession } from "./agent-runtime.ts";
 import { api, type AccountsView } from "./api.ts";
 import { launchWithClone, RELAUNCH_GAP_MS, type CloneHub, type CloneUi } from "./CloneLaunch.tsx";
 import { emptyTune, keptEnvironment, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import { terminalSessionLaunchProblem, type RecoveredSession, type TerminalSessionLaunch } from "./native-bridge.ts";
 import {
-  conversationAccounts, conversationProblem, profileNow, recoveredProfile, resolvedAccountProblem, resumeSeat, sheetProfile, taskBound,
-  withConversation, type ProfiledSeat,
+  conversationAccounts, conversationProblem, profileNow, recoveredProfile, resolvedAccountProblem, resumedSettings, resumeSeat,
+  sheetProfile, templateShared, unpinnedAccount, withConversation, type ProfiledSeat, type SeatSettings,
 } from "./resume-launch.ts";
 import { accountOutcome } from "./TemplateLaunch.tsx";
 import { agentTerminalSession, type TerminalHub, type TerminalState } from "./use-terminal.ts";
@@ -22,7 +23,8 @@ import { agentTerminalSession, type TerminalHub, type TerminalState } from "./us
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind Server.app records the sessions that run, and
 // after a restart of the app, the Mac or a host it offers the ones that are gone. The page maps each to its employee
 // and resumes the ones Human picks where they ran: on their host, with their account, their permission profile and
-// their last conversation, through the same command, account resolution and broker launch as Resume same agents.
+// their last conversation, through the same command, account resolution and broker launch as Resume same agents. A
+// worker started from a template resumes with the settings it was running with (docs/worker-templates.md#resuming-a-template-worker).
 
 /** A lost session and the employee it ran. */
 export type RecoveredAgent = { agent: Agent; session: RecoveredSession };
@@ -107,10 +109,12 @@ export function resumedByDefault(agent: Agent, work: AgentWork | undefined): boo
 }
 
 /**
- * How each employee's resume went, by agent id: `started` runs again (its session created, or found running), and the
- * cards to remember are those of the sessions created, with what they started with.
+ * How each employee's resume went, by agent id, and the cards to remember for the sessions it created. `notes`: what
+ * went wrong after a start (a template worker's settings that could not be recorded).
  */
-export type RecoveryResult = { failed: Record<string, string>; started: string[]; tunes: Record<string, Tune> };
+export type RecoveryResult = { failed: Record<string, string>; started: string[]; tunes: Record<string, Tune>; notes: Record<string, string> };
+
+const CLI_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
 
 const DAY_MS = 24 * 3_600_000;
 
@@ -142,11 +146,13 @@ function batches<T extends { launch: TerminalSessionLaunch }>(seats: readonly T[
  * host it ran on (this Mac's from the server's scan, a host's from the broker's, looking back to when its session
  * started), the account it started under pinned unless the conversation lives in another account's folder, its Resume
  * card's software, model and environment (else the sheet's), and the permission profile its lost session started with
- * (recoveredProfile, as Human chose it: the project's permission maximum limits brains only; a task-bound worker's as
- * the server has it right before each batch, docs/worker-templates.md#launch-agent). One whose conversation is not found,
- * or whose account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same
- * agents. The others start in the background, in batches the app takes, a missing project folder on a host cloned
- * once Human agrees.
+ * (recoveredProfile, as Human chose it: the project's permission maximum limits brains only). A worker started from a
+ * template runs exactly the plan the offer showed (`plans`, docs/worker-templates.md#resuming-a-template-worker), its
+ * recorded permission profile included, never its card's or the sheet's settings, and only its own CLI's conversation;
+ * once its session is created the server records what it started with (#482). One whose conversation is not found,
+ * whose account cannot be checked, or whose plan is missing or cannot run, does not start: it says why in `failed`, and
+ * Human chooses in Resume same agents. The others start in the background, in batches the app takes, a missing project
+ * folder on a host cloned once Human agrees.
  */
 export async function resumeRecovered(input: {
   picked: readonly RecoveredAgent[];
@@ -156,6 +162,8 @@ export async function resumeRecovered(input: {
   accounts: AccountsView | null;
   settings: LaunchSettings;
   clone: CloneUi;
+  /** What each template worker resumes with, by agent id: the plans the offer showed. */
+  plans?: Readonly<Record<string, TemplateResume>>;
   progress?: (text: string) => void;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<RecoveryResult> {
@@ -164,11 +172,25 @@ export async function resumeRecovered(input: {
   const failed: Record<string, string> = {};
   const hostLabel = (id: string) => id ? input.hosts.find(entry => entry.id === id)?.label ?? "a host that is no longer configured" : "This Mac";
   const chooseInSheet = "Choose one, or a new conversation, in Launch agent → Resume same agents.";
+  // A template worker runs the settings shown, or does not start.
+  const templateSettingsOf = new Map<string, TemplateLaunchSettings>();
+  for (const { agent } of picked) {
+    if (agent.role !== "worker" || !agent.templateId) continue;
+    const plan = input.plans?.[agent.id];
+    if (!plan) failed[agent.id] = "The settings it was running with could not be read. Try again.";
+    else if (!plan.settings) {
+      failed[agent.id] = plan.currentRevision === null
+        ? "Its launch did not record every setting it ran with, and its template was deleted: it cannot resume from here."
+        : "Its launch did not record every setting it ran with: choose Use the template's current settings to resume it.";
+    } else templateSettingsOf.set(agent.id, plan.settings);
+  }
 
   // Each one's last conversation, looked for only where it ran, as far back as its session ran.
   input.progress?.("Looking for the last conversations…");
   const byHost = new Map<string, RecoveredAgent[]>();
-  for (const entry of picked) byHost.set(entry.session.host ?? "", [...byHost.get(entry.session.host ?? "") ?? [], entry]);
+  for (const entry of picked) {
+    if (!failed[entry.agent.id]) byHost.set(entry.session.host ?? "", [...byHost.get(entry.session.host ?? "") ?? [], entry]);
+  }
   const conversations: Record<string, CliConversation> = {};
   await Promise.all([...byHost].map(async ([host, entries]) => {
     const fail = (message: string) => { for (const { agent } of entries) failed[agent.id] = message; };
@@ -214,11 +236,12 @@ export async function resumeRecovered(input: {
     view = await permissionsNow();
   } catch (error) {
     for (const { agent } of picked) failed[agent.id] ??= String((error as Error).message);
-    return { failed, started: [], tunes: {} };
+    return { failed, started: [], tunes: {}, notes: {} };
   }
 
   type Seat = ProfiledSeat & { agent: Agent; tune: Tune; software: string; pin: string; launch: TerminalSessionLaunch;
-    build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand };
+    build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand;
+    resumed?: { settings: TemplateLaunchSettings; seat: SeatSettings } };
   const seats: Seat[] = [];
   for (const { agent, session } of picked) {
     if (failed[agent.id]) continue;
@@ -231,28 +254,39 @@ export async function resumeRecovered(input: {
       failed[agent.id] = `Its last conversation was not found on ${hostLabel(host)}. ${chooseInSheet}`;
       continue;
     }
-    const stored = settings.tunes[agent.name] ?? emptyTune();
+    const template = templateSettingsOf.get(agent.id) ?? null;
+    // A template worker's card adds nothing of its own CLI, model or effort: it runs the plan shown.
+    const stored = template ? { ...settings.tunes[agent.name] ?? emptyTune(), software: "", model: "", effort: "" }
+      : settings.tunes[agent.name] ?? emptyTune();
+    const shared = template ? templateShared(settings, template) : settings;
+    if (template && found.cli && found.cli !== softwareFamily(template.software)) {
+      failed[agent.id] = `Its last conversation is a ${CLI_NAMES[found.cli]} one, and it resumes with ${template.software}. ${chooseInSheet}`;
+      continue;
+    }
     // The account it started under (else the one it last ran under), while the catalog still has it.
     const known = (id: string | undefined) => id && catalog?.some(account => account.id === id &&
       (!session.driver || id !== session.account || account.driver === session.driver)) ? id : undefined;
     const recorded = known(session.account) ?? known(stored.lastAccount);
-    // The profile its lost session started with; a task-bound worker's is its template's launch's, which the server keeps.
-    const worker = taskBound(agent) ? agent.id : null;
-    const permissionProfile = profileNow({ worker, profile: recoveredProfile(session.profile, stored,
-      sheetProfile(settings.profiles, project)) }, view);
-    const tune: Tune = { ...withConversation(stored, found, settings.software, { preferred: recorded, catalog: catalog ?? undefined }), host };
+    // The profile its lost session started with, as Human chose it; a template worker's is the one its launch recorded,
+    // which wins over any other (#482), so nothing changes it before the launch.
+    const worker = null;
+    const permissionProfile = template ? template.permissionProfile
+      : profileNow({ worker, profile: recoveredProfile(session.profile, stored, sheetProfile(settings.profiles, project)) }, view);
+    const tune: Tune = { ...withConversation(stored, found, shared.software, { preferred: recorded, catalog: catalog ?? undefined,
+      ...(template && stored.account === undefined ? { selected: template.accountId } : {}) }), host };
     const { context, error: contextError } = await contextOf(project.slug, host);
     const seat = resumeSeat({
-      agent, hive: project, projectSlug: project.slug, shared: settings, tune, context, contextError,
+      agent, hive: project, projectSlug: project.slug, shared, tune, context, contextError,
       workspacePath: project.worktree ?? "", permissionProfile, environmentFor: key => keptEnvironment(settings.environments, key),
     });
     if (!seat.ok) { failed[agent.id] = seat.error; continue; }
     const driver = accountDriverForSoftware(seat.software);
-    const pin = driver ? tune.account ?? settings.accountPins[driver] ?? "" : "";
+    const pin = driver ? tune.account ?? unpinnedAccount(driver, template, settings.accountPins) : "";
     const problem = conversationProblem({ tune, software: seat.software, host, pin, catalog, hostLabel,
       catalogProblem: "The accounts could not be read, so its account cannot be checked. Try again." });
     if (problem) { failed[agent.id] = `${problem} ${chooseInSheet}`; continue; }
     seats.push({ agent, tune, software: seat.software, pin, build: seat.build, profile: permissionProfile, worker,
+      ...(template ? { resumed: { settings: template, seat: seat.settings } } : {}),
       launch: {
         project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...seat.launch,
         session: agentTerminalSession(agent),
@@ -293,6 +327,7 @@ export async function resumeRecovered(input: {
 
   const ready = seats.filter(seat => !failed[seat.agent.id]);
   const started: string[] = [];
+  const created: Seat[] = [];
   const planned = batches(ready);
   for (const { seat, problem } of planned.refused) failed[seat.agent.id] = problem;
   // The app takes one terminal-launch a second per window: each batch, and each launch again after a clone, waits.
@@ -331,20 +366,29 @@ export async function resumeRecovered(input: {
         } });
       batch.forEach((seat, index) => {
         const name = result.names[index];
-        if (!name) {
-          failed[seat.agent.id] = result.errors.find(error => error.index === index)?.message ?? "It did not start.";
+        if (name) {
+          started.push(seat.agent.id);
+          if (result.created.includes(name)) created.push(seat);
           return;
         }
-        started.push(seat.agent.id);
-        // A session found running (another window resumed it meanwhile) keeps what it started with: its card is left.
-        if (result.created.includes(name)) {
-          remembered[seat.agent.name] = { ...seat.tune, lastProfile: seat.profile };
-        }
+        failed[seat.agent.id] = result.errors.find(error => error.index === index)?.message ?? "It did not start.";
       });
     } catch (error) {
       for (const seat of batch) failed[seat.agent.id] = String((error as Error).message || error);
     }
     done += batch.length;
   }
-  return { failed, started, tunes: remembered };
+  // Only a session it created ran what its seat says: one found running keeps what it started with.
+  const notes: Record<string, string> = {};
+  await Promise.all(created.map(async seat => {
+    remembered[seat.agent.name] = { ...seat.tune, lastProfile: seat.profile };
+    if (!seat.resumed) return;
+    try {
+      await api.recordResumedLaunch(seat.agent.id, resumedSettings(seat.resumed.settings, seat.resumed.seat, seat.pin));
+    } catch (error) {
+      notes[seat.agent.id] = `It started, but the settings it runs with could not be recorded (${String((error as Error).message || error)}): ` +
+        "its next resume may offer other ones.";
+    }
+  }));
+  return { failed, started, tunes: remembered, notes };
 }

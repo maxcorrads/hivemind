@@ -373,6 +373,47 @@ test("Needs you records each not-listening episode, its wake-ups and its end; a 
   assert.equal(f.scope(view, "alpha")["7d"].notListening.episodes, 2);
 });
 
+test("another request takes a not-listening agent off Needs you, but its episode ends, and a wake-up counts, only once it listens", t => {
+  const f = stalledWorker(t);
+  const human = f.state.hive.identity.getAgent("human");
+  const since = f.stall(Date.now());
+  const shown = since + DEFAULT_STALLED_AFTER_MS;
+  const [item] = f.listed(shown);
+  f.state.hive.needsYou.recordWakeUp(human, { itemId: item!.id, outcome: "sent", at: shown + MINUTE }, shown + MINUTE);
+  // It reads its identity (GET /api/agent/me): working, so off the list, its mail still unread and no wait in flight.
+  f.state.hive.activity.action(f.workerA.id, shown + 2 * MINUTE);
+  assert.deepEqual(f.listed(shown + 2 * MINUTE), []);
+  assert.deepEqual(f.listed(shown + 3 * MINUTE), []);
+  assert.deepEqual(f.episodes().map(row => [row.resolved_at, row.outcome]), [[null, null]], "not over, nor interrupted");
+  let view = f.state.hive.supervision.view(human, shown + 3 * MINUTE);
+  assert.deepEqual(f.scope(view, "alpha")["7d"].resolution.stalled, { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 });
+  assert.equal(f.scope(view, "alpha")["7d"].notListening.endedAfterWakeUp, 0);
+  // Then it listens, three minutes after the line: the episode ends there, Human's.
+  f.state.hive.activity.waitStarted(f.workerA.id, "session-1", shown + 4 * MINUTE);
+  assert.deepEqual(f.listed(shown + 4 * MINUTE), []);
+  assert.deepEqual(f.episodes().map(row => [row.resolved_at, row.outcome]), [[shown + 4 * MINUTE, "resolved"]]);
+  view = f.state.hive.supervision.view(human, shown + 5 * MINUTE);
+  assert.deepEqual(f.scope(view, "alpha")["7d"].resolution.stalled, { appeared: 1, waiting: 0, byYou: timed(1, 4 * MINUTE), otherwise: none,
+    untimed: 0 });
+  assert.equal(f.scope(view, "alpha")["7d"].notListening.endedAfterWakeUp, 1);
+});
+
+test("a not-listening agent that only made other requests and went offline never listened: counted, not timed", t => {
+  const f = stalledWorker(t);
+  const human = f.state.hive.identity.getAgent("human");
+  const shown = f.stall(Date.now()) + DEFAULT_STALLED_AFTER_MS;
+  const [item] = f.listed(shown);
+  f.state.hive.needsYou.recordWakeUp(human, { itemId: item!.id, outcome: "sent", at: shown + MINUTE }, shown + MINUTE);
+  f.state.hive.activity.action(f.workerA.id, shown + 2 * MINUTE);
+  assert.deepEqual(f.listed(shown + 2 * MINUTE), []);
+  updateRows(f.state.hive, "agents", { online: 0 }, { id: f.workerA.id });
+  f.state.hive.needsYou.refresh(shown + 3 * MINUTE);
+  assert.deepEqual(f.episodes().map(row => [row.resolved_at, row.outcome]), [[shown + 3 * MINUTE, "gone"]]);
+  const view = f.state.hive.supervision.view(human, shown + 4 * MINUTE);
+  assert.deepEqual(f.scope(view, "alpha")["7d"].resolution.stalled, { appeared: 1, waiting: 0, byYou: none, otherwise: none, untimed: 1 });
+  assert.equal(f.scope(view, "alpha")["7d"].notListening.endedAfterWakeUp, 0);
+});
+
 test("a not-listening item that leaves unresolved is counted, not timed: a threshold raised, its agent gone offline", t => {
   const f = stalledWorker(t);
   const human = f.state.hive.identity.getAgent("human");

@@ -17,6 +17,7 @@ import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { inNativeApp, useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject,
   saveTaskChannel, unreadWaiting, type SwitchItem } from "./nav-model.ts";
+import { agentEventChangesTasks } from "./task-views-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { SupervisionContext, type RulePrefill, type RuleProject, type Supervision as RuleSupervision } from "./RuleShortcuts.tsx";
@@ -89,6 +90,8 @@ export function App() {
     go(next);
   };
   const notifications = useDesktopNotifications(channels, navigate);
+  const agentsNow = useRef(snap?.agents);
+  agentsNow.current = snap?.agents;
   const [taskTick, setTaskTick] = useState(0);
   const taskRefreshTimer = useRef<number | null>(null);
   const requestTaskRefresh = () => {
@@ -101,8 +104,10 @@ export function App() {
     reopenDm: dms.reopenDm, onActivity: inbox.receive, onMessageUpdate: inbox.update, setErr,
     onLiveEvent: event => {
       notifications.onLiveEvent(event);
-      if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' ||
-        event.type === 'agent' || event.type === 'hello') requestTaskRefresh();
+      // An agent event that only moves its activity (last active, published periodically) changes no task card.
+      const agent = event.type === 'agent' ? event.payload as Agent : null;
+      if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' || event.type === 'hello' ||
+        (agent && agentEventChangesTasks(agentsNow.current?.find(item => item.id === agent.id), agent))) requestTaskRefresh();
     },
   });
   useSelectionRepair(snap, sel, changeSelection);
@@ -133,8 +138,12 @@ export function App() {
   // A browser knows once the snapshot is in; Hivemind.app says `start` right after the page is ready, at its own start.
   const [native] = useState(() => inNativeApp());
   const [startSettled, setStartSettled] = useState(false);
+  // The channel whose messages are mounted but hidden behind its Terminal tab: they are not read while hidden.
+  const [hiddenMessages, setHiddenMessages] = useState<string | null>(null);
+  const onMessagesShown = useCallback((channelId: string, shown: boolean) =>
+    setHiddenMessages(current => shown ? (current === channelId ? null : current) : channelId), []);
   useConversationLoads({ selectedChannelId, threadId, missingChannel, searching: search.searching, hive,
-    channel: channelPane, thread: threadState, setErr, receipts: startSettled });
+    channel: channelPane, thread: threadState, setErr, receipts: startSettled, channelShown: hiddenMessages !== selectedChannelId });
   useFinishedJobsSeen({ finished: snap?.needsYou?.finishedThreads, selectedChannelId, threadId, missingChannel,
     thread: threadState, reconnectTick: hive.reconnectTick, setErr });
   const [theme, setTheme] = useTheme();
@@ -267,17 +276,18 @@ export function App() {
   }, []);
   // The rail's selection and each project's last view are remembered in this browser.
   const knownProject = projects.some(p => p.slug === selectedProject);
-  // Only a settled selection is remembered: not one repairSel is about to move, such as a channel of another project.
+  // Only a settled selection is remembered: not one repairSel is about to move, such as a channel of another project,
+  // nor one the start passes through before it settles where it lands (a bare start's #general on its way to Needs you).
   const settled = snap ? repairSel(sel, snap) === null : false;
   useEffect(() => {
-    if (!knownProject || !settled) return;
+    if (!knownProject || !settled || (bareStart && !startSettled) || selRef.current !== sel) return;
     saveSelectedProject(selectedProject);
     // All tasks, Needs you and Supervision span every project: none is a project's last view.
     if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you' && sel.kind !== 'supervision')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
     // A project's Tasks entry opens the channel filter its Tasks view showed last.
     if (sel.kind === 'tasks' && sel.project) saveTaskChannel(sel.project, sel.channel ?? null);
-  }, [knownProject, settled, selectedProject, sel]);
+  }, [knownProject, settled, selectedProject, sel, startSettled]);
   // What waits in Needs you counts in the title (Hivemind.app's window title) and the Dock badge, beside the For you
   // messages; an unread question set that waits there is one thing asking for Human, so the alerts leave it to Needs you.
   const waiting = snap?.needsYou?.count ?? 0;
@@ -457,10 +467,12 @@ export function App() {
             setErr={setErr} onMarkUnread={async (channelId, seq) => {
               const ticket = hive.readFence.current.ticket();
               const next = await api.markUnread(channelId, seq);
-              if (!hive.acceptRead(next, ticket)) hive.readRefresh.current?.request();
-              return next.firstUnreadSeq;
+              if (hive.acceptRead(next, ticket)) return next.firstUnreadSeq;
+              // An answer older than the read state already shown places no divider either.
+              hive.readRefresh.current?.request();
+              return undefined;
             }}
-            onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} />
+            onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} onMessagesShown={onMessagesShown} />
         )}
         {err && (
           <div className="err with-actions" role="alert">

@@ -142,6 +142,9 @@ public final class BackupService {
   /// After a failure, no run before this.
   private var notBefore: Date?
   private var reportedWaiting = false
+  /// The backups folder the failure, its retry time and the backups not removed belong to: another data folder's are
+  /// forgotten (followDataFolder).
+  private var stateFolder: String?
   /// Quit is waiting for the running backup to exit; `pendingKill` bounds the wait.
   private var stopWaiters: [@MainActor () -> Void] = []
   private var pendingKill: (any Cancellable)?
@@ -167,6 +170,7 @@ public final class BackupService {
   /// App launch: reads when the last backup was made, then looks every BackupPolicy.checkInterval.
   public func start() {
     started = true
+    followDataFolder()
     refreshLastBackup()
     schedule(after: BackupPolicy.firstCheckDelay)
   }
@@ -199,6 +203,7 @@ public final class BackupService {
   /// one in progress is cancelled when it stops, and the next look comes a little after it is ready again.
   public func serverChanged() {
     guard started else { return }
+    followDataFolder()
     refreshLastBackup()
     if serverRunning() {
       if child == nil { schedule(after: BackupPolicy.firstCheckDelay) }
@@ -212,6 +217,7 @@ public final class BackupService {
     schedule(after: BackupPolicy.checkInterval)
     guard child == nil, serverRunning(), let server = server() else { return }
     let now = scheduler.now()
+    followDataFolder()
     refreshLastBackup()
     if let notBefore, now < notBefore { return }
     // The first backup runs at once, on a busy hive too: there is none to fall back on.
@@ -228,14 +234,31 @@ public final class BackupService {
   /// backups it could not remove.
   public func menuLines(format: (Date) -> String) -> [String] {
     var lines = [isRunning ? "Backing up…" : "Last backup: \(lastBackup.map(format) ?? "none yet")"]
-    if let lastFailure { lines.append("Backup failed: \(lastFailure)") }
-    if !notRemoved.isEmpty {
+    // Until the server restarts on a data folder chosen meanwhile, the previous folder's failure is not this one's.
+    let current = stateFolder == nil || stateFolder == folder.path
+    if current, let lastFailure { lines.append("Backup failed: \(lastFailure)") }
+    if current, !notRemoved.isEmpty {
       lines.append("Could not remove \(notRemoved.count) old backup\(notRemoved.count == 1 ? "" : "s"); see Show Logs")
     }
     return lines
   }
 
   // MARK: Running
+
+  /// The data folder changed (the server restarts on it): the previous folder's failure, its retry time, the backups it
+  /// could not remove and its wait for a quiet hive are that folder's, so its first backup is not held back by them.
+  private func followDataFolder() {
+    let current = folder.path
+    guard current != stateFolder else { return }
+    if stateFolder != nil {
+      notBefore = nil
+      lastFailure = nil
+      notRemoved = []
+      reportedWaiting = false
+      onChange?()
+    }
+    stateFolder = current
+  }
 
   private func schedule(after delay: TimeInterval) {
     timer?.cancel()

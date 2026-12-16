@@ -8,7 +8,8 @@ import { BackButton } from './MobileNav.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip, TaskStepper } from './TaskCard.tsx';
-import { channelFilterOptions, controlBody, groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
+import { channelFilterOptions, controlBody, groupTaskViews, mergeTaskPages, refreshTaskPages, taskControls,
+  workerTrafficLabel } from './task-views-model.ts';
 import { useTerminalState } from './use-terminal.ts';
 
 type Pending = { body: TaskControlInput; state: 'sending' | 'unknown'; message: string | null; checked: boolean };
@@ -58,7 +59,8 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
   const channelOptions = channelFilterOptions(channels, archivedChannelIds);
   const channelLabel = channelOptions.find(option => option.id === filter)?.label ?? filter;
 
-  const load = useCallback(async (cursor: string | null = null) => {
+  /** Loads the first page, or with `cursor` the next one; with `keep`, a refresh keeps the older pages loaded. */
+  const load = useCallback(async (cursor: string | null = null, keep = false) => {
     const scope = scopeVersion.current;
     const ticket = ++generation.current;
     if (cursor) setOlderLoading(true); else setLoading(true);
@@ -66,7 +68,7 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
       const result = await api.tasks(project, cursor, filter);
       if (ticket !== generation.current || scope !== scopeVersion.current) return;
       setPageScope(scopeKey);
-      setPage(previous => cursor && previous ? mergeTaskPages(previous, result) : result);
+      setPage(previous => !previous ? result : cursor ? mergeTaskPages(previous, result) : keep ? refreshTaskPages(previous, result) : result);
       setError(null);
     } catch (failure) {
       if (ticket === generation.current && scope === scopeVersion.current)
@@ -76,9 +78,14 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
     }
   }, [project, filter, scopeKey]);
 
+  // A new scope starts over. A background refresh of the same one (`tick`: a task, job or agent changed) keeps the cards
+  // shown, and what they hold, such as a cancellation reason being typed, and the older pages loaded.
+  const loadedScope = useRef<string | null>(null);
   useEffect(() => {
-    setPage(null);
-    void load();
+    const same = loadedScope.current === scopeKey;
+    loadedScope.current = scopeKey;
+    if (!same) setPage(null);
+    void load(null, same);
     return () => { generation.current++; };
   }, [load, tick]);
 
@@ -98,7 +105,7 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
       if (scope === scopeVersion.current) setPage(current => current ? { ...current, items: current.items.map(item => item.task.id === id
         ? { ...item, task: result.task, controls: { retryClose: false, resume: false } } : item) } : current);
       setPending(current => { const next = { ...current }; delete next[id]; return next; });
-      if (scope === scopeVersion.current) void load();
+      if (scope === scopeVersion.current) void load(null, true);
     } catch (failure) {
       const message = String((failure as Error).message || failure);
       // Network loss or a server error may have happened after commit. Reuse the exact body on an explicit retry.

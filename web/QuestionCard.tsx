@@ -209,10 +209,15 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
 }) {
   const supervision = useSupervision();
   const project = given ?? supervision?.projectOf(m.channelId);
-  // The answer this card just sent, or the state a refusal carried, until the stream delivers the updated message.
+  // The answer this card just sent, until the stream delivers the updated message; or the state a refusal carried (409:
+  // answered elsewhere, or closed), over the state it refused (`over`) only. An answer is final, but a closed request can
+  // open again (its task came back to the agent): a later revision of the message that shows it open is the latest word.
   const key = `question:${m.id}`;
-  const [sent, setSent] = useStickyState<QuestionSetView | null>(`${key}:sent`, null);
-  const set = m.questionSet?.status === "open" && sent ? sent : m.questionSet!;
+  const [sent, setSent] = useStickyState<{ set: QuestionSetView; over?: QuestionSetView } | null>(`${key}:sent`, null);
+  const shown = useRef(m.questionSet);
+  shown.current = m.questionSet;
+  const override = sent && (sent.set.status === "answered" || sent.over === m.questionSet) ? sent.set : null;
+  const set = m.questionSet?.status === "open" && override ? override : m.questionSet!;
   const [drafts, setDrafts] = useStickyState<QuestionDraft[]>(`${key}:drafts`, () => set.questions.map(() => EMPTY));
   const [busy, setBusy] = useStickyState(`${key}:busy`, false);
   const [error, setError] = useStickyState<string | null>(`${key}:error`, null);
@@ -227,6 +232,10 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
   };
   const [notice, setNotice] = useState<RuleNotice | null>(null);
   const card = useRef<HTMLElement>(null);
+  // A refusal a later revision replaced leaves, with its reason.
+  useEffect(() => {
+    if (sent && !override) { setSent(null); setError(null); }
+  }, [sent, override, setSent, setError]);
   const open = set.status === "open";
   const ready = drafts.every(draftReady);
   const change = (index: number, next: (draft: QuestionDraft) => QuestionDraft) =>
@@ -251,14 +260,14 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
         // Sent: the files are the answer's now.
         uploaded.current.clear();
         setFiles([]);
-        if (result.message.questionSet) setSent(result.message.questionSet);
+        if (result.message.questionSet) setSent({ set: result.message.questionSet });
         if (onResolved) onResolved(); else if (focusFollows(card.current)) card.current?.focus();
         await then?.();
       }, failure => {
         // An upload the hive no longer knows (collected, or never there) is uploaded again on the next try.
         if (failure instanceof ApiError && failure.status === 404) uploaded.current.clear();
         const current = refusedState(failure);
-        if (current) setSent(current);
+        if (current) setSent({ set: current, over: shown.current });
         setError(sendError(failure, Boolean(current)));
       })
       .finally(() => setBusy(false));
@@ -274,8 +283,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
   const catalog = authorization && isCatalogAction(authorization.action) ? authorization.action : null;
   const ruleLine = open && catalog && set.ruleState ? ruleStateLine(set.ruleState, catalog, project?.name ?? null, m.authorName) : null;
   const approve = () => answer(APPROVE), deny = () => answer(DENY);
-  const keep = onRuleChange ?? supervision?.onRuleChange;
-  const ruleDone = (next: RuleNotice) => { if (keep) keep(next); else setNotice(next); };
+  const ruleDone = (next: RuleNotice) => { if (onRuleChange) onRuleChange(next); else setNotice(next); };
   const alwaysAllow = catalog && project && set.ruleState?.decision !== "allow"
     ? () => answer(APPROVE, async () => ruleDone(await addRule(project, alwaysAllowRule(catalog)))) : null;
   const addCustom = authorization?.action === "other" && project && supervision ? () => answer(APPROVE, () =>
@@ -339,7 +347,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
           )}
           {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
-          {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
+          {error && (open || override === set) && <p className="question-error" role="alert">{error}</p>}
         </div>
         {(open || actions) && (
           <div className="card-actions">

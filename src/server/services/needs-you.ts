@@ -34,7 +34,7 @@ export type NeedsYouDeps = Core & {
    * Which agents are not listening (mail queued, no wait in flight), and which wait at a prompt in their terminal or
    * look busy but quiet, as the activity projection sees them now; and where the broker's reads of their panes go.
    */
-  readonly activity: Pick<AgentActivityService, "stall" | "prompt" | "quiet" | "screenChecked">;
+  readonly activity: Pick<AgentActivityService, "stall" | "prompt" | "quiet" | "screenChecked" | "listenedSince">;
   /** The mail queued for a disconnected agent, on its card, as exactly as the inbox can count it. */
   readonly delivery: Pick<DeliveryService, "queuedEstimate">;
   /** Each project's rules in brief: a project without any asks Human for every merge, push and PR. */
@@ -86,6 +86,8 @@ export class NeedsYouService {
   private generation = 0;
   private signature: string | null = null;
   private last: NeedsYouSummary | null = null;
+  /** Something the view is computed from changed since `last` (invalidate): summary() computes it again. */
+  private stale = false;
   /** Each stall's or prompt's session as first matched, by item id: the item stays bound to it (`bind`). */
   private readonly boundSessions = new Map<string, string>();
   /** The episodes last recorded: the ids listed and which kinds' evidence was known (`recordEpisodes`); null before. */
@@ -139,9 +141,17 @@ export class NeedsYouService {
     return { ...view, revision };
   }
 
-  /** The count and revision of the last computation (computing it the first time). */
+  /**
+   * The count and revision of the last computation, computed again when an input changed since (and the first time):
+   * a snapshot taken before the running server's coalesced refresh must not give a count its read state contradicts.
+   */
   summary(): NeedsYouSummary {
-    return this.last ?? this.refresh();
+    return this.last && !this.stale ? this.last : this.refresh();
+  }
+
+  /** An input of the view changed (a task, an agent, a question set…): the next summary() computes it again. */
+  invalidate(): void {
+    this.stale = true;
   }
 
   /**
@@ -189,6 +199,7 @@ export class NeedsYouService {
   }
 
   private commit(computed: Computed): NeedsYouSummary {
+    this.stale = false;
     // Everything the view shows (and every open question set's id), but not the time it was computed at: a change of
     // a host's message, a project's name or a session's host is a new revision as much as a new item is.
     const { at: _at, digest, ...shown } = computed;
@@ -240,8 +251,11 @@ export class NeedsYouService {
     }
     for (const [id, episode] of this.listedEpisodes) {
       if (listed.has(id) || !known[episode.kind]) continue;
+      const outcome = this.episodeOutcome(id, episode.kind, computed);
+      // Off the list but not over: its agent made another request without listening. It ends when the agent listens.
+      if (outcome === null) continue;
       this.listedEpisodes.delete(id);
-      this.leftEpisodes.set(id, { ...episode, at: computed.at, outcome: this.episodeOutcome(id, episode.kind, computed) });
+      this.leftEpisodes.set(id, { ...episode, at: computed.at, outcome });
     }
     const key = JSON.stringify([[...listed.keys()].sort(), known]);
     if (key === this.recorded && !this.leftEpisodes.size) return;
@@ -259,7 +273,8 @@ export class NeedsYouService {
         const interrupted = this.db.prepare("UPDATE needs_you_episodes SET resolved_at = ?, outcome = 'interrupted' WHERE id = ?");
         for (const row of this.db.prepare("SELECT id, kind FROM needs_you_episodes WHERE resolved_at IS NULL").all() as
           { id: string; kind: EpisodeKind }[]) {
-          if (!listed.has(row.id) && known[row.kind]) interrupted.run(computed.at, row.id);
+          // One this server still follows (listed, or off the list while its agent has not listened) is not interrupted.
+          if (!this.listedEpisodes.has(row.id) && known[row.kind]) interrupted.run(computed.at, row.id);
         }
       }, { wait: false });
       this.leftEpisodes.clear();
@@ -272,16 +287,19 @@ export class NeedsYouService {
   /**
    * How an episode this server listed left it (EPISODE_OUTCOMES), from the evidence now: its agent gone (offline,
    * archived, removed) or its host removed; still there under a threshold Human raised; or its problem over. A stall
-   * that ended and began again is another item (another `since`), so a stall with this one's start is the same.
+   * that ended and began again is another item (another `since`), so a stall with this one's start is the same. A
+   * stall is over only once its agent listened (a wait, its mail read): null while it only made other requests, which
+   * take it off Needs you as working, so that a Wake up is not credited with what the agent never did.
    */
-  private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome {
+  private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome | null {
     const [, owner = "", start = ""] = id.split(":");
     if (kind === "host") return this.deps.hosts.get(owner) ? "resolved" : "gone";
     const agent = this.deps.identity.findAgent(owner);
     if (!agent || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) return "gone";
     if (kind === "stalled") {
       if (!agent.online) return "gone";
-      return String(this.deps.activity.stall(agent, computed.at)?.since) === start ? "threshold" : "resolved";
+      if (String(this.deps.activity.stall(agent, computed.at)?.since) === start) return "threshold";
+      return this.deps.activity.listenedSince(agent, Number(start)) ? "resolved" : null;
     }
     // Disconnected: seen since (it reconnected), still silent but under the threshold now, or its session ended.
     if (String(agent.lastSeenAt) !== start) return "resolved";

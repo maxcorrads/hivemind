@@ -12,6 +12,24 @@ type LoadedPage = ActivityPage & ActivityView & { key: string };
 
 /** The legacy browser-only "All" log (before the server-backed Activity feed). */
 const LEGACY_MAIL_LOG_KEY = "hivemind-for-you-log";
+/** The most entries the server returns in one Activity page. */
+const ACTIVITY_PAGE_MAX = 200;
+
+/**
+ * Activity from its newest entry down to `through` (the oldest entry loaded), in pages of at most ACTIVITY_PAGE_MAX:
+ * the read state of every loaded entry again, not only of the newest page's.
+ */
+async function activityThrough(view: ActivityView, through: number, loaded: number, signal: AbortSignal) {
+  const pages: ActivityPage[] = [];
+  const limit = Math.min(ACTIVITY_PAGE_MAX, Math.max(30, loaded));
+  for (let beforeSeq: number | undefined; ;) {
+    const page = await api.activity({ ...view, beforeSeq, limit }, signal);
+    pages.push(page);
+    const last = page.items.at(-1)?.message.seq;
+    if (!page.hasMore || last === undefined || last <= through) return pages;
+    beforeSeq = last;
+  }
+}
 
 /**
  * The For you page of the selected project, from the server: Unread (the same rows
@@ -47,17 +65,24 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     const load = inboxLoad.current.begin();
     if (!view || !key) { setInboxPage(null); setInboxBusy(false); return; }
     // Unread reloads on every read change, so it always lists what the badge counts.
-    // Activity keeps the pages already loaded and merges the newest one (read flags, new entries).
+    // Activity keeps the pages already loaded and merges what the server says of all of them now (read flags, new
+    // entries): a read change (a receipt, an answer, Mark all read in another window) may touch an older page too.
     const fresh = reconnected.current !== reconnectTick;
     reconnected.current = reconnectTick;
     const merge = !view.unreadOnly && !fresh && pageRef.current?.key === key;
     const ticket = readFence.current.ticket();
     if (!merge) { setInboxBusy(true); setInboxFailed(null); }
     const timer = window.setTimeout(() => {
-      api.activity(view, load.signal).then((page) => {
-        if (!load.valid() || !readFence.current.matches(page, ticket)) return;
+      const loaded = merge ? pageRef.current?.items ?? [] : [];
+      const through = loaded.at(-1)?.message.seq;
+      (through === undefined ? api.activity(view, load.signal).then((page) => [page])
+        : activityThrough(view, through, loaded.length, load.signal)).then((pages) => {
+        const page = pages[0]!;
+        if (!load.valid() || !pages.every((each) => readFence.current.matches(each, ticket))) return;
+        // Entries past the oldest one loaded stay for Load older.
+        const items = pages.flatMap((each) => each.items).filter((item) => through === undefined || item.message.seq >= through);
         setInboxPage((previous) => merge && previous?.key === key
-          ? { ...previous, ...page, items: mergeActivity(previous.items, page.items), hasMore: previous.hasMore }
+          ? { ...previous, ...page, items: mergeActivity(previous.items, items), hasMore: previous.hasMore }
           : { ...page, ...view, key });
       }).catch((error) => {
         if (!load.valid() || error?.name === "AbortError") return;

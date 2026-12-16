@@ -13,8 +13,11 @@ export function useChannelWork(channel: Channel | undefined, taskTick: number) {
   useEffect(() => {
     if (!id) return;
     const controller = new AbortController();
-    // A count that cannot be read is left out of the header.
-    api.channelTasks(id, controller.signal).then(value => setTasks({ channelId: id, value })).catch(() => undefined);
+    // A count that cannot be read is left out of the header, also when an earlier one could: it may be stale now.
+    // An aborted request (another channel, a newer tick) changes nothing.
+    api.channelTasks(id, controller.signal).then(value => setTasks({ channelId: id, value })).catch(() => {
+      if (!controller.signal.aborted) setTasks(current => current?.channelId === id ? null : current);
+    });
     return () => controller.abort();
   }, [id, taskTick]);
 

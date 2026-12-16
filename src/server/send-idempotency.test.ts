@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -109,6 +110,30 @@ test("keys remain project scoped, cannot bypass visibility and do not evict unex
   const afterWindow = f.hive.messages.postMessage(f.brain.agent, input);
   assert.notEqual(afterWindow.id, original.id, "the documented 24-hour promise does not extend indefinitely");
   assert.ok(countRows(f.hive, "send_requests", { actor_id: f.brain.agent.id }) < SEND_KEYS_PER_ACTOR);
+});
+
+test("a retry of a send into a reply's thread, made before a reply's id stood for its root, still finds its message", t => {
+  const f = fixture(t);
+  const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "root" });
+  const reply = f.hive.messages.postMessage(f.worker.agent, { channel: f.dm.id, body: "reply", threadId: root.id });
+  // What a server before the upgrade posted for { threadId: reply.id, requestId: "before-upgrade" }, and its receipt: the
+  // payload hashed with the reply's id as the thread and as the default trace.
+  const posted = f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "answer", threadId: reply.id });
+  const hash = createHash("sha256").update(JSON.stringify([f.dm.id, "answer", reply.id, "chat", null, "hive", null, [], [], reply.id, null]))
+    .digest("hex");
+  insertRows(f.hive, "send_requests", [{ actor_id: f.brain.agent.id, project_id: f.brain.agent.projectId!, request_id: "before-upgrade",
+    payload_hash: hash, message_id: posted.id, expires_at: Date.now() + 60_000 }]);
+  const messages = countRows(f.hive, "messages");
+  const retried = f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "answer", threadId: reply.id, requestId: "before-upgrade" });
+  assert.equal(retried.id, posted.id);
+  assert.equal(countRows(f.hive, "messages"), messages, "nothing posted twice");
+  // Another payload under that key is still refused, and a request made now keeps its own hash.
+  assert.throws(() => f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "changed", threadId: reply.id,
+    requestId: "before-upgrade" }), /another payload/);
+  const fresh = f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "now", threadId: reply.id, requestId: "after-upgrade" });
+  assert.equal(fresh.threadId, root.id);
+  assert.equal(f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, body: "now", threadId: root.id, requestId: "after-upgrade" }).id,
+    fresh.id, "the root's id and a reply's are the same thread");
 });
 
 test("desired-state reactions are retry safe, transactional and permission checked", t => {

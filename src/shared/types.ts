@@ -30,6 +30,7 @@ export const PRESENCE_IDLE_MS = 10 * 60 * 1000;
 export const MCP_HEARTBEAT_MS = 150_000;
 export const FILE_MAX_BYTES = 512 * 1024 * 1024;
 export const IMAGE_PREVIEW_MAX_BYTES = 1_500_000;
+/** The most files one ordinary message carries (a send, its schema, MCP and the send journal); a question set has its own. */
 export const FILES_PER_MESSAGE = 4;
 export const DELIVERY_INSTRUCTIONS = "When wait returns delivery.id, call ack_delivery with that exact ID before acting. It confirms receipt, not acceptance or completion of a task. On redelivery, check existing work before repeating side effects. Never acknowledge mail you did not receive.";
 /** Returned with every wait result, so it stays a short pointer to the standing orders. */

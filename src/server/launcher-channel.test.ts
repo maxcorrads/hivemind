@@ -702,6 +702,32 @@ test("a template on a host waits while the host is offline, without holding up t
     { expectedRevision: local.revision, spec: { ...local.spec, hostId } }), /the host does not exist/);
 });
 
+test("disabling a template cancels its launch waiting for an offline host, with its task: turned on again, nothing starts", async t => {
+  const f = fixture(t);
+  const hostId = catalogHost(1).id;
+  const put = (online: boolean) => f.signed("PUT", "/api/launcher/hosts", { hosts: [catalogHost(1, { online })] });
+  assert.equal((await put(false)).status, 200);
+  const remote = f.hive.workerTemplates.create(f.human, f.project.id,
+    { slug: "remote", spec: { ...spec(8), software: "claude", hostId } });
+  const contract = { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] };
+  const requested = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "remote", contract });
+  const [waiting] = f.hive.launcherQueue.list().filter(request => request.templateId === remote.id);
+  assert.equal(waiting?.state, "approved");
+  assert.equal(f.hive.launcherQueue.next("http://127.0.0.1:7520"), null, "it waits for the host");
+
+  const disabled = f.hive.workerTemplates.update(f.human, remote.id,
+    { expectedRevision: remote.revision, spec: { ...remote.spec, enabled: false } });
+  assert.equal(f.hive.launcherQueue.get(waiting!.id).state, "expired", "cancelled at once, not when the host is back");
+  assert.equal(f.hive.tasks.get(f.human, requested.task.id).state, "cancelled", "the task waiting for the worker with it");
+  assert.notEqual(f.hive.identity.getAgent(waiting!.agentId).archivedAt, undefined, "and the reserved worker");
+  assert.equal(f.hive.launcherQueue.hasActiveTemplateRequests(remote.id), false);
+
+  f.hive.workerTemplates.update(f.human, remote.id, { expectedRevision: disabled.revision, spec: { ...disabled.spec, enabled: true } });
+  assert.equal((await put(true)).status, 200);
+  assert.equal(f.hive.launcherQueue.next("http://127.0.0.1:7520"), null, "turned on again, the cancelled launch does not start");
+  assert.equal(f.hive.launcherQueue.get(waiting!.id).state, "expired");
+});
+
 test("a host's launch context is its remote runtime on the agent forward, and names no path of this Mac", async t => {
   const f = fixture(t);
   assert.equal((await f.app.request(`/api/ui/launch-context?project=project&host=${catalogHost(1).id}`)).status, 404);

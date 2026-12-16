@@ -21,7 +21,8 @@ import { childEnv } from "../test-support/child-process.ts";
 // Actual CLI process restart, upload, HTTP after-commit loss and stdio tool calls.
 test("CLI and MCP preserve send keys and uploaded IDs across lost replies and process restarts", { timeout: 40_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), dir = mkdtempSync(path.join(os.tmpdir(), "hive-send-transports-"));
-  const hive = new Hive(path.join(dir, "hive.db"));
+  // The hive in a data folder of its own: an upload refuses the server's data folder, and the fixture file is beside it.
+  const hive = new Hive(path.join(dir, "data", "hive.db"));
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
   const dm = hive.channels.openDm(brain.agent, worker.agent.name);
   const listener = getRequestListener(createApp(hive).fetch);
@@ -59,11 +60,12 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await assert.rejects(cli(), /another local payload/);
   assert.equal(uploads, 1);
 
-  // One MCP process; a second start is a restart, with the same HIVEMIND_HOME and so the same send journal.
-  const startMcp = async () => {
+  // One MCP process; a second start is a restart, with the same HIVEMIND_HOME and so the same send journal. It is given the
+  // same session key (HIVEMIND_TOKEN, as a launch preloads it): the journal is the session's, and a rejoin is another.
+  const startMcp = async (token = brain.token) => {
     transport = new StdioClientTransport({ command: process.execPath,
       args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
-      env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: env.HIVEMIND_HOME, HIVEMIND_URL: url, HIVEMIND_TOKEN: brain.token }), stderr: "pipe" });
+      env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: env.HIVEMIND_HOME, HIVEMIND_URL: url, HIVEMIND_TOKEN: token }), stderr: "pipe" });
     client = new Client({ name: "send-retry-fixture", version: "1" }); await client.connect(transport);
   };
   await startMcp();
@@ -97,8 +99,8 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   }
   assert.equal(uploads, 2); assert.equal(messages.length, 3);
 
-  // The reply to a file send is lost and the MCP process restarts: the same requestId finds the uploaded file and the
-  // posted message, so there is one upload and one message.
+  // The reply to a file send is lost and the MCP process restarts in the same session: the same requestId finds the
+  // uploaded file and the posted message, so there is one upload and one message, and the result names that file.
   const lost = { channel: dm.id, file, body: "MCP lost reply", requestId: "mcp-lost-file" };
   drop = true;
   const unknown = await raw("send", lost);
@@ -108,8 +110,21 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await startMcp();
   const replayed = await call("send", lost);
   assert.equal(replayed.id, messages[3]); assert.equal(replayed.requestId, lost.requestId);
-  assert.equal(hive.messageQueries.getMessageById(replayed.id).attachments?.length, 1);
+  const posted = hive.messageQueries.getMessageById(replayed.id).attachments;
+  assert.equal(posted?.length, 1);
+  assert.deepEqual(replayed.attachments?.map((item: { id: string }) => item.id), posted?.map(item => item.id));
   assert.equal(uploads, 3); assert.equal(messages.length, 4);
+
+  // A rejoin (resume) is another session, with another journal: the file is uploaded again under a new id, and the key
+  // refuses that payload. Its retry is not posted twice; the standing orders send a resumed agent to history instead.
+  await client!.close(); await transport!.close();
+  const resumed = hive.identity.join({ role: "brain", resumeName: brain.agent.name });
+  assert.notEqual(resumed.token, brain.token);
+  await startMcp(resumed.token);
+  const refusedAfterResume = await raw("send", lost);
+  assert.equal(refusedAfterResume.isError, true, JSON.stringify(refusedAfterResume));
+  assert.match(JSON.stringify(refusedAfterResume.content), /requestId already used with another payload/);
+  assert.equal(uploads, 4); assert.equal(messages.length, 4);
 
   // A BODY_MAX body (UTF-8 worst case) passes the MCP send schema end-to-end; one more unit does not.
   const long = "界".repeat(BODY_MAX);

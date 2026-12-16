@@ -100,6 +100,8 @@ async function fixture(page: Page, inThread: boolean) {
   await page.route('**/api/ui/read', route => { revision++; return json(route, snap()); });
   await page.route('**/api/ui/activity?*', route => json(route, { ...snap(), items: [], hasMore: false }));
   await page.route('**/api/ui/channels/*/tasks', route => json(route, { items: [], hasMore: false }));
+  // A task event asks again which shown roots are settled task threads (drawn muted): none here.
+  await page.route('**/api/ui/settled-threads', route => json(route, { settledThreadIds: [] }));
   // Mounting TaskCard also mounts its timeline. Keep this expected read local;
   // the catch-all above must still fail any genuinely unexpected API request.
   const timeline: TimelineView = { traceId: root.id, taskId: root.id,

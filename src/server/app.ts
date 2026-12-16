@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { Hono, type Context, type ErrorHandler } from "hono";
 import { requestJson, validateRequest } from "./api-input.ts";
@@ -146,6 +147,14 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
       Number.isSafeInteger(since) && since >= 0 ? since : undefined) });
   });
+  // What each worker started from a template last ran, and its template now (docs/worker-templates.md#resuming-a-template-worker).
+  ui.get("/agents/recorded-launches", c => {
+    hive.identity.getAgent("human");
+    return c.json(hive.workerOrchestration.recordedLaunches());
+  });
+  // What Human's resume from the apps started a template worker with, once its session was created.
+  ui.post("/agents/:id/resumed-launch", async c => c.json(hive.workerOrchestration.recordResume(hive.identity.getAgent("human"),
+    c.req.param("id"), await requestJson(c.req.raw))));
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));
   ui.get("/read-state", c => c.json(hive.reads.readSnapshot(hive.identity.getAgent("human"))));
@@ -470,12 +479,15 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
       ...(permissionProfile ? { permissionProfile } : {}) };
     const authorization = hive.authorization.snapshot(me.projectId);
+    // This server's data folder: a file upload refuses it and the backups beside it, whatever the MCP's own config says
+    // (src/mcp/attach-guard.ts).
+    const dataFolder = path.resolve(hive.home);
     if (c.req.query('orders') === '1') {
       hive.authorization.recordRead(me, authorization.revision);
       return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only', authorization }),
-        authorizationRevision: authorization.revision });
+        authorizationRevision: authorization.revision, dataFolder });
     }
-    return c.json({ you, authorizationRevision: authorization.revision });
+    return c.json({ you, authorizationRevision: authorization.revision, dataFolder });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
   agent.get('/agents', c => c.json({ agents: hive.workerOrchestration.roster(c.get('me')).map(agent => { const { createdAt: _c, terminalSession: _t, ...a } = agent; return { ...a, activity: hive.activity.forAgent(agent) }; }) }));

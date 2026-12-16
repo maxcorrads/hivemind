@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BLOCK_REASONS, type BlockReason } from "./tasks.ts";
+import { templatePermissionProfile, type TemplatePermissionProfile } from "./permission-profiles.ts";
 
 /**
  * Statistics per worker template (docs/worker-templates.md#statistics), computed by the server from the task history,
@@ -18,13 +19,17 @@ export const TEMPLATE_STATS_WINDOW_LABELS: Record<TemplateStatsWindow, string> =
  * What a worker ran of its template: kept as JSON in `launch_requests.template_snapshot` (a brain's launch, at request
  * and again at dispatch; a hard resume) and `agents.template_snapshot` (any reservation, so a worker Human starts with
  * From a template…, which has no launch request, records it too). Launches and reservations before statistics kept
- * only the id and label, or nothing.
+ * only the id and label, or nothing; before resumes read them (docs/worker-templates.md#resuming-a-template-worker),
+ * no CLI flags, permission profile or account.
  */
-export type TemplateLaunchSnapshot = { id: string; label: string; revision: number; software: string; model: string; effort: string };
+export type TemplateLaunchSnapshot = { id: string; label: string; revision: number; software: string; model: string; effort: string;
+  extraFlags: string; permissionProfile: TemplatePermissionProfile; accountId: string | null };
 export function templateLaunchSnapshot(template: { id: string; revision: number;
-  spec: { label: string; software: string; model: string; effort: string } }): string {
+  spec: { label: string; software: string; model: string; effort: string; extraFlags?: string;
+    permissionProfile?: TemplatePermissionProfile | null; accountId?: string | null } }): string {
   const snapshot: TemplateLaunchSnapshot = { id: template.id, label: template.spec.label, revision: template.revision,
-    software: template.spec.software, model: template.spec.model, effort: template.spec.effort };
+    software: template.spec.software, model: template.spec.model, effort: template.spec.effort, extraFlags: template.spec.extraFlags ?? "",
+    permissionProfile: templatePermissionProfile(template.spec), accountId: template.spec.accountId ?? null };
   return JSON.stringify(snapshot);
 }
 const launchSnapshotSchema = z.object({ revision: z.number().int().positive(), software: z.string(), model: z.string(),

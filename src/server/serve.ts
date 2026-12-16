@@ -161,6 +161,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     try { hive.questions.escalate(); } catch (error) { console.error(`hivemind authorization escalation failed: ${String((error as Error)?.message ?? error)}`); }
   });
   const refreshNeedsYouSoon = () => {
+    // Until the coalesced refresh runs, a snapshot computes the summary itself rather than give the one from before.
+    hive.needsYou.invalidate();
     if (needsYouTimer || closing) return;
     needsYouTimer = setTimeout(() => { needsYouTimer = null; refreshNeedsYou(); }, NEEDS_YOU_COALESCE_MS);
     needsYouTimer.unref();

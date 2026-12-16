@@ -3,9 +3,9 @@ import { CornerDownLeft, Hash, Lock, Plus, Search } from "lucide-react";
 import type { Snapshot } from "./api.ts";
 import { avatarHue } from "./labels.ts";
 import { Modal } from "./Modal.tsx";
-import { projectInitials, projectSwitchItems, switcherItems, type SwitchItem } from "./nav-model.ts";
+import { markedConversation, projectInitials, projectSwitchItems, switcherItems, type SwitchItem } from "./nav-model.ts";
 
-const GROUP_LABEL = { channel: "Channels", dm: "Direct messages", agent: "Agents", project: "Projects" } as const;
+const GROUP_LABEL = { unread: "Unread", channel: "Channels", dm: "Direct messages", agent: "Agents", project: "Projects" } as const;
 
 /** The row's tile, drawn as the sidebar draws it: hash or lock, tinted initials for people, initials for projects. */
 function Tile({ item, snap }: { item: SwitchItem; snap: Snapshot }) {
@@ -23,7 +23,8 @@ function Tile({ item, snap }: { item: SwitchItem; snap: Snapshot }) {
 /**
  * Cmd/Ctrl+K: jump to any channel, DM, agent or project by typing part of its name. With scope "projects"
  * it is the project picker of the single-sidebar layout, which has no rail: every project plus New project.
- * Matches are grouped by kind, the groups in the order of their best match, so the first row stays the best one.
+ * Matches are grouped by kind, the groups in the order of their best match, so the first row stays the best one. With
+ * nothing typed, the conversations the sidebar marks come first, channels and DMs together under Unread, as they rank.
  */
 export function QuickSwitcher({ snap, currentProject, onPick, onClose, scope = "all", onNewProject }: {
   snap: Snapshot;
@@ -38,7 +39,11 @@ export function QuickSwitcher({ snap, currentProject, onPick, onClose, scope = "
   const projectsOnly = scope === "projects";
   const groups = useMemo(() => {
     const ranked = projectsOnly ? projectSwitchItems(snap, query, currentProject) : switcherItems(snap, query, currentProject);
-    return [...new Set(ranked.map(item => item.kind))].map(kind => ({ kind, items: ranked.filter(item => item.kind === kind) }));
+    // Grouping by kind alone would put a muted channel before a numbered DM, behind the ranking's back.
+    const unread = projectsOnly || query.trim() ? [] : ranked.filter(markedConversation);
+    const rest = ranked.filter(item => !unread.includes(item));
+    return [...(unread.length ? [{ kind: "unread" as const, items: unread }] : []),
+      ...[...new Set(rest.map(item => item.kind))].map(kind => ({ kind, items: rest.filter(item => item.kind === kind) }))];
   }, [snap, query, currentProject, projectsOnly]);
   // Arrow keys walk the rows in the order they are shown.
   const items = useMemo(() => groups.flatMap(group => group.items), [groups]);

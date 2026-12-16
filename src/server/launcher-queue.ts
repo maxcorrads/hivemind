@@ -228,17 +228,22 @@ export class LauncherQueue {
   }
 
   /**
-   * The permission profile the worker's current session was started with, or null when no launch of it started one.
-   * A session from before profiles (no launched_profile) counts as unmanaged, whatever its template says now. The
-   * relaunches answering `exceptBlock` are left out: the profile is the one of the session the worker blocked in.
+   * The worker's latest launch from this queue that Hivemind Server.app confirmed it started (its launch command
+   * acknowledged as launched, whatever closed its session since), the relaunches answering `exceptBlock` left out: the
+   * template snapshot it recorded at dispatch, the profile it was handed out with (a session from before profiles, with
+   * no launched_profile, counts as unmanaged, whatever its template says now), and when it started. A launch dispatched
+   * but never acknowledged, failed, or called off before it was, never ran. Null when none started. A resume from the
+   * apps may be newer: WorkerOrchestration weighs both.
    */
-  runningProfile(agentId: string, exceptBlock: string | null = null): TemplatePermissionProfile | null {
-    // A launch that failed started nothing to run with.
-    const row = this.db.prepare(`SELECT launched_profile FROM launch_requests WHERE agent_id=? AND session IS NOT NULL
-      AND state IN ('launching','launched','cancelled') AND (block_event_id IS NULL OR block_event_id IS NOT ?)
-      ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(agentId, exceptBlock) as { launched_profile: string | null } | undefined;
+  startedLaunch(agentId: string, exceptBlock: string | null = null): { snapshot: string; profile: TemplatePermissionProfile; at: number } | null {
+    const row = this.db.prepare(`SELECT r.template_snapshot, r.launched_profile, c.updated_at AS at FROM launch_requests r
+      JOIN launcher_commands c ON c.request_id = r.id AND c.kind = 'launch' AND c.state = 'done'
+      WHERE r.agent_id = ? AND (r.block_event_id IS NULL OR r.block_event_id IS NOT ?)
+      ORDER BY c.updated_at DESC, r.rowid DESC LIMIT 1`).get(agentId, exceptBlock) as
+      { template_snapshot: string; launched_profile: string | null; at: number } | undefined;
     if (!row) return null;
-    return isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : UNMANAGED_PROFILE;
+    return { snapshot: row.template_snapshot, at: row.at,
+      profile: isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : UNMANAGED_PROFILE };
   }
 
   /**
@@ -655,6 +660,40 @@ export class LauncherQueue {
       ...(createdAt === null ? {} : { ...(command.host_id ? { host: command.host_id } : {}), createdAt }) };
   }
 
+  /**
+   * Settles the queued launch `commandId` of `row`, which can no longer start: the request fails (a resume or relaunch)
+   * or expires (a new worker), the command is cancelled, and its task's launch, resume or relaunch and its reserved
+   * worker with it.
+   */
+  private settleUnstartable(row: RequestRow, commandId: string): void {
+    const agent = this.deps.identity.getAgent(row.agent_id);
+    const resuming = row.launch_kind === "resume", relaunching = resuming && row.permission_profile !== null;
+    this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(resuming ? "failed" : "expired", row.id);
+    this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE id = ?").run(Date.now(), commandId);
+    this.changed(row.id);
+    if (row.task_id) {
+      if (relaunching) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
+      else if (resuming) this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
+      else {
+        this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
+        if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
+      }
+    } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
+  }
+
+  /**
+   * The template `templateId` was disabled (docs/worker-templates.md): its launches still waiting to start are settled
+   * now, inside the caller's transaction, as the queue would settle them on their turn, so that turning it on again
+   * before their host is back cannot start them. A dispatched one is Server.app's already. Returns how many it settled.
+   */
+  cancelTemplateLaunches(templateId: string): number {
+    const waiting = this.db.prepare(`SELECT r.*, c.id AS command_id FROM launcher_commands c JOIN launch_requests r ON r.id = c.request_id
+      WHERE r.template_id = ? AND r.state = 'approved' AND c.kind = 'launch' AND c.state = 'queued' ORDER BY c.created_at, c.id`)
+      .all(templateId) as (RequestRow & { command_id: string })[];
+    for (const { command_id: commandId, ...row } of waiting) this.settleUnstartable(row, commandId);
+    return waiting.length;
+  }
+
   /** The launch to hand out; `waits` while its template has no free slot; null once a launch that can no longer start is settled. */
   private launchPayload(command: CommandRow, serverUrl: string): LauncherCommand | "waits" | null {
     const row = this.row(command.request_id!);
@@ -670,17 +709,7 @@ export class LauncherQueue {
       : Boolean(!agent.pending || agent.pending.until < Date.now() || agent.removedAt !== undefined ||
         agent.archivedAt !== undefined || !template.spec.enabled);
     if (invalid) {
-      this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(resuming ? "failed" : "expired", row.id);
-      this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE id = ?").run(Date.now(), command.id);
-      this.changed(row.id);
-      if (row.task_id) {
-        if (relaunching) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
-        else if (resuming) this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
-        else {
-          this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
-          if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
-        }
-      } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
+      this.settleUnstartable(row, command.id);
       return null;
     }
     // The session a relaunch replaces closes first: two sessions of one worker would write one conversation.

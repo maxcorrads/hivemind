@@ -9,8 +9,8 @@ import { RelativeTime } from "./RelativeTime.tsx";
 import { formatDuration, formatShare } from "./template-stats.ts";
 
 type Props = {
-  /** Opens a project's worker templates, whose statistics break tasks down per template. */
-  onOpenTemplates: (slug: string) => void;
+  /** Opens a project's worker templates, by its id, whose statistics break tasks down per template. */
+  onOpenTemplates: (projectId: string) => void;
   onNeedsYou: () => void;
 };
 
@@ -76,7 +76,8 @@ export function Supervision({ onOpenTemplates, onNeedsYou }: Props) {
         <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
       </div>
     </header>
-    <div className="stream supervision-stream">
+    {/* A scroller with no control in it (all projects): focusable, so the keyboard can scroll it. */}
+    <div className="stream supervision-stream" tabIndex={0} role="region" aria-label="Supervision statistics">
       {error && <p className="err" role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
       {!view && loading && <p role="status" className="empty">Loading…</p>}
       {view && stats && <Statistics view={view} stats={stats} project={project?.project ?? null} onOpenTemplates={onOpenTemplates} />}
@@ -134,7 +135,7 @@ function Statistics({ view, stats, project, onOpenTemplates }: { view: Supervisi
     </Section>
     <Section title="Tasks" note={<>Rework: tasks assigned in the window with at least one review that requested changes, as a share of
       all of them. Blocks: those workers raised in the window, by reason{estimated ? `; ${estimated} in the last 90 days gave none, and their reason was estimated from their text` : ""}.{" "}
-      {project ? <button type="button" className="needs-you-link" onClick={() => onOpenTemplates(project.slug)}>Statistics per worker
+      {project ? <button type="button" className="needs-you-link" onClick={() => onOpenTemplates(project.id)}>Statistics per worker
         template in {project.name}</button> : "Choose a project to open its statistics per worker template."}</>}>
       <Row label="Tasks assigned" stats={stats} value={m => String(m.tasks.tasks)} />
       <Row label="Reviewed" stats={stats} value={m => String(m.tasks.reviewed)} />

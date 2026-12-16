@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -314,14 +314,15 @@ test("send uploads an attached file of any type before posting", async (t) => {
     const file = path.join(work, name);
     const attachment = "22222222-2222-4222-8222-222222222222";
     writeFileSync(file, `attached ${name}`);
-    const { calls, sentHeaders, out } = harness(t, { file: { id: attachment } },
+    const { calls, sentHeaders, out } = harness(t, { you: { name: "Ada" }, dataFolder: home }, { file: { id: attachment } },
       { ...sent, attachments: [{ id: attachment, name, mime, bytes: 20 }] });
     await runCli(["send", "--channel", "general", "--file", file]);
-    assert.deepEqual(calls.map(call => call.path), ["/api/agent/files", "/api/agent/channels/general/messages"]);
-    assert.equal(sentHeaders[0]!.get("x-file-name"), name);
-    assert.equal(sentHeaders[0]!.get("x-file-mime"), mime);
-    assert.deepEqual((calls[1]!.body as { attachmentIds: string[]; body: string }).attachmentIds, [attachment]);
-    assert.equal((calls[1]!.body as { body: string }).body, "");
+    // The server's data folder first, which the upload refuses.
+    assert.deepEqual(calls.map(call => call.path), ["/api/agent/me", "/api/agent/files", "/api/agent/channels/general/messages"]);
+    assert.equal(sentHeaders[1]!.get("x-file-name"), name);
+    assert.equal(sentHeaders[1]!.get("x-file-mime"), mime);
+    assert.deepEqual((calls[2]!.body as { attachmentIds: string[]; body: string }).attachmentIds, [attachment]);
+    assert.equal((calls[2]!.body as { body: string }).body, "");
     // The file's id, for `ask --input` to show it on a question set (docs/questions.md#files).
     assert.deepEqual(out, [`sent m1 seq 7 file ${attachment}`]);
     t.mock.restoreAll();
@@ -342,6 +343,20 @@ test("send validates its flags before contacting the hive", async (t) => {
   await assert.rejects(runCli(["send", "--to", "Ada", "--file", path.join(work, ".env")]), /upload refused .*looks like a secret/);
   await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(home, "inside.txt")]), /Hivemind data directory/);
   assert.equal(calls.length, 0);
+});
+
+test("send refuses a file in the data folder the server reports, and its backups, uploading nothing", async (t) => {
+  // A server whose data folder is not this CLI's HIVEMIND_HOME: Hivemind Server.app with a folder chosen in its menu.
+  const data = workDir(t);
+  const { calls } = harness(t, { you: { name: "Ada" }, dataFolder: data });
+  writeFileSync(path.join(data, "hive.db"), "the hive");
+  await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(data, "hive.db")]), /upload refused .*Hivemind data directory/);
+  const backups = `${data}-backups`;
+  mkdirSync(backups);
+  t.after(() => rmSync(backups, { recursive: true, force: true }));
+  writeFileSync(path.join(backups, "backup.json"), "{}");
+  await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(backups, "backup.json")]), /backup directory/);
+  assert.deepEqual(calls.map(call => call.path), ["/api/agent/me", "/api/agent/me"], "nothing uploaded or posted");
 });
 
 test("send accepts a BODY_MAX body and rejects one more unit before contacting the hive", async (t) => {

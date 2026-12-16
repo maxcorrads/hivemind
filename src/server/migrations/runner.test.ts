@@ -155,7 +155,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(afterAgents.map(({ token_hash: _t, ...row }) => row),
     beforeAgents.map(({ token_hash: _t, ...row }) => ({ ...row, removed_at: null, terminal_session: null, pending_until: null,
       claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
-      identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null })),
+      identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null, resumed_launch: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
   assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
@@ -487,8 +487,8 @@ test("template_statistics adds the worker's recorded template and the indexes st
     [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
   // The hive one step before: the same rows, without the column and the indexes.
   const before = inspect(file, db => {
-    db.exec(`DROP INDEX idx_agents_template; DROP INDEX idx_task_events_assignee; ALTER TABLE agents DROP COLUMN template_snapshot;
-      PRAGMA user_version = ${version - 1};`);
+    db.exec(`DROP INDEX idx_agents_template; DROP INDEX idx_task_events_assignee; ALTER TABLE agents DROP COLUMN resumed_launch;
+      ALTER TABLE agents DROP COLUMN template_snapshot; PRAGMA user_version = ${version - 1};`);
     return rows(db);
   });
   assert.equal(before.task_events!.length, 1);
@@ -497,7 +497,7 @@ test("template_statistics adds the worker's recorded template and the indexes st
   assert.deepEqual(schemaOf(upgraded.db), JSON.parse(fixture("main-schema.json")));
   // Workers reserved before keep their rows, and record no template: statistics show them with the current settings.
   const after = inspect(file, rows);
-  assert.deepEqual(after.agents, before.agents!.map(row => ({ ...row, template_snapshot: null })));
+  assert.deepEqual(after.agents, before.agents!.map(row => ({ ...row, template_snapshot: null, resumed_launch: null })));
   assert.deepEqual([after.task_events, after.launch_requests], [before.task_events, before.launch_requests]);
   // A template's workers, and the tasks given to them, are searched, not scanned.
   const plans = inspect(file, db => [
@@ -732,6 +732,24 @@ test("supervision_statistics adds the episode tables and the statistics' indexes
       /FOREIGN KEY constraint failed/);
     rerunMigration(db, "supervision_statistics");
     assert.deepEqual(rowsOf(db), { ...before, needs_you_episodes: [], needs_you_wake_ups: [] }, "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+});
+
+test("agent_resumed_launch adds the record of a template worker's resume, empty: every row is kept", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "agent_resumed_launch")!.version;
+  assert.equal(version, 71);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO agents(id, name, role, seniority, token_hash, last_seen_at, created_at) VALUES ('w', 'Worker', 'worker', 'mid', 'x', 1, 1)`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["agent_resumed_launch"]);
+    assert.deepEqual(rowsOf(db), { ...before, agents: before.agents!.map(row => ({ ...(row as object), resumed_launch: null })) },
+      "the agent gets no record; no other table changes");
+    rerunMigration(db, "agent_resumed_launch");
   });
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);

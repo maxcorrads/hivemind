@@ -38,6 +38,7 @@ export const SESSION_REASONS = {
   noSession: (agent: string) => `Hivemind knows no terminal session of ${agent}: it may run outside Hivemind's terminals, ` +
     "or Hivemind Server has not reported its sessions yet",
   notListed: (session: string) => `the broker does not list ${session} running`,
+  unlisted: "Hivemind Server has not reported its terminal sessions yet",
   notOwned: (agent: string) => `the broker does not list this exact session as ${agent}'s`,
   /** Just started on a host: its creation time is only the broker's estimate until the host lists it (#481). */
   starting: (session: string) => `${session} just started: wait until its host lists it`,

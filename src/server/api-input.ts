@@ -8,6 +8,7 @@ import { API_JSON_BYTES, integerArgument,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
 import { taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
+import { resumedLaunchSchema } from "../shared/recorded-launch.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
 import { decideAuthorizationSchema } from "../shared/authorization.ts";
 import { needsYouSettingsSchema, promptReportSchema } from "../shared/needs-you.ts";
@@ -56,6 +57,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/remove$/.test(path) && method === 'POST') return agentRemoveSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
+  if (/^\/api\/ui\/agents\/[^/]+\/resumed-launch$/.test(path) && method === 'POST') return resumedLaunchSchema;
   if (/^\/api\/ui\/jobs\/[^/]+\/close$/.test(path) && method === "POST") return closeJobSchema;
   if (path === "/api/ui/jobs/seen" && method === "POST") return jobSeenSchema;
   if (/^\/api\/ui\/jobs\/[^/]+\/seen$/.test(path) && method === "POST") return jobFinishSeenSchema;

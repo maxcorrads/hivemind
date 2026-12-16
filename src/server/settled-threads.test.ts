@@ -7,7 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { MessageEventType } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { listRows, readValue } from "./test-fixtures.ts";
+import { listRows, readValue, rerunMigration, updateRows } from "./test-fixtures.ts";
 
 // A task thread whose task ended (and whose job, if any, is done) is settled: it no longer counts as unread
 // anywhere, except what names Human or asks a question, a blocker, a decision or action_required (#461).
@@ -199,6 +199,42 @@ test("a reply posted under a reply joins its root's thread, so it settles with t
   f.finish(task.id);
   assert.equal(f.hive.reads.readSnapshot(f.human).unread[f.channel.id], 0);
   assert.throws(() => f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "x", threadId: "no-such-message" }), /Thread not in this channel/);
+});
+
+test("migration 70 moves replies an older build nested under a reply to their root: they settle there and open there", (t) => {
+  const f = fixture(t);
+  const task = f.assign();
+  const reply = f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "first", threadId: task.id });
+  const say = (body: string, more: { eventType?: MessageEventType; recipients?: string[] } = {}, author = f.worker) =>
+    f.hive.messages.postMessage(author, { channel: f.channel.id, body, threadId: task.id, ...more });
+  const progress = say("progress under a reply", { eventType: "progress" }), deeper = say("a thought two levels down");
+  const addressed = say("for Human, under a reply", { recipients: [f.human.name] }, f.brain);
+  // As an older build stored them: under the reply, and under a reply to it.
+  updateRows(f.hive, "messages", { thread_id: reply.id }, { id: progress.id });
+  updateRows(f.hive, "messages", { thread_id: reply.id }, { id: addressed.id });
+  updateRows(f.hive, "messages", { thread_id: progress.id }, { id: deeper.id });
+  f.finish(task.id);
+  f.readAllBut(task.id, []);
+  const counts = () => { const snapshot = f.hive.reads.readSnapshot(f.human);
+    return { unread: snapshot.unread[f.channel.id], forYou: snapshot.forYou?.[f.channel.id] ?? 0 }; };
+  const thread = () => f.hive.messageQueries.listMessages(f.human, f.channel.id, { threadId: task.id }).messages.map((m) => m.id);
+  assert.deepEqual(counts(), { unread: 3, forYou: 1 }, "before: the nested progress and chat escape the settled task");
+  assert.equal(thread().includes(addressed.id), false, "before: the jump's thread does not hold its target");
+  const kept = () => ({ messages: listRows(f.hive, "messages", { columns: ["id", "seq", "body"] }), receipts: listRows(f.hive, "message_reads") });
+  const before = kept();
+
+  rerunMigration(f.hive, "flatten_nested_replies");
+  for (const nested of [progress, deeper, addressed])
+    assert.equal(readValue(f.hive, "messages", "thread_id", { id: nested.id }), task.id, "every nested reply is now the root's");
+  assert.equal(readValue(f.hive, "messages", "thread_id", { id: reply.id }), task.id);
+  assert.deepEqual(kept(), before, "ids, sequence numbers and receipts stay");
+  // Ordinary progress settles with the task; the reply addressed to Human still counts, and its jump opens it.
+  assert.deepEqual(counts(), { unread: 1, forYou: 1 });
+  for (const forYou of [false, true])
+    assert.deepEqual(f.hive.reads.latestUnread(f.human, f.channel.id, forYou), { channelId: f.channel.id, seq: addressed.seq, threadId: task.id });
+  assert.ok([progress.id, deeper.id, addressed.id].every((id) => thread().includes(id)), "the root's thread holds them all");
+  rerunMigration(f.hive, "flatten_nested_replies");
+  assert.deepEqual(kept(), before, "running it again changes nothing");
 });
 
 test("mark unread answers where the divider now starts, passing over settled roots; settled roots are asked by id", async (t) => {

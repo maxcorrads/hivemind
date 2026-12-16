@@ -35,9 +35,11 @@ export type FoundConversation = {
 };
 
 /**
- * One employee's Resume card: its software, model and effort, each empty to follow the sheet's, the CLI conversation
- * to continue (empty starts a new one), and where it resumes: its Host (a host id, "" for this Mac; absent: the sheet's
- * Host) and its Account pin (absent: the sheet's Account), which default to where its last conversation lives.
+ * One employee's Resume card: its software, model and effort, each empty to follow the sheet's (a worker started from a
+ * template: the template settings it resumes with), the CLI conversation to continue (empty starts a new one), and where
+ * it resumes: its Host (a host id, "" for this Mac; absent: the sheet's Host) and its Account pin (absent: the sheet's
+ * Account, or a template worker's template pin; "": the driver's policy), which default to where its last conversation
+ * lives.
  */
 export type Tune = {
   software: string;
@@ -144,6 +146,8 @@ function readTune(raw: Record<string, unknown>): Tune {
   };
   if (raw.host === "" || (typeof raw.host === "string" && HOST_ID_PATTERN.test(raw.host))) tune.host = raw.host;
   if (typeof raw.account === "string" && raw.account.trim() && raw.account.length <= 64) tune.account = raw.account.trim();
+  // A template worker's card may choose Auto over its template's pin (docs/worker-templates.md#resuming-a-template-worker).
+  else if (raw.account === "") tune.account = "";
   if (typeof raw.lastAccount === "string" && raw.lastAccount.trim() && raw.lastAccount.length <= 64) tune.lastAccount = raw.lastAccount.trim();
   if (isTemplatePermissionProfile(raw.profile)) tune.profile = raw.profile;
   if (isTemplatePermissionProfile(raw.lastProfile)) tune.lastProfile = raw.lastProfile;
