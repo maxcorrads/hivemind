@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_LAUNCH_PROFILE, DEFAULT_PROJECT_MAXIMUM, DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILES, PERMISSION_PROFILE_DESCRIPTIONS,
-  PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES, cappedPermissionProfile, claudePermissions, claudeSettingsWithProfile,
-  isPermissionProfile, isTemplatePermissionProfile, launchPermissionProfile, launchPermissionProfiles, PERMISSION_PROFILE_ENV,
+  PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES, claudePermissions, claudeSettingsWithProfile,
+  isPermissionProfile, isTemplatePermissionProfile, launchPermissionProfile, PERMISSION_PROFILE_ENV,
   permissionFlagConflict, permissionProfileApplication,
   permissionProfileApplied, permissionProfileEffect, permissionProfileFlags, permissionProfileRank, permissionProfileSummary,
   templatePermissionProfile,
@@ -34,18 +34,8 @@ test("a launch's profile reaches Hivemind's MCP process by one variable, which o
   for (const value of [undefined, "", "Read-only", "everything"]) assert.equal(launchPermissionProfile({ HIVEMIND_PERMISSION_PROFILE: value }), undefined);
 });
 
-test("Launch agent offers the profiles up to the project's maximum, then Unmanaged, and caps a wider one at the maximum", () => {
-  assert.equal(DEFAULT_LAUNCH_PROFILE, "unmanaged", "a launch passes nothing until Human picks a profile, as before profiles");
-  assert.deepEqual(launchPermissionProfiles("read-only"), ["read-only", "unmanaged"]);
-  assert.deepEqual(launchPermissionProfiles("development"), ["read-only", "development", "unmanaged"]);
-  assert.deepEqual(launchPermissionProfiles("full"), ["read-only", "development", "full", "unmanaged"]);
-  assert.equal(cappedPermissionProfile("full", "development"), "development");
-  assert.equal(cappedPermissionProfile("development", "read-only"), "read-only");
-  assert.equal(cappedPermissionProfile("read-only", "full"), "read-only", "a narrower profile stays");
-  for (const maximum of PERMISSION_PROFILES) {
-    assert.equal(cappedPermissionProfile("unmanaged", maximum), "unmanaged", "Unmanaged passes nothing, so there is nothing to cap");
-    for (const profile of TEMPLATE_PERMISSION_PROFILES) assert.ok(launchPermissionProfiles(maximum).includes(cappedPermissionProfile(profile, maximum)));
-  }
+test("a launch from Launch agent passes nothing until Human picks a profile", () => {
+  assert.equal(DEFAULT_LAUNCH_PROFILE, "unmanaged", "as before profiles");
 });
 
 test("Claude's permissions: nothing asks below Full, Hivemind's tools are always allowed, and Read-only has no shell and no file edits", () => {

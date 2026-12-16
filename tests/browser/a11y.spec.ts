@@ -240,8 +240,8 @@ test("project settings: the Permission maximum is a labelled select with its exp
   const maximum = page.getByRole("combobox", { name: "Permission maximum" });
   await expect(maximum).toHaveValue("read-only");
   await expect(page.locator("#project-permission-help")).toContainText("its brain asks you");
-  // Launch agent's Permissions are capped at the maximum too (#468).
-  await expect(page.locator("#project-permission-help")).toContainText("Launch agent offers the profiles up to this one, and Unmanaged.");
+  // It limits brains only: Launch agent offers Human every profile (#468).
+  await expect(page.locator("#project-permission-help")).toContainText("It limits brains only: in Launch agent you may pick any profile.");
   await maximum.selectOption("full");
   await expect(page.locator("#project-permission-help")).toContainText("Full included, without asking you");
   await expectNoAxeViolations(page, "project settings");

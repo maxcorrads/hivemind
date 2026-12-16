@@ -113,8 +113,8 @@ export const api = {
   launchContext: (project: string, host?: string | null) =>
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
   /**
-   * Each project's permission maximum and each task-bound worker's profile as they are now: Launch agent checks a launch
-   * against them right before it starts (docs/worker-templates.md#launch-agent).
+   * Each task-bound worker's profile as it is now: Launch agent reads it right before a launch, since that worker resumes
+   * with its session's profile (docs/worker-templates.md#launch-agent).
    */
   launchPermissions: () => req<LaunchPermissionsView>("/api/ui/launch-permissions"),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */

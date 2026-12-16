@@ -12,8 +12,8 @@ Object.assign(globalThis, { localStorage: {
   getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); },
   removeItem: (key: string) => { store.delete(key); }, clear: () => store.clear(),
 } });
-const { accountFolder, approximateSize, cardProfile, conversationProblem, joinProjectProblem, newestConversations, profileNow, projectMaximum,
-  recoveredProfile, resolvedAccountProblem, resumeSeat, sheetProfile, taskBound, withConversation } = await import("./resume-launch.ts");
+const { accountFolder, approximateSize, cardProfile, conversationProblem, newestConversations, profileNow, recoveredProfile,
+  resolvedAccountProblem, resumeSeat, sheetProfile, taskBound, withConversation } = await import("./resume-launch.ts");
 const { emptyTune, loadLaunchSettings, rememberPlaces, rememberTunes, withLastLaunch, LAUNCH_STORE } = await import("./launch-settings.ts");
 
 const host = "20000000-0000-4000-8000-000000000001";
@@ -135,32 +135,26 @@ test("the sheet keeps each card's host, pin and where its conversation was found
   assert.deepEqual(placed.Dee, { ...emptyTune(), host });
 });
 
-test("a card resumes with the profile chosen on it, else its last launch's, else its project's pick, capped at the project's maximum now", () => {
-  // #468 (docs/worker-templates.md#launch-agent).
-  const acme = { id: "p1", slug: "acme", name: "Acme", worktree: "/Users/me/acme", createdAt: 0, maxPermissionProfile: "development" as const };
-  assert.equal(projectMaximum(undefined), "read-only");
-  assert.equal(projectMaximum({}), "read-only", "a project from before maxima");
-  assert.equal(projectMaximum(acme, { acme: "read-only" }), "read-only", "the server's answer wins over the page's project");
-  assert.equal(projectMaximum(acme, { other: "full" }), "development");
+test("a card resumes with the profile chosen on it, else its last launch's, else its project's pick, whatever the project's maximum", () => {
+  // #468 (docs/worker-templates.md#launch-agent): the maximum limits brains only, so Human's choice is never capped.
+  const acme = { id: "p1", slug: "acme", name: "Acme", worktree: "/Users/me/acme", createdAt: 0, maxPermissionProfile: "read-only" as const };
   assert.equal(sheetProfile({}, acme), "unmanaged", "nothing picked: as before profiles");
-  assert.equal(sheetProfile({ acme: "full" }, acme), "development");
-  assert.equal(sheetProfile({ acme: "full" }, acme, { acme: "read-only" }), "read-only");
+  assert.equal(sheetProfile({ acme: "full" }, acme), "full", "above the project's Read-only maximum");
   assert.equal(sheetProfile({ other: "read-only" }, acme), "unmanaged", "each project keeps its own pick");
   assert.equal(sheetProfile({ acme: "read-only" }, undefined), "unmanaged", "no project, no pick");
-  assert.equal(cardProfile({ ...emptyTune(), profile: "full" }, "read-only", "development"), "development");
-  assert.equal(cardProfile({ ...emptyTune(), profile: "unmanaged" }, "read-only", "development"), "unmanaged", "its own, even Unmanaged");
-  assert.equal(cardProfile({ ...emptyTune(), lastProfile: "development" }, "read-only", "full"), "development", "its last launch's");
-  assert.equal(cardProfile({ ...emptyTune(), lastProfile: "full", profile: "read-only" }, "unmanaged", "full"), "read-only",
+  assert.equal(cardProfile({ ...emptyTune(), profile: "full" }, "read-only"), "full");
+  assert.equal(cardProfile({ ...emptyTune(), profile: "unmanaged" }, "read-only"), "unmanaged", "its own, even Unmanaged");
+  assert.equal(cardProfile({ ...emptyTune(), lastProfile: "development" }, "read-only"), "development", "its last launch's");
+  assert.equal(cardProfile({ ...emptyTune(), lastProfile: "full", profile: "read-only" }, "unmanaged"), "read-only",
     "the one chosen on it over its last launch's");
-  assert.equal(cardProfile(emptyTune(), "read-only", "development"), "read-only", "not known: the sheet's");
-  assert.equal(cardProfile(undefined, "full", "read-only"), "read-only");
+  assert.equal(cardProfile(emptyTune(), "read-only"), "read-only", "not known: the sheet's");
+  assert.equal(cardProfile(undefined, "full"), "full");
   // Restart recovery: what the lost session started with, as the broker recorded it, before anything the card says.
   const card = { ...emptyTune(), lastProfile: "development" as const, profile: "read-only" as const };
-  assert.equal(recoveredProfile("full", card, "unmanaged", "full"), "full");
-  assert.equal(recoveredProfile("full", card, "unmanaged", "development"), "development", "capped at the maximum now");
-  assert.equal(recoveredProfile(undefined, card, "unmanaged", "full"), "development", "else its card's record");
-  assert.equal(recoveredProfile(undefined, { ...emptyTune(), profile: "read-only" }, "unmanaged", "full"), "read-only", "else its pick");
-  assert.equal(recoveredProfile(undefined, undefined, "unmanaged", "full"), "unmanaged", "else the sheet's");
+  assert.equal(recoveredProfile("full", card, "unmanaged"), "full");
+  assert.equal(recoveredProfile(undefined, card, "unmanaged"), "development", "else its card's record");
+  assert.equal(recoveredProfile(undefined, { ...emptyTune(), profile: "read-only" }, "unmanaged"), "read-only", "else its pick");
+  assert.equal(recoveredProfile(undefined, undefined, "unmanaged"), "unmanaged", "else the sheet's");
 
   // The command is the launch builder's, with the card's profile.
   const agent = { id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: null, online: false, lastSeenAt: 0, createdAt: 0,
@@ -176,37 +170,21 @@ test("a card resumes with the profile chosen on it, else its last launch's, else
   const unmanaged = seat("unmanaged");
   assert.ok(unmanaged.ok && before.ok);
   assert.deepEqual(unmanaged.launch, before.launch, "Unmanaged builds the command as before profiles");
-  // Built again with another profile: a maximum lowered right before the launch.
+  // Built again with another profile: a task-bound worker's, as the server has it right before the launch.
   assert.ok(readOnly.ok && unmanaged.build(null, "read-only").command === readOnly.launch.command);
 });
 
-test("right before a launch, a fixed agent's profile is capped at the server's maximum and a task-bound worker's is its session's", () => {
-  const view = { maximums: { acme: "read-only" as const, beta: "full" as const }, workers: { w1: "development" as const } };
-  assert.equal(profileNow({ profile: "full", project: "acme", worker: null }, view), "read-only", "a maximum lowered since");
-  assert.equal(profileNow({ profile: "development", project: "beta", worker: null }, view), "development", "never widened");
-  assert.equal(profileNow({ profile: "unmanaged", project: "acme", worker: null }, view), "unmanaged");
-  assert.equal(profileNow({ profile: "development", project: "gone", worker: null }, view), "read-only", "a project not known: the narrowest");
-  // A worker template's profile is not capped by the maximum: its session runs with what its launch was handed out with.
-  assert.equal(profileNow({ profile: "unmanaged", project: "acme", worker: "w1" }, view), "development");
-  assert.equal(profileNow({ profile: "full", project: "acme", worker: "w2" }, view), "unmanaged", "none known: nothing passed");
+test("right before a launch, a fixed agent keeps the profile Human chose and a task-bound worker's is its session's", () => {
+  const view = { workers: { w1: "development" as const } };
+  for (const profile of ["read-only", "development", "full", "unmanaged"] as const) {
+    assert.equal(profileNow({ profile, worker: null }, view), profile, "never capped: the maximum limits brains only");
+  }
+  // A worker template's profile is its session's: what its launch was handed out with.
+  assert.equal(profileNow({ profile: "unmanaged", worker: "w1" }, view), "development");
+  assert.equal(profileNow({ profile: "full", worker: "w2" }, view), "unmanaged", "none known: nothing passed");
   assert.equal(taskBound({ role: "worker", templateId: "t1" }), true);
   assert.equal(taskBound({ role: "worker" }), false, "a fixed worker");
   assert.equal(taskBound({ role: "brain", templateId: "t1" }), false);
-});
-
-test("without the project passed on join, a launch with a profile must start in its own project's worktree", () => {
-  const acme = { name: "Acme", worktree: "/Users/me/acme" };
-  const base = { profile: "development" as const, passProject: false, cdWorktree: true, workspacePath: "/Users/me/acme", project: acme, projectCount: 2 };
-  assert.equal(joinProjectProblem(base), null, "its own worktree: the server infers its own project");
-  assert.equal(joinProjectProblem({ ...base, workspacePath: "/Users/me/acme/" }), null);
-  for (const workspacePath of ["/Users/me/beta", "/Users/me/acme/sub", "~/acme", ""]) {
-    assert.match(joinProjectProblem({ ...base, workspacePath }) ?? "", /^Without pass project on join, the agent joins the project whose worktree it starts in, which may not be Acme: /,
-      workspacePath);
-  }
-  assert.match(joinProjectProblem({ ...base, cdWorktree: false }) ?? "", /turn on pass project on join/, "it would start in the home folder");
-  assert.equal(joinProjectProblem({ ...base, workspacePath: "/Users/me/beta", passProject: true }), null, "the project is passed");
-  assert.equal(joinProjectProblem({ ...base, workspacePath: "/Users/me/beta", profile: "unmanaged" }), null, "nothing to cap");
-  assert.equal(joinProjectProblem({ ...base, workspacePath: "/Users/me/beta", projectCount: 1 }), null, "the only project");
 });
 
 test("the sheet keeps each project's pick and each card's profiles, drops what is not a profile, and a place records what it started with", () => {
