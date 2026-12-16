@@ -9,11 +9,16 @@ import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
 import { insertRow } from "../src/server/test-fixtures.ts";
 import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { emptyTemplateSpec, environmentText, secretNamesFrom, templateCommandPreview, WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
+import type { NativeMessage } from "./native-bridge.ts";
 
 const window = new Window({ url: "http://localhost/" });
-Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, CustomEvent: window.CustomEvent,
+  IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = await import("react-dom/client");
+const { TERMINAL_EVENT } = await import("./native-bridge.ts");
+const { resetTerminalHub } = await import("./use-terminal.ts");
+const { advancedFieldOf, advancedProblems, emptyTemplateSpec, environmentText, secretNamesFrom, slugFromName, templateCommandPreview,
+  WorkerTemplatesSheet } = await import("./WorkerTemplates.tsx");
 after(() => window.happyDOM.close());
 
 test("environment text round-trips through the field's parser, quotes included", () => {
@@ -52,7 +57,14 @@ test("the command preview runs the pinned account's command with Software's flag
   assert.deepEqual(templateCommandPreview(spec, project, null), plain);
 });
 
-async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) => void) {
+type FixtureOptions = {
+  /** In Hivemind.app: the page posts to the app, which the test answers through `event`. */
+  native?: boolean;
+  /** Answers a request in place of the server (a held statistics request, say); undefined lets the server answer. */
+  intercept?: (url: string) => Promise<Response> | undefined;
+};
+
+async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) => void, options: FixtureOptions = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-templates-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
@@ -60,12 +72,21 @@ async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) =>
   seed?.(hive, project.id);
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
-    return app.request(url, init);
+    return options.intercept?.(url) ?? app.request(url, init);
   });
+  const posted: NativeMessage[] = [];
+  const win = window as unknown as { webkit?: unknown };
+  if (options.native) {
+    win.webkit = { messageHandlers: { hivemind: { postMessage: (message: NativeMessage) => { posted.push(structuredClone(message)); } } } };
+  }
+  resetTerminalHub();
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   let closed = 0;
-  t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  t.after(async () => {
+    await act(async () => root.unmount()); host.remove(); resetTerminalHub(); delete win.webkit;
+    hive.db.close(); rmSync(dir, { recursive: true, force: true });
+  });
   await act(async () => root.render(<WorkerTemplatesSheet project={project} onClose={() => { closed++; }} />));
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   await settle();
@@ -92,15 +113,34 @@ async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) =>
     await act(async () => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
     await settle();
   };
-  return { hive, project, host, click, type, field, submit, button, closed: () => closed };
+  /** The list's figures for a template, as "value label" pairs; the empty window's sentence when it had no tasks. */
+  const figures = (label: string) => {
+    const card = host.querySelector(`section[aria-label="${label}"] .template-stats-line`);
+    return card?.tagName === "DL" ? Array.from(card.querySelectorAll("div")).map(item =>
+      `${item.querySelector("dd")!.textContent} ${item.querySelector("dt")!.textContent}`) : card?.textContent ?? null;
+  };
+  const heading = () => host.querySelector(".sheet-head h2")!.textContent;
+  const advanced = () => host.querySelector("details.template-advanced") as unknown as HTMLDetailsElement | null;
+  /** The app's answer, as Hivemind.app dispatches it. */
+  const event = async (detail: Record<string, unknown>) => {
+    await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
+    await settle();
+  };
+  const of = <T extends NativeMessage["type"]>(type: T) => posted.filter((message): message is Extract<NativeMessage, { type: T }> => message.type === type);
+  const confirm = () => document.querySelector('[role="alertdialog"]')?.textContent ?? "";
+  const alerts = () => Array.from(host.querySelectorAll('[role="alert"]')).map(item => item.textContent);
+  return { hive, project, host, click, type, field, submit, button, figures, heading, advanced, event, of, confirm, alerts, settle,
+    closed: () => closed };
 }
 
 test("Human creates, edits, duplicates and deletes a template from the sheet", async t => {
   const f = await fixture(t);
   assert.match(f.host.textContent!, /No templates yet/);
   await f.click("New template");
+  assert.equal(f.heading(), "New template");
+  assert.equal(f.advanced()?.open, false, "a new template's Advanced holds only defaults, so it starts closed");
   await f.type("Name", "Codex senior");
-  await f.type("Slug", "codex-senior");
+  assert.equal(f.field("Slug").value, "codex-senior", "the slug follows the name");
   await f.type("When to use it", "Backend work that needs care.");
   await f.type("Software", "codex2");
   await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
@@ -122,8 +162,16 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   assert.match(f.host.textContent!, /Secrets: GITHUB_TOKEN/);
 
   await f.click("Edit Codex senior");
+  assert.equal(f.heading(), "Edit Codex senior");
+  assert.equal(f.advanced()?.open, true, "variables and secrets are in Advanced, which opens for them");
   assert.match(f.host.textContent!, /Secret values are entered in Hivemind\.app on the Mac, and kept/,
     "a browser has no bridge to Hivemind Server's Keychain");
+  // Turning it off says what saving it then cancels; turning it on again takes that back.
+  const enabled = f.host.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement;
+  await act(async () => enabled.click());
+  assert.match(f.host.textContent!, /Saving cancels its launches still waiting to start, and a task waiting for a new worker of it is cancelled\s+too\./);
+  await act(async () => enabled.click());
+  assert.doesNotMatch(f.host.textContent!, /Saving cancels its launches/);
   await f.type("At most at once", "4");
   await f.submit();
   assert.equal(f.hive.workerTemplates.get(saved.id).spec.maxConcurrent, 4);
@@ -135,11 +183,52 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   assert.equal(f.hive.workerTemplates.list(f.project.id).length, 2);
 
   await f.click("Delete Codex senior (copy)");
+  const confirm = f.confirm;
+  assert.match(confirm(), /It has no statistics yet\./, "what goes with it, once counted");
+  assert.match(confirm(), /Any values saved for its secrets \(GITHUB_TOKEN\) stay in Hivemind Server's Keychain: delete it in Hivemind\.app to remove them too\./,
+    "a browser cannot ask Hivemind Server for its secret values, so it says they stay");
+  assert.match(confirm(), /Disable instead keeps it, with its statistics and secret values: brains stop using it until you turn it\s+on again\. Its launches still\s+waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too\./,
+    "what Disable instead cancels");
   await f.click("Cancel");
   assert.equal(f.hive.workerTemplates.list(f.project.id).length, 2);
+  // Disable instead keeps it, its statistics and its secrets; brains stop using it.
   await f.click("Delete Codex senior (copy)");
+  await f.click("Disable instead");
+  const copy = f.hive.workerTemplates.list(f.project.id).find(item => item.slug === "codex-senior-copy")!;
+  assert.equal(copy.spec.enabled, false);
+  assert.equal(document.querySelector('[role="alertdialog"]'), null);
+  await f.click("Delete Codex senior (copy)");
+  assert.equal(f.button("Disable instead"), undefined, "a disabled template has nothing to disable");
   await f.click("Delete");
   assert.deepEqual(f.hive.workerTemplates.list(f.project.id).map(item => item.slug), ["codex-senior"]);
+});
+
+test("a new template's slug is made from its name, numbered past the others, until Human edits it", async t => {
+  assert.equal(slugFromName("Docs writer (EU)"), "docs-writer-eu");
+  assert.equal(slugFromName("Équipe café"), "equipe-cafe");
+  assert.equal(slugFromName("  --  "), "");
+  assert.equal(slugFromName("Codex senior", ["codex-senior", "codex-senior-2"]), "codex-senior-3");
+  assert.equal(slugFromName("a".repeat(40), ["a".repeat(32)]), `${"a".repeat(30)}-2`, "within 32 characters");
+  const f = await fixture(t, (hive, projectId) => hive.workerTemplates.create(hive.identity.getAgent("human"), projectId, { slug: "reviewer",
+    spec: { ...emptyTemplateSpec(), label: "Reviewer", description: "Reviews." } }));
+  await f.click("New template");
+  await f.type("Name", "Reviewer");
+  assert.equal(f.field("Slug").value, "reviewer-2", "another template is already reviewer");
+  await f.type("Name", "!!!");
+  assert.equal(f.advanced()?.open, true, "a name with nothing to make a slug from opens Advanced");
+  assert.match(f.host.textContent!, /Enter a slug: the name has no letter or digit to make one from\./);
+  await f.type("Slug", "Reviewer");
+  assert.match(f.host.textContent!, /Another template of this project is already reviewer\./);
+  await f.type("Slug", "bang");
+  await f.type("Name", "Bang bang");
+  assert.equal(f.field("Slug").value, "bang", "an edited slug no longer follows the name");
+  await f.type("When to use it", "Loud work.");
+  await f.submit();
+  assert.ok(f.hive.workerTemplates.list(f.project.id).some(item => item.slug === "bang"));
+  // A saved template keeps its slug when it is renamed: brains name it.
+  await f.click("Edit Reviewer");
+  await f.type("Name", "Careful reviewer");
+  assert.equal(f.field("Slug").value, "reviewer");
 });
 
 test("a template left with OpenCode says why it is off, and saves again with another Software", async t => {
@@ -153,6 +242,7 @@ test("a template left with OpenCode says why it is off, and saves again with ano
 
   await f.click("Edit OpenCode senior");
   assert.match(f.host.querySelector(".launch-preview .err")!.textContent!, /OpenCode is no longer supported/);
+  assert.equal(f.advanced()?.open, true, "the error opens Advanced, where the command preview says it");
   assert.equal(f.button("Save template")!.disabled, true);
   await f.type("Software", "codex");
   const enabled = f.host.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement;
@@ -165,16 +255,120 @@ test("a template left with OpenCode says why it is off, and saves again with ano
   assert.doesNotMatch(f.host.textContent!, /no longer supported/);
 });
 
-test("the server's reason is shown and nothing is saved", async t => {
+test("secret names Advanced cannot save open it, say why under the field, and keep Save off while it is folded", async t => {
   const f = await fixture(t);
   await f.click("New template");
   await f.type("Name", "Bad");
-  await f.type("Slug", "bad");
   await f.type("When to use it", "Never.");
-  await f.type("Secret names", "HIVEMIND_TOKEN");
+  assert.equal(f.advanced()?.open, false);
+  await f.type("Secret names", "HIVEMIND_TOKEN\nGITHUB_TOKEN\ngithub_token");
+  assert.equal(f.advanced()?.open, true, "the error opens Advanced");
+  const problems = () => f.host.querySelector("#template-secrets-problems")?.textContent ?? "";
+  assert.match(problems(), /HIVEMIND_TOKEN: Hivemind sets HIVEMIND_\* variables itself\./);
+  assert.match(problems(), /A secret is named twice\./);
+  assert.equal(f.field("Secret names").getAttribute("aria-describedby"), "template-secrets-problems");
+  assert.equal(f.button("Save template")!.disabled, true);
+  // Folded again, Advanced still says it needs a fix, and Save stays off.
+  await act(async () => {
+    f.advanced()!.open = false;
+    f.advanced()!.dispatchEvent(new window.Event("toggle") as unknown as Event);
+  });
+  assert.equal(f.advanced()?.open, false);
+  assert.match(f.advanced()!.querySelector("summary")!.textContent!, /Needs a fix/);
+  assert.equal(f.button("Save template")!.disabled, true);
+  await f.type("Secret names", "GITHUB_TOKEN");
+  await f.type("Environment variables", "GITHUB_TOKEN=1");
+  assert.match(problems(), /GITHUB_TOKEN is both a secret and an environment variable\./);
+  await f.type("Environment variables", "");
+  assert.equal(problems(), "");
+  assert.equal(f.button("Save template")!.disabled, false);
+  assert.deepEqual(f.hive.workerTemplates.list(f.project.id), [], "nothing was sent");
+  assert.deepEqual(advancedProblems({ ...emptyTemplateSpec(), secretNames: ["OLD_KEY"] }, true, null), []);
+});
+
+test("a save the server refuses for a field in Advanced shows its reason, opens Advanced and focuses the field", async t => {
+  const f = await fixture(t);
+  await f.click("New template");
+  await f.type("Name", "Reviewer");
+  await f.type("When to use it", "Reviews.");
+  assert.equal(f.advanced()?.open, false);
+  // Another window takes the slug the name made, after this editor read the others.
+  f.hive.workerTemplates.create(f.hive.identity.getAgent("human"), f.project.id, { slug: "reviewer",
+    spec: { ...emptyTemplateSpec(), label: "Other", description: "Elsewhere." } });
   await f.submit();
-  assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /secretNames: HIVEMIND_TOKEN/);
+  assert.ok(f.alerts().some(text => /A worker template named reviewer already exists/.test(text ?? "")), "the server's reason");
+  assert.equal(f.advanced()?.open, true);
+  assert.equal(document.activeElement, f.field("Slug"), "at the field it names");
+  assert.equal(f.hive.workerTemplates.list(f.project.id).length, 1, "nothing else was saved");
+  assert.equal(advancedFieldOf("Invalid worker template: secretNames: a secret is named twice"), "template-secrets");
+  assert.equal(advancedFieldOf("Invalid worker template: label: Too small"), null, "a field outside Advanced");
+});
+
+test("a failed delete or disable keeps its reason over the list it reloads", async t => {
+  let templateId = "";
+  const f = await fixture(t, (hive, projectId) => {
+    const human = hive.identity.getAgent("human");
+    const busy = hive.workerTemplates.create(human, projectId, { slug: "busy", spec: { ...emptyTemplateSpec(), label: "Busy", description: "Has a worker." } });
+    hive.identity.reserve(human, busy, "waiting");
+    templateId = hive.workerTemplates.create(human, projectId, { slug: "edited", spec: { ...emptyTemplateSpec(), label: "Edited", description: "Changes." } }).id;
+  });
+  await f.click("Delete Busy");
+  await f.click("Delete");
+  assert.ok(f.alerts().some(text => /Worker template has active workers or pending launches/.test(text ?? "")), "the server's refusal stays");
+  assert.equal(f.hive.workerTemplates.list(f.project.id).length, 2);
+
+  // Another window edits it after this list read it: Disable instead is refused, and says so over the reloaded list.
+  const edited = f.hive.workerTemplates.get(templateId);
+  f.hive.workerTemplates.update(f.hive.identity.getAgent("human"), templateId, { expectedRevision: edited.revision, spec: { ...edited.spec, focus: "api" } });
+  await f.click("Delete Edited");
+  await f.click("Disable instead");
+  await f.settle();
+  assert.deepEqual(f.alerts(), ["The worker template changed; reload it before saving"], "only the latest change's reason");
+  assert.equal(f.hive.workerTemplates.get(templateId).spec.enabled, true);
+});
+
+test("Delete waits for what goes with the template: known consequences first, the button once counted", async t => {
+  let release: () => void = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const f = await fixture(t, (hive, projectId) => hive.workerTemplates.create(hive.identity.getAgent("human"), projectId, { slug: "codex",
+    spec: { ...emptyTemplateSpec(), label: "Codex", description: "Work.", secretNames: ["GITHUB_TOKEN"] } }), {
+    intercept: url => /stats\?window=all/.test(url)
+      ? held.then(() => Response.json({ projectId: "p", window: "all", since: null, computedAt: 1, templates: [],
+        accountUsage: { available: false, reason: "n/a" } })) : undefined,
+  });
+  await f.click("Delete Codex");
+  assert.match(f.confirm(), /Counting what goes with it…/);
+  assert.match(f.confirm(), /stay in Hivemind Server's Keychain/, "what is known shows at once");
+  assert.equal(f.button("Delete")!.disabled, true, "not before it is counted");
+  await act(async () => { release(); await held; });
+  await f.settle();
+  assert.match(f.confirm(), /It has no statistics yet\./);
+  assert.equal(f.button("Delete")!.disabled, false);
+});
+
+test("in Hivemind.app, Delete counts the secret values Hivemind Server keeps, declared or not, and asks it to remove them", async t => {
+  const f = await fixture(t, (hive, projectId) => hive.workerTemplates.create(hive.identity.getAgent("human"), projectId, { slug: "codex",
+    spec: { ...emptyTemplateSpec(), label: "Codex", description: "Work.", secretNames: ["GITHUB_TOKEN"] } }), { native: true });
+  const [template] = f.hive.workerTemplates.list(f.project.id);
+  await f.click("Delete Codex");
+  // Not connected yet: what may stay in the Keychain is said; once connected, Hivemind Server is asked.
+  assert.match(f.confirm(), /may stay in Hivemind Server's Keychain: Hivemind Server is not connected\./);
+  await f.event({ type: "terminal-status", tmux: "available", broker: "connected" });
+  const [listed] = f.of("template-secrets-list");
+  assert.ok(listed, "Hivemind Server is asked what it keeps");
+  assert.equal(f.button("Delete")!.disabled, true, "not before it answers");
+  // A value kept for a name the template no longer declares counts too; the declared one has none.
+  await f.event({ type: "template-secrets", id: listed.id, template: template!.id, names: ["OLD_KEY"] });
+  assert.match(f.confirm(), /1 secret value goes with it\./);
+  assert.doesNotMatch(f.confirm(), /stay in Hivemind Server's Keychain/);
+  await f.click("Delete");
   assert.deepEqual(f.hive.workerTemplates.list(f.project.id), []);
+  const [removal] = f.of("template-secrets-delete");
+  assert.deepEqual([removal?.template, removal?.name], [template!.id, null], "every value it keeps");
+  await f.event({ type: "terminal-error", id: removal!.id, code: "internal", message: "the Keychain is locked", stream: null });
+  await f.settle();
+  assert.ok(f.alerts().some(text => text === "The template is deleted, but its secret values are still in the Keychain: the Keychain is locked"),
+    "the warning stays over the reloaded list");
 });
 
 test("the Account select follows Software: a pin saves, clears, and moves off when the driver changes", async t => {
@@ -428,17 +622,23 @@ test("each template shows its statistics in the list and, per revision, in the e
 
   await until(() => Boolean(f.host.querySelector(".template-stats-line")));
   assert.equal(windowSelect()!.value, "30d", "the last 30 days by default");
-  assert.match(f.host.querySelector(".template-stats-line")!.textContent!,
-    /^2 tasks · 1 accepted · rework 50% · median \d+ s to acceptance · 0\.5 blocks per task\.$/);
+  const listed = f.figures("Codex") as string[];
+  assert.deepEqual([listed[0], listed[1], listed[2], listed[4]], ["2 tasks", "1 accepted", "1 of 2 rework", "0.5 blocks per task"],
+    "rework on so few tasks is a count");
+  assert.match(listed[3]!, /^\d+ s median to accept$/);
+  assert.equal(f.host.querySelector("table"), null, "one template has nothing to be compared with");
 
   await f.click("Edit Codex");
+  await until(() => Boolean(f.host.querySelector(".template-permission-blocks .tone-chip")));
+  assert.equal(f.host.querySelector(".template-permission-blocks")!.textContent, "1 permission block · last 30 days",
+    "next to Permissions: the blocks its profile caused");
   const section = () => f.host.querySelector('section[aria-label="Statistics"]');
   await until(() => Boolean(section()?.querySelector("table")));
   const rows = () => Array.from(section()!.querySelectorAll("tbody tr")).map(row =>
     Array.from(row.children).map(cell => cell.textContent));
   assert.deepEqual(rows().map(row => row.slice(0, 5)), [
-    ["All revisions", "2", "1", "50%", "2"],
-    ["Revision 1 (current) · codex · gpt-6-sol · high", "2", "1", "50%", "2"],
+    ["All revisions", "2", "1", "1 of 2", "2"],
+    ["Revision 1 (current) · codex · gpt-6-sol · high", "2", "1", "1 of 2", "2"],
   ]);
   assert.match(section()!.textContent!, /Rework is the share of tasks with at least one change request/);
   assert.match(section()!.textContent!, /Blocks: Permissions 1\./);
@@ -469,7 +669,7 @@ test("each template shows its statistics in the list and, per revision, in the e
   assert.match(section()!.textContent!, /Several revisions: tasks whose workers ran more than one revision/);
   await f.click("Cancel");
   await chooseWindow("all");
-  await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("2 tasks · 1 accepted"));
+  await until(() => JSON.stringify((f.figures("Codex light") as string[] | null)?.slice(0, 2)) === JSON.stringify(["2 tasks", "1 accepted"]));
 });
 
 test("the Permissions select starts new templates at Development, describes each profile for the CLI, and saves the choice", async t => {
@@ -488,7 +688,12 @@ test("the Permissions select starts new templates at Development, describes each
       control.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
     });
   };
-  assert.match(f.host.textContent!, /Before profiles.*Unmanaged permissions/);
+  assert.match(f.host.textContent!, /Before profiles.*Unmanaged · brains cannot widen.*Choose a profile/);
+  // Choose a profile opens the editor at Permissions.
+  await f.click("Choose a profile for Before profiles");
+  assert.equal(f.heading(), "Edit Before profiles");
+  assert.equal(document.activeElement, select(), "the Permissions select has the focus");
+  await f.click("Cancel");
 
   await f.click("New template");
   assert.deepEqual(Array.from(select().options).map(option => [option.value, option.textContent]),
@@ -526,7 +731,8 @@ test("the Permissions select starts new templates at Development, describes each
 
   await f.click("Edit Before profiles");
   assert.equal(select().value, "unmanaged");
-  assert.match(help(), /^Hivemind passes nothing: .* Nothing is passed to the CLI\.$/);
+  assert.equal(help(), "Hivemind passes nothing: the CLI's own configuration and this template's CLI flags decide, as before profiles.",
+    "said once");
   assert.match(preview(), /codex --dangerously-bypass-approvals-and-sandbox '/);
   await f.type("Focus", "backend");
   await f.submit();
@@ -552,10 +758,28 @@ test("a profile its CLI does not get is shown as not applied, in the editor and 
   await f.type("Slug", "cursor-reader");
   await f.type("When to use it", "Reads code.");
   await f.submit();
-  assert.match(f.host.textContent!, /Cursor reader.*Read-only permissions \(not applied to agent\)/);
+  assert.match(f.host.textContent!, /Cursor reader.*Read-only · not applied to agent/);
 
   // Development on Claude says what its rules do not guard.
   await f.click("New template");
   await f.type("Software", "claude");
   assert.match(help(), /Bash is not sandboxed: a command reaches every file you can\.$/);
+});
+
+test("two or more templates are compared at the top, over the same window", async t => {
+  const f = await fixture(t, (hive, projectId) => {
+    const human = hive.identity.getAgent("human");
+    for (const [slug, label] of [["codex", "Codex"], ["claude", "Claude"]]) {
+      hive.workerTemplates.create(human, projectId, { slug, spec: { ...emptyTemplateSpec(), label, description: "Work." } });
+    }
+  });
+  const region = () => f.host.querySelector('[role="region"][aria-label="Templates compared"]');
+  const table = () => region()?.querySelector("table") ?? null;
+  for (let i = 0; i < 50 && !table(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.deepEqual(Array.from(table()!.querySelectorAll("thead th")).map(cell => cell.textContent),
+    ["Template", "Tasks", "Rework", "Median to accept", "Blocks/task"]);
+  assert.deepEqual(Array.from(table()!.querySelectorAll("tbody tr")).map(row => [row.className, ...Array.from(row.children).map(cell => cell.textContent)]),
+    [["few", "Claude", "0", "–", "–", "–"], ["few", "Codex", "0", "–", "–", "–"]], "no tasks yet: dimmed, nothing marked");
+  assert.equal(region()!.getAttribute("tabindex"), "0", "its region takes the focus, so the keyboard can scroll a table wider than the sheet");
+  assert.match(f.host.textContent!, /Dimmed: fewer than 5 tasks, too few to compare/);
 });

@@ -480,8 +480,8 @@ test("Find last conversations pins the account whose folder holds each conversat
   // docs/accounts.md#resuming-a-conversation
   const f = await fixture(t, true, { accounts: [spec(), personal], extraAgents: workers, saved: { resume: true, software: "codex" },
     conversations: ([work, own]) => ({
-      atlas: { cli: "codex", software: "codex-personal", id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme", at: 2,
-        folder: "~/.codex-personal", accounts: [own!.id] },
+      atlas: { cli: "codex", software: "codex-personal", id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme",
+        at: Date.now() - 2 * 3_600_000, size: 12_345_678, folder: "~/.codex-personal", accounts: [own!.id] },
       bea: { cli: "codex", software: "codex", id: "01a16003-cd9d-7fa0-9b9e-652b67e9aa1b", cwd: "/Users/me/acme", at: 1,
         folder: "~/.codex", accounts: [work!.id] },
     }) });
@@ -491,9 +491,11 @@ test("Find last conversations pins the account whose folder holds each conversat
   await f.click("Find last conversations");
   assert.equal(cardAccount("Atlas").value, own!.id, "Atlas's conversation is in Personal's folder");
   assert.equal(cardAccount("Bea").value, work!.id);
-  assert.match(card(f.host, "Atlas").textContent!, /Last conversation on This Mac, in ~\/\.codex-personal \(Personal\)\./);
+  assert.match(card(f.host, "Atlas").textContent!, /Last conversation on This Mac, in ~\/\.codex-personal \(Personal\)\. 11\.8 MB · last written 2h ago/,
+    "its size and age, as the agent panel shows them");
   assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926/,
     "reached with the account, so with codex itself, not the folder's alias");
+  assert.equal(card(f.host, "Atlas").querySelector("pre")!.closest("details")?.open, false, "the command and prompt are folded");
   await f.click("Start 2 in background");
   const launch = f.launched();
   assert.ok(launch && launch.type === "terminal-launch");

@@ -31,8 +31,10 @@ test("a card follows its conversation: its host, the account that holds it and t
     conversation({ software: "claude-personal", host, folder: "~/.claude-personal", accounts: ["cp", "cw"] }), "codex", { catalog });
   assert.deepEqual(card, { software: "claude", model: "", effort: "", conversation: "d82369bf-ae2a-4505-9cf8-a007d0ede585", host,
     account: "cp", found: { id: "d82369bf-ae2a-4505-9cf8-a007d0ede585", host, accounts: ["cp", "cw"], folder: "~/.claude-personal",
-      cli: "claude", paths: { cp: "~/.claude-personal", cw: "~/.claude-work" } } },
-    "another CLI starts its model again; the first account holding it is pinned, with each holder's folder");
+      cli: "claude", paths: { cp: "~/.claude-personal", cw: "~/.claude-work" }, at: 1 } },
+    "another CLI starts its model again; the first account holding it is pinned, with each holder's folder, and when it was written");
+  // Its size, when the scan read it, rides along for the card to show, as the agent panel does.
+  assert.equal(withConversation(emptyTune(), conversation({ size: 2_204_000 }), "claude").found?.size, 2_204_000);
   // The account it ran under wins when it holds it, then the card's own pin.
   const found = conversation({ accounts: ["cp", "cw"] });
   assert.equal(withConversation(emptyTune(), found, "claude", { preferred: "cw" }).account, "cw");
@@ -116,12 +118,16 @@ test("the sheet keeps each card's host, pin and where its conversation was found
       found: { id: "c1", host, accounts: ["cp"], folder: "~/.claude-personal", cli: "claude", paths: { cp: "~/.claude-personal", other: 5 } } },
     Bea: { software: "", model: "", effort: "", conversation: "", host: "Build Mac", account: 5, found: { id: "c2", host: "x", accounts: [] } },
     Cy: { software: "", model: "", effort: "", conversation: "c3", host: "", found: { id: "c3", host: "", accounts: null, folder: null } },
+    Fay: { software: "", model: "", effort: "", conversation: "c4", found: { id: "c4", host: "", accounts: null, folder: null, at: 5, size: 731_000 } },
+    Gus: { software: "", model: "", effort: "", conversation: "c5", found: { id: "c5", host: "", accounts: null, at: "soon", size: -1 } },
   } }));
   const { tunes } = loadLaunchSettings();
   assert.deepEqual(tunes.Atlas, { software: "claude", model: "", effort: "", conversation: "c1", host, account: "cp", lastAccount: "cw",
     found: { id: "c1", host, accounts: ["cp"], folder: "~/.claude-personal", cli: "claude", paths: { cp: "~/.claude-personal" } } });
   assert.deepEqual(tunes.Bea, emptyTune(), "a host that is not a host id, a pin that is not text and a bad find are dropped");
   assert.deepEqual(tunes.Cy!.found, { id: "c3", host: "", accounts: null, folder: null, cli: null, paths: null });
+  assert.deepEqual([tunes.Fay!.found?.at, tunes.Fay!.found?.size], [5, 731_000], "when its conversation was written, and its size");
+  assert.deepEqual([tunes.Gus!.found?.at, tunes.Gus!.found?.size], [undefined, undefined], "a time or size that is not one is dropped");
   // Restart recovery merges what it learned into the stored cards.
   rememberTunes({ Bea: { ...emptyTune(), host } });
   const after = loadLaunchSettings().tunes;

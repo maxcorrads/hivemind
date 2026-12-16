@@ -30,10 +30,10 @@ export const PERMISSION_PROFILE_LABELS: Record<TemplatePermissionProfile, string
   unmanaged: "Unmanaged",
 };
 
-/** One line each, for the template editor and the docs. */
+/** One line each, for the template editor and the docs; the editor follows a managed one with what its CLI gets. */
 export const PERMISSION_PROFILE_DESCRIPTIONS: Record<TemplatePermissionProfile, string> = {
   "read-only": "Reads and searches the workspace and talks to Hivemind, without a shell. It cannot change files; whatever else it is not allowed fails without a prompt.",
-  development: "Changes files and runs commands without asking, for routine development. How much the CLI still guards differs by CLI: see below.",
+  development: "Changes files and runs commands without asking, for routine development; what the CLI still guards depends on the CLI.",
   full: "No permission prompts and no sandbox: everything the CLI can do.",
   unmanaged: "Hivemind passes nothing: the CLI's own configuration and this template's CLI flags decide, as before profiles.",
 };

@@ -187,14 +187,17 @@ test("a dropped connection shows a Reconnecting banner until the socket is back"
 const template: WorkerTemplate = { id: "tpl-codex", projectId: alpha.id, slug: "codex", revision: 2, createdAt: 1, updatedAt: 1,
   spec: { label: "Codex", description: "Backend tasks.", software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "",
     environment: {}, secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
+/** A second template, so the list compares them; it has no tasks yet, and a profile. */
+const other: WorkerTemplate = { ...template, id: "tpl-claude", slug: "claude", spec: { ...template.spec, label: "Claude",
+  description: "Reviews.", software: "claude", model: "", effort: "", permissionProfile: "development" } };
 const metrics = (tasks: number): TemplateStatsMetrics => ({ tasks, accepted: tasks - 1, open: 1, closed: 0, reviewed: tasks - 1,
   reworked: 1, reworkShare: 1 / tasks, reviewRounds: 1.5, medianAcceptMs: 5_400_000,
   blocks: { total: 1, perTask: 1 / tasks, estimated: 1, byReason: { authorization: 0, permission: 0, environment: 1, decision: 0, other: 0 } } });
 
-test("worker template statistics: the list's line, the editor's table and the window select have no axe violations", async ({ page }) => {
+test("worker template statistics: the list's figures, chips and comparison, the editor's table and the window select have no axe violations", async ({ page }) => {
   await install(page);
   const windows: string[] = [];
-  await page.route("**/api/ui/projects/alpha/worker-templates", route => json(route, { templates: [template] }));
+  await page.route("**/api/ui/projects/alpha/worker-templates", route => json(route, { templates: [template, other] }));
   await page.route("**/api/ui/projects/alpha/worker-templates/stats?*", route => {
     const window = new URL(route.request().url()).searchParams.get("window") as TemplateStatsView["window"];
     windows.push(window);
@@ -213,18 +216,32 @@ test("worker template statistics: the list's line, the editor's table and the wi
   await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
   await page.getByRole("button", { name: "Worker templates…" }).click();
   const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
-  await expect(sheet.getByText("3 tasks · 2 accepted · rework 33% · median 1 h 30 min to acceptance · 0.3 blocks per task.")).toBeVisible();
+  // Figures in tabular numbers, each with its label; on 3 tasks rework is a count.
+  await expect(sheet.locator(".template-figures > div")).toHaveText(["tasks3", "accepted2", "rework1 of 3", "median to accept1 h 30 min",
+    "blocks per task0.3"]);
+  // Saved before profiles: Unmanaged, which warns and offers a profile.
+  await expect(sheet.getByText("Unmanaged · brains cannot widen")).toBeVisible();
   // Only the statistics are checked here; the rest of the sheet is older UI.
   const axe = async (label: string, selectors: string[]) => {
     const builder = selectors.reduce((scan, selector) => scan.include(selector), new AxeBuilder({ page }))
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
     expect((await builder.analyze()).violations.map(v => `${label}: ${v.id} ${v.nodes.map(n => n.target.join(" ")).join(", ")}`)).toEqual([]);
   };
-  await axe("template list statistics", [".template-stats-window", ".template-stats-line"]);
+  await axe("template list statistics", [".template-stats-window", ".template-stats-line", ".template-card-title"]);
+  // The comparison scrolls sideways in a narrow window: its region takes the keyboard focus.
+  const compared = sheet.getByRole("region", { name: "Templates compared" });
+  await expect(compared.getByRole("row", { name: /Claude/ })).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 360, height: size.height });
+  await expect.poll(() => compared.evaluate(el => el.scrollWidth > el.clientWidth), { message: "wider than the sheet" }).toBe(true);
+  await axe("template comparison, narrow", [".template-comparison-block"]);
+  await compared.focus();
+  await expect(compared).toBeFocused();
+  await page.setViewportSize(size);
   await sheet.getByRole("combobox", { name: /^Statistics/ }).selectOption("all");
   await expect.poll(() => windows.at(-1)).toBe("all");
   await sheet.getByRole("button", { name: "Edit Codex" }).click();
-  const stats = sheet.getByRole("region", { name: "Statistics" });
+  const stats = sheet.getByRole("region", { name: "Statistics", exact: true });
   await expect(stats.getByRole("row", { name: /Revision 2 \(current\)/ })).toBeVisible();
   await expect(stats.getByRole("row", { name: /Earlier launches · current settings/ })).toBeVisible();
   await expect(stats.getByRole("row", { name: /Several revisions/ })).toBeVisible();

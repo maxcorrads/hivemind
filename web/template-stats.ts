@@ -56,3 +56,74 @@ export function revisionLabel(group: TemplateRevisionStats, currentRevision: num
   if (!group.recorded) return `Earlier launches · current settings: ${settings}`;
   return `Revision ${group.revision}${group.revision === currentRevision ? " (current)" : ""} · ${settings}`;
 }
+
+/** Fewer tasks than this make a template's figures too thin to compare: its comparison row is muted and never tinted. */
+export const FEW_TASKS = 5;
+/** Up to this many tasks, rework reads as a count ("1 of 3"): a percentage of so few would overstate it. */
+const COUNT_REWORK_UP_TO = 3;
+
+/** Rework as a share, or as a count on 1–3 tasks: "36%", "1 of 3"; "–" without tasks. */
+export function formatRework(stats: Pick<TemplateStatsMetrics, "tasks" | "reworked" | "reworkShare">): string {
+  if (stats.tasks === 0 || stats.reworkShare === null) return "–";
+  return stats.tasks <= COUNT_REWORK_UP_TO ? `${stats.reworked} of ${stats.tasks}` : formatShare(stats.reworkShare);
+}
+
+/** One figure of a template's statistics in the list: its value and what it counts. */
+export type StatsFigure = { value: string; label: string };
+
+/** The list's compact figures for a window with tasks: tasks, accepted, rework, median to acceptance, blocks per task. */
+export function statsFigures(stats: TemplateStatsMetrics): StatsFigure[] {
+  return [
+    { value: String(stats.tasks), label: stats.tasks === 1 ? "task" : "tasks" },
+    { value: String(stats.accepted), label: "accepted" },
+    { value: formatRework(stats), label: "rework" },
+    ...stats.medianAcceptMs === null ? [] : [{ value: formatDuration(stats.medianAcceptMs), label: "median to accept" }],
+    { value: formatRate(stats.blocks.perTask ?? 0), label: "blocks per task" },
+  ];
+}
+
+/** The comparison table's columns that have a worse end: more rework, a longer wait for acceptance, more blocks. */
+export type ComparedMetric = "rework" | "median" | "blocks";
+
+export type ComparisonRow = {
+  templateId: string;
+  label: string;
+  tasks: number;
+  /** Fewer than FEW_TASKS tasks: shown muted, and left out when the worst value is picked. */
+  few: boolean;
+  rework: string;
+  median: string;
+  blocks: string;
+  /** The columns where this row holds the worst value of the rows with enough tasks. */
+  worst: ComparedMetric[];
+};
+
+/**
+ * The templates side by side over one window, in the list's order. A column's worst value is tinted only among rows with
+ * at least FEW_TASKS tasks, when two or more of them have a value and they are not all the same.
+ */
+export function templateComparison(rows: readonly { templateId: string; label: string; stats: TemplateStatsMetrics | null }[]): ComparisonRow[] {
+  const values: Record<ComparedMetric, (stats: TemplateStatsMetrics) => number | null> = {
+    rework: stats => stats.reworkShare,
+    median: stats => stats.medianAcceptMs,
+    blocks: stats => stats.blocks.perTask,
+  };
+  const worst = new Map<string, ComparedMetric[]>();
+  for (const metric of Object.keys(values) as ComparedMetric[]) {
+    const measured = rows.flatMap(row => {
+      const value = row.stats && row.stats.tasks >= FEW_TASKS ? values[metric](row.stats) : null;
+      return value === null ? [] : [{ id: row.templateId, value }];
+    });
+    if (measured.length < 2) continue;
+    const highest = Math.max(...measured.map(entry => entry.value));
+    if (highest === Math.min(...measured.map(entry => entry.value))) continue;
+    for (const entry of measured) if (entry.value === highest) worst.set(entry.id, [...worst.get(entry.id) ?? [], metric]);
+  }
+  return rows.map(({ templateId, label, stats }) => ({
+    templateId, label, tasks: stats?.tasks ?? 0, few: (stats?.tasks ?? 0) < FEW_TASKS,
+    rework: stats ? formatRework(stats) : "–",
+    median: stats?.medianAcceptMs == null ? "–" : formatDuration(stats.medianAcceptMs),
+    blocks: stats?.blocks.perTask == null ? "–" : formatRate(stats.blocks.perTask),
+    worst: worst.get(templateId) ?? [],
+  }));
+}
