@@ -81,6 +81,21 @@ All runtime state lives under `~/.hivemind/` (or `HIVEMIND_HOME`); none of it be
 
 `hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages or tasks. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
 
+## Updating a local install
+
+To update the macOS apps you run from a checkout, use one command from the repo root (macOS only):
+
+```bash
+npm run deploy:local -- --dry-run   # print the plan and run only the checks
+npm run deploy:local                # do it
+```
+
+It refuses a dirty checkout or a branch other than `main` (`--branch <name>` overrides). Then it runs `npm install` (never `npm ci`: running agents use `node_modules`), builds both apps with `macos/build.sh`, verifies their signatures, quits Hivemind and Hivemind Server, waits for the server in the data folder's `server.lock` to exit, copies the server app's data folder (its saved setting, else `~/.hivemind`; the script refuses a `HIVEMIND_HOME` that names another folder, and a data folder inside the checkout, where the build deletes files) to `<home>-backup-<version>-<shortsha>-<timestamp>`, starts the server, waits for `/api/health` on its port (the app's setting, else 7420), opens Hivemind and prints the schema version and the number of `tmux -L hivemind` sessions.
+
+The backup is a plain copy: stop standalone `hivemind` CLI commands while it runs (agents may keep running in tmux). Backup folders hold the same private data as the data folder, and agent file attachments refuse them too. The health check must see Hivemind's own `/api/health` answer, not just any web server on the port.
+
+It stops at the first failure with a message and never deletes data. Agents run in tmux and survive quitting the apps. Set `HIVEMIND_CODESIGN_IDENTITY` to sign with a keychain identity; with the ad-hoc default macOS drops the apps' privacy grants on every rebuild, and the script warns about that. See [macOS apps](macos.md#building-from-source).
+
 ## Running from a checkout
 
 ```bash
