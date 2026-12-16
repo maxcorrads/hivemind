@@ -12,6 +12,9 @@ final class TerminalBrokerService {
   var onChange: (@MainActor () -> Void)?
   /// The remote hosts the broker launches on and lists (docs/remote-hosts.md#launch): HostsService, set before start.
   var remoteHosts: (any BrokerRemoteHosts)?
+  /// The server this app bundles, whose `hivemind conversations` scans this Mac's transcripts
+  /// (docs/terminal-broker.md#conversation-size); nil outside a built bundle, where they cannot be read.
+  private let server: BundledServer?
 
   private var broker: TerminalBroker?
   var inProcessBroker: TerminalBroker? { broker }
@@ -19,8 +22,9 @@ final class TerminalBrokerService {
   private var failure: String?
   private let log: RotatingLog
 
-  init(paths: HivemindPaths) {
+  init(paths: HivemindPaths, server: BundledServer? = nil) {
     self.paths = paths
+    self.server = server
     log = RotatingLog(file: paths.logsDirectory.appendingPathComponent("broker.log"))
   }
 
@@ -46,6 +50,12 @@ final class TerminalBrokerService {
     }
     // accept(_:) runs on the main queue, after this returns: it finds the broker.
     let log = self.log
+    // This Mac's conversations for the agent panel: the bundled server's own scan, off the main thread.
+    var localConversations: (@MainActor (Data) async -> SSHResult)?
+    if let server {
+      let spec = ConversationScan(server: server).spec(home: paths.home.path)
+      localConversations = { agents in await SSHProcessRunner().run(spec, stdin: agents, timeout: ConversationScan.timeout) }
+    }
     let broker = TerminalBroker(
       token: token, configPath: paths.tmuxConfig.path,
       dependencies: .init(
@@ -64,6 +74,7 @@ final class TerminalBrokerService {
         originURL: { folder in await Self.origin(of: folder) },
         // The same-account check of a launch or a Prepare on a host (docs/remote-hosts.md#accounts).
         accountIdentity: LocalAccountIdentity(codex: CodexAppServerProbe()),
+        localConversations: localConversations,
         log: { log.append($0) }))
     broker.onChange = { [weak self] in self?.onChange?() }
     self.broker = broker

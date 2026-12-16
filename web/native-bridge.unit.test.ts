@@ -648,7 +648,7 @@ test("in a browser Prepare is never posted", async () => {
   assert.deepEqual(posted, []);
 });
 
-test("on a host, Prepare names it, and Find last conversations asks it and takes only conversations that carry a host", async () => {
+test("on a host, Prepare names it, and Find last conversations asks it and takes only conversations that carry that host", async () => {
   // docs/remote-hosts.md#accounts and #conversations.
   installBridge();
   const hub = createTerminalHub(window as never, { request: 40 });
@@ -669,12 +669,83 @@ test("on a host, Prepare names it, and Find last conversations asks it and takes
   await fromApp({ type: "conversations-found", id: find.id, conversations: { atlas: conversation } });
   assert.deepEqual(await found, { atlas: conversation });
 
+  // An answer from somewhere else than the host asked is refused whole: this Mac's, or another host's.
+  const finds = () => posted.filter((m): m is Extract<NativeMessage, { type: "conversations-find" }> => m.type === "conversations-find");
+  for (const elsewhere of [undefined, "20000000-0000-4000-8000-000000000002"]) {
+    const refused = assert.rejects(hub.findConversations(host, agents), { name: "TerminalRequestError", code: "bad-message" });
+    await fromApp({ type: "conversations-found", id: finds().at(-1)!.id, conversations: { atlas: { ...conversation, host: elsewhere } } });
+    await refused;
+  }
+
   for (const bad of [
-    { atlas: { ...conversation, host: undefined } },
     { atlas: { ...conversation, host: "Build Mac" } },
+    { atlas: { ...conversation, host: 7 } },
     { atlas: { ...conversation, cli: "gemini" } },
     { atlas: { ...conversation, at: "5" } },
     { atlas: { ...conversation, cwd: 3 } },
+    { atlas: { ...conversation, size: -1 } },
+    { atlas: { ...conversation, size: 1.5 } },
+    { atlas: { ...conversation, size: "12" } },
   ]) assert.equal(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: bad }), null, JSON.stringify(bad));
   assert.equal(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: [] }), null);
+});
+
+test("with no host, Find last conversations asks this Mac, and a conversation carries its transcript's size", async () => {
+  // The agent panel's conversation size (docs/terminal-broker.md#conversation-size).
+  installBridge();
+  const hub = createTerminalHub(window as never, { request: 40, scan: 40 });
+  unmounts.push(() => hub.dispose());
+  const agents = [{ id: "atlas", name: "Atlas", worktree: null }];
+  const finds = () => posted.filter((m): m is Extract<NativeMessage, { type: "conversations-find" }> => m.type === "conversations-find");
+  const found = hub.findConversations(null, agents);
+  assert.deepEqual(finds()[0], { type: "conversations-find", id: finds()[0]!.id, agents }, "no host key: this Mac");
+  const conversation = { cli: "claude", software: "claude2", id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: "/Users/me/acme", at: 5,
+    size: 12_345_678 };
+  await fromApp({ type: "conversations-found", id: finds()[0]!.id, conversations: { atlas: conversation } });
+  assert.deepEqual(await found, { atlas: conversation });
+
+  // A host's conversation is not this Mac's.
+  const refused = assert.rejects(hub.findConversations(null, agents), { code: "bad-message" });
+  await fromApp({ type: "conversations-found", id: finds()[1]!.id,
+    conversations: { atlas: { ...conversation, host: "20000000-0000-4000-8000-000000000001" } } });
+  await refused;
+
+  // A size is whole bytes, zero included; a Cursor chat has none, and a null host or size reads as absent.
+  assert.deepEqual(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: { atlas: { ...conversation, size: 0 } } }),
+    { type: "conversations-found", id: "c1", conversations: { atlas: { ...conversation, size: 0 } } });
+  const chat = { cli: "cursor", software: "agent", id: "b14326cc-7c9d-455d-8960-ada07cb85589", cwd: null, at: 6 };
+  assert.deepEqual(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: { cy: { ...chat, host: null, size: null } } }),
+    { type: "conversations-found", id: "c1", conversations: { cy: chat } });
+
+  // The broker's own refusal reaches the caller; an app that predates this drops the message, and nothing answers.
+  const failed = assert.rejects(hub.findConversations(null, agents), { code: "internal", message: "This Mac: the scan failed" });
+  await fromApp({ type: "terminal-error", id: finds()[2]!.id, code: "internal", message: "This Mac: the scan failed", stream: null });
+  await failed;
+  await assert.rejects(hub.findConversations(null, agents), { code: "no-answer" });
+
+  // Account homes go along as the catalog stores them, and no key at all when there is none.
+  const homes = [{ driver: "claude" as const, path: "~/accounts/claude" }];
+  const withHomes = hub.findConversations(null, agents, homes);
+  assert.deepEqual(finds().at(-1), { type: "conversations-find", id: finds().at(-1)!.id, agents, homes });
+  await fromApp({ type: "conversations-found", id: finds().at(-1)!.id, conversations: {} });
+  assert.deepEqual(await withHomes, {});
+  assert.equal("homes" in finds()[0]!, false);
+});
+
+test("the hub remembers where each session it saw listed ran, after it is no longer listed", async () => {
+  // The agent panel's conversation of a session whose host went offline (docs/terminal-broker.md#conversation-size).
+  installBridge();
+  const hub = createTerminalHub(window as never, { request: 40 });
+  unmounts.push(() => hub.dispose());
+  const remote = { name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 5,
+    host: "20000000-0000-4000-8000-000000000001" };
+  assert.equal(hub.seenSession("hm-acme-atlas"), undefined);
+  await fromApp({ type: "sessions", items: [remote] });
+  await fromApp({ type: "sessions", items: [] });
+  assert.equal(hub.state.sessions?.length, 0);
+  assert.deepEqual(hub.seenSession("hm-acme-atlas"), remote);
+  // Listed again elsewhere: the newest listing counts.
+  const { host: _host, ...here } = { ...remote, createdAt: 9 };
+  await fromApp({ type: "sessions", items: [here] });
+  assert.deepEqual(hub.seenSession("hm-acme-atlas"), here);
 });

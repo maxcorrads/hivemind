@@ -139,6 +139,9 @@ routes, a request with an `Authorization` header gets 403. Launches pick their a
 `command` is not stored: it is always the driver. A driver with no policy row is `sequential`. A policy change names
 the driver and the policy only; it has no revision check, so the last change wins.
 
+The agent panel's conversation size reads each account's `homePath` and `shadowPath` too, wherever they are, as the
+Mac that has the conversation resolves them ([Conversation size](terminal-broker.md#conversation-size)).
+
 Rules:
 
 - At most 8 accounts per driver. The ninth is refused with 429.

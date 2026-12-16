@@ -233,20 +233,29 @@ struct RemoteHostAccountsTests {
       /usr/bin/perl -MJSON::PP -e 'my $in = decode_json(do { local $/; <STDIN> }); exists $_->{worktree} or exit 1 for @{$in->{agents}}' \\
         < "$HOME/.node-stdin" || { echo "Error: conversations: stdin must be {agents: [{id, name, worktree}]}"; exit 1; }
       if [ -f "$HOME/.node-fails" ]; then echo "Error: conversations: stdin is not JSON"; exit 1; fi
-      echo '{"conversations":{"a1":{"cli":"claude","software":"claude2","id":"c1a2b3c4-0000-4000-8000-000000000001","cwd":"/Users/me/acme","at":1700000000000}}}'
+      echo '{"conversations":{"a1":{"cli":"claude","software":"claude2","id":"c1a2b3c4-0000-4000-8000-000000000001","cwd":"/Users/me/acme","at":1700000000000,"size":4096}}}'
       """, runtime + "/node")
     try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: runtime + "/node")
     await r.h.start()
     let (transport, connection) = await r.h.client()
     let agents = [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme"), ConversationAgent(id: "b1", name: "Bea", worktree: nil)]
     await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents), id: "c1")
+    // The transcript's size is read on the host, where the conversation lives (docs/terminal-broker.md#conversation-size).
     #expect(transport.events() == [.conversations(["a1": BrokerConversation(cli: "claude", software: "claude2",
-      id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: "/Users/me/acme", at: 1_700_000_000_000, host: fakeHost.id)])])
+      id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: "/Users/me/acme", at: 1_700_000_000_000, host: fakeHost.id, size: 4096)])])
     #expect(r.read(r.home + "/.node-args") == runtime + "/server/bin/hivemind.mjs conversations\n")
     let sent = try #require(r.read(r.home + "/.node-stdin"))
     #expect(try JSONDecoder().decode([String: [ConversationAgent]].self, from: Data(sent.utf8)) == ["agents": agents])
     let written = try #require(JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: [[String: Any]]])
     #expect(written["agents"]?.last?["worktree"] is NSNull, "no worktree is written as null, not left out")
+
+    // The account homes go along, as the catalog stores them: the host expands `~/` with its own home.
+    let homes = [ConversationHome(driver: .codex, path: "~/accounts/codex")]
+    await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents, homes: homes), id: "c3")
+    #expect(transport.events().count == 1)
+    struct Input: Decodable, Equatable { let agents: [ConversationAgent]; let homes: [ConversationHome]? }
+    let withHomes = try #require(r.read(r.home + "/.node-stdin"))
+    #expect(try JSONDecoder().decode(Input.self, from: Data(withHomes.utf8)) == Input(agents: agents, homes: homes))
 
     try write("", r.home + "/.node-fails")
     await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents), id: "c2")

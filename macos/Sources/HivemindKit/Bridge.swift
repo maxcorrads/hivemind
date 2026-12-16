@@ -58,8 +58,9 @@ public enum BridgeMessage: Equatable, Sendable {
   /// The account is checked as a launch's is, and its "~/" left to the broker.
   /// With `host`, on that remote host (docs/remote-hosts.md#accounts).
   case accountPrepare(id: String?, account: LaunchAccount, host: String? = nil)
-  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found.
-  case conversationsFind(id: String?, host: String, agents: [ConversationAgent])
+  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no host on this Mac
+  /// (docs/terminal-broker.md#conversation-size); answered with conversations-found. `homes`: account homes to read too.
+  case conversationsFind(id: String?, host: String?, agents: [ConversationAgent], homes: [ConversationHome] = [])
 
   static let maxText = 4096
   /// The most sessions one terminal-kill may name (web TERMINAL_BROKER_LIMITS.kills).
@@ -144,7 +145,7 @@ public enum BridgeMessage: Equatable, Sendable {
             (try? account.validate()) != nil, let host = Self.host(object["host"]) else { return nil }
       self = .accountPrepare(id: id, account: account, host: host)
     case "conversations-find":
-      guard let id = Self.requestID(object["id"]), let host = object["host"] as? String, RemoteHost.isID(host),
+      guard let id = Self.requestID(object["id"]), let host = Self.host(object["host"]),
             let items = object["agents"] as? [Any], items.count <= BrokerLimits.maxConversationAgents else { return nil }
       var agents: [ConversationAgent] = []
       for item in items {
@@ -159,7 +160,20 @@ public enum BridgeMessage: Equatable, Sendable {
         guard agent.isValid else { return nil }
         agents.append(agent)
       }
-      self = .conversationsFind(id: id, host: host, agents: agents)
+      var homes: [ConversationHome] = []
+      switch object["homes"] {
+      case nil, is NSNull: break
+      case let items as [Any] where items.count <= BrokerLimits.maxConversationHomes:
+        for item in items {
+          guard let fields = item as? [String: Any], let driver = (fields["driver"] as? String).flatMap(LaunchAccount.Driver.init(rawValue:)),
+                let path = fields["path"] as? String else { return nil }
+          let home = ConversationHome(driver: driver, path: path)
+          guard home.isValid else { return nil }
+          homes.append(home)
+        }
+      default: return nil
+      }
+      self = .conversationsFind(id: id, host: host, agents: agents, homes: homes)
     default:
       return nil
     }
@@ -412,7 +426,7 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
   case templateSecrets(id: String?, template: TemplateID, names: [String])
   /// The answer to account-prepare: `ok`, `loggedIn`, and `error` when not ok.
   case accountPrepared(id: String?, AccountPreparation)
-  /// The answer to conversations-find: each agent's last conversation on the host, by agent id.
+  /// The answer to conversations-find: each agent's last conversation on the host or on this Mac, by agent id.
   case conversationsFound(id: String?, [String: BrokerConversation])
   case error(id: String?, code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
@@ -519,7 +533,9 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
       put("id", id)
       detail["conversations"] = found.mapValues { item -> [String: Any] in
         var fields: [String: Any] = ["cli": item.cli, "software": item.software, "id": item.id, "cwd": item.cwd ?? NSNull(), "at": item.at]
+        // Only a host's conversation names one, and only a transcript file has a size.
         if let host = item.host { fields["host"] = host }
+        if let size = item.size { fields["size"] = size }
         return fields
       }
     case .error(let id, let code, let message, let stream):

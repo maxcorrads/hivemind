@@ -34,6 +34,9 @@ public enum BrokerLimits {
   public static let maxEventBytes = 4 << 20
   /// The most agents one conversations.find may name (Find last conversations on a host).
   public static let maxConversationAgents = 1000
+  /// The most account homes one conversations.find may name: two paths for each of a driver's eight accounts
+  /// (src/shared/cli-conversations.ts, CONVERSATION_HOMES_MAX).
+  public static let maxConversationHomes = 32
   /// Launches in one `launch` (the Launch agent sheet's own cap).
   public static let maxLaunches = 24
   public static let maxCommandBytes = 8 * 1024
@@ -325,8 +328,10 @@ public enum BrokerRequest: Equatable, Sendable {
   /// directory before its login, paths as stored; answered with `account.prepared`.
   /// With `host`, on that remote host (docs/remote-hosts.md#accounts).
   case accountPrepare(account: LaunchAccount, host: String? = nil)
-  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with `conversations`.
-  case conversationsFind(host: String, agents: [ConversationAgent])
+  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no host on this Mac
+  /// (docs/terminal-broker.md#conversation-size); answered with `conversations`. `homes`: account homes the scan reads
+  /// besides `~/.claude*` and `~/.codex*`.
+  case conversationsFind(host: String? = nil, agents: [ConversationAgent], homes: [ConversationHome] = [])
 
   public var type: String {
     switch self {
@@ -380,7 +385,7 @@ extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
     case project, agent, title, cwd, command, environment
-    case template, account, name, value, host, agents
+    case template, account, name, value, host, agents, homes
   }
 
   public init(from decoder: any Decoder) throws {
@@ -469,13 +474,23 @@ extension BrokerRequestFrame: Codable {
       if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
       request = .accountPrepare(account: account, host: host)
     case "conversations.find":
-      let host = try BrokerCoding.string(c, .host)
-      guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      let host = try BrokerCoding.optionalString(c, .host, field: "host")
+      if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
       guard let agents = try? c.decode([ConversationAgent].self, forKey: .agents),
             agents.count <= BrokerLimits.maxConversationAgents, agents.allSatisfy(\.isValid) else {
         throw BrokerProtocolError.invalid("agents", "must be up to \(BrokerLimits.maxConversationAgents) agents of id, name and worktree")
       }
-      request = .conversationsFind(host: host, agents: agents)
+      let homes: [ConversationHome]
+      if !c.contains(.homes) || ((try? c.decodeNil(forKey: .homes)) ?? false) {
+        homes = []
+      } else {
+        guard let decoded = try? c.decode([ConversationHome].self, forKey: .homes),
+              decoded.count <= BrokerLimits.maxConversationHomes, decoded.allSatisfy(\.isValid) else {
+          throw BrokerProtocolError.invalid("homes", "must be up to \(BrokerLimits.maxConversationHomes) account homes of driver and path")
+        }
+        homes = decoded
+      }
+      request = .conversationsFind(host: host, agents: agents, homes: homes)
     default:
       throw BrokerProtocolError(.unknownType, "unknown message type \(BrokerText.quoted(type))")
     }
@@ -535,9 +550,10 @@ extension BrokerRequestFrame: Codable {
     case .accountPrepare(let account, let host):
       try c.encode(account, forKey: .account)
       try c.encodeIfPresent(host, forKey: .host)
-    case .conversationsFind(let host, let agents):
-      try c.encode(host, forKey: .host)
+    case .conversationsFind(let host, let agents, let homes):
+      try c.encodeIfPresent(host, forKey: .host)
       try c.encode(agents, forKey: .agents)
+      if !homes.isEmpty { try c.encode(homes, forKey: .homes) }
     }
   }
 }
@@ -570,7 +586,7 @@ public enum BrokerEvent: Equatable, Sendable {
   /// The answer to `account.prepare`: `ok` (no `error`) and `loggedIn` on the
   /// wire, `error` naming the fix when the account is not ready.
   case accountPrepared(AccountPreparation)
-  /// The answer to `conversations.find`: each agent's last conversation on the host, by agent id.
+  /// The answer to `conversations.find`: each agent's last conversation on the host or on this Mac, by agent id.
   case conversations([String: BrokerConversation])
   /// `stream` is set when the error is about one stream.
   case error(code: BrokerErrorCode, message: String, stream: BrokerStreamID?)

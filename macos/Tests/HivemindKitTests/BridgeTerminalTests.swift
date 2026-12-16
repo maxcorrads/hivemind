@@ -180,8 +180,8 @@ struct BridgeTerminalMessageTests {
     }
   }
 
-  @Test func anAccountPrepareMayNameAHostAndConversationsFindNamesOne() {
-    // docs/remote-hosts.md#accounts and #conversations.
+  @Test func anAccountPrepareAndConversationsFindMayNameAHostAndElseMeanThisMac() {
+    // docs/remote-hosts.md#accounts and #conversations; docs/terminal-broker.md#conversation-size.
     #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": accountFields(), "host": fakeHost.id])
       == .accountPrepare(id: "p1", account: codexPersonal, host: fakeHost.id))
     #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": accountFields(), "host": NSNull()])
@@ -190,18 +190,40 @@ struct BridgeTerminalMessageTests {
     #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": agents])
       == .conversationsFind(id: "c1", host: fakeHost.id, agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme"),
                                                                    ConversationAgent(id: "b1", name: "Bea", worktree: nil)]))
+    // No host, or null: this Mac's conversations, which the agent panel asks for.
+    let atlas = [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": [agents[0]]]) == .conversationsFind(id: "c1", host: nil, agents: atlas))
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": NSNull(), "agents": [agents[0]]])
+      == .conversationsFind(id: "c1", host: nil, agents: atlas))
     let bad: [[String: Any]] = [
       ["type": "account-prepare", "id": "p1", "account": accountFields(), "host": "Build Mac"],
       ["type": "account-prepare", "id": "p1", "account": accountFields(), "host": "20000000-0000-4000-8000-00000000000A"],
       ["type": "account-prepare", "id": "p1", "account": accountFields(), "host": 5],
-      ["type": "conversations-find", "id": "c1", "agents": agents],
       ["type": "conversations-find", "id": "c1", "host": "x", "agents": agents],
+      ["type": "conversations-find", "id": "c1", "host": 5, "agents": agents],
       ["type": "conversations-find", "id": "c1", "host": fakeHost.id],
       ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [["id": "a1", "name": "Atlas", "worktree": 5]]],
       ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [["id": "", "name": "Atlas", "worktree": NSNull()]]],
       ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [["id": "a1", "name": "At\nlas", "worktree": NSNull()]]],
     ]
     for body in bad { #expect(BridgeMessage(body: body) == nil, "\(body)") }
+  }
+
+  @Test func conversationsFindMayNameAccountHomesAsTheCatalogStoresThem() {
+    // docs/terminal-broker.md#conversation-size: the scan reads them besides ~/.claude* and ~/.codex*.
+    let agents: [[String: Any]] = [["id": "a1", "name": "Atlas", "worktree": NSNull()]]
+    let atlas = [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)]
+    let homes: [[String: Any]] = [["driver": "claude", "path": "~/accounts/claude"], ["driver": "codex", "path": "/Volumes/Work/codex"]]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": homes])
+      == .conversationsFind(id: "c1", host: nil, agents: atlas, homes: [ConversationHome(driver: .claude, path: "~/accounts/claude"),
+                                                                        ConversationHome(driver: .codex, path: "/Volumes/Work/codex")]))
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": NSNull()])
+      == .conversationsFind(id: "c1", host: nil, agents: atlas))
+    let tooMany = (0...BrokerLimits.maxConversationHomes).map { ["driver": "codex", "path": "/a/\($0)"] }
+    for bad: Any in [[["driver": "cursor", "path": "/a"]], [["driver": "claude", "path": "accounts/claude"]], [["driver": "claude", "path": ""]],
+                     [["driver": "claude", "path": "/a/../b"]], [["driver": "claude"]], [["driver": "claude", "path": "/a\u{7}"]], tooMany, "/a", 5] {
+      #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": bad]) == nil, "\(bad)")
+    }
   }
 
   @Test @MainActor func aHostsPrepareAndItsConversationsGoToTheBrokerAndTheirAnswersToThePage() throws {
@@ -223,7 +245,34 @@ struct BridgeTerminalMessageTests {
     #expect(detail["type"] as? String == "conversations-found")
     let item = try #require((detail["conversations"] as? [String: [String: Any]])?["a1"])
     #expect(item["host"] as? String == fakeHost.id && item["software"] as? String == "codex2" && item["cwd"] is NSNull)
+    #expect(item["size"] == nil, "a conversation with no size has no such key")
     #expect(TerminalTrustGate.refusal(.conversationsFind(id: "c1", host: fakeHost.id, agents: agents))
+      == .answer(.error(id: "c1", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
+  }
+
+  @Test @MainActor func thisMacsConversationsGoToTheBrokerWithNoHostAndReachThePageWithTheirSize() throws {
+    // The agent panel's conversation size (docs/terminal-broker.md#conversation-size).
+    let client = FakeBrokerClient()
+    let recorder = RouterRecorder()
+    let router = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
+      deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
+    let agents = [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")]
+    let homes = [ConversationHome(driver: .claude, path: "~/accounts/claude")]
+    router.handle(.conversationsFind(id: "c1", host: nil, agents: agents, homes: homes))
+    #expect(client.sent == [.conversationsFind(host: nil, agents: agents, homes: homes)], "the account homes go along")
+    let found = BrokerConversation(cli: "claude", software: "claude2", id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: "/Users/me/acme",
+                                   at: 1_700_000_000_000, host: nil, size: 12_345_678)
+    client.answer(.conversations(["a1": found]))
+    #expect(recorder.delivered == [.conversationsFound(id: "c1", ["a1": found])])
+    let item = try #require((recorder.delivered[0].detail["conversations"] as? [String: [String: Any]])?["a1"])
+    #expect(item["size"] as? Int64 == 12_345_678 && item["id"] as? String == found.id)
+    #expect(item["host"] == nil, "this Mac's conversation names no host")
+    // A host's conversation carries both.
+    let remote = BridgeTerminalEvent.conversationsFound(id: "c2", ["a1": found.on(host: fakeHost.id)]).detail
+    let remoteItem = try #require((remote["conversations"] as? [String: [String: Any]])?["a1"])
+    #expect(remoteItem["host"] as? String == fakeHost.id && remoteItem["size"] as? Int64 == 12_345_678)
+    #expect(TerminalTrustGate.refusal(.conversationsFind(id: "c1", host: nil, agents: agents))
       == .answer(.error(id: "c1", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
   }
 

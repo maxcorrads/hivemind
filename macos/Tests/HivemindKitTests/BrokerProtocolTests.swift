@@ -67,6 +67,9 @@ struct BrokerRequestTests {
       .init(id: "p", .accountPrepare(account: claudeWork, host: "20000000-0000-4000-8000-000000000001")),
       .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001",
                                         agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")])),
+      .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)])),
+      .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)],
+                                        homes: [ConversationHome(driver: .codex, path: "~/accounts/codex")])),
     ]
     for frame in frames {
       let line = try frame.line()
@@ -338,6 +341,8 @@ struct BrokerEventTests {
       .init(id: "p", .accountPrepared(AccountPreparation(loggedIn: false))),
       .init(id: "c", .conversations(["a1": BrokerConversation(cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
                                                               cwd: "/Users/me/acme", at: 1_700_000_000_000, host: "20000000-0000-4000-8000-000000000001")])),
+      .init(id: "c", .conversations(["a1": BrokerConversation(cli: "codex", software: "codex", id: "01a13757-5872-7e90-8bde-22d6bdb43926",
+                                                              cwd: nil, at: 1_700_000_000_000, host: nil, size: 5_368_709_120)])),
       .init(id: "p", .accountPrepared(AccountPreparation(loggedIn: true, error: "`/Users/me/.codex_work/sessions` is a real file"))),
     ]
     for frame in frames {

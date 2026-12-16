@@ -4,7 +4,7 @@ import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
 import { accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
-import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import type { CliConversation, ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
 // Hivemind.app on the Mac (macos/) loads this UI in a WKWebView and registers
@@ -241,8 +241,12 @@ export type TerminalMessage =
    * its login there is checked against this Mac's.
    */
   | { type: "account-prepare"; id: string; account: LaunchAccount; host?: string }
-  /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found. */
-  | { type: "conversations-find"; id: string; host: string; agents: ConversationAgent[] };
+  /**
+   * Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no `host` on this Mac, which
+   * the agent panel asks for its conversation's size (docs/terminal-broker.md#conversation-size); answered with
+   * conversations-found. `homes`: account homes the scan reads besides `~/.claude*` and `~/.codex*`.
+   */
+  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[]; homes?: ConversationHome[] };
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };
@@ -282,7 +286,7 @@ export type TerminalEvent =
   | { type: "template-secrets"; id: string | null; template: string; names: string[] }
   /** The answer to account-prepare: `error` (never a token or file contents) exactly when not `ok`. */
   | { type: "account-prepared"; id: string | null; ok: boolean; loggedIn: boolean; error?: string }
-  /** The answer to conversations-find: each agent's last conversation on the host, by agent id, carrying the host. */
+  /** The answer to conversations-find: each agent's last conversation, by agent id; a host's carries the host, this Mac's none. */
   | { type: "conversations-found"; id: string | null; conversations: Record<string, CliConversation> }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
@@ -307,14 +311,19 @@ function sessionInfo(value: unknown): TerminalSessionInfo | null {
 
 const CLIS = new Set(["claude", "codex", "cursor"]);
 
-/** A host's conversation as the app relays it (HivemindKit BrokerConversation), or null. */
-function hostConversation(value: unknown): CliConversation | null {
+/**
+ * A conversation as the app relays it (HivemindKit BrokerConversation), or null: a host's with its `host`, this Mac's
+ * with none; `size` in whole bytes when the scan gave one.
+ */
+function brokerConversation(value: unknown): CliConversation | null {
   if (!isRecord(value)) return null;
-  const { cli, software, id, cwd, at, host } = value;
+  const { cli, software, id, cwd, at, host, size } = value;
   if (typeof cli !== "string" || !CLIS.has(cli) || typeof software !== "string" || !software || typeof id !== "string" || !id) return null;
   if (!(cwd === null || typeof cwd === "string") || typeof at !== "number" || !Number.isFinite(at)) return null;
-  if (typeof host !== "string" || !HOST_ID_PATTERN.test(host)) return null;
-  return { cli: cli as CliConversation["cli"], software, id, cwd, at, host };
+  if (host !== undefined && host !== null && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
+  if (size !== undefined && size !== null && (!Number.isSafeInteger(size) || (size as number) < 0)) return null;
+  return { cli: cli as CliConversation["cli"], software, id, cwd, at,
+    ...(typeof size === "number" ? { size } : {}), ...(typeof host === "string" ? { host } : {}) };
 }
 
 /** A worker template's id as the server issues it (crypto.randomUUID). */
@@ -392,7 +401,7 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
     }
     case "conversations-found": {
       if (!isRecord(detail.conversations)) return null;
-      const entries = Object.entries(detail.conversations).map(([agent, value]) => [agent, hostConversation(value)] as const);
+      const entries = Object.entries(detail.conversations).map(([agent, value]) => [agent, brokerConversation(value)] as const);
       if (!entries.every(([, value]) => value !== null)) return null;
       return { type: "conversations-found", id, conversations: Object.fromEntries(entries) as Record<string, CliConversation> };
     }

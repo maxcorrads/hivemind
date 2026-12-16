@@ -47,6 +47,16 @@ Brains hand out work with `assign_task`, a compact contract. Workers accept, blo
 
 An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 
+## The agent panel
+
+**Agent details**, in an agent's menu in the roster, opens its panel: its status and session, inbox, current task and checkpoint, identity, lifecycle log and removal. In Hivemind.app the Overview also shows the agent's CLI conversation and how large it has grown:
+
+```
+Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2
+```
+
+That is the conversation ID (the one **Resume same employees** continues), the size of its transcript file, and the command of the CLI home that holds it, followed by `on <host>` when the conversation is on a remote host. The size is read on the Mac that has the file, in the `~/.claude*` and `~/.codex*` folders and every account home of **Accounts**, when the panel opens and again when the agent's session changes. For an agent with a session, only a conversation written since that session started counts. It is information only: Hivemind does not warn about a large conversation and never starts a new one for an agent by itself. `unknown` means no conversation names the agent (within 7 days, or since its session started), it was launched outside its project's folder, or it could not be looked for, with the reason, such as `Build Mac is offline` for the host of its session; a Cursor chat shows `size unknown`. A plain browser shows no Conversation line. See [Conversation size](terminal-broker.md#conversation-size).
+
 ## Archived channels
 
 Human archives a public or private channel from its header: its open tasks are cancelled, it takes no new work and it moves to the **Archived** section of the sidebar, with its history kept. **Settings → Auto-archive task channels** does it for a task-bound worker's channel once its task ends. See [Archived channels](channel-archive.md) and [Coordination](../COORDINATION.md).
