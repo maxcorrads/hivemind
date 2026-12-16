@@ -433,6 +433,9 @@ struct BridgeTests {
     #expect(BridgeMessage(body: ["type": "switch-mac"]) == nil, "the removed iOS app's messages are unknown")
     #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 3)]) == .badge(count: 3))
     #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 0)]) == .badge(count: 0))
+    #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 0), "unread": NSNumber(value: true)])
+      == .badge(count: 0, unread: true))
+    #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 2), "unread": NSNumber(value: false)]) == .badge(count: 2))
     #expect(BridgeMessage(body: [
       "type": "notify", "title": "#general", "body": "Ada: hi", "tag": "m1", "target": "/c/general/t/m1",
     ]) == .notify(title: "#general", body: "Ada: hi", tag: "m1", target: "#/c/general/t/m1"))
@@ -447,6 +450,8 @@ struct BridgeTests {
     #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 1.5)]) == nil)
     #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: true)]) == nil)
     #expect(BridgeMessage(body: ["type": "badge", "count": "3"]) == nil)
+    #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 0), "unread": NSNumber(value: 1)]) == nil)
+    #expect(BridgeMessage(body: ["type": "badge", "count": NSNumber(value: 0), "unread": "yes"]) == nil)
     #expect(BridgeMessage(body: ["type": "notify", "title": "t", "target": "#/c/a b"]) == .notify(title: "t", body: "", tag: nil, target: nil))
   }
 
@@ -461,6 +466,8 @@ struct BridgeTests {
   @Test func dockBadge() {
     #expect(dockBadgeLabel(count: 0) == nil)
     #expect(dockBadgeLabel(count: 12) == "12")
+    #expect(dockBadgeLabel(count: 0, unread: true) == "•", "a dot for unread messages that are not For you")
+    #expect(dockBadgeLabel(count: 3, unread: true) == "3", "the number wins over the dot")
   }
 
   @Test func commandsBecomeCustomEvents() {

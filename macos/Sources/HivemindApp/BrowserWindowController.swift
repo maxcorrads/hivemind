@@ -388,8 +388,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     switch parsed {
     case .ready:
       for command in outbox.ready() { webView.evaluateJavaScript(command.javaScript, completionHandler: nil) }
-    case .badge(let count):
-      app.setBadge(count, for: id)
+    case .badge(let count, let unread):
+      app.setBadge(count, unread: unread, for: id)
     case .notify(let title, let body, let tag, let target):
       app.notifier.post(UIAppNotice(title: title, body: body, tag: tag, target: target, windowID: id))
     default:

@@ -17,10 +17,14 @@ Chat without recipients wakes the members of a DM, a private channel and (for br
   A brain targeting `Human` also reaches **For you** (live and after reload),
   including attachment-only messages; a recipient and a textual
   mention of the same person produce one inbox entry, not two.
-  For you holds DMs with Human, messages mentioning or targeting Human, replies in
-  threads Human took part in, and task events addressed to Human. Its **Unread** tab is
-  exactly what the sidebar badge counts; **Activity** keeps every entry with its
-  server read state, on every device.
+  For you holds DMs with Human, messages mentioning or targeting Human, task events
+  addressed to Human, and replies in threads Human took part in when the reply is a
+  `question`, `blocker`, `decision` or `action_required`. Other replies in those
+  threads (progress, chat, acknowledgements) stay readable and appear in **Activity**
+  as thread updates, but are not counted. Its **Unread** tab is exactly what the
+  sidebar badge counts; **Activity** keeps every entry with its server read state, on
+  every device. A settled task thread (task and job ended) and an archived channel no
+  longer count as unread; see [Unread badges](docs/unread-navigation.md#badges).
 - Structured task events automatically target the other participant (and the old
   worker on reassignment).
 - A question set (`ask_human`) targets Human and nobody else, whichever agent asks:

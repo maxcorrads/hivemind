@@ -126,9 +126,13 @@ export function reconcileChannelSnapshot(
     hasNewer: held ? previous!.hasNewer : data.hasNewer,
     cursors: held ? { ...previous!.cursors, ...(older ? { before: data.cursors?.before } : {}) } : data.cursors,
     threads: [...threads.values()], replyCounts: counts, replySeqs,
+    // Like statuses: the server names the settled roots of its page; roots kept from the previous window keep theirs.
+    ...(data.settledThreadIds || previous?.settledThreadIds ? { settledThreadIds: [...(held || older ? previous?.settledThreadIds ?? [] : [])
+      .filter(id => !dataRoots.has(id)), ...data.settledThreadIds ?? []] } : {}),
   });
   const roots = new Set(pane.messages.map(message => message.id));
   return { ...pane, threads: pane.threads.filter(thread => roots.has(thread.id)),
+    ...(pane.settledThreadIds ? { settledThreadIds: pane.settledThreadIds.filter(id => roots.has(id)) } : {}),
     replyCounts: Object.fromEntries(Object.entries(pane.replyCounts).filter(([id]) => roots.has(id))),
     replySeqs: Object.fromEntries(Object.entries(pane.replySeqs ?? {}).filter(([id]) => roots.has(id))),
   };

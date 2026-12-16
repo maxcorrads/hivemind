@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem, ActivityPage } from "../src/shared/read-state.ts";
 import type { Message, Project } from "../src/shared/types.ts";
-import { filterReasons, mergeActivity, receiveActivity, updateActivity, type ActivityFilter, type ActivityView } from "./activity.ts";
+import { filterReasons, markedByMarkAllRead, mergeActivity, receiveActivity, updateActivity, type ActivityFilter,
+  type ActivityView } from "./activity.ts";
 import { api } from "./api.ts";
 import type { InboxBox, Sel } from "./selection.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
@@ -21,7 +22,7 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
   sel: Sel;
   selRef: MutableRefObject<Sel>;
   projects: Project[];
-  hive: Pick<HiveSnapshot, "readFence" | "readRefresh" | "acceptRead" | "readTick" | "reconnectTick">;
+  hive: Pick<HiveSnapshot, "readFence" | "readRefresh" | "acceptRead" | "readTick" | "reconnectTick"> & Partial<Pick<HiveSnapshot, "snap">>;
   setErr: (error: string) => void;
 }) {
   const { readFence, readRefresh, acceptRead, readTick, reconnectTick } = hive;
@@ -85,18 +86,19 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     });
   }, []);
 
-  const markRead = (ids: Set<string> | null) => setInboxPage((previous) => previous && {
+  /** Marks the loaded entries `read` picks as read: Unread drops them, Activity flags them. */
+  const markRead = (read: (item: ActivityItem) => boolean) => setInboxPage((previous) => previous && {
     ...previous,
     items: previous.unreadOnly
-      ? previous.items.filter((item) => ids !== null && !ids.has(item.message.id))
-      : previous.items.map((item) => ids === null || ids.has(item.message.id) ? { ...item, read: true } : item),
+      ? previous.items.filter((item) => !read(item))
+      : previous.items.map((item) => read(item) ? { ...item, read: true } : item),
   });
 
   const markMessage = async (item: ActivityItem) => {
     const ticket = readFence.current.ticket();
     const { message } = item;
     const read = await api.markMessagesSeen(message.channelId, message.threadId, [message.seq]);
-    if (acceptRead(read, ticket)) markRead(new Set([message.id]));
+    if (acceptRead(read, ticket)) markRead((entry) => entry.message.id === message.id);
     else readRefresh.current?.request();
   };
 
@@ -118,11 +120,16 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
       .finally(() => { if (load.valid()) setInboxBusy(false); });
   };
 
+  /**
+   * Mark all read marks what the server marked: this project's For you entries outside archived channels. Thread
+   * updates, which For you does not count, and archived channels' entries keep their read state.
+   */
   const markAllSeen = () => {
     if (!project) return;
     const ticket = readFence.current.ticket();
+    const archived = new Set(hive.snap?.archivedChannelIds ?? []);
     api.markMentionsSeen(project).then((page) => {
-      if (acceptRead(page.readState, ticket)) markRead(null);
+      if (acceptRead(page.readState, ticket)) markRead((item) => markedByMarkAllRead(item, project, archived));
       else readRefresh.current?.request();
     }).catch((error) => setErr(String(error)));
   };

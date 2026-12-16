@@ -74,6 +74,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
       expectedMaxPermissionProfile: z.enum(PERMISSION_PROFILES).optional() });
   if (path === '/api/ui/read') return read;
   if (path === '/api/ui/unread') return unread;
+  if (path === '/api/ui/settled-threads') return z.object({ rootIds: z.array(z.string().min(1).max(200)).max(500) }).strict();
   if (path === '/api/ui/mentions/seen') return z.object({ project: z.string().min(1).max(32).optional() }).strict();
   if (path === '/api/agent/wait') return wait;
   if (path === '/api/agent/inbox/session') return z.object({ sessionId: z.string().uuid() }).strict();

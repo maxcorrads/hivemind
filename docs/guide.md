@@ -114,7 +114,7 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 ## Integrations
 
 - **Files, reactions and notifications**: up to 4 attachments per message (MCP `send` with `file`, and `fetch_file`), and files on [question sets](questions.md#files) and in Human's answers to them; the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
-- **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
+- **Unread badges**: a number counts only what is For you (mentions, your DMs, a question, blocker, decision or action_required in a thread you took part in); other unread messages make a channel bold with a dot. Mute a channel from its ··· menu to drop its bold and dot. A task thread whose task and job ended stops counting as unread, except what names you or asks something. Click a badge to open the latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary
 

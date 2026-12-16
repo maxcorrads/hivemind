@@ -1,4 +1,4 @@
-import type { ActivityItem, ActivityReason } from "../src/shared/read-state.ts";
+import { countsForYou, type ActivityItem, type ActivityReason } from "../src/shared/read-state.ts";
 import type { Message } from "../src/shared/types.ts";
 
 /** The For you type filters and the server reasons each one shows (empty: every reason). */
@@ -6,7 +6,8 @@ export const ACTIVITY_FILTERS = [
   { value: "all", label: "Everything", reasons: [] },
   { value: "direct", label: "Direct messages", reasons: ["direct"] },
   { value: "mention", label: "Mentions", reasons: ["mention"] },
-  { value: "thread", label: "Thread replies", reasons: ["thread"] },
+  // Unread lists only the replies that ask for you; Activity also the thread's other updates.
+  { value: "thread", label: "Thread replies", reasons: ["thread", "update"] },
   { value: "review", label: "Tasks", reasons: ["task"] },
 ] as const satisfies ReadonlyArray<{ value: string; label: string; reasons: readonly ActivityReason[] }>;
 export type ActivityFilter = typeof ACTIVITY_FILTERS[number]["value"];
@@ -16,7 +17,7 @@ export function filterReasons(filter: ActivityFilter): readonly ActivityReason[]
 }
 
 export const REASON_LABELS: Record<ActivityReason, string> = {
-  direct: "Direct message", mention: "Mention", thread: "Thread reply", task: "Task",
+  direct: "Direct message", mention: "Mention", thread: "Thread reply", task: "Task", update: "Thread update",
 };
 
 /** What a loaded For you list shows: one project, one box, one filter. */
@@ -33,9 +34,17 @@ export function mergeActivity(loaded: ActivityItem[], fresh: ActivityItem[]): Ac
   return newestFirst([...byId.values()]);
 }
 
-/** Adds a realtime entry when the view shows it; the same list otherwise. */
+/**
+ * Whether "Mark all read" in `project` marked `item`, as the server does: a For you entry of that project outside an
+ * archived channel. Thread updates (not For you) and archived channels' entries keep their read state.
+ */
+export function markedByMarkAllRead(item: ActivityItem, project: string, archived: ReadonlySet<string>) {
+  return item.project === project && countsForYou(item.reason) && !archived.has(item.message.channelId);
+}
+
+/** Adds a realtime entry when the view shows it; the same list otherwise. Unread shows only what counts as For you. */
 export function receiveActivity(items: ActivityItem[], view: ActivityView, item: ActivityItem): ActivityItem[] {
-  if (item.project !== view.project || (view.unreadOnly && item.read)) return items;
+  if (item.project !== view.project || (view.unreadOnly && (item.read || !countsForYou(item.reason)))) return items;
   if (view.reasons.length && !view.reasons.includes(item.reason)) return items;
   if (items.some(existing => existing.message.id === item.message.id)) return items;
   return newestFirst([item, ...items]);

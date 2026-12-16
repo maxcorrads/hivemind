@@ -17,7 +17,9 @@ public enum BridgeMessage: Equatable, Sendable {
   case ready
   /// `target` is the hash route the notice opens ("#" + hashFor(notice.target)).
   case notify(title: String, body: String, tag: String?, target: String?)
-  case badge(count: Int)
+  /// The Dock badge: `count` For you messages; `unread` asks for a dot when
+  /// there are none but other unread messages (older pages never send it).
+  case badge(count: Int, unread: Bool = false)
 
   // Terminals (docs/terminal-broker.md#bridge). The app relays each to the
   // broker; `id` is the page's own request id, echoed on the answer.
@@ -110,7 +112,12 @@ public enum BridgeMessage: Equatable, Sendable {
             CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
       let value = number.doubleValue
       guard value.isFinite, value >= 0, value == value.rounded() else { return nil }
-      self = .badge(count: Int(min(value, Double(Int32.max))))
+      var unread = false
+      if let flag = object["unread"] {
+        guard let flag = flag as? NSNumber, CFGetTypeID(flag) == CFBooleanGetTypeID() else { return nil }
+        unread = flag.boolValue
+      }
+      self = .badge(count: Int(min(value, Double(Int32.max))), unread: unread)
     case "terminal-launch":
       guard let id = Self.requestID(object["id"]),
             let launches = TerminalSessionLaunch.list(object["launches"]),
@@ -758,9 +765,10 @@ enum BridgeScript {
   }
 }
 
-/// NSApp.dockTile.badgeLabel for an attention total: nothing at zero.
-public func dockBadgeLabel(count: Int) -> String? {
-  count > 0 ? String(count) : nil
+/// NSApp.dockTile.badgeLabel for an attention total: the For you count, else
+/// a dot for other unread messages, else nothing (docs/unread-navigation.md#badges).
+public func dockBadgeLabel(count: Int, unread: Bool = false) -> String? {
+  count > 0 ? String(count) : unread ? "•" : nil
 }
 
 /// Native → web commands, delivered by evaluating `javaScript` in the page.

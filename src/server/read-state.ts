@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { HiveError } from "../shared/types.ts";
 import { Storage } from "./storage.ts";
-import type { ActivityReason, ReadStamp } from "../shared/read-state.ts";
+import { ATTENTION_EVENT_TYPES, type ActivityReason, type ReadStamp } from "../shared/read-state.ts";
 
 export type FeedOptions = {
   projectId?: string;
-  /** Only unread rows (default for `feed`); false also returns read ones (Activity). */
+  /** Only unread For you rows (default for `feed`); false also returns read ones and thread updates (Activity). */
   unreadOnly?: boolean;
   /** Only these reasons; empty or omitted means every reason. */
   reasons?: readonly ActivityReason[];
@@ -16,6 +16,67 @@ export type FeedOptions = {
   messageId?: string;
 };
 type FeedRow = { id: string; channel_id: string; reason: ActivityReason; read: number };
+
+/** A SQL fragment and its positional parameters, in order. */
+type Fragment = { sql: string; params: SQLInputValue[] };
+const isFragment = (value: unknown): value is Fragment => typeof value === "object" && value !== null && "sql" in value && "params" in value;
+/** A fragment from a template: an interpolated fragment is inlined with its parameters, any other value is one `?`. */
+function sql(strings: TemplateStringsArray, ...values: Array<Fragment | SQLInputValue>): Fragment {
+  let text = strings[0]!;
+  const params: SQLInputValue[] = [];
+  values.forEach((value, i) => {
+    if (isFragment(value)) { text += value.sql; params.push(...value.params); } else { text += "?"; params.push(value); }
+    text += strings[i + 1]!;
+  });
+  return { sql: text, params };
+}
+const raw = (text: string): Fragment => ({ sql: text, params: [] });
+const inList = (values: readonly SQLInputValue[]): Fragment => ({ sql: values.map(() => "?").join(",") || "NULL", params: [...values] });
+const quoted = (values: readonly string[]): Fragment => ({ sql: values.map((value) => `'${value}'`).join(","), params: [] });
+const ATTENTION = quoted(ATTENTION_EVENT_TYPES);
+/** Task states after which nothing more is asked of anyone, and the job states that close a job. */
+const FINISHED_TASK = quoted(["accepted_complete", "rejected", "cancelled"]);
+const ENDED_JOB = quoted(["done", "cancelled"]);
+
+/** `m` names (mentions) or addresses (recipients) the reader. An empty list (most messages) is never parsed. */
+const names = (actorId: string) => sql`((m.mentions != '[]' AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ${actorId}))
+  OR (m.recipients != '[]' AND EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})))`;
+/** `m` asks something: a question, blocker, decision or action_required. Untyped messages (NULL) do not: never NULL. */
+const asks = sql`COALESCE(m.event_type IN (${ATTENTION}), 0)`;
+
+/**
+ * The thread rooted at `root` is a settled task thread: its task ended (accepted, rejected or cancelled) and so did
+ * its job, if it has one. `idx_task_records_settled` answers it without reading the task's snapshot.
+ */
+const settledTask = (root: string) => sql`EXISTS (SELECT 1 FROM task_records t INDEXED BY idx_task_records_settled
+  WHERE t.id = ${raw(root)} AND json_extract(t.snapshot, '$.state') IN (${FINISHED_TASK})
+    AND (t.job_id IS NULL OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = t.job_id AND j.state IN (${ENDED_JOB}))))`;
+
+/**
+ * The single unread predicate, over `m` with the reader's cursor `r`, receipt `seen` and the channel's archive `a`
+ * joined (see `scope`): someone else's message after the cursor, without a receipt, in a channel that is not
+ * archived, and not in a settled task thread. There only a message that names the reader, or one that asks something
+ * and is not the task's own lifecycle event (its result, review or cancellation), still counts. The channel counts
+ * (bold and dot), For you, the Unread tab, "Mark all read", Activity's read flags, the jump to the latest unread and
+ * the "New messages" divider all use it. Never NULL, so it and its negation always disagree.
+ */
+const unread = (actorId: string) => sql`m.author_id != ${actorId} AND m.seq > COALESCE(r.last_read_seq, 0)
+  AND seen.message_id IS NULL AND a.channel_id IS NULL
+  AND (NOT ${settledTask("COALESCE(m.thread_id, m.id)")} OR ${names(actorId)}
+    OR (${asks} AND NOT EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id)))`;
+
+/**
+ * The visible channels' messages with the reader's cursor, archive state and receipts. Channels first, so each
+ * channel's messages are read from its cursor on (`idx_messages_unread_cover`, which carries every column the
+ * predicates ask).
+ */
+const scope = (actorId: string, channelIds: readonly string[], fromCursor = true) => sql`FROM channels c
+  LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+  LEFT JOIN channel_archives a ON a.channel_id = c.id
+  JOIN messages m ON m.channel_id = c.id
+    ${fromCursor ? raw("AND m.seq > COALESCE(r.last_read_seq, 0)") : raw("")}
+  LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
+  WHERE c.id IN (${inList(channelIds)})`;
 
 /** Explicit seen-message receipts complement, but never reinterpret, legacy reads. */
 export class ReadState {
@@ -41,83 +102,65 @@ export class ReadState {
     };
   }
 
-  private scope(actorId: string, channelIds: string[], projectId?: string) {
-    const params: SQLInputValue[] = [actorId, actorId, ...channelIds, actorId];
-    let where = `m.channel_id IN (${channelIds.map(() => "?").join(",") || "NULL"})
-      AND m.author_id != ?
-      AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL`;
-    if (projectId !== undefined) {
-      where += " AND c.project_id = ?";
-      params.push(projectId);
-    }
-    return {
-      from: `FROM messages m JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
-        LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id`,
-      where,
-      params,
-    };
+  private all<T>(query: Fragment): T[] {
+    return this.db.prepare(query.sql).all(...query.params) as T[];
   }
 
   /**
    * Why `m` (in channel `c`) is For you, as a SQL expression that is NULL when it is
-   * not. The unread badge, the Unread tab, "mark all read" and the Activity feed all
+   * not. The unread badges, the Unread tab, "Mark all read" and the Activity feed all
    * use this one definition, so they cannot disagree. The reader's own messages are
-   * never For you.
+   * never For you. In a thread the reader took part in (started it or replied before),
+   * only a question, blocker, decision or action_required is For you (`thread`); with
+   * `updates`, Activity also lists the thread's other replies as `update`, which no
+   * count includes. Participation is probed once per reply.
    */
-  private reason(actorId: string) {
-    return {
-      sql: `CASE
-        WHEN m.author_id = ? THEN NULL
-        WHEN EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ?)
-          AND EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id) THEN 'task'
-        WHEN c.type = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ?) THEN 'direct'
-        WHEN EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?)
-          OR EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ?) THEN 'mention'
-        WHEN m.thread_id IS NOT NULL AND (EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ?)
-          OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ? AND p.seq < m.seq)) THEN 'thread'
-      END`,
-      params: Array<SQLInputValue>(7).fill(actorId),
-    };
+  private reason(actorId: string, updates = false) {
+    const followed = sql`(EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ${actorId})
+      OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ${actorId} AND p.seq < m.seq))`;
+    return sql`CASE
+      WHEN m.author_id = ${actorId} THEN NULL
+      WHEN m.recipients != '[]' AND EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})
+        AND EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id) THEN 'task'
+      WHEN c.type = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ${actorId}) THEN 'direct'
+      WHEN ${names(actorId)} THEN 'mention'
+      ${updates
+        ? sql`WHEN m.thread_id IS NOT NULL AND ${followed} THEN CASE WHEN ${asks} THEN 'thread' ELSE 'update' END`
+        : sql`WHEN m.thread_id IS NOT NULL AND ${asks} AND ${followed} THEN 'thread'`}
+    END`;
   }
 
-  /** For you rows of the visible channels, newest first; `unreadOnly` applies the same unread test as `counts`. */
+  /** For you rows of the visible channels; `unreadOnly` applies the same unread predicate as `tally`. */
   private forYou(actorId: string, channelIds: string[], options: FeedOptions) {
-    const reason = this.reason(actorId);
-    const params: SQLInputValue[] = [...reason.params, actorId, actorId, actorId, ...channelIds];
-    let where = `m.channel_id IN (${channelIds.map(() => "?").join(",") || "NULL"})`;
-    if (options.unreadOnly) {
-      where += " AND m.author_id != ? AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL";
-      params.push(actorId);
-    }
-    if (options.projectId !== undefined) { where += " AND c.project_id = ?"; params.push(options.projectId); }
-    if (options.beforeSeq !== undefined) { where += " AND m.seq < ?"; params.push(options.beforeSeq); }
-    if (options.messageId !== undefined) { where += " AND m.id = ?"; params.push(options.messageId); }
-    let outer = "reason IS NOT NULL";
-    if (options.reasons?.length) {
-      outer += ` AND reason IN (${options.reasons.map(() => "?").join(",")})`;
-      params.push(...options.reasons);
-    }
-    return {
-      sql: `SELECT * FROM (SELECT m.id, m.seq, m.channel_id, c.project_id, ${reason.sql} AS reason,
-          (m.author_id = ? OR m.seq <= COALESCE(r.last_read_seq, 0) OR seen.message_id IS NOT NULL) AS read
-        FROM messages m JOIN channels c ON c.id = m.channel_id
-          LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
-          LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
-        WHERE ${where}) WHERE ${outer}`,
-      params,
-    };
+    const unreadOnly = options.unreadOnly !== false;
+    const filters: Fragment[] = [];
+    if (unreadOnly) filters.push(unread(actorId));
+    if (options.projectId !== undefined) filters.push(sql`c.project_id = ${options.projectId}`);
+    if (options.beforeSeq !== undefined) filters.push(sql`m.seq < ${options.beforeSeq}`);
+    if (options.messageId !== undefined) filters.push(sql`m.id = ${options.messageId}`);
+    const where = filters.reduce((all, filter) => sql`${all} AND ${filter}`, raw(""));
+    const reasons = options.reasons?.length ? sql` AND reason IN (${inList(options.reasons)})` : raw("");
+    return sql`SELECT * FROM (SELECT m.id, m.seq, m.channel_id, m.thread_id, c.project_id, ${this.reason(actorId, !unreadOnly)} AS reason
+      ${scope(actorId, channelIds, unreadOnly)} ${where}) WHERE reason IS NOT NULL${reasons}`;
   }
 
-  /** One newest-first page of For you (only unread rows unless `unreadOnly` is false). */
+  /**
+   * One newest-first page of For you (only unread rows unless `unreadOnly` is false). The read flag is the unread
+   * predicate's negation, worked out for the page's rows only.
+   */
   feed(actorId: string, channelIds: string[], options: FeedOptions = {}) {
     const beforeSeq = options.beforeSeq, limit = options.limit ?? 30;
     if (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1)) {
       throw new HiveError(400, "beforeSeq must be a positive safe integer");
     }
     const cap = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.trunc(limit))) : 30;
-    const q = this.forYou(actorId, channelIds, { ...options, unreadOnly: options.unreadOnly !== false });
-    const rows = this.db.prepare(`${q.sql} ORDER BY seq DESC LIMIT ?`).all(...q.params, cap + 1) as FeedRow[];
+    const rows = this.all<FeedRow>(sql`SELECT f.id, f.channel_id, f.reason, NOT (${unread(actorId)}) AS read
+      FROM (${this.forYou(actorId, channelIds, options)} ORDER BY seq DESC LIMIT ${cap + 1}) f
+        JOIN messages m ON m.id = f.id JOIN channels c ON c.id = m.channel_id
+        LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+        LEFT JOIN channel_archives a ON a.channel_id = c.id
+        LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
+      ORDER BY f.seq DESC`);
     return {
       rows: rows.slice(0, cap).map((row) => ({ id: row.id, channelId: row.channel_id, reason: row.reason, read: Boolean(row.read) })),
       hasMore: rows.length > cap,
@@ -129,27 +172,43 @@ export class ReadState {
     return { ids: page.rows.map((row) => row.id), hasMore: page.hasMore };
   }
 
-  latestUnread(actorId: string, channelId: string) {
-    const q = this.scope(actorId, [channelId]);
-    const row = this.db.prepare(`SELECT m.seq, m.thread_id AS threadId
-      ${q.from} WHERE ${q.where} ORDER BY m.seq DESC LIMIT 1`).get(...q.params) as
-      { seq: number; threadId: string | null } | undefined;
-    return row ? { channelId, seq: row.seq, threadId: row.threadId } : null;
+  /** The newest unread message of a channel, or with `forYou` its newest unread For you message. */
+  latestUnread(actorId: string, channelId: string, forYou = false) {
+    const query = forYou
+      ? sql`SELECT seq, thread_id FROM (${this.forYou(actorId, [channelId], {})}) ORDER BY seq DESC LIMIT 1`
+      : sql`SELECT m.seq, m.thread_id ${scope(actorId, [channelId])} AND ${unread(actorId)} ORDER BY m.seq DESC LIMIT 1`;
+    const row = this.all<{ seq: number; thread_id: string | null }>(query)[0];
+    if (!row) return null;
+    // A reply posted under a reply before ids were normalised to their root: open the root's thread.
+    const parent = row.thread_id ? this.all<{ thread_id: string | null }>(sql`SELECT thread_id FROM messages WHERE id = ${row.thread_id}`)[0] : undefined;
+    return { channelId, seq: row.seq, threadId: parent?.thread_id ?? row.thread_id };
+  }
+
+  /** Oldest unread root of the channel, for the "New messages" divider; null when none is. */
+  firstUnreadRoot(actorId: string, channelId: string): number | null {
+    return this.all<{ seq: number | null }>(sql`SELECT MIN(m.seq) AS seq ${scope(actorId, [channelId])}
+      AND m.thread_id IS NULL AND ${unread(actorId)}`)[0]?.seq ?? null;
+  }
+
+  /**
+   * Unread messages and unread For you messages per channel, in one walk over the unread rows: the channels' bold and
+   * dot, and the numbers beside them (whose sum per project is the For you badge). Every channel id is in `unread`;
+   * `forYou` holds only the channels that have some.
+   */
+  tally(actorId: string, channelIds: string[]) {
+    const rows = this.all<{ id: string; unread: number; forYou: number }>(sql`SELECT c.id AS id, COUNT(*) AS unread,
+        COUNT(${this.reason(actorId)}) AS forYou
+      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
+    return {
+      unread: { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.unread])) } as Record<string, number>,
+      forYou: Object.fromEntries(rows.filter((r) => r.forYou > 0).map((r) => [r.id, r.forYou])) as Record<string, number>,
+    };
   }
 
   counts(actorId: string, channelIds: string[]) {
-    const q = this.scope(actorId, channelIds);
-    const rows = this.db.prepare(`SELECT m.channel_id AS id, COUNT(*) AS n
-      ${q.from} WHERE ${q.where} GROUP BY m.channel_id`).all(...q.params) as { id: string; n: number }[];
+    const rows = this.all<{ id: string; n: number }>(sql`SELECT m.channel_id AS id, COUNT(*) AS n
+      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
     return { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.n])) };
-  }
-
-  /** Unread For you rows per project id: exactly what the Unread tab lists. */
-  mentionCounts(actorId: string, channelIds: string[]) {
-    const q = this.forYou(actorId, channelIds, { unreadOnly: true });
-    const rows = this.db.prepare(`SELECT project_id AS id, COUNT(*) AS n FROM (${q.sql}) GROUP BY project_id`)
-      .all(...q.params) as { id: string; n: number }[];
-    return Object.fromEntries(rows.map((r) => [r.id, r.n]));
   }
 
   /** Marks every unread For you row read (the Unread tab's "Mark all read"). */
@@ -157,6 +216,26 @@ export class ReadState {
     const q = this.forYou(actorId, channelIds, { unreadOnly: true, projectId });
     this.db.prepare(`INSERT OR IGNORE INTO message_reads (agent_id, message_id) SELECT ?, id FROM (${q.sql})`)
       .run(actorId, ...q.params);
+  }
+
+  /** The roots among `rootIds` whose task thread is settled, so the channel can show them muted. */
+  settledThreads(rootIds: readonly string[]): string[] {
+    if (!rootIds.length) return [];
+    return this.all<{ id: string }>(sql`SELECT root.value AS id FROM json_each(${JSON.stringify([...new Set(rootIds)])}) root
+      WHERE ${settledTask("root.value")}`).map((row) => row.id);
+  }
+
+  /** The reader's muted channels among `channelIds`. */
+  mutedChannelIds(actorId: string, channelIds: readonly string[]): string[] {
+    const visible = new Set(channelIds);
+    return this.all<{ channel_id: string }>(sql`SELECT channel_id FROM channel_mutes WHERE agent_id = ${actorId} ORDER BY channel_id`)
+      .map((row) => row.channel_id).filter((id) => visible.has(id));
+  }
+
+  /** Mutes or unmutes a channel for the reader; a change moves the read revision (see the migration's triggers). */
+  setMuted(actorId: string, channelId: string, muted: boolean) {
+    if (muted) this.db.prepare("INSERT OR IGNORE INTO channel_mutes (agent_id, channel_id, muted_at) VALUES (?, ?, ?)").run(actorId, channelId, Date.now());
+    else this.db.prepare("DELETE FROM channel_mutes WHERE agent_id = ? AND channel_id = ?").run(actorId, channelId);
   }
 
   markMessages(actorId: string, channelId: string, seqs: number[], threadId: string | null) {

@@ -90,7 +90,10 @@ export function QuickSwitcher({ snap, currentProject, onPick, onClose, scope = "
                       <span className="switcher-label">{item.kind === "channel"
                         ? <><span className="sr-only"># </span>{item.channel.name}</> : item.label}</span>
                       {hint && <span className="switcher-hint">{hint}</span>}
-                      {(item.kind === "channel" || item.kind === "dm") && item.unread > 0 && <em className="count">{item.unread}</em>}
+                      {/* As the sidebar row: a number only for For you, else a dot for other unread messages. */}
+                      {(item.kind === "channel" || item.kind === "dm") && (item.forYou > 0
+                        ? <em className="count">{item.forYou > 99 ? "99+" : item.forYou}</em>
+                        : item.bold && <span className="switcher-dot"><i className="unread-dot" aria-hidden="true" /><span className="sr-only">unread</span></span>)}
                       {item === current && <CornerDownLeft className="switcher-enter" size={14} aria-hidden="true" />}
                     </li>
                   );
