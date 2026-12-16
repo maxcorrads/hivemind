@@ -1,4 +1,4 @@
-import type { SQLInputValue } from "node:sqlite";
+import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
 import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
@@ -27,6 +27,15 @@ export type MessageQueriesDeps = Core & {
   readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "listChannels" | "visibleChannelScope">;
   readonly projects: { searchProject(actor: Agent, slug?: string | null): ReturnType<ProjectDirectory["getProject"]> };
 };
+
+/**
+ * When the newest message was posted, or null in a hive without one. Task events are messages too. `hivemind backup`
+ * reads it on its own read-only connection to tell a quiet hive (docs/storage-and-backup.md#automatic-backups).
+ */
+export function newestMessageAt(db: DatabaseSync): number | null {
+  const row = db.prepare("SELECT created_at AS at FROM messages ORDER BY seq DESC LIMIT 1").get() as { at: number } | undefined;
+  return row ? Number(row.at) : null;
+}
 
 /** Message reads: hydration (authors, provenance, attachments, reactions), history pages, digests and search. */
 export class MessageQueries implements MessageReader {

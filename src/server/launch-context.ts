@@ -44,6 +44,8 @@ export function launchContext(
       env: {
         HIVEMIND_URL: origin.origin,
         HIVEMIND_HOME: clients,
+        // The server's own data folder, which a file upload refuses with its backups beside it (src/mcp/attach-guard.ts).
+        HIVEMIND_SERVER_HOME: path.resolve(home),
         HIVEMIND_TOKEN: "",
       },
     },

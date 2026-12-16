@@ -61,7 +61,8 @@ export function templatePermissionProfile(spec: { permissionProfile?: TemplatePe
  * them. Only the file tools: a rule is no sandbox, so Development's Bash still reaches them, and other credential
  * stores are not listed.
  */
-const PRIVATE_FOLDERS = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.hivemind", "~/Library/Application Support/Hivemind"] as const;
+const PRIVATE_FOLDERS = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.hivemind", "~/.hivemind-backups",
+  "~/Library/Application Support/Hivemind"] as const;
 const privateRules = (tool: "Read" | "Edit") => PRIVATE_FOLDERS.map(folder => `${tool}(${folder}/**)`);
 
 export type ClaudePermissions = { defaultMode: "dontAsk" | "bypassPermissions"; allow?: string[]; deny?: string[] };

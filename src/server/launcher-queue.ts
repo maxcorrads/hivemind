@@ -87,14 +87,72 @@ function workerSession(project: string, agent: string): string {
   return session;
 }
 
+/** What a launch or close sealed with a launcher-queue.key this data folder no longer has fails with (settleLost). */
+const LOST_WITH_KEY = "Lost in a restore without this data folder's launcher queue key";
+
 /** Durable intent; only the signed launcher channel can read command payloads and the single-use claim ticket. */
 export class LauncherQueue {
   private readonly cipher: LauncherQueueCipher;
-  constructor(private readonly deps: LauncherQueueDeps) {
+  /**
+   * `settleLost` (`hivemind restore`, docs/storage-and-backup.md#restoring-an-automatic-backup): commands no key here
+   * can open are left for settleLost instead of refusing the start, and a missing key is made anew.
+   */
+  constructor(private readonly deps: LauncherQueueDeps, options: { settleLost?: boolean } = {}) {
     const pending = deps.storage.db.prepare("SELECT payload FROM launcher_commands WHERE state IN ('queued','dispatched')")
       .all() as { payload: string }[];
-    this.cipher = new LauncherQueueCipher(deps.home, pending.length > 0);
-    for (const row of pending) this.cipher.open(row.payload); // fail closed before accepting requests
+    this.cipher = new LauncherQueueCipher(deps.home, pending.length > 0 && !options.settleLost);
+    if (!options.settleLost) for (const row of pending) this.cipher.open(row.payload); // fail closed before accepting requests
+  }
+
+  /**
+   * After a restore into a data folder whose launcher-queue.key did not seal them (`hivemind restore`): settles every
+   * queued or dispatched command that no key here can open, in one transaction, as Hivemind Server.app's failure
+   * report would. A launch fails with its request, its task's launch, resume or relaunch (a hard-paused task can be
+   * resumed again) and its reserved worker, and a session it may have started gets a close; a close is queued again
+   * under this folder's key, from the session its request names. Returns how many commands it settled.
+   */
+  settleLost(): number {
+    return this.deps.storage.transaction(() => {
+      const commands = this.db.prepare("SELECT * FROM launcher_commands WHERE state IN ('queued','dispatched') ORDER BY created_at, id")
+        .all() as CommandRow[];
+      let settled = 0;
+      for (const command of commands) {
+        try {
+          this.cipher.open(command.payload);
+          continue;
+        } catch { /* sealed with a key this folder does not have */ }
+        settled += 1;
+        const at = Date.now();
+        const row = command.request_id
+          ? this.db.prepare("SELECT * FROM launch_requests WHERE id = ?").get(command.request_id) as RequestRow | undefined : undefined;
+        if (command.kind === "kill") {
+          if (row?.session) this.db.prepare("UPDATE launcher_commands SET state = 'queued', payload = ?, updated_at = ?, error = NULL WHERE id = ?")
+            .run(this.cipher.seal({ session: row.session }), at, command.id);
+          else this.db.prepare("UPDATE launcher_commands SET state = 'failed', payload = '', updated_at = ?, error = ? WHERE id = ?")
+            .run(at, LOST_WITH_KEY, command.id);
+          if (row) this.changed(row.id);
+          continue;
+        }
+        this.db.prepare("UPDATE launcher_commands SET state = ?, payload = '', updated_at = ?, error = ? WHERE id = ?")
+          .run(command.state === "dispatched" ? "failed" : "cancelled", at, LOST_WITH_KEY, command.id);
+        if (!row || (row.state !== "approved" && row.state !== "launching")) continue;
+        this.db.prepare("UPDATE launch_requests SET state = 'failed', error = ? WHERE id = ?").run(LOST_WITH_KEY, row.id);
+        this.changed(row.id);
+        const agent = this.deps.identity.getAgent(row.agent_id);
+        if (row.task_id) {
+          if (row.launch_kind === "resume" && row.permission_profile !== null) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
+          else if (row.launch_kind === "resume") this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
+          else {
+            this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "failed");
+            if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
+          }
+        } else if (agent.pending && agent.removedAt === undefined) this.deps.lifecycle.expireReservation(row.agent_id);
+        // A dispatched launch may have started its session before it was lost, as a failed launch may (result).
+        if (row.session) this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'kill', 'queued', ?, ?, ?)")
+          .run(randomUUID(), row.id, this.cipher.seal({ session: row.session }), at, at);
+      }
+      return settled;
+    });
   }
   private get db() { return this.deps.storage.db; }
 

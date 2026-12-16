@@ -13,6 +13,8 @@ final class FakeProcess: SupervisedProcess {
   var killed = 0
   /// Exit immediately on SIGTERM, like node without a SIGTERM handler.
   var exitsOnTerminate = true
+  /// Report the exit of a SIGKILL; false for a child whose exit never comes.
+  var exitsOnKill = true
 
   init(pid: Int32, onOutput: @escaping @MainActor @Sendable (OutputChannel, String) -> Void,
        onExit: @escaping @MainActor @Sendable (ProcessExit) -> Void) {
@@ -28,7 +30,7 @@ final class FakeProcess: SupervisedProcess {
 
   func kill() {
     killed += 1
-    onExit(ProcessExit(reason: .signaled, status: 9))
+    if exitsOnKill { onExit(ProcessExit(reason: .signaled, status: 9)) }
   }
 
   func say(_ line: String, on channel: OutputChannel = .stderr) { onOutput(channel, line) }

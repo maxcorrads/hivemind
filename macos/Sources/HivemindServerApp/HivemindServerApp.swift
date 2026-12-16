@@ -41,6 +41,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYouNotifier.install()
     model.needsYou.start()
     model.sessionReport.serverChanged()
+    model.backups.start()
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
@@ -59,9 +60,11 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   /// Quit waits for the server to exit (SIGTERM, SIGKILL after the timeout)
-  /// so no orphan keeps the data folder locked. The terminal broker hangs up
-  /// its PTY children at once; tmux sessions (and the agents in them) keep
-  /// running, on this Mac and on the hosts, whose SSH masters end at once.
+  /// so no orphan keeps the data folder locked, and for a daily backup in
+  /// progress, which it cancels (SIGTERM, SIGKILL after BackupPolicy.stopTimeout).
+  /// The terminal broker hangs up its PTY children at once; tmux sessions (and
+  /// the agents in them) keep running, on this Mac and on the hosts, whose SSH
+  /// masters end at once.
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     model.hosts.stop()
     model.launcher.stop()
@@ -70,14 +73,34 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.sessionReport.stop()
     model.terminals.stop()
     let controller = model.controller
-    guard controller.hasChild else {
+    guard controller.hasChild || model.backups.isRunning else {
+      model.backups.stop()
       controller.shutdown {}
       return .terminateNow
     }
     guard !quitting else { return .terminateLater }
     quitting = true
-    controller.shutdown { sender.reply(toApplicationShouldTerminate: true) }
+    let children = PendingExits(count: 2) { sender.reply(toApplicationShouldTerminate: true) }
+    model.backups.stop { children.exited() }
+    controller.shutdown { children.exited() }
     return .terminateLater
+  }
+}
+
+/// Runs `done` once `count` children have exited.
+@MainActor
+private final class PendingExits {
+  private var count: Int
+  private let done: @MainActor () -> Void
+
+  init(count: Int, done: @escaping @MainActor () -> Void) {
+    self.count = count
+    self.done = done
+  }
+
+  func exited() {
+    count -= 1
+    if count == 0 { done() }
   }
 }
 
@@ -102,6 +125,7 @@ private struct ServerMenu: View {
     if let detail = status.detail { Text(detail) }
     Text(model.terminalsStatus.title)
     if let hosts = model.hosts.summary { Text(hosts) }
+    ForEach(model.backupLines, id: \.self) { Text($0) }
     Divider()
     Button("Open Hivemind") { model.openHivemind() }
       .keyboardShortcut("o")
@@ -124,6 +148,7 @@ private struct ServerMenu: View {
         .disabled(model.usesDefaultDataFolder)
       Divider()
       Button("Show in Finder") { model.showDataFolder() }
+      Button("Show Backups in Finder") { model.showBackups() }
     }
     Button("Show Logs") { model.showLogs() }
       .keyboardShortcut("l")
