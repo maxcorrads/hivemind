@@ -13,9 +13,9 @@ import {
   buildModelFlags,
   buildLaunchCommand,
   buildLaunchPrompt,
-  CLAUDE_SETTINGS_FLAG,
   CODEX_MCP_ENV_VARS,
   codexMcpOverrides,
+  codexNotifyOverride,
   codexSessionTitle,
   commandWordProblem,
   MCP_STARTUP_TIMEOUT_SEC,
@@ -29,6 +29,16 @@ import {
   shSingleQuote,
   softwareFamily,
 } from "./launch-prompt.ts";
+
+/** Every Claude launch first writes its settings file with Hivemind's CLI (#463); with no launch context, `hivemind`. */
+const CLAUDE_PREPARE = `hivemind_claude_settings="$(hivemind claude-settings)" && `;
+const CLAUDE_SETTINGS = `--settings "$hivemind_claude_settings"`;
+/** Every Codex launch hears of its finished turns through `notify` (#463); with no launch context, `hivemind`. */
+const CODEX_NOTIFY = codexNotifyOverride();
+const CODEX_NOTIFY_VALUE = `notify=["/bin/sh", "-c", "hivemind codex-notify \\"$@\\"", "hivemind"]`;
+/** Stands in for Hivemind's CLI in a shell: `claude-settings` prints the file it "wrote" (and its tap, if any, to stderr). */
+const SETTINGS_FILE = "/fixture/clients/claude-settings/launch-0123.json";
+const fakeHivemind = `function hivemind() { printf 'tap=%s\\n' "\${HIVEMIND_CLAUDE_SETTINGS-unset}" >&2; printf '%s\\n' ${SETTINGS_FILE}; }\n`;
 
 const base = {
   software: "codex",
@@ -143,14 +153,14 @@ test("Codex rename falls back to the assigned name when the hive title is blank"
 
 test("one block cds then runs the alias with a literal prompt", () => {
   const block = buildLaunchBlock({ ...base, software: "codex-tw" });
-  assert.equal(block, "cd -- '/tmp/hive-work' && HIVEMIND_ROLE='brain' codex-tw " +
+  assert.equal(block, `cd -- '/tmp/hive-work' && HIVEMIND_ROLE='brain' codex-tw ${CODEX_NOTIFY} ` +
     shSingleQuote(buildLaunchPrompt({ ...base, software: "codex-tw" })) + "\n");
   assert.ok(block.includes(ADOPT_UNTRUSTED));
 });
 
 test("cd toggle off skips the worktree", () => {
   const block = buildLaunchBlock({ ...base, cdWorktree: false, software: "claude" });
-  assert.ok(block.startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} '`));
+  assert.ok(block.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS} '`));
   assert.equal(block.includes("cd "), false);
 });
 
@@ -170,16 +180,15 @@ test("Claude launch requests eager loading only for Hivemind without changing pe
         // Capture argv using a shell function, never launch the real model.
         const capture = `function ${software}() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
         const shell = process.platform === "darwin" ? "zsh" : "/bin/bash";
-        // As outside a session the broker started with a Claude account, which would add --settings.
         const env = childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: undefined });
-        const result = spawnSync(shell, ["-f"], { input: capture + block, encoding: "utf8", env });
+        const result = spawnSync(shell, ["-f"], { input: fakeHivemind + capture + block, encoding: "utf8", env });
         assert.equal(result.status, 0, result.stderr);
         const argv = JSON.parse(result.stdout) as string[];
-        assert.deepEqual(argv.slice(0, 3), ["--mcp-config", JSON.stringify({
+        assert.deepEqual(argv.slice(0, 5), ["--settings", SETTINGS_FILE, "--mcp-config", JSON.stringify({
           mcpServers: { hivemind: { ...binding, env: { ...binding.env, HIVEMIND_ROLE: role }, alwaysLoad: true } },
         }), "--"]);
-        assert.equal(argv[3], buildLaunchPrompt(input));
-        assert.equal(argv.length, 4);
+        assert.equal(argv[5], buildLaunchPrompt(input));
+        assert.equal(argv.length, 6);
         assert.doesNotMatch(block, /--strict-mcp-config|--permission-mode|skip-permissions|MCP_CONNECTION_NONBLOCKING/);
       }
     }
@@ -213,8 +222,8 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
       for (const [shell, ...args] of shells) {
         const result = spawnSync(shell!, args, { input: capture + block, encoding: "utf8", env: childEnv(process.env) });
         assert.equal(result.status, 0, result.stderr);
-        assert.deepEqual(JSON.parse(result.stdout),
-          ["-c", "model_reasoning_effort=xhigh", ...expected, "resume", conversation, buildLaunchPrompt(input)], `${software} ${shell}`);
+        assert.deepEqual(JSON.parse(result.stdout), ["-c", "model_reasoning_effort=xhigh", ...expected, "-c", CODEX_NOTIFY_VALUE,
+          "resume", conversation, buildLaunchPrompt(input)], `${software} ${shell}`);
       }
     }
   }
@@ -222,7 +231,7 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
   // extra flags, which may end the options with `--`.
   const inFolder = { ...base, software: "codex", extraFlags: "--search --", hivemindMcp: mcp, codexMcpFlags: true };
   const command = buildLaunchCommand(inFolder).command;
-  assert.ok(command.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' --search -- `), command);
+  assert.ok(command.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' ${CODEX_NOTIFY} --search -- `), command);
   assert.equal(buildLaunchCommand(inFolder).cwd, "/tmp/hive-work");
   // An account's own command runs with Codex's overrides: Software decides the flags (docs/accounts.md#command). A
   // permission profile's flags come first and keep their own key; the overrides still precede the subcommand.
@@ -231,7 +240,7 @@ test("a Codex launch on a host passes the Hivemind MCP as -c overrides before re
     seniority: "senior", permissionProfile: "development" }).command;
   assert.ok(wrapped.startsWith("HIVEMIND_ROLE='worker' /opt/tools/codex-work -s workspace-write "), wrapped);
   assert.ok(wrapped.includes(` -c mcp_servers.hivemind.default_tools_approval_mode=approve -c 'mcp_servers.hivemind.command="/bin/sh"' `), wrapped);
-  assert.ok(wrapped.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' resume ${conversation} `), wrapped);
+  assert.ok(wrapped.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' ${CODEX_NOTIFY} resume ${conversation} `), wrapped);
   // This Mac's launches keep the home's config.toml; no other CLI gets Codex's overrides.
   assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp }), /mcp_servers/);
   assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp, account }), /mcp_servers/);
@@ -256,25 +265,45 @@ test("projectLaunchTools carries a host's Codex overrides, and nothing for this 
   assert.equal("codexMcpFlags" in projectLaunchTools(context, project), false);
 });
 
-test("exactly claude passes --settings only when the broker sets HIVEMIND_CLAUDE_SETTINGS, in zsh and bash", () => {
+test("every Claude launch gets Hivemind's settings file, which carries the broker's tap when it set one, in zsh and bash", () => {
   const settings = "/Users/me/Library/Application Support/Hivemind/accounts/a1/settings.json";
   const input = { ...base, software: "claude", model: "opus", cdWorktree: false };
   const block = buildLaunchBlock(input);
-  assert.ok(block.startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} --model opus '`));
+  assert.ok(block.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS} --model opus '`));
   // Capture argv using a shell function, never launch the real model.
   const capture = `function claude() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
   const shells = process.platform === "darwin" ? [["zsh", "-f"], ["zsh", "-f", "-o", "shwordsplit"], ["/bin/bash", "-f"]] : [["/bin/bash", "-f"]];
-  for (const [value, flag] of [[settings, ["--settings", settings]], ["", []], [undefined, []]] as const) {
+  for (const value of [settings, "", undefined]) {
     for (const [shell, ...args] of shells) {
       const env = childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: value });
-      const result = spawnSync(shell, args, { input: capture + block, encoding: "utf8", env });
+      const result = spawnSync(shell!, args, { input: fakeHivemind + capture + block, encoding: "utf8", env });
       assert.equal(result.status, 0, result.stderr);
-      assert.deepEqual(JSON.parse(result.stdout), [...flag, "--model", "opus", buildLaunchPrompt(input)], `${shell} ${args.join(" ")}`);
+      // Claude gets one settings file, Hivemind's; the CLI that wrote it saw the tap's, to merge it in.
+      assert.deepEqual(JSON.parse(result.stdout), ["--settings", SETTINGS_FILE, "--model", "opus", buildLaunchPrompt(input)], `${shell} ${args.join(" ")}`);
+      assert.equal(result.stderr, `tap=${value ?? "unset"}\n`);
     }
   }
-  for (const software of ["claude-tw", "bin/claude", "codex", "gemini", "agent"]) {
+  // An alias is Claude too; the tap reaches Claude only through the file. No other CLI writes one.
+  assert.ok(buildLaunchBlock({ ...input, software: "claude-tw" }).startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude-tw ${CLAUDE_SETTINGS} `));
+  for (const software of ["claude", "claude-tw", "bin/claude", "codex", "gemini", "agent"])
     assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /HIVEMIND_CLAUDE_SETTINGS/);
-  }
+  for (const software of ["codex", "gemini", "agent"]) assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /claude-settings|--settings/);
+});
+
+test("every Codex launch runs Hivemind's notify after each turn, with this Hivemind's CLI, and no other CLI does", () => {
+  const cli = "HIVEMIND_HOME='/Users/me/.hivemind/clients' '/opt/node' '/opt/it'\\''s hive/cli.js'";
+  assert.equal(codexNotifyOverride(cli), "-c " + shSingleQuote(`notify=["/bin/sh", "-c", ${JSON.stringify(`${cli} codex-notify "$@"`)}, "hivemind"]`));
+  assert.equal(codexNotifyOverride(), `-c '${CODEX_NOTIFY_VALUE}'`);
+  for (const software of ["codex", "codex2", "bin/codex-work"])
+    assert.ok(buildLaunchBlock({ ...base, software, hivemindCli: cli, cdWorktree: false }).startsWith(`HIVEMIND_ROLE='brain' ${software} ${codexNotifyOverride(cli)} '`));
+  for (const software of ["claude", "agent", "gemini"]) assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /notify|codex-notify/);
+  // Codex runs the program with its JSON as one more argument: the shell hands it to the CLI as one word.
+  const [command, flag, script, name] = JSON.parse(CODEX_NOTIFY_VALUE.slice("notify=".length)) as string[];
+  const payload = JSON.stringify({ type: "agent-turn-complete", "last-assistant-message": "it's \"done\" $HOME `x`" });
+  const result = spawnSync(command!, [flag!, `function hivemind() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }; ${script}`,
+    name!, payload], { encoding: "utf8", env: childEnv() });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), ["codex-notify", payload]);
 });
 
 test("an account's command runs in place of Software, which still decides the flags and the prompt", () => {
@@ -284,14 +313,14 @@ test("an account's command runs in place of Software, which still decides the fl
   const plain = buildLaunchCommand(claude).command;
   const work = buildLaunchCommand({ ...claude, account: { driver: "claude", command: "claude-work" } }).command;
   // Only the word that runs changes: the status-line tap, the model flags, the resume and the MCP binding are Claude's.
-  assert.ok(plain.startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --resume e84afbd9-`));
+  assert.ok(plain.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS} --model opus --effort high --resume e84afbd9-`));
   assert.equal(work, plain.replace("HIVEMIND_ROLE='brain' claude ", "HIVEMIND_ROLE='brain' claude-work "));
   assert.match(work, / --mcp-config '\{"mcpServers":\{"hivemind":/);
 
   const codex = { ...base, software: "codex", model: "gpt-6-astra", effort: "xhigh", cdWorktree: false,
     conversation: "01a13757-5872-7e90-8bde-22d6bdb43926" };
   const wrapped = buildLaunchCommand({ ...codex, account: { driver: "codex", command: "/opt/tools/codex-work" } }).command;
-  assert.ok(wrapped.startsWith("HIVEMIND_ROLE='brain' /opt/tools/codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-"));
+  assert.ok(wrapped.startsWith(`HIVEMIND_ROLE='brain' /opt/tools/codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh ${CODEX_NOTIFY} resume 01a13757-`));
   assert.equal(wrapped, buildLaunchCommand(codex).command.replace("HIVEMIND_ROLE='brain' codex ", "HIVEMIND_ROLE='brain' /opt/tools/codex-work "));
   // An empty Software is codex, and takes a Codex account like the word itself.
   assert.ok(buildLaunchCommand({ ...codex, software: " ", account: { driver: "codex", command: "codex2" } }).command.startsWith("HIVEMIND_ROLE='brain' codex2 -m "));
@@ -302,9 +331,10 @@ test("an account's command runs in place of Software, which still decides the fl
   const settings = "/Users/me/Library/Application Support/Hivemind/accounts/a1/settings.json";
   for (const shell of process.platform === "darwin" ? ["zsh", "/bin/bash"] : ["/bin/bash"]) {
     const env = childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: settings });
-    const result = spawnSync(shell, shell === "zsh" ? ["-f"] : [], { input: capture + buildLaunchBlock(input), encoding: "utf8", env });
+    const result = spawnSync(shell, shell === "zsh" ? ["-f"] : [], { input: fakeHivemind + capture + buildLaunchBlock(input), encoding: "utf8", env });
     assert.equal(result.status, 0, `${shell}: ${result.stderr}`);
-    assert.deepEqual(JSON.parse(result.stdout), ["--settings", settings, "--model", "opus", buildLaunchPrompt(input)], shell);
+    assert.deepEqual(JSON.parse(result.stdout), ["--settings", SETTINGS_FILE, "--model", "opus", buildLaunchPrompt(input)], shell);
+    assert.equal(result.stderr, `tap=${settings}\n`, "the tap goes into Hivemind's file");
   }
 });
 
@@ -360,7 +390,7 @@ test("generated commands carry their known role for new, resume and claimed work
     for (const software of ['codex', 'claude', 'gemini']) {
       const block = buildLaunchBlock({ ...input, software, cdWorktree: false });
       const capture = `function ${software}() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify({role:process.env.HIVEMIND_ROLE,argv:process.argv.slice(1)}))' -- "$@"; }\n`;
-      const result = spawnSync(shell, ['-f'], { input: capture + block, encoding: 'utf8', env: childEnv() });
+      const result = spawnSync(shell, ['-f'], { input: fakeHivemind + capture + block, encoding: 'utf8', env: childEnv() });
       assert.equal(result.status, 0, result.stderr);
       const output = JSON.parse(result.stdout) as { role: string; argv: string[] };
       assert.equal(output.role, input.role);
@@ -411,7 +441,7 @@ test("empty software becomes codex; flags stay optional", () => {
   assert.equal(sanitizeExtraFlags(" --full-auto "), "--full-auto");
   assert.throws(() => sanitizeExtraFlags("--foo; bar"), /metacharacters/);
   const block = buildLaunchBlock({ ...base, extraFlags: "--full-auto" });
-  assert.match(block, /codex --full-auto '/);
+  assert.ok(block.includes(`codex ${CODEX_NOTIFY} --full-auto '`), block);
 });
 
 test("model and effort become software-aware flags", () => {
@@ -432,7 +462,7 @@ test("model and effort become software-aware flags", () => {
     effort: "max",
     cdWorktree: false,
   });
-  assert.match(claude, /^HIVEMIND_ROLE='brain' claude-tw --model claude-opus-4-6 --effort max /);
+  assert.ok(claude.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude-tw ${CLAUDE_SETTINGS} --model claude-opus-4-6 --effort max `), claude);
   for (const model of ["claude-sonnet-5-5", "claude-opus-5-5"]) {
     const worker = buildLaunchBlock({
       ...base,
@@ -443,7 +473,7 @@ test("model and effort become software-aware flags", () => {
       effort: "high",
       cdWorktree: false,
     });
-    assert.ok(worker.startsWith(`HIVEMIND_ROLE='worker' claude-tw --model ${model} --effort high `));
+    assert.ok(worker.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='worker' claude-tw ${CLAUDE_SETTINGS} --model ${model} --effort high `));
   }
 });
 
@@ -616,9 +646,10 @@ test("a conversation continues the CLI's own session: Codex resume, Claude and C
   const seat = { workspacePath: "/w", cdWorktree: false, projectSlug: "acme", passProject: false, role: "brain" as const,
     adoptUntrusted: false, resume: true, resumeName: "Atlas" };
   const codex = buildLaunchCommand({ ...seat, software: "codex2", model: "gpt-6-astra", effort: "xhigh", conversation: "01a13757-5872-7e90-8bde-22d6bdb43926" });
-  assert.match(codex.command, /^HIVEMIND_ROLE='brain' codex2 -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
+  assert.ok(codex.command.startsWith(`HIVEMIND_ROLE='brain' codex2 -m gpt-6-astra -c model_reasoning_effort=xhigh ${CODEX_NOTIFY} ` +
+    "resume 01a13757-5872-7e90-8bde-22d6bdb43926 '"), codex.command);
   const claude = buildLaunchCommand({ ...seat, software: "claude-tw", conversation: "e84afbd9-e1ab-41b2-a0a9-cae661925a44" });
-  assert.match(claude.command, /^HIVEMIND_ROLE='brain' claude-tw --resume e84afbd9-e1ab-41b2-a0a9-cae661925a44 '/);
+  assert.ok(claude.command.startsWith(`${CLAUDE_PREPARE}HIVEMIND_ROLE='brain' claude-tw ${CLAUDE_SETTINGS} --resume e84afbd9-e1ab-41b2-a0a9-cae661925a44 '`));
   const cursor = buildLaunchCommand({ ...seat, software: "agent", conversation: "b14326cc-7c9d-455d-8960-ada07cb85589" });
   assert.match(cursor.command, /^HIVEMIND_ROLE='brain' agent --resume b14326cc-7c9d-455d-8960-ada07cb85589 '/);
   assert.doesNotMatch(buildLaunchCommand({ ...seat, software: "codex", conversation: "  " }).command, /resume /);

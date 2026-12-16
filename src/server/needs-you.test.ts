@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
 import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
   NEEDS_YOU_QUESTION_LIMIT, noticeText, type NeedsYouStalled, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
@@ -522,6 +522,37 @@ test("an agent not listening past the threshold is listed with its queued mail, 
   assert.throws(() => f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 2 * HOUR }), status(400));
   assert.throws(() => f.hive.needsYou.setSettings(f.human, {}), status(400));
   assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { stalledAfterMs: 2 * MINUTE }), status(403));
+});
+
+test("#463: an agent whose turn ended is listed a minute after its mail, without waiting for the threshold", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  const sweep = (at: number) => {
+    t.mock.timers.setTime(at);
+    for (const agent of [f.brainA, f.workerA, f.brainB, f.workerB]) updateRows(f.hive, "agents", { last_seen_at: at }, { id: agent.id });
+    f.hive.activity.sweep(at);
+  };
+  const stalled = (at: number) => {
+    sweep(at);
+    return f.view(at).projects.flatMap(group => group.items).filter((item): item is NeedsYouStalled => item.kind === "stalled");
+  };
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 60 * MINUTE });
+  // Its CLI reported a finished turn (Codex's notify, or Claude's Stop hook letting the turn end), then mail came.
+  const start = Date.now();
+  f.hive.activity.turnEnded(f.workerA.id, start);
+  f.hive.messages.postMessage(f.human, { channel: f.hive.channels.openDm(f.human, f.workerA.name).id, body: "Are you there?" });
+  assert.deepEqual(stalled(start + ACTIVITY_TURN_END_STALL_MS - 1), []);
+  const at = start + ACTIVITY_TURN_END_STALL_MS;
+  const [item, ...more] = stalled(at);
+  assert.deepEqual(more, []);
+  assert.deepEqual([item?.id, item?.since, item?.queued], [`stalled:${f.workerA.id}:${at}`, at, 1], "listed at once, threshold or not");
+  assert.ok(f.hive.needsYou.notices(at).active.includes(item!.id), "and notified");
+  // Waiting again takes it out, and with it the turn: a later stall waits for the threshold again.
+  const token = f.hive.activity.waitStarted(f.workerA.id, "session-1", at + 1);
+  assert.deepEqual(stalled(at + 2), []);
+  f.hive.activity.waitEnded(f.workerA.id, token, "aborted", at + 3);
+  assert.deepEqual(stalled(at + 3 + ACTIVITY_STALL_MS), [], "stalled again, but not for the threshold yet");
+  assert.equal(stalled(at + 3 + ACTIVITY_STALL_MS + 60 * MINUTE).length, 1);
 });
 
 test("a stalled agent leaves Needs you when it listens again, and a new stall is a new item", t => {

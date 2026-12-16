@@ -167,8 +167,9 @@ template's launch from **From a template…**, a brain's request, a resume after
 
 **Claude.** The session's shell first runs `hivemind claude-settings <profile>` with this Hivemind's own CLI (the
 remote runtime's on a [remote host](remote-hosts.md#launch)), which writes a settings file and prints its path; Claude
-then starts with `--settings <that file>`, and does not start at all when the file could not be written. The file holds
-the profile's `permissions`:
+then starts with `--settings <that file>`, and does not start at all when the file could not be written. Every Claude
+launch writes one, for Hivemind's [Stop hook](agent-connection.md#claude-code-the-stop-hook); with a profile it also
+holds the profile's `permissions`:
 
 - Read-only and Development use the `dontAsk` mode: a tool that no allow rule covers is refused at once instead of
   asked. Both allow `Read`, `Glob`, `Grep` and Hivemind's own tools (`mcp__hivemind`), and deny the file tools in
@@ -190,7 +191,9 @@ yours is checked before any allow rule and before the mode, so no profile undoes
 read or written. When Hivemind Server.app gave the session its
 [status-line tap](accounts.md#claude-status-line-tap), the tap's settings go into the same file, so Claude still gets
 one settings file. The files are kept in `<HIVEMIND_HOME>/clients/claude-settings` (folder 0700, files 0600), named by
-their content: launches with the same settings share one, and a file is never rewritten under a running session.
+their content: launches with the same settings share one, and a file is never rewritten under a running session. An
+Unmanaged launch runs `hivemind claude-settings` with no profile: its file holds the Stop hook (and the tap's settings)
+and no permissions.
 
 **Codex.** `-a never` everywhere, so what the sandbox refuses fails instead of waiting for an approval, and
 `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, so Hivemind's own tools, such as submitting a result,

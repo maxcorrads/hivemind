@@ -132,10 +132,11 @@ test("the reported label carries no capability; the launcher validates independe
   assert.equal(labelReference.test("agent.terminalSession"), true);
   assert.equal(labelReference.test("terminalSessionFields(process.env)"), true);
   assert.equal(labelReference.test("terminalSessionName(value)"), true);
-  // mcp/cursor-idle.ts validates the label only to name this user's private idle socket (0700 directory); the socket
-  // serves that session's MCP process's own waits and grants nothing on the server. Needs you (services/needs-you.ts)
-  // matches the label to a session Server.app's broker reports, to list it for Human; it never opens or kills one.
-  assert.deepEqual(mentions(labelReference), ["cli.ts", "mcp/cursor-idle.ts", "mcp/index.ts", "server/app.ts", "server/launcher-queue.ts",
+  // mcp/cursor-idle.ts and mcp/session-hooks.ts validate the label only to name this user's private sockets (0700
+  // directory); a socket serves that session's MCP process's own waits, or its CLI's hooks, and grants nothing on the
+  // server. Needs you (services/needs-you.ts) matches the label to a session Server.app's broker reports, to list it for
+  // Human; it never opens or kills one.
+  assert.deepEqual(mentions(labelReference), ["cli.ts", "mcp/cursor-idle.ts", "mcp/index.ts", "mcp/session-hooks.ts", "server/app.ts", "server/launcher-queue.ts",
     "server/services/agent-management.ts", "server/services/identity.ts", "server/services/needs-you.ts",
     "shared/agent-management.ts", "shared/api-contract.ts", "shared/terminal-session.ts", "shared/types.ts"]);
   // Human management exposes display/impact metadata and UI observations, never Node execution authority.

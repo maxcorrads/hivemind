@@ -114,7 +114,8 @@ under the account then runs that command in place of `claude` or `codex`. Nothin
   (`--model` or `-m`, the effort, the resume form), the Hivemind MCP binding and the prompt. Only the word that runs is
   the account's.
 - **The account's variables are set as before** ([Variables](#variables)), and the other controlled names are unset.
-  A Claude account's command also gets the `--settings` flag of the [status-line tap](#claude-status-line-tap).
+  A Claude account's command also gets the `--settings` flag of Hivemind's settings file, which carries the
+  [status-line tap](#claude-status-line-tap).
 - **The policy, the pins and the usage are the account's**, like any other account: Sequential and Balanced choose
   among accounts whatever command each runs.
 
@@ -726,23 +727,24 @@ The folders are 0700, and `<id>` is the account's id; an id that is not a plain 
 no tap.
 
 **The settings.** Before a created session of a Claude account starts, after its other checks and its shadow, the broker
-writes `<id>/settings.json` and the script, and puts `HIVEMIND_CLAUDE_SETTINGS=<that file>` in the launch file. The launch
-command of exactly `claude` carries `${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${HIVEMIND_CLAUDE_SETTINGS:+"$HIVEMIND_CLAUDE_SETTINGS"}`,
-so Claude gets `--settings <file>` only then: the same command run outside such a session, an alias as Software
-(`claude-work`) or a launch without an account gets nothing. An account's own [command](#command) does get the flag,
-since its Software is `claude`: a wrapper has to pass it on. The session's shell exports the variable, like `CLAUDE_CONFIG_DIR`, so a block run
+writes `<id>/settings.json` and the script, and puts `HIVEMIND_CLAUDE_SETTINGS=<that file>` in the launch file. Every
+Claude launch first runs `hivemind claude-settings`, which writes Hivemind's own settings file for the session (its
+[Stop hook](agent-connection.md#claude-code-the-stop-hook), and a permission profile's permissions when there is one)
+and copies the tap's settings into it when the variable is set; Claude gets that one file with `--settings`. The same
+command run outside such a session, or a launch without an account, gets no tap. An account's own
+[command](#command) gets the flag too, since its Software is `claude`: a wrapper has to pass it on. The session's shell exports the variable, like `CLAUDE_CONFIG_DIR`, so a block run
 there after Claude exits records for the same account. A launch never sets the variable itself: `HIVEMIND_` names are
-refused in its environment. When the files cannot be written, the session starts without `--settings` and the broker log
-says why. The file holds:
+refused in its environment. When the files cannot be written, the session starts without the tap (Hivemind's own file
+still goes to `--settings`) and the broker log says why. The file holds:
 
 - `statusLine`: `/bin/sh <tap> status <account folder> <own settings>`, where the own settings are the account's
   `settings.json`: `<shadowPath, else homePath, else ~/.claude>/settings.json`.
 - `hooks.StopFailure`: one entry with matcher `rate_limit` that runs `/bin/sh <tap> limit-error <account folder>`. Claude
   merges it with the other hooks.
 
-A worker template with a [permission profile](worker-templates.md#permissions) passes Claude one settings file of its
-own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`: written in the session from the tap's file and the profile's
-permissions, so the tap keeps working.
+Claude reads only the last `--settings` it is given, so the tap never goes on a flag of its own: its settings are merged
+into the file Hivemind writes for every launch, with the Stop hook and a [permission profile](worker-templates.md#permissions)'s
+permissions, so all of them work together.
 
 **The tap.** `status` saves its input as `statusline.json`, then reads only `statusLine.command` from the own settings
 (`plutil`, each time) and runs it with `/bin/sh -c` on the same input, in Claude's folder and environment. It prints that

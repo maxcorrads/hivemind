@@ -160,7 +160,8 @@ test("after a restart the agents that ran are offered, all selected, and the sel
   assert.equal(atlas!.account?.id, f.claudeWork.id, "the account it ran under, whose folder holds its conversation");
   assert.match(atlas!.command, new RegExp(`'worker' claude .*--resume ${ATLAS_CONVERSATION}`));
   assert.equal(bea!.host, buildMac.id, "Bea where she ran, though this Mac has a newer conversation of hers");
-  assert.match(bea!.command, new RegExp(`codex (?:-c '[^']*' )+resume ${BEA_CONVERSATION}`));
+  // Build Mac's MCP overrides, then the notify that reports Bea's finished turns (#463), then the resume.
+  assert.match(bea!.command, new RegExp(`codex (?:-c '[^']*' )+-c 'notify=\\[.*?, "hivemind"\\]' resume ${BEA_CONVERSATION}`));
   assert.match(bea!.command, /-c 'mcp_servers\.hivemind\.command="\/bin\/sh"'/, "Build Mac's MCP on Codex's command line");
   assert.ok(f.requested.some(url => url.includes(`host=${buildMac.id}`)), "Bea's launch takes Build Mac's Hivemind connection");
   assert.match(f.dialog()!.textContent!, /Starting 2 agents…/);

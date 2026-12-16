@@ -29,7 +29,7 @@ Then **what waits for you**, oldest first:
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
 | **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
-| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open terminal** shows the session, to see what the agent is doing. |
+| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it; when its CLI reported that its turn ended (Codex after each turn, Claude Code when its Stop hook let the turn end), a minute after that turn or the mail, and the card is listed at once ([Keeping agents listening](agent-connection.md#keeping-agents-listening)). Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open terminal** shows the session, to see what the agent is doing. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. | **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Stop…** only ends the session. **Open agent** opens the agent panel. |
 
 Hosts have a group of their own, since they belong to no project:
@@ -96,6 +96,11 @@ At the end of the view:
 - **List an agent that is not listening (mail queued, no wait in flight) once it has been so for** 2, 5, 10 (the
   default), 30 or 60 minutes. It counts from when Hivemind marked the agent stalled, itself 5 minutes after the mail
   or the agent's last request: with 10 minutes, an agent is listed about 15 minutes after it stopped listening.
+  The threshold is for an agent that may still be at work without calling Hivemind (a long build): one whose last
+  activity was a finished turn, as its CLI reported it ([Keeping agents listening](agent-connection.md#keeping-agents-listening)),
+  is not working, so it is marked stalled a minute after that turn or its mail, whichever is later, and listed at once.
+  An agent launched from Hivemind with Codex is listed that way about a minute after it stopped listening; a Claude Code
+  agent is sent back to `wait` by its Stop hook first, and listed that way only when it ends its turn again.
 - **List an open session once its agent has been disconnected for** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
 
 Each is stored in the hive and applies at once.
@@ -182,8 +187,9 @@ closed. These are the only notifications Needs you sends; there are no other cha
   sessions and hosts: until then their absence is not taken for a resolution, and once they are known, those already
   there are not new.
 - **A stall is what the running server saw.** Whether an agent has a `wait` in flight lives in the server's memory, so
-  a server restart forgets it: the stall's notification is removed, and an agent still not listening is marked stalled
-  again 5 minutes after the restart, listed once the threshold passes, and notified again as a new stall.
+  a server restart forgets it (and a turn its CLI reported ending): the stall's notification is removed, and an agent
+  still not listening is marked stalled again 5 minutes after the restart, listed once the threshold passes, and
+  notified again as a new stall.
 - **Every open question set** is notified, also beyond the ones the view lists inline.
 - **Clicking** opens Hivemind.app on Needs you. Hivemind Server opens `hivemind://needs-you`, the only URL Hivemind.app
   takes from outside; anything else under `hivemind://` is ignored.
@@ -287,7 +293,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   count beyond the inline limit, agents not listening (the threshold and its settings, the queued count and the
   revision it moves, the session and a replacement made under its name, a host's clock, the notice, a new item per
   stall, mail behind a full window of chatter through an hour of heartbeats and a snapshot, and leaving when listening
-  again, read, offline, archived or removed; never Human, a reserved worker or an agent with no mail), running work and the newest checkpoint (its own worker, stale after a
+  again, read, offline, archived or removed; never Human, a reserved worker or an agent with no mail; one whose turn
+  ended listed a minute after its mail, threshold or not), running work and the newest checkpoint (its own worker, stale after a
   reassignment),
   disconnected sessions (threshold, reported list, host labels, the fallback match, removed agents, contradicted and
   ambiguous labels, a name on two hosts, a row left online by a server that slept, the presence sweep), host problems
@@ -295,7 +302,9 @@ See [Storage, backup and restore](storage-and-backup.md).
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
-  moving the projection.
+  moving the projection; a finished turn's minute, taken back by anything after it, and `POST /api/agent/turn-ended`.
+- `src/mcp/session-hooks.unit.test.ts` and `src/mcp/session-hooks.test.ts`: Claude Code's Stop hook and Codex's notify
+  ([Keeping agents listening](agent-connection.md#keeping-agents-listening)).
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset.

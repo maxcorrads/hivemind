@@ -393,7 +393,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await next();
     const bytes = await jsonBytes(c.res);
     if (bytes !== null) hive.traffic.record(me.id, c.req.routePath, bytes);
-    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session"].includes(c.req.path)) hive.activity.action(me.id);
+    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session", "/api/agent/turn-ended"].includes(c.req.path))
+      hive.activity.action(me.id);
   });
   agent.post('/join', async c => {
     const body = await requestJson(c.req.raw);
@@ -516,6 +517,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json(hive.delivery.acknowledgeInbox(c.get('me'), body.sessionId, body.deliveryId));
   });
   agent.post('/ping', c => c.json({ ok: true, name: c.get('me').name, online: true }));
+  // The agent's CLI finished a turn (docs/agent-connection.md#keeping-agents-listening): evidence, never an action.
+  agent.post('/turn-ended', c => { hive.activity.turnEnded(c.get('me').id); return c.json({ ok: true }); });
   agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
   app.route('/api/ui', ui); app.route('/api/agent', agent);

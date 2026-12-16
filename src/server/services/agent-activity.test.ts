@@ -4,11 +4,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
+import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
 import type { RecordAgentLifecycleEvent } from './agent-lifecycle-log.ts';
 import type { Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
 import { Hive } from "../hive.ts";
+import { createApp } from "../app.ts";
 
 const START = 1_800_000_000_000;
 
@@ -196,13 +197,14 @@ test("stall (Needs you) reads a queued-mail stall and its start without moving t
   const at = START + ACTIVITY_STALL_MS;
   f.heartbeat(at);
   // Read before the sweep: the stall starts now, and the sweep still publishes the change.
-  assert.deepEqual(f.activity.stall(f.agent, at), { since: at, queued: 2, quietSince: START },
+  assert.deepEqual(f.activity.stall(f.agent, at), { since: at, queued: 2, quietSince: START, turnEnded: false },
     "quiet since its mail started waiting, the last this server saw of it");
   const published = f.published.length;
   f.activity.sweep(at);
   assert.equal(f.published.length, published + 1, "the stall is still the sweep's to publish");
   f.heartbeat(at + 60_000);
-  assert.deepEqual(f.activity.stall(f.agent, at + 60_000), { since: at, queued: 2, quietSince: START }, "the same stall keeps its start");
+  assert.deepEqual(f.activity.stall(f.agent, at + 60_000), { since: at, queued: 2, quietSince: START, turnEnded: false },
+    "the same stall keeps its start");
   // A wait in flight, an empty queue, or a launched worker that never joined is no stall of this kind.
   const token = f.activity.waitStarted(f.agent.id, "session-1", at + 60_001);
   assert.equal(f.activity.stall(f.agent, at + 60_001), null);
@@ -222,8 +224,72 @@ test("an estimate that did not reach the end of the inbox never lowers the queue
   // A first window of others' chatter says "at least 0": the 3 queued stay, and so does when they started waiting.
   f.activity.queueChanged(f.agent.id, 0, START + 1, false);
   f.heartbeat(START + ACTIVITY_STALL_MS);
-  assert.deepEqual(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 3, quietSince: START });
+  assert.deepEqual(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS),
+    { since: START + ACTIVITY_STALL_MS, queued: 3, quietSince: START, turnEnded: false });
   // An exact count is the count.
   f.activity.queueChanged(f.agent.id, 0, START + ACTIVITY_STALL_MS + 1, true);
   assert.equal(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS + 1), null);
+});
+
+test("#463: after a finished turn, mail makes the agent stalled in a minute; anything it does after the turn takes that back", () => {
+  const f = fixture();
+  const token = f.activity.waitStarted(f.agent.id, "session-1", START);
+  f.activity.waitEnded(f.agent.id, token, "mail", START + 1_000);
+  f.activity.action(f.agent.id, START + 2_000);
+  // The CLI reports the turn ended (Codex's notify, or Claude's Stop hook letting it end): no wait and no action, so it
+  // is not taken for one, and alone it is no stall.
+  f.activity.turnEnded(f.agent.id, START + 3_000);
+  assert.equal(f.activity.stall(f.agent, START + 3_000 + ACTIVITY_TURN_END_STALL_MS), null, "no mail, no stall");
+  const queuedAt = START + 10_000;
+  f.queue(1, queuedAt);
+  f.heartbeat(queuedAt + ACTIVITY_TURN_END_STALL_MS - 1);
+  assert.equal(f.activity.stall(f.agent, queuedAt + ACTIVITY_TURN_END_STALL_MS - 1), null, "a minute after the mail");
+  const at = queuedAt + ACTIVITY_TURN_END_STALL_MS;
+  f.heartbeat(at);
+  assert.deepEqual(f.activity.stall(f.agent, at), { since: at, queued: 1, quietSince: queuedAt, turnEnded: true });
+  assert.equal(f.activity.forAgent(f.agent, 1, at).state, "stalled");
+  // Waiting again ends it, and the old turn is no evidence any more: today's five minutes apply again.
+  const again = f.activity.waitStarted(f.agent.id, "session-1", at + 1);
+  assert.equal(f.activity.stall(f.agent, at + 1), null);
+  f.activity.waitEnded(f.agent.id, again, "aborted", at + 2);
+  f.heartbeat(at + 2 + ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(f.activity.stall(f.agent, at + 2 + ACTIVITY_TURN_END_STALL_MS), null);
+  f.heartbeat(at + 2 + ACTIVITY_STALL_MS);
+  assert.equal(f.activity.stall(f.agent, at + 2 + ACTIVITY_STALL_MS)?.turnEnded, false, "the fallback still stalls it");
+
+  // Mail that already waited when the turn ended: a minute after the turn end, not at once.
+  const g = fixture();
+  g.queue(2, START);
+  g.activity.action(g.agent.id, START + 1_000);
+  g.activity.turnEnded(g.agent.id, START + 2_000);
+  g.heartbeat(START + 2_000 + ACTIVITY_TURN_END_STALL_MS - 1);
+  assert.equal(g.activity.stall(g.agent, START + 2_000 + ACTIVITY_TURN_END_STALL_MS - 1), null);
+  g.heartbeat(START + 2_000 + ACTIVITY_TURN_END_STALL_MS);
+  assert.equal(g.activity.stall(g.agent, START + 2_000 + ACTIVITY_TURN_END_STALL_MS)?.turnEnded, true);
+  // A wait in flight wins over a finished turn: the agent listens.
+  g.activity.waitStarted(g.agent.id, "session-1", START + 2_000 + ACTIVITY_TURN_END_STALL_MS + 1);
+  g.activity.turnEnded(g.agent.id, START + 2_000 + ACTIVITY_TURN_END_STALL_MS + 2);
+  g.heartbeat(START + 3 * ACTIVITY_STALL_MS);
+  assert.equal(g.activity.forAgent(g.agent, 2, START + 3 * ACTIVITY_STALL_MS).state, "ready");
+});
+
+test("#463: POST /api/agent/turn-ended records the finished turn for the caller only, and is no action", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-turn-ended-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const app = createApp(hive);
+  const human = hive.identity.getAgent("human");
+  const project = hive.projects.listProjects()[0] ?? hive.projects.createProject(human, { name: "Acme", slug: "acme" });
+  const worker = hive.identity.join({ role: "worker", seniority: "mid", project: project.slug });
+  const turnEnded = (token?: string, body = "{}") => app.request("/api/agent/turn-ended", { method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body });
+  assert.equal((await turnEnded()).status, 401);
+  assert.equal((await turnEnded(worker.token, JSON.stringify({ agent: "Atlas" }))).status, 400, "it names nobody: the caller is the agent");
+  const response = await turnEnded(worker.token);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { ok: true });
+  const agent = () => hive.identity.getAgent(worker.agent.id);
+  assert.equal(hive.activity.forAgent(agent()).state, "offline", "a finished turn is no work: the agent is not shown working");
+  hive.messages.postMessage(human, { channel: hive.channels.openDm(human, worker.agent.name).id, body: "Still there?" });
+  assert.equal(hive.activity.stall(agent(), Date.now() + ACTIVITY_TURN_END_STALL_MS + 1_000)?.turnEnded, true);
 });
