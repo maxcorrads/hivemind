@@ -14,7 +14,7 @@ import { markInboxRead } from "../server/test-fixtures.ts";
 import { WAIT_MAX_BYTES, type DigestExpansionResult, type WaitResult } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
-test("real MCP and CLI send typed events, reply by root ID and expand the same digest after ACK", { timeout: 25_000 }, async () => {
+test("real MCP, HTTP and CLI send typed events, reply by root ID and expand the same digest after ACK", { timeout: 25_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digest-clients-"));
   const hive = new Hive(path.join(dir, "hive.db"));
@@ -67,10 +67,12 @@ test("real MCP and CLI send typed events, reply by root ID and expand the same d
     const reply = await call<{ seq: number }>(reader, "send", { channel: digest.channelId, threadId: digest.rootId, body: "Answer" });
     assert.equal(hive.messageQueries.getVisibleMessage(brain.agent, reply.seq).threadId, first.id);
 
-    const cliPage = JSON.parse(await cli(brain.token, ["expand", "--channel", digest.channelId, "--ids", expected.join(",")])) as DigestExpansionResult;
-    assert.deepEqual(cliPage, page);
-    const cliTail = JSON.parse(await cli(brain.token, ["expand", "--channel", digest.channelId, "--ids", expected.join(","), "--after", String(cliPage.nextAfterSeq)])) as DigestExpansionResult;
-    assert.deepEqual(cliTail, next);
+    const expand = async (input: Record<string, unknown>) => (await (await fetch(`http://127.0.0.1:${port}/api/agent/messages/expand`, {
+      method: "POST", headers: { authorization: `Bearer ${brain.token}`, "content-type": "application/json" },
+      body: JSON.stringify(input) })).json()) as DigestExpansionResult;
+    const httpPage = await expand({ channel: digest.channelId, messageIds: expected });
+    assert.deepEqual(httpPage, page);
+    assert.deepEqual(await expand({ channel: digest.channelId, messageIds: expected, afterSeq: httpPage.nextAfterSeq }), next);
     const sent = await cli(worker.token, ["send", "--channel", dm.id, "--thread", first.id, "--event-type", "question", "--body", "CLI question"]);
     const match = /seq (\d+)/.exec(sent)!;
     assert.equal(hive.messageQueries.getVisibleMessage(brain.agent, Number(match[1])).eventType, "question");

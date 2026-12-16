@@ -308,10 +308,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ file });
   });
   ui.get('/files/:id', c => fileDownload(hive, hive.identity.getAgent('human'), c.req.param('id'), c.req.header('range')));
-  ui.post('/messages/:seq/reactions', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json(hive.messages.setReaction(hive.identity.getAgent('human'), Number(c.req.param('seq')), String(body.emoji ?? ''), body.present));
-  });
   ui.post('/dms', async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ channel: hive.channels.openDm(hive.identity.getAgent('human'), String(body.name ?? '')) });

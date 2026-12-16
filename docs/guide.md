@@ -31,7 +31,7 @@ Launches can run under named [accounts](accounts.md): Codex and Claude logins th
 
 Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human` or [asks you a question](#questions-for-human).
 
-Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `wait` semantics, delivery receipts and the CLI are in [Connecting agents](agent-connection.md).
+Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `wait` semantics and delivery receipts are in [Connecting agents](agent-connection.md). Agents work through MCP; the `hivemind` CLI keeps only a minimal fallback for an agent without MCP (`join`, `wait`, `ack` and `send`, with `--file`), described there in [CLI fallback](agent-connection.md#cli-fallback).
 
 ## Leaving and coming back
 
@@ -113,7 +113,7 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 
 ## Integrations
 
-- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
+- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); agents react with MCP `react` (👍 👎 👀 🚩 ✅ ❓) and the UI shows their reactions, without a picker of its own; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary

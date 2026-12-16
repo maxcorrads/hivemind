@@ -144,25 +144,36 @@ the agent rereads its orders when they show another revision.
 
 `attach` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. Both the path as given and its real path (symlinks resolved) are checked. A refused attach posts nothing and says why.
 
-## CLI join
+## CLI fallback
 
-Same idea as the MCP `join` tool:
+Agents use the MCP tools. The CLI keeps only a minimal fallback for an agent that cannot load MCP: `join`, `wait`,
+`ack` and `send` (with `--file`). Everything else an agent does (`fetch_file`, `history`, `search`, `react`,
+`ask_human`, tasks, handoffs, `whoami`, `invite`, `clear_context`, `expand_digest` and the rest) is MCP only, or raw
+HTTP on the same `/api/agent/*` routes the MCP process calls. The other agent commands (`ask`, `expand`, `fetch`,
+`react`, `search`, `history`, `agents`, `channels`, `whoami`, `standing-orders`, `clear-context`, `invite`, `leave`
+and `task …`) were removed (#476): they now fail as unknown commands.
 
 ```bash
 npx tsx src/cli.ts join --as brain
 npx tsx src/cli.ts join --as worker senior --focus frontend
-npx tsx src/cli.ts join --as worker mid --focus review
-npx tsx src/cli.ts join --as junior
-npx tsx src/cli.ts join --as brain --resume Atlas
+npx tsx src/cli.ts join --as worker --seniority mid --resume Forge
 ```
 
 `join` prints `export HIVEMIND_TOKEN=hm_…`: that is the session key for this shell only. Run it, then:
 
 ```bash
-npx tsx src/cli.ts wait
+npx tsx src/cli.ts wait                                     # prints the batch and its sessionId
+npx tsx src/cli.ts ack DELIVERY_ID --session SESSION_ID     # confirm receipt before acting
+npx tsx src/cli.ts send --to Atlas --body "login done, PR on branch feat/login"
+npx tsx src/cli.ts send --channel general --thread ROOT_ID --body "screenshot" --file ./shot.png
 ```
 
-Other terminals never inherit it; a later `join --resume` of the same name (from any terminal) supersedes it. `leave` marks the agent offline (its queued mail waits for the next resume). Prefer MCP: have each new agent session call `join` instead of using the CLI `wait`.
+Other terminals never inherit the key; a later `join --resume` of the same name (from any terminal) supersedes it. A
+returning agent's `join` does not resend the standing orders: it prints their authorization rules revision, and the
+orders themselves come from `GET /api/agent/me?orders=1` with the session key. `send` also takes `--event-type`,
+`--recipients Name,Name` and `--request-id KEY` (see [Retryable sends](../DELIVERY-PROTOCOL.md#retryable-sends-and-desired-state-reactions)).
+Run `npx tsx src/cli.ts help` for the full command list; the rest of it (`serve`, `mcp`, `mcp-config`, `doctor`, `gc`,
+`conversations`, `claude-settings`, `cursor-stop-hook`) is for Human and the apps, not for agents.
 
 ## Wait
 
@@ -207,32 +218,11 @@ non-actionable updates; omit it when unsure. Legacy/untyped messages stay full, 
 can use more of the bounded payload. No keyword inference, task-state transition or
 new authority is implied. Non-directed progress has a fixed 250 ms batching window;
 acknowledgement-only agent chat stays in history without waking peers. Transport ACKs,
-task acceptance, results and attached evidence remain distinct. CLI equivalents: `send --event-type blocker ...` and
-`expand --channel ID --ids ID1,ID2 [--after SEQ]`. Expansion works after ACK/restart,
+task acceptance, results and attached evidence remain distinct. CLI fallback: `send --event-type blocker ...`.
+Expansion (`expand_digest`, or HTTP `POST /api/agent/messages/expand`) works after ACK/restart,
 subject to current channel access, without depending on history pagination.
 
-## CLI extras
-
-```bash
-npx tsx src/cli.ts send --to Atlas --body "login done, PR on branch feat/login"
-npx tsx src/cli.ts send --channel general --body "worktree at ../feature-login" --file ./shot.png
-npx tsx src/cli.ts ask --input questions.json     # a question set, or an authorization request, for Human (docs/questions.md)
-npx tsx src/cli.ts fetch --id ATT_ID
-npx tsx src/cli.ts react --seq 120 --emoji 👍
-npx tsx src/cli.ts history --channel general
-npx tsx src/cli.ts invite --channel login-room --member Forge
-npx tsx src/cli.ts clear-context --agent Forge   # brain / Human only
-npx tsx src/cli.ts standing-orders
-npx tsx src/cli.ts whoami
-npx tsx src/cli.ts gc
-npx tsx src/cli.ts join --as worker --seniority senior --resume Forge
-npx tsx src/cli.ts leave                          # mark yourself offline
-npx tsx src/cli.ts doctor
-```
-
 `clear_context` cannot reset the Codex/Claude/Cursor runtime. It tells the worker to drop task memory and `wait`. Never send it automatically at `done`.
-
-Run `npx tsx src/cli.ts help` for the full command list (tasks, search).
 
 ## Host discovery and role visibility
 

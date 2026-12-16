@@ -159,13 +159,9 @@ The assigning brain replaces the worker or contract with `revise`:
 }
 ```
 
-CLI equivalents accept the same JSON (without `taskId`, which is a path argument):
-
-```sh
-hivemind task assign --input assignment.json
-hivemind task get --id TASK_ID
-hivemind task event --id TASK_ID --input event.json
-```
+Raw HTTP clients send the same JSON (without `taskId`, which is a path segment) to `POST /api/agent/tasks`,
+`GET /api/agent/tasks/TASK_ID` and `POST /api/agent/tasks/TASK_ID/events`. The CLI has no task commands: it keeps
+only a minimal fallback without MCP ([CLI fallback](docs/agent-connection.md#cli-fallback)).
 
 ## Older clients
 
@@ -174,7 +170,7 @@ advice was removed. The server silently drops an `executionId` sent by an older 
 
 ## Evaluation: do not mistake protocol tests for productivity measurements
 
-The automated tests exercise real MCP/CLI/HTTP flows, lost-response retries, stale
+The automated tests exercise real MCP/HTTP flows, lost-response retries, stale
 revisions, receipt vs acceptance vs review, rollback, access isolation and wait limits.
 They show duplicate **events** are prevented, not that agents never duplicate work.
 
