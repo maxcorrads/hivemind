@@ -542,10 +542,19 @@ these sessions ended when Hivemind stopped.
   else the Launch sheet's; and its
   [permission profile](worker-templates.md#launch-agent) is the one its lost
   session started with, as the broker recorded it, else as its card recorded
-  it, else the one picked on its card, else the sheet's pick for its project
-  (a task-bound worker's is its template's launch's, as the server keeps it
-  right before each batch, and again before a launch after a clone), never
-  capped at the project's permission maximum, which limits brains only. They start in the background, each in its own
+  it, else the one picked on its card, else the sheet's pick for its project,
+  never capped at the project's permission maximum, which limits brains only.
+  A worker started from a template resumes with the settings it was running
+  with (its template's Software, model, effort, CLI flags and account as its
+  latest launch ran them, and its session's permission profile), never its
+  card's or the sheet's: the list says so, offers **Use the template's
+  current settings** when the template changed since, keeps **Resume N
+  agents** off while it reads them, and launches exactly what it showed; once
+  its session is created the app records what it started with
+  ([Resuming a template worker](worker-templates.md#resuming-a-template-worker)).
+  One whose recorded settings cannot be read or rebuilt, or whose last
+  conversation is another CLI's, does not start, and says why. Only a session
+  the resume created updates its Resume card. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
   ([Clone](remote-hosts.md#launch)). The Resume cards of the sessions the broker

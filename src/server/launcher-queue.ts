@@ -228,17 +228,22 @@ export class LauncherQueue {
   }
 
   /**
-   * The permission profile the worker's current session was started with, or null when no launch of it started one.
-   * A session from before profiles (no launched_profile) counts as unmanaged, whatever its template says now. The
-   * relaunches answering `exceptBlock` are left out: the profile is the one of the session the worker blocked in.
+   * The worker's latest launch from this queue that Hivemind Server.app confirmed it started (its launch command
+   * acknowledged as launched, whatever closed its session since), the relaunches answering `exceptBlock` left out: the
+   * template snapshot it recorded at dispatch, the profile it was handed out with (a session from before profiles, with
+   * no launched_profile, counts as unmanaged, whatever its template says now), and when it started. A launch dispatched
+   * but never acknowledged, failed, or called off before it was, never ran. Null when none started. A resume from the
+   * apps may be newer: WorkerOrchestration weighs both.
    */
-  runningProfile(agentId: string, exceptBlock: string | null = null): TemplatePermissionProfile | null {
-    // A launch that failed started nothing to run with.
-    const row = this.db.prepare(`SELECT launched_profile FROM launch_requests WHERE agent_id=? AND session IS NOT NULL
-      AND state IN ('launching','launched','cancelled') AND (block_event_id IS NULL OR block_event_id IS NOT ?)
-      ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(agentId, exceptBlock) as { launched_profile: string | null } | undefined;
+  startedLaunch(agentId: string, exceptBlock: string | null = null): { snapshot: string; profile: TemplatePermissionProfile; at: number } | null {
+    const row = this.db.prepare(`SELECT r.template_snapshot, r.launched_profile, c.updated_at AS at FROM launch_requests r
+      JOIN launcher_commands c ON c.request_id = r.id AND c.kind = 'launch' AND c.state = 'done'
+      WHERE r.agent_id = ? AND (r.block_event_id IS NULL OR r.block_event_id IS NOT ?)
+      ORDER BY c.updated_at DESC, r.rowid DESC LIMIT 1`).get(agentId, exceptBlock) as
+      { template_snapshot: string; launched_profile: string | null; at: number } | undefined;
     if (!row) return null;
-    return isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : UNMANAGED_PROFILE;
+    return { snapshot: row.template_snapshot, at: row.at,
+      profile: isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : UNMANAGED_PROFILE };
   }
 
   /**

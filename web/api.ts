@@ -1,4 +1,5 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import type { RecordedLaunchesView, RecordedSettings, TemplateLaunchSettings } from "../src/shared/recorded-launch.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/template-stats.ts";
 import type { AuthorizationRule, AuthorizationRules, RereadRequest, RereadResult, RuleHolder } from "../src/shared/authorization.ts";
@@ -186,6 +187,12 @@ export const api = {
   /** Each employee's last conversation on this Mac; `since` (Unix ms) looks further back than the last week. */
   agentConversations: (since?: number) => req<{ conversations: Record<string, CliConversation> }>(
     `/api/ui/agents/conversations${since === undefined ? "" : `?since=${Math.max(0, Math.floor(since))}`}`),
+  /** What each worker started from a template last ran, and its template now (docs/worker-templates.md#resuming-a-template-worker). */
+  recordedLaunches: () => req<RecordedLaunchesView>("/api/ui/agents/recorded-launches"),
+  /** Records what a resume from the apps started a template worker with, once its session was created. */
+  recordResumedLaunch: (agentId: string, settings: TemplateLaunchSettings) =>
+    req<{ recorded: RecordedSettings | null }>(`/api/ui/agents/${encodeURIComponent(agentId)}/resumed-launch`,
+      { method: "POST", body: JSON.stringify(settings) }),
   readState: (signal?: AbortSignal) => req<ReadSnapshot>("/api/ui/read-state", { signal }),
   navStatus: (signal?: AbortSignal) => req<NavStatus>("/api/ui/nav-status", { signal }),
   markMessagesSeen: (channelId: string, threadId: string | null, messageSeqs: number[], signal?: AbortSignal) =>

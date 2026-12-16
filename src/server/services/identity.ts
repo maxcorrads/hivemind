@@ -4,6 +4,7 @@ import { joinInputSchema, validated } from "../../shared/api-contract.ts";
 import { agentIdentityEditSchema } from '../../shared/agent-management.ts';
 import { canonicalWorktree, resolveJoinProject } from "../../shared/project.ts";
 import { templateLaunchSnapshot } from "../../shared/template-stats.ts";
+import type { TemplatePermissionProfile } from "../../shared/permission-profiles.ts";
 import { pickName } from "../names.ts";
 import type { AgentDirectory, Core, MessagePoster, WaiterRegistry } from "./ports.ts";
 import { now, type AgentRow } from "./rows.ts";
@@ -44,7 +45,7 @@ export type ReservationTemplate = {
   slug: string;
   revision: number;
   spec: { enabled: boolean; seniority: Seniority; focus: string; maxConcurrent: number; label: string; software: string; model: string;
-    effort: string };
+    effort: string; extraFlags?: string; permissionProfile?: TemplatePermissionProfile | null; accountId?: string | null };
 };
 
 /** A name part from free text: lowercase letters, digits and single dashes, at most 24 characters. */

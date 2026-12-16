@@ -203,6 +203,7 @@ The schema has a single source: the ordered, versioned migrations in `src/server
   `messages.thread_id` changes; ids, sequence numbers, read receipts and the timeline's provenance stay. It changes no
   schema. An older build refuses the upgraded database: to go back, stop Hivemind and restore the home backed up
   before the upgrade.
+- Migration 71 (`agent_resumed_launch`, #482) adds the nullable `agents.resumed_launch` column for [resuming a template worker](worker-templates.md#resuming-a-template-worker): what Human's latest resume from the apps started the worker with (JSON `{at, settings}`), so its next resume, `whoami` and its standing orders read the profile it runs with. It writes no value. From this release on, `template_snapshot` also records the template's CLI flags, permission profile and account (JSON fields, no column).
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
@@ -266,7 +267,7 @@ Roster queries scope non-Human agents by project before hydration, using indexed
 
 The regression suite also exercises 33,000 visible channels, 600-message waits, an unrelated 10,000-message backlog, fresh/legacy/repeated startup, private/brains/project isolation, invitation and restart. Recipient ledgers, bounded delivery/ACK semantics, whole-snapshot queue projections and p50/p95 latency measurement remain separate work; this change does not introduce a competing inbox ledger or change history pagination semantics.
 
-Message search reads an FTS5 index of every message (`messages_fts`, migration 58) kept current by triggers; its
+Message search reads an FTS5 index of every message (`messages_fts`, migration 68) kept current by triggers; its
 shadow tables are part of `hive.db` and are copied, restored and backed up with it. See [Message search](search.md).
 
 API and transport input bounds, deadlines and upgrade compatibility are documented in [API boundaries](api-boundaries.md).
