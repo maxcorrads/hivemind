@@ -680,10 +680,9 @@ test("a real SQLite failure inside a legacy step rolls back its data changes; a 
 
   assert.throws(() => new Hive(file), /injected project seed failure/);
   assert.equal(inspect(file, schemaVersion), MIGRATIONS.find(m => m.name === "project_storage")!.version - 1);
-  // The baseline steps before it committed: they recreate, empty, the bot tables drop_project_bots removes later and
-  // the thread statuses drop_thread_status removes.
-  const { bot_events: events, bot_credentials: credentials, threads, ...rows } = inspect(file, db => rowsOf(db));
-  assert.deepEqual({ events, credentials, threads }, { events: [], credentials: [], threads: [] });
+  // The baseline steps before it committed: they recreate, empty, the bot tables drop_project_bots removes later.
+  const { bot_events: events, bot_credentials: credentials, ...rows } = inspect(file, db => rowsOf(db));
+  assert.deepEqual({ events, credentials }, { events: [], credentials: [] });
   assert.deepEqual(rows, before, "no row of the failed step survives");
 
   restore();

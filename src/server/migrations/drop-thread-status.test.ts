@@ -66,3 +66,15 @@ test("drop_thread_status drops the thread statuses and keeps every message, repl
   assert.equal(hive.tasks.view(human, TASK).id, TASK);
   assert.equal(hasTable(hive.db, "threads"), false, "nothing creates the table again");
 });
+
+test("a legacy hive whose thread statuses lack a column is refused before any migration writes", t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec(FIXTURE);
+  // schema-level assertion: the populated v2 hive with a lookalike threads table that has no channel_id.
+  db.exec("DROP TABLE threads; CREATE TABLE threads (id TEXT PRIMARY KEY, status TEXT)");
+  const before = Object.fromEntries(tableNames(db).map(table => [table, listRows(db, table)]));
+  assert.throws(() => applyMigrations(db), /Invalid storage schema: threads\.channel_id is missing/);
+  assert.equal(schemaVersion(db), 2);
+  assert.deepEqual(Object.fromEntries(tableNames(db).map(table => [table, listRows(db, table)])), before);
+});

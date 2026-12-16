@@ -227,6 +227,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       beforeSeq: before !== undefined ? Number(before) : undefined, limit: Number(c.req.query('limit') ?? 80) });
     const roots = windowRoots(listed.messages, threadId);
     return c.json({ channel: ch, threadId, messages: listed.messages, hasOlder: listed.hasOlder, hasNewer: listed.hasNewer,
+      // Thread status is gone (#472), but a page opened before the upgrade still runs the old web bundle, which spreads
+      // `threads` when it reconnects and crashes without it. Drop this empty list in the release after the one that ships #472.
+      threads: [],
       cursors: listed.cursors, replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
       firstUnreadSeq: threadId ? undefined : hive.reads.firstUnreadSeq(human, ch.id),
       task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });

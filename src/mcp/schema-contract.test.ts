@@ -162,6 +162,12 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.ok(!Object.hasOwn(history, "replyCounts"));
     const messages = history.messages as Array<{ body: string }>;
     assert.equal(messages[0]?.body, "schema café 🧪");
+    // A thread with a reply: meta=true counts it and carries no thread record (thread status was removed, #472).
+    const replied = textResult(await call("send", { channel: "schema-room", threadId: String(sent.id), body: "schema reply" }));
+    assert.equal(replied.ok, true);
+    const withMeta = textResult(await call("history", { channel: "schema-room", meta: true, limit: 1 }));
+    assert.deepEqual(withMeta.replyCounts, { [String(sent.id)]: 1 });
+    assert.ok(!Object.hasOwn(withMeta, "threads"));
     const requiredChoice = await call("send", { body: "no destination" });
     assert.equal(requiredChoice.isError, true);
     assert.match(JSON.stringify(requiredChoice.content), /Provide channel or to/);

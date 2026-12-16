@@ -135,6 +135,7 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
       undefined,
       workerTok,
     );
+    assert.equal(fatLimit.status, 200);
     assert.equal(fatLimit.data.replyCounts, undefined);
     const withMeta = await json(
       base,
@@ -143,6 +144,7 @@ test("HTTP protocol: join, isolate, wait, Human admin", async () => {
       undefined,
       workerTok,
     );
+    assert.equal(withMeta.status, 200);
     assert.ok(withMeta.data.replyCounts);
     assert.equal(withMeta.data.threads, undefined);
 

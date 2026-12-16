@@ -323,18 +323,19 @@ launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, sin
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 473 with no role or for a brain, 1 575 for a
+which are for the client; the same test reports their bytes apart (2 368 with no role or for a brain, 1 470 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
 were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
-permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker.
+permission notes of `worker_templates` and `fetch_file` were added, with `ask_human` and its authorization marker, and
+without `set_thread_status`, which took 421 bytes from every list.
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 672 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 26 479 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 26 479 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 18 251 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 625 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
@@ -352,6 +353,6 @@ false` and a `pattern` that stands alone. Nothing changes in validation: the MCP
 call against the same zod schemas. A client that validated a UUID against the regex before sending now learns of a bad
 one from the server's answer.
 
-The same test holds a budget per role, set about 3% above the 2026-12-15 sizes. A new tool or a longer definition that passes it
-fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about
+The same test holds a budget per role (27 029 bytes with no role or for a brain, 18 529 for a worker): about 3% above the
+sizes when it was last raised, less what a removed tool took. A new tool or a longer definition that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about
 7 KB): its `action` lists every shape, which models need to form the call.

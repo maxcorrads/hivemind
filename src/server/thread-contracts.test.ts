@@ -32,15 +32,16 @@ test("a thread is its root and replies: pages count replies, carry no thread sta
   const humanHeaders = { origin: base, cookie, "x-hivemind-ui": "1", "content-type": "application/json" };
   const agentHeaders = { authorization: `Bearer ${reader.token}`, "content-type": "application/json" };
 
-  for (const [url, headers] of [
-    ["/api/agent/channels/general/messages?meta=1", agentHeaders],
-    ["/api/ui/channels/general/messages", humanHeaders],
-    [`/api/ui/channels/general/messages?threadId=${root.id}`, humanHeaders],
+  // The Human's pages carry an empty `threads` list for one release: a web bundle loaded before the upgrade still reads it.
+  for (const [url, headers, threads] of [
+    ["/api/agent/channels/general/messages?meta=1", agentHeaders, undefined],
+    ["/api/ui/channels/general/messages", humanHeaders, []],
+    [`/api/ui/channels/general/messages?threadId=${root.id}`, humanHeaders, []],
   ] as const) {
     const res = await fetch(base + url, { headers });
     assert.equal(res.status, 200, url);
     const page = await res.json() as Record<string, unknown>;
-    assert.equal(Object.hasOwn(page, "threads"), false, `${url} carries no thread records`);
+    assert.deepEqual(page.threads, threads, `${url} carries no thread records`);
     assert.deepEqual(page.replyCounts, { [root.id]: 1 }, url);
   }
 
