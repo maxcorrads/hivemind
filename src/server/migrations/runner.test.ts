@@ -138,11 +138,12 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
   // needs_you_stalled's column), authorization_rules (#425) a fourth, meaningful_badges (#461) a fifth,
-  // authorization_request_context (#452) a sixth and supervision_statistics (#470) two more.
+  // authorization_request_context (#452) a sixth, supervision_statistics (#470) two more and ui_usage (#477) two more.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
     "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes",
-    "authorization_rule_reads", "needs_you_episodes", "needs_you_wake_ups"];
+    "authorization_rule_reads", "needs_you_episodes", "needs_you_wake_ups",
+    "ui_usage", "ui_usage_policy"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -170,6 +171,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.channel_mutes, [], "no channel is muted");
   assert.deepEqual(after.rows.authorization_rule_reads, [], "no agent has read rules yet");
   assert.deepEqual([after.rows.needs_you_episodes, after.rows.needs_you_wake_ups], [[], []], "no episode is recorded before Needs you lists one");
+  assert.deepEqual([after.rows.ui_usage, after.rows.ui_usage_policy], [[], []], "nothing is counted yet, and the counter is on");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -723,6 +725,35 @@ test("supervision_statistics adds the episode tables and the statistics' indexes
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+});
+
+test("ui_usage adds the empty usage counter, on by default, and changes no existing table", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "ui_usage")!.version;
+  assert.equal(version, 63);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec("INSERT INTO needs_you_policy(id, disconnected_after_ms, stalled_after_ms) VALUES (1, 43200000, 300000)");
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["ui_usage"]);
+    assert.deepEqual(rowsOf(db), { ...before, ui_usage: [], ui_usage_policy: [] }, "it adds two empty tables; no other table changes");
+    const count = db.prepare("INSERT INTO ui_usage(day, event, count) VALUES (?, ?, ?)");
+    count.run("2026-12-01", "screen.search", 3);
+    assert.throws(() => count.run("2026-12-01", "screen.search", 1), /UNIQUE constraint failed/, "one row per day and event");
+    assert.throws(() => count.run("2026-12-02", "screen.search", 0), /CHECK constraint failed/, "a row counts something");
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (2, 1, 0)"), /CHECK constraint failed/, "one setting row");
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (1, 2, 0)"), /CHECK constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled, revision) VALUES (1, 1, -1)"), /CHECK constraint failed/);
+    assert.throws(() => db.exec("INSERT INTO ui_usage_policy(id, enabled) VALUES (1, 1)"), /NOT NULL constraint failed/, "a setting has its revision");
+    rerunMigration(db, "ui_usage");
+    assert.deepEqual(db.prepare("SELECT * FROM ui_usage").all().map(row => ({ ...row })),
+      [{ day: "2026-12-01", event: "screen.search", count: 3 }], "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.uiUsage.policy(), { enabled: true, revision: 0 }, "no row is on, at revision 0");
+  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

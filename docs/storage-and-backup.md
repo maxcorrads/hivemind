@@ -189,6 +189,7 @@ The schema has a single source: the ordered, versioned migrations in `src/server
   one. Building the index on messages reads the whole `messages` table once, so the upgrade of a large hive takes a few
   seconds more.
 - Migration 62 (`drop_thread_status`, #472) drops the `threads` table with its index `idx_threads_channel`: the status (open, in progress, blocked, done) of every free-form thread is deleted for good. It held nothing else, since a thread's root and channel are on its messages, so messages, replies, reactions, attachments and tasks are kept as they are. Nothing in Hivemind can restore the statuses: to go back to a release that has them, restore a backup taken before the upgrade.
+- Migration 63 (`ui_usage`, #477) adds the [UI usage counter](ui-usage.md): `ui_usage`, one count per UI event name per local day, and the one-row `ui_usage_policy`, Human's on/off with the revision each change moves on. It adds no row (the counter is on until Human turns it off) and changes no existing table.
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
@@ -216,7 +217,7 @@ The server no longer reads `bot-definitions.json`, `project-bots.json` or the `p
 3. **Runs `PRAGMA optimize`** so SQLite refreshes the planner statistics it considers stale.
 
 **Retention never deletes messages, threads, tasks or their events, nor question sets and their answers, nor the
-Needs you episodes and wake-ups that supervision statistics read** (they are small, and go with their project). Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
+Needs you episodes and wake-ups that supervision statistics read** (they are small, and go with their project). Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept) and the [UI usage counter](ui-usage.md), whose counts each pass deletes after 90 days whatever `HIVEMIND_RETENTION_DAYS` says.
 
 The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS` in the environment of `hivemind serve`:
 

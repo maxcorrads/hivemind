@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { ReadSnapshot } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
+import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
 import { createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
 
@@ -23,6 +24,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const workEvent = useRef<{ version: number; value: Record<string, AgentWork> | null }>({ version: 0, value: null });
   // The latest `needs-you` event, kept also before any snapshot: one received while a snapshot was fetched outlives it.
   const needsYouEvent = useRef<{ version: number; value: NeedsYouSummary | null }>({ version: 0, value: null });
+  // The UI usage counter's setting (docs/ui-usage.md) as last heard from an event or a toggle: a snapshot fetched
+  // before it never brings the older setting back.
+  const uiUsageEvent = useRef<{ version: number; value: UiUsagePolicy | null }>({ version: 0, value: null });
   // Full and archive-only loads share ordering for this projection, not for the
   // roster/read state. A late archive-only response must never replace the whole hive.
   const archivedLoad = useRef(createRequestGate());
@@ -123,18 +127,34 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     setSnap(previous => previous ? { ...previous, needsYou: summary } : previous);
   }, []);
 
+  /**
+   * The UI usage counter's setting from a `ui-usage` event or the toggle's answer. Within one server, revisions only
+   * move on, so one older than what the page holds (an event and an answer crossing) is dropped.
+   */
+  const receiveUiUsage = useCallback((policy: UiUsagePolicy) => {
+    const held = uiUsageEvent.current.value;
+    if (held && policy.revision < held.revision) return;
+    uiUsageEvent.current = { version: uiUsageEvent.current.version + 1, value: policy };
+    setSnap(previous => previous ? { ...previous, uiUsage: policy } : previous);
+  }, []);
+
   const refreshSnap = useCallback(async () => {
     const load = snapshotLoad.current.begin();
     const workVersion = workEvent.current.version;
     const needsYouVersion = needsYouEvent.current.version;
+    const uiUsageVersion = uiUsageEvent.current.version;
     const request = ++archivedRequest.current;
     const ticket = readFence.current.ticket();
     const raw = await api.snapshot(load.signal);
     const lateNeedsYou = needsYouEvent.current.version > needsYouVersion ? needsYouEvent.current.value : null;
+    const lateUiUsage = uiUsageEvent.current.version > uiUsageVersion ? uiUsageEvent.current.value : null;
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
       ? workEvent.current.value ?? {} : raw.agentWork ?? {},
-      needsYou: lateNeedsYou ? currentNeedsYou(raw.needsYou, lateNeedsYou) : raw.needsYou };
+      needsYou: lateNeedsYou ? currentNeedsYou(raw.needsYou, lateNeedsYou) : raw.needsYou,
+      uiUsage: lateUiUsage ?? raw.uiUsage };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
+    // A snapshot no event overtook is the server's setting now, also when it is older (a hive restored from a backup).
+    if (!lateUiUsage && raw.uiUsage) uiUsageEvent.current = { ...uiUsageEvent.current, value: raw.uiUsage };
     // A pending/failed archive-only request cannot invalidate usable archive metadata.
     // Only a newer successfully accepted result supersedes this response.
     if (request > archivedAccepted.current) {
@@ -154,7 +174,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   return {
     snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork, receiveNeedsYou,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage,
   };
 }
 

@@ -175,7 +175,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
 
   const title = editing ? editing.template ? `Edit ${editing.template.spec.label}` : "New template" : `${project.name} · Worker templates`;
   return (
-    <Modal onClose={() => { if (!busy && !editing && !deleting) onClose(); }}>
+    <Modal usage="screen.worker-templates" onClose={() => { if (!busy && !editing && !deleting) onClose(); }}>
       <div className="sheet sheet-wide worker-templates" role="dialog" aria-modal="true" aria-label={`Worker templates for ${project.name}`}
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
@@ -380,7 +380,7 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
   // Known: only when it keeps some. Not known: tried for the declared names (a browser has no Hivemind Server to ask).
   const keychain = values !== null ? values > 0 : declared.length > 0;
   return (
-    <Modal onClose={() => { if (!busy) onCancel(); }}>
+    <Modal usage="screen.worker-templates.delete" onClose={() => { if (!busy) onCancel(); }}>
       <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Delete ${template.spec.label}`}
         aria-describedby="template-delete-what" onClick={event => event.stopPropagation()}>
         <h2>Delete {template.spec.label}?</h2>

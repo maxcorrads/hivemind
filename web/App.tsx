@@ -12,7 +12,7 @@ import { Inbox } from "./Inbox.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
 import { Supervision } from "./Supervision.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
-import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
+import { channelBack, layoutRedirect, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { inNativeApp, useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject,
@@ -46,6 +46,7 @@ import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
 import { useUnreadJump } from "./use-unread-jump.ts";
+import { setUiUsagePolicy, trackUi, useRouteUsage } from "./ui-usage.ts";
 
 /** How long Hivemind.app's page waits for the app's `start` before marking anything read: the app sends it at once. */
 const NATIVE_START_GRACE_MS = 1_000;
@@ -110,14 +111,17 @@ export function App() {
   const lastList = useRef<Sel | null>(null);
   useEffect(() => { if (sel.kind !== "channel") lastList.current = sel; }, [sel]);
   useEffect(() => {
-    const replace = (next: Sel) => {
-      changeSelection(next);
-      history.replaceState(null, "", `#${hashFor(next)}`);
-    };
-    // A phone opened without a route starts on Home; the list screens have no desktop page and fall back to For you.
-    if (mobile && !location.hash.replace(/^#\/?/, "")) replace({ kind: "home", project: "" });
-    else if (!mobile && (sel.kind === "home" || sel.kind === "dms")) replace({ kind: "inbox", project: sel.project });
+    const next = layoutRedirect(mobile, sel, location.hash);
+    if (!next) return;
+    changeSelection(next);
+    history.replaceState(null, "", `#${hashFor(next)}`);
   }, [mobile, sel, changeSelection]);
+  // The local UI usage counter (docs/ui-usage.md) counts the route the desk shows: none before the snapshot names the
+  // channel types, while the selection waits for its repair or the layout's, or while there is no project to show.
+  const routeShown = Boolean(snap && !repairSel(sel, snap, storedProject) && !layoutRedirect(mobile, sel, location.hash)
+    && (projects.length > 0 || (sel.kind === "needs-you" && !search.searching)));
+  useRouteUsage(routeShown ? { sel, searching: search.searching, channelType: activeChannel?.type } : null);
+  useEffect(() => { if (snap?.uiUsage) setUiUsagePolicy(snap.uiUsage); }, [snap?.uiUsage?.enabled, snap?.uiUsage?.revision]);
   const channelSheets = useChannelSheets();
   const projectSheets = useProjectSheets(snap);
 
@@ -134,8 +138,9 @@ export function App() {
   const { layout, setLayout, unified } = useLayout();
   const { stickBottom, threadOpenAnchor } = useThreadScrollAnchor({ channelStream: channelPane.channelStream,
     threadStream: threadState.threadStream, pane, threadPane, selectedChannelId, threadId });
-  const { openUnread, target: unreadTarget } = useUnreadJump({ selection, channel: channelPane, thread: threadState, go,
+  const { openUnread: jumpToUnread, target: unreadTarget } = useUnreadJump({ selection, channel: channelPane, thread: threadState, go,
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
+  const openUnread = (channelId: string) => { trackUi("action.channel.jump-to-unread"); return jumpToUnread(channelId); };
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
   /** The id (never the slug, which a new project may take) of the project whose worker templates are open. */
@@ -242,6 +247,7 @@ export function App() {
   /** The quick switcher, or ("projects") the single-sidebar layout's project picker. */
   const [switcher, setSwitcher] = useState<"all" | "projects" | null>(null);
   const onSwitch = (item: SwitchItem) => {
+    trackUi("action.quick-switcher.pick");
     setSwitcher(null);
     if (item.kind === "project") selectProject(item.project.slug);
     else if (item.kind === "agent") void onAgent(item.agent);
@@ -276,7 +282,10 @@ export function App() {
   useEffect(() => { document.title = documentTitle(attention, waiting); }, [attention, waiting]);
   // The macOS app's menus and Dock badge; inert in a browser.
   const [settingsRequest, setSettingsRequest] = useState(0);
-  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+  const toggleTheme = () => {
+    trackUi(theme === "dark" ? "action.settings.theme.light" : "action.settings.theme.dark");
+    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  };
   // The Dock counts what the title counts, else shows a dot for other unread messages, as the rail does.
   const dockDot = snap ? attentionUnread(snap) : false;
   useNativeBridge({ ready: Boolean(snap), badge: snap ? { count: attention + waiting, unread: dockDot } : null, handlers: {
@@ -308,7 +317,8 @@ export function App() {
   }
 
   const settings = {
-    theme, onToggleTheme: toggleTheme, layout, onLayout: setLayout, notifications, openRequest: settingsRequest,
+    theme, onToggleTheme: toggleTheme, notifications, openRequest: settingsRequest, layout,
+    onLayout: (next: typeof layout) => { trackUi(`action.settings.layout.${next}`); setLayout(next); },
     onAccounts: () => setAccountsOpen(true),
     onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
@@ -317,6 +327,10 @@ export function App() {
       onToggle: () => api.setAutoArchiveTaskChannels(!snap.autoArchiveTaskChannels)
         .then(({ enabled }) => setSnap(previous => previous ? { ...previous, autoArchiveTaskChannels: enabled } : previous))
         .catch(error => setErr(String(error))),
+    },
+    uiUsage: snap.uiUsage === undefined ? undefined : {
+      enabled: snap.uiUsage.enabled,
+      onToggle: () => api.setUiUsage(!snap.uiUsage!.enabled).then(hive.receiveUiUsage).catch(error => setErr(String(error))),
     },
   };
   const railProject = projects.some(p => p.slug === selectedProject) ? selectedProject : projects[0]?.slug ?? "";
@@ -383,6 +397,7 @@ export function App() {
             hasMore={search.hitsMore}
             busy={search.hitsBusy}
             onOpen={(hit) => {
+              trackUi("action.search.open-result");
               search.setQuery("");
               go({ kind: "channel", id: hit.channelId, thread: hit.threadId ?? undefined });
             }}

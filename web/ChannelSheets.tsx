@@ -12,7 +12,7 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
 }) {
   const { inviteNames, setInviteNames, setInviteOpen } = form;
   return (
-    <Modal onClose={() => setInviteOpen(false)}>
+    <Modal usage="screen.channel.invite" onClose={() => setInviteOpen(false)}>
       <form
         className="sheet"
         onClick={(e) => e.stopPropagation()}

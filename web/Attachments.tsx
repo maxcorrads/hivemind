@@ -156,7 +156,7 @@ export function AttachmentViewer({ a, onClose, steps }: { a: AttachmentMeta; onC
     return () => window.removeEventListener("keydown", key);
   }, [many]);
   return (
-    <Modal onClose={onClose}>
+    <Modal usage="screen.attachment" onClose={onClose}>
       <section ref={box} className="att-viewer" role="dialog" aria-modal="true" aria-label={a.name}>
         <header className="att-viewer-head">
           {many && steps && (

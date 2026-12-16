@@ -2,7 +2,7 @@ import { Modal } from "./Modal.tsx";
 
 export function HelpSheet({ onClose, onLaunch }: { onClose: () => void; onLaunch: () => void }) {
   return (
-    <Modal onClose={onClose}>
+    <Modal usage="screen.help" onClose={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <h2>How to join</h2>
         <p className="help-p">

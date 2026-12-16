@@ -26,23 +26,26 @@ export type MaintenanceResult = {
   cutoff: number | null;
   inboxDeliveries: number;
   agentLifecycle: number;
+  /** Day rows of the UI usage counter deleted for being older than 90 days; its own window, never turned off. */
+  uiUsage: number;
   uploads: { attachments: number; blobs: number };
 };
 
 /**
  * One maintenance pass. Retention prunes only append-only operational logs older than the window:
  * acknowledged or superseded inbox deliveries (per-message receipts and totals are kept) and agent lifecycle events.
- * Messages and tasks are never deleted. Unsent uploads older than a day and
- * unreferenced blobs are collected (as `hivemind gc` does), then SQLite refreshes its planner statistics.
+ * Messages and tasks are never deleted. The UI usage counter keeps its own 90 days (docs/ui-usage.md). Unsent uploads
+ * older than a day and unreferenced blobs are collected (as `hivemind gc` does), then SQLite refreshes its planner statistics.
  */
 export function runMaintenance(hive: Hive, options: { retentionDays: number; now?: number }): MaintenanceResult {
   const now = options.now ?? Date.now();
   const cutoff = options.retentionDays > 0 ? now - options.retentionDays * DAY_MS : null;
   const inboxDeliveries = cutoff === null ? 0 : hive.inbox.prune(cutoff);
   const agentLifecycle = cutoff === null ? 0 : hive.lifecycleLog.prune(cutoff);
+  const uiUsage = hive.uiUsage.prune(now);
   const uploads = hive.files.gcFiles();
   hive.storage.optimize();
-  return { cutoff, inboxDeliveries, agentLifecycle, uploads };
+  return { cutoff, inboxDeliveries, agentLifecycle, uiUsage, uploads };
 }
 
 /** Schedules maintenance inside `serve`; the returned function stops it (call it before closing the hive). */

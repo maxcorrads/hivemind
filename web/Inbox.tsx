@@ -6,6 +6,7 @@ import { ACTIVITY_FILTERS, REASON_LABELS, type ActivityFilter } from "./activity
 import { dayLabel, formatTime } from "./message-stream.ts";
 import { Msg } from "./Msg.tsx";
 import type { InboxBox } from "./selection.ts";
+import { trackUi } from "./ui-usage.ts";
 
 const REASON_ICON: Record<ActivityReason, typeof AtSign> = {
   direct: MessageSquare, mention: AtSign, thread: MessagesSquare, task: ListChecks, update: MessagesSquare,
@@ -71,7 +72,7 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
         <div className="inbox-filters" role="group" aria-label="Activity type">
           {ACTIVITY_FILTERS.map(({ value, label }) =>
             <button key={value} type="button" className={`filter-chip ${filter === value ? "on" : ""}`} aria-pressed={filter === value}
-              onClick={() => onFilter(value)}>{label}</button>)}
+              onClick={() => { trackUi(`action.for-you.filter.${value}`); onFilter(value); }}>{label}</button>)}
         </div>
       </div>
     </header>
@@ -87,7 +88,7 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
         const Icon = REASON_ICON[item.reason];
         const stamp = new Date(m.createdAt);
         const markRead = !item.read && <button type="button" className="text-btn" disabled={marking.includes(m.id)} onClick={() => {
-          setMarking(ids => [...ids, m.id]); setError(null);
+          trackUi("action.for-you.mark-read"); setMarking(ids => [...ids, m.id]); setError(null);
           onMarkMessage(item).catch(err => setError(String(err.message || err))).finally(() => setMarking(ids => ids.filter(id => id !== m.id)));
         }}>{marking.includes(m.id) ? "Marking…" : "Mark read"}</button>;
         // An open question set is answered in Needs you (or in its thread): here it is one line.
