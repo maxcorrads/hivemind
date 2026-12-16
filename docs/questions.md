@@ -140,8 +140,8 @@ is a chip with its name, its size and **Download**; a PDF's name opens it in its
 named after its file. It opens the large attachment viewer, whose arrows (and the Left and Right keys) move through
 every file of the set the viewer shows, round from the last to the first, so the files of two options can be compared.
 Opening a file never chooses its option: the option's control is a separate radio button or checkbox, named by its
-label alone. The answered card keeps its files usable and shows Human's under **Your files**; the answer in the thread
-shows them on its card. The same card shows in the conversation, in For you and in [Needs you](needs-you.md).
+label alone. The answered card shows Human's files under **Your files**, and the set's own with **Show options**; the
+answer in the thread shows Human's on its card. The same card shows in the conversation, in For you and in [Needs you](needs-you.md).
 
 ## Answering
 
@@ -169,6 +169,14 @@ the first question; clicking it opens Needs you. The page itself raises no notif
 - The card sends the channel it showed the set in. A set whose task thread moved to another channel since is refused
   (409, *This question set moved to another conversation*), so that neither the answer nor Human's files land in a
   conversation Human did not see; the set answers from its new place.
+- A failed send keeps the choices on the card and says to submit again; a refusal (answered elsewhere, closed) says why.
+
+Once answered, the card turns into a compact summary: each question's header beside what was chosen, every chosen label
+with a check, and a written answer as *Other: …*. **Show options** opens every question again, read-only: no controls,
+a check and a heavier label on the chosen rows. A closed set's summary lists its questions, unanswered. In
+[Needs you](needs-you.md) the card sits flat inside the Needs you card (no frame or state label of its own, the full
+width), with **Open thread** beside Submit. Human's files stay in view under **Your files**; the files of the questions
+and options show with **Show options**.
 
 Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one choice per question, in order:
 
@@ -228,6 +236,9 @@ first line, with `recovery` to read the full body from history. If that still do
 metadata, the item keeps `questionAnswer` and leaves the files out: `attachments` is empty, `attachmentCount` still
 says how many there are, and `recovery` reads the answer with every file. Only an answer whose structured choices
 alone exceed the budget arrives as the usual oversized-item notice, which also keeps the count.
+
+In the thread, Human sees the answer as a card: each header beside its choices, in two columns. The set's number
+(`questionSeq`) is for agents and the timeline; the card does not show it.
 
 An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
 worker blocked on a decision still reports with `task_event`.
@@ -291,8 +302,8 @@ deleted with its message, for example when the project is deleted. Retention nev
   agent's `wait`. A second one posts two files with `send`'s `file`, shows them on options with `ask_human`, and downloads
   Human's file from the answer with `fetch_file`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
-  app with live events (and no page notification: Needs you notifies), and a set answered in another window while its
-  card is on an older page of For you. Files: thumbnails and chips under the question and in options, a video's
+  app with live events (and no page notification: Needs you notifies), the answered summary and Show options, the
+  answer in the thread as a grid, and a set answered in another window while its card is on an older page of For you. Files: thumbnails and chips under the question and in options, a video's
   length, the viewer's arrows across the set, a thumbnail that never chooses its option, on the open and the answered
   card; Attach files with its limit, files uploaded once per try until removed, unknown, too old or sent, a card loaded
   before its thread moved, and Human's files on the answered card and in the thread. `web/modal.unit.test.tsx`: the
@@ -300,5 +311,5 @@ deleted with its message, for example when the project is deleted. Retention nev
 - `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
   inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the
-  open, answered and closed card; a set with files: thumbnails, the viewer and its arrows, by pointer and keyboard,
+  open, answered and closed card, with its options shown; a set with files: thumbnails, the viewer and its arrows, by pointer and keyboard,
   with accessibility checks.

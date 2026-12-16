@@ -74,6 +74,15 @@
   font-weight: 600; }
 .sheet .row > button:is(.danger, .btn-danger):hover { background: color-mix(in oklch, var(--bad) 10%, transparent); }
 .sheet .row > button:disabled, .sheet .row > button:disabled:hover { opacity: 0.45; cursor: default; }
+/* The one sticky footer of a form sheet (Authorization rules, Worker templates, the template editor): last in the
+   sheet, outside its scrolling body, buttons on the right with the primary last; a note (a saved confirmation) takes
+   the room on the left. A submit button here names its form with form="…". */
+.sheet > .row.sheet-foot { justify-content: flex-end; }
+.sheet > .sheet-reread > .reread-prompt { margin: 8px 0 0; }
+.sheet-foot > .sheet-foot-note { flex: 1 1 16rem; min-width: 0; margin: 0 auto 0 0; font-size: 12.5px; line-height: 1.45; color: var(--ink2); }
+.sheet-saved { display: flex; align-items: flex-start; gap: 6px; }
+.sheet-saved, .sheet-saved > .lucide { color: var(--ok-ink); }
+.sheet-saved > .lucide { margin-top: 1px; }
 .sheet .danger-block { margin-top: 4px; padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .sheet > .text-btn { align-self: flex-start; }
 
@@ -88,9 +97,38 @@
 .agent-panel-task, .agent-panel-confirm { display: flex; flex-direction: column; align-items: flex-start; gap: 9px;
   padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); }
 .agent-panel-task strong { font-size: 13px; }
+/* The overview's key/value lines as a grid; a value wraps between words, never inside a model name. */
+.agent-panel-facts { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 7px 16px; margin: 0; font-size: 13px; line-height: 1.5; }
+.agent-panel-facts > div { display: contents; }
+.agent-panel-facts dt { color: var(--mute); white-space: nowrap; }
+.agent-panel-facts dd { min-width: 0; margin: 0; color: var(--ink2); overflow-wrap: break-word; word-break: normal; hyphens: none; }
+.agent-panel-facts .nobreak { white-space: nowrap; }
+.agent-panel-facts .fact-secondary { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin-top: 2px; font-size: 12px; color: var(--mute); }
+.agent-panel-facts .fact-secondary code { font-size: 11.5px; overflow-wrap: anywhere; }
+.agent-panel-facts .fact-secondary .text-btn { padding: 0 4px; font-size: 12px; }
 .agent-panel-log { display: flex; flex-direction: column; gap: 9px; margin: 0; padding-left: 20px; }
 .agent-panel-log li { font-size: 13px; line-height: 1.4; }
 .agent-panel-log small { color: var(--mute); }
+
+/* ---- Authorization rules ------------------------------------------------------------------------------------------
+   One row per catalog action (its label, then Ask me / Allowed) with an allowed merge's conditions under it; custom
+   rules below, each a text field, the same toggle and a trash button. */
+.rules-form { display: flex; flex-direction: column; gap: 16px; }
+.rules-group { display: flex; flex-direction: column; gap: 8px; }
+.rules-group > h3 { margin: 0; }
+.rules-group > p { margin: 0; }
+.rules-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--surface); }
+.rule-row { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; }
+.rule-row + .rule-row { border-top: 1px solid var(--line); }
+.rule-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.rule-label { flex: 1; min-width: 0; font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
+.rule-custom .rule-main > input { flex: 1; min-width: 0; }
+.sheet .rule-decision { flex: none; }
+.sheet .rule-decision > label { display: inline-flex; flex-direction: row; padding: 4px 12px; font-size: 12.5px; cursor: pointer; }
+.rule-decision > label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
+.rule-conditions { display: flex; flex-direction: column; gap: 6px; padding-left: 2px; }
+.rule-remove:hover { color: var(--bad-ink); }
 
 /* ---- Launch agent -------------------------------------------------------------------------------------------------
    The resume toggle on top, two-column fields, segmented Role and Seniority, a terminal-dark command preview in both

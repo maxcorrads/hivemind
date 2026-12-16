@@ -11,6 +11,7 @@ import { TerminalNotice } from "./TerminalNotice.tsx";
 import { TerminalPanel, type ScreenFactory } from "./TerminalView.tsx";
 import { agentTerminalSession, terminalBlocker, terminalHub, useTerminalState, type TerminalState } from "./use-terminal.ts";
 import { hostLabel, useHosts } from "./use-host-labels.ts";
+import { seniorityLabel } from "./labels.ts";
 
 /** Who a session belongs to: the agent that reported it on join, else what the launch recorded. */
 export function sessionOwner(session: TerminalSessionInfo, agents: Agent[], projects: Project[], terminals?: TerminalState) {
@@ -18,7 +19,7 @@ export function sessionOwner(session: TerminalSessionInfo, agents: Agent[], proj
     (terminals ? agents.find(item => agentRuntime(item, { agents }, terminals).sessionName === session.name) : undefined);
   const slug = agent?.project ?? session.project;
   const project = projects.find(item => item.slug === slug)?.name ?? slug ?? null;
-  if (agent) return { agent, label: agent.name, detail: [agent.role === "worker" ? agent.seniority ?? "worker" : agent.role, project] };
+  if (agent) return { agent, label: agent.name, detail: [agent.role === "worker" ? agent.seniority ? seniorityLabel(agent.seniority) : "worker" : agent.role, project] };
   return { agent: null, label: session.agent ?? "New agent", detail: ["not joined", project] };
 }
 
@@ -306,7 +307,7 @@ function SessionRow({ session, agent, label, host, status, current, terminalApp,
   onCopy: () => void;
   onTerminate: () => void;
 }) {
-  const role = agent ? agent.role === "worker" ? agent.seniority ? `worker · ${agent.seniority}` : "worker" : agent.role : null;
+  const role = agent ? agent.role === "worker" ? agent.seniority ? `worker · ${seniorityLabel(agent.seniority)}` : "worker" : agent.role : null;
   const { label: statusLabel, tone } = STATUS[status];
   const ended = status === "ended";
   return (

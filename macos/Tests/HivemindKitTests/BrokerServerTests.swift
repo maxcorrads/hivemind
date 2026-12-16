@@ -1119,7 +1119,7 @@ struct BrokerAccountTests {
     try Data("{}".utf8).write(to: shadow.appendingPathComponent("auth.json"))
     await h.send(connection, .accountPrepare(account: codexShadow), id: "copied")
     #expect(transport.take() == [BrokerEventFrame(id: "copied", .accountPrepared(AccountPreparation(loggedIn: true, error:
-      "`\(shadow.path)/sessions` is a real file; HiveMind shares it from `\(codex)`. Move it away, then launch again.")))])
+      "`\(shadow.path)/sessions` is a real file; Hivemind shares it from `\(codex)`. Move it away, then launch again.")))])
     #expect(connection.isOpen)
   }
 

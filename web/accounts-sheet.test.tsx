@@ -172,7 +172,7 @@ test("the login command follows the paths typed, a bad path is refused inline, a
 
   await f.type("Home path", "~/.claude-work");
   assert.equal(f.host.querySelector(".launch-pre")!.textContent, "mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude auth login");
-  assert.match(f.host.textContent!, /Log in once in a terminal; HiveMind never stores tokens\./);
+  assert.match(f.host.textContent!, /Log in once in a terminal; Hivemind never stores tokens\./);
   await f.click("Copy");
   assert.deepEqual(copied, ["mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude auth login"]);
 

@@ -3,6 +3,7 @@ import type { Agent } from "../src/shared/types.ts";
 import { AGENT_ACTION_LABELS, brokerReason, SESSION_REASONS, SessionConfirm, type AgentAction } from "./AgentActions.tsx";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
 import { api } from "./api.ts";
+import { reasonOf } from "./error-text.ts";
 import { useStickyState } from "./sticky-state.tsx";
 import { terminalHub, useTerminalState } from "./use-terminal.ts";
 
@@ -147,7 +148,7 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
       }
       return true;
     } catch (failure) {
-      setMessage(`Could not stop the session: ${String((failure as Error).message || failure)}`);
+      setMessage(`Could not stop the session: ${reasonOf(failure)}. Check it in Terminal sessions, then try again.`);
       return false;
     } finally { setBusy(false); }
   };

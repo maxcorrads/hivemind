@@ -227,7 +227,7 @@ test("Don't resume stops offering every lost session, and launches nothing", asy
   await offer(f, items);
   await f.until(() => f.dialog(), "the offer shows");
   assert.match(f.dialog()!.textContent!, /2 agents were running before Hivemind stopped/);
-  assert.match(f.dialog()!.textContent!, /Don't resume stops offering them, as resuming does for those left unchecked; Launch agent → Resume same\s+employees can still start them\./);
+  assert.match(f.dialog()!.textContent!, /Don't resume stops offering them, as resuming does for those left unchecked; Launch agent → Resume same\s+agents can still start them\./);
   await f.click("Don't resume");
   assert.deepEqual(f.of("recovery-dismiss")[0]?.sessions, items.map(item => item.name));
   assert.equal(f.of("terminal-launch").length, 0);
@@ -265,7 +265,7 @@ test("in a browser nothing is asked or offered: only the apps have the broker", 
   assert.equal(f.dialog(), null);
 });
 
-test("lost sessions map to their employees: by the session they reported, else by project and name", () => {
+test("lost sessions map to their agents: by the session they reported, else by project and name", () => {
   const human = { id: "human", name: "Human", role: "human", seniority: null, focus: null, online: true, lastSeenAt: 0, createdAt: 0,
     projectId: null, project: null } as Agent;
   const worker = (name: string, patch: Partial<Agent> = {}): Agent => ({ ...human, id: name.toLowerCase(), name, role: "worker", project: "acme", ...patch });
@@ -282,7 +282,7 @@ test("lost sessions map to their employees: by the session they reported, else b
   assert.equal(recordedHost(worker("Dee"), items), undefined);
 });
 
-test("a session the broker recorded for one employee is never another's, whatever that one reported", () => {
+test("a session the broker recorded for one agent is never another's, whatever that one reported", () => {
   const human = { id: "human", name: "Human", role: "human", seniority: null, focus: null, online: true, lastSeenAt: 0, createdAt: 0,
     projectId: null, project: null } as Agent;
   const worker = (name: string, patch: Partial<Agent> = {}): Agent => ({ ...human, id: name.toLowerCase(), name, role: "worker", project: "acme", ...patch });
@@ -307,7 +307,7 @@ test("one whose conversation is not found, or whose account cannot be checked, i
   await f.until(() => f.dialog(), "the offer shows");
   await f.click("Resume 2 agents");
   await f.until(() => /Cy: /.test(f.dialog()!.textContent!) && /Atlas: /.test(f.dialog()!.textContent!), "both say why");
-  assert.match(f.dialog()!.textContent!, /Cy: Its last conversation was not found on This Mac\. Choose one, or a new conversation, in Launch agent → Resume same employees\./);
+  assert.match(f.dialog()!.textContent!, /Cy: Its last conversation was not found on This Mac\. Choose one, or a new conversation, in Launch agent → Resume same agents\./);
   assert.match(f.dialog()!.textContent!, /Atlas: The accounts could not be read, so its account cannot be checked\. Try again\./);
   assert.equal(f.of("terminal-launch").length, 0, "nothing starts fresh, nor without its account");
   assert.equal(f.of("recovery-dismiss").length, 0, "both stay offered");
@@ -315,7 +315,7 @@ test("one whose conversation is not found, or whose account cannot be checked, i
   assert.equal(stored.Atlas, undefined, "no pin is remembered for one that did not start");
 });
 
-test("more employees than the app takes at once start in batches, each one's outcome its own", async t => {
+test("more agents than the app takes at once start in batches, each one's outcome its own", async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "restart-recovery-batches-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);

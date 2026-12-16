@@ -143,12 +143,12 @@ test("mounted launch switches projects safely and only launches scoped commands"
   await f.renderLaunch();
   await f.brokerReady();
   assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
-  await f.click(f.field("worker"));
+  await f.click(f.field("Worker"));
   assert.match(f.host.querySelector("pre")!.textContent!, /role=worker/);
   assert.match(f.host.textContent!, /Hivemind connection ready/);
-  await f.click(f.field("junior"));
+  await f.click(f.field("Junior"));
   assert.match(f.host.querySelector("pre")!.textContent!, /junior/);
-  await f.click(f.field("brain"));
+  await f.click(f.field("Brain"));
   await f.change(f.field("Project"), f.b.slug);
   assert.match(f.host.querySelector("pre")!.textContent!, scoped(f.b.slug));
   assert.doesNotMatch(f.host.querySelector("pre")!.textContent!, scoped(f.a.slug));
@@ -158,9 +158,9 @@ test("mounted launch switches projects safely and only launches scoped commands"
   assert.ok(f.button("Start in background").disabled);
   assert.match(f.host.textContent!, /metacharacters/);
   await f.change(f.field("CLI flags"), "");
-  await f.click(f.field("Resume same employees"));
+  await f.click(f.field("Resume same agents"));
   assert.deepEqual(Array.from(f.host.querySelectorAll(".launch-card strong")).map(el => el.textContent), [f.brainB.name]);
-  await f.click(f.field("all hives"));
+  await f.click(f.field("all projects"));
   const cards = Array.from(f.host.querySelectorAll(".launch-card"));
   assert.equal(cards.length, 3);
   for (const card of cards) {
@@ -297,12 +297,12 @@ test("launch preferences and per-seat overrides survive remount without persisti
   await f.change(model, chosen.value);
   await f.change(f.field("Workspace path"), "/tmp/selected-project");
   await f.change(f.field("Focus"), "review");
-  for (const label of ["cd into", "treat hive mail"]) { await f.click(f.field(label)); }
+  for (const label of ["cd into", "treat Hivemind mail"]) { await f.click(f.field(label)); }
   assert.ok(!f.button("Open in Terminal").disabled, f.host.textContent!);
   const [started] = await f.launch("Open in Terminal");
   assert.match(started!.command, /--mcp-config/);
   assert.equal("cwd" in started!, false, "cd into the workspace is off: the session starts in the home folder");
-  await f.click(f.field("Resume same employees"));
+  await f.click(f.field("Resume same agents"));
   const card = f.host.querySelector(".launch-card")!;
   const seatModel = card.querySelector("select")!;
   const override = Array.from(seatModel.options).find(o => o.value)!;

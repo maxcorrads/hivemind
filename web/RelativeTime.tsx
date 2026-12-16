@@ -14,3 +14,17 @@ export function RelativeTime({ at, now }: { at: number; now?: number }) {
   const date = new Date(at);
   return <time dateTime={date.toISOString()} title={date.toLocaleString()}>{relativeTime(at, now)}</time>;
 }
+
+/** "52m", "2h", "3d": how long ago `at` was, floored to the largest whole unit, for "Blocked for 52m". */
+export function elapsed(at: number, now = Date.now()): string {
+  const distance = Math.max(0, now - at);
+  if (distance < 60_000) return 'under a minute';
+  const [ms, unit] = UNITS.find(([size]) => distance >= size)!;
+  return `${Math.floor(distance / ms)}${unit}`;
+}
+
+/** A duration up to now, with the exact local start time on hover. */
+export function Elapsed({ at, now }: { at: number; now?: number }) {
+  const date = new Date(at);
+  return <time dateTime={date.toISOString()} title={`Since ${date.toLocaleString()}`}>{elapsed(at, now)}</time>;
+}

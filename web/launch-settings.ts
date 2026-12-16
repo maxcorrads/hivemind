@@ -5,7 +5,7 @@ import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { ACCOUNT_DRIVERS, type AccountDriver } from "../src/shared/accounts.ts";
 import { MAX_CONVERSATION_ACCOUNTS } from "../src/shared/cli-conversations.ts";
 
-// The Launch sheet's settings, kept in this browser (never sent anywhere but with a launch). Resume same employees and
+// The Launch sheet's settings, kept in this browser (never sent anywhere but with a launch). Resume same agents and
 // restart recovery (docs/terminal-broker.md#restart-recovery) read the same ones, so a resumed employee starts the way
 // its Resume card would.
 

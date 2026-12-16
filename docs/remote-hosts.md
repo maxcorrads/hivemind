@@ -281,7 +281,7 @@ A launch on a host does what the broker does locally, over SSH:
 *Shipped* (steps 1–6; reading the tap back is [Usage](#usage), plan step 5), with these details:
 
 - **Where the Host field is.** The Launch sheet (Launch agent, one field for the sheet; with **Resume same
-  employees** each card has its own, see [Resume where it ran](#resume-where-it-ran)), **From a template…** (the
+  agents** each card has its own, see [Resume where it ran](#resume-where-it-ran)), **From a template…** (the
   template's host) and the template editor (`hostId`, see [Worker templates](worker-templates.md)). It lists **This Mac** and each host of the server's catalog
   (`GET /api/ui/hosts`, `{hosts: [{id, label, online}]}`), an offline one as "(offline)", and shows only in the apps
   and only while the catalog has a host. The sheet remembers the pick in this browser with its other settings and
@@ -333,7 +333,7 @@ A launch on a host does what the broker does locally, over SSH:
   it is still the one it made (the same device and inode: one moved away and replaced is left alone), and the parents it
   created when they are empty, and nothing else: something already at the path is never cloned over or removed. After a
   cancel, ssh is ended if the host has not answered within 15 s. A clone that fails says git's last line and removes
-  what it created too. Once cloned, the page launches those employees again (a second apart from the first launch, the
+  what it created too. Once cloned, the page launches those agents again (a second apart from the first launch, the
   app's throttle), unless Human cancelled the clone or the sheet went away meanwhile: a clone that still ended well then
   launches nobody ("Not launched: the clone was cancelled."). A template launch gives its reserved worker back while
   Human decides and the clone runs (the reservation would count against the template's limit, and its ticket could
@@ -491,15 +491,15 @@ sheet's note. Copying a conversation between hosts is not built. With no host th
 
 ### Resume where it ran
 
-Each **Resume same employees** card has its own **Host** (shown once a host exists), and it defaults to where the
-employee last ran:
+Each **Resume same agents** card has its own **Host** (shown once a host exists), and it defaults to where the
+agent last ran:
 
-1. a running session's host: a live session the broker recorded for the employee (its project and name), or recorded
-   for no agent and reported by it; never another employee's, whatever it reported (the session is reused where it
+1. a running session's host: a live session the broker recorded for the agent (its project and name), or recorded
+   for no agent and reported by it; never another agent's, whatever it reported (the session is reused where it
    runs, and the card's Host is disabled);
-2. the card's own Host: where **Find last conversations** found its conversation, else where the employee last ran
-   (whatever launched it: every employee Hivemind.app sees running leaves its host on its card, a launch from the sheet
-   or a template leaves its host and account, a new employee's launch once it joins and reports its session), else
+2. the card's own Host: where **Find last conversations** found its conversation, else where the agent last ran
+   (whatever launched it: every agent Hivemind.app sees running leaves its host on its card, a launch from the sheet
+   or a template leaves its host and account, a new agent's launch once it joins and reports its session), else
    Human's pick on the card;
 3. the host a restart took its session on ([Restart recovery](terminal-broker.md#restart-recovery));
 4. otherwise the sheet's Host, which is also what new launches use.

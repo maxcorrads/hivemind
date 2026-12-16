@@ -52,7 +52,7 @@ function fakeUi(yes = true) {
 const sleep = async () => undefined;
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 
-test("a clone that ends well launches those employees again", async () => {
+test("a clone that ends well launches those agents again", async () => {
   const { hub, launches, finish } = fakeHub();
   const { ui } = fakeUi();
   const running = launchWithClone(hub, [item("Atlas")], false, ui, { sleep });

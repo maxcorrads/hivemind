@@ -30,7 +30,7 @@ public struct SessionName: Hashable, Sendable, Comparable, CustomStringConvertib
   }
 
   /// hm-<project>-<agent>: the session an agent always gets back, so
-  /// relaunching ("Resume same employees") reuses it.
+  /// relaunching ("Resume same agents") reuses it.
   public init(project: String, agent: String) {
     let project = Self.component(project, fallback: "project", limit: Self.maxProjectComponent)
     var agent = Self.component(agent, fallback: "agent", limit: Self.maxAgentComponent)

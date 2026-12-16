@@ -37,14 +37,17 @@ export function statsSummary(stats: TemplateStatsMetrics, window: TemplateStatsW
   ].filter(Boolean).join(" · ") + ".";
 }
 
-/** Blocks by reason, largest first, with the estimated ones named: "Permissions 2 · Environment 1 (1 estimated)". */
+/**
+ * Blocks by reason as a sentence, largest first, with the estimated ones named: "Blocks: Permissions 2 · Environment 1
+ * (1 estimated from their text)." or "No blocks.".
+ */
 export function blockSummary(stats: TemplateStatsMetrics): string {
   if (stats.blocks.total === 0) return "No blocks.";
   const parts = BLOCK_REASONS.filter(reason => stats.blocks.byReason[reason] > 0)
     .sort((a, b) => stats.blocks.byReason[b] - stats.blocks.byReason[a])
     .map(reason => `${BLOCK_REASON_LABELS[reason]} ${stats.blocks.byReason[reason]}`);
   const estimated = stats.blocks.estimated ? ` (${stats.blocks.estimated} estimated from their text)` : "";
-  return `${parts.join(" · ")}${estimated}.`;
+  return `Blocks: ${parts.join(" · ")}${estimated}.`;
 }
 
 /** The row of the tasks whose workers ran more than one revision of the template. */

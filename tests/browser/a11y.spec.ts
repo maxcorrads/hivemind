@@ -197,8 +197,8 @@ const metrics = (tasks: number): TemplateStatsMetrics => ({ tasks, accepted: tas
 test("worker template statistics: the list's figures, chips and comparison, the editor's table and the window select have no axe violations", async ({ page }) => {
   await install(page);
   const windows: string[] = [];
-  await page.route("**/api/ui/projects/alpha/worker-templates", route => json(route, { templates: [template, other] }));
-  await page.route("**/api/ui/projects/alpha/worker-templates/stats?*", route => {
+  await page.route(`**/api/ui/projects/${alpha.id}/worker-templates`, route => json(route, { templates: [template, other] }));
+  await page.route(`**/api/ui/projects/${alpha.id}/worker-templates/stats?*`, route => {
     const window = new URL(route.request().url()).searchParams.get("window") as TemplateStatsView["window"];
     windows.push(window);
     const view: TemplateStatsView = { projectId: alpha.id, window, since: window === "all" ? null : 1, computedAt: 2,
@@ -247,6 +247,31 @@ test("worker template statistics: the list's figures, chips and comparison, the 
   await expect(stats.getByRole("row", { name: /Several revisions/ })).toBeVisible();
   await expect(stats).toContainText("Environment 1 (1 estimated from their text).");
   await axe("template editor statistics", [".template-stats"]);
+});
+
+test("a template save refused from the top of the editor shows why beside Save, in view", async ({ page }) => {
+  await install(page);
+  await page.setViewportSize({ width: 1280, height: 600 });
+  await page.route(`**/api/ui/projects/${alpha.id}/worker-templates`, route => json(route, { templates: [template] }));
+  await page.route(`**/api/ui/projects/${alpha.id}/worker-templates/stats?*`, route => json(route, { projectId: alpha.id, window: "30d",
+    since: 1, computedAt: 2, accountUsage: { available: false, reason: "Not available." }, templates: [] } satisfies TemplateStatsView));
+  await page.route("**/api/ui/worker-templates/tpl-codex", route =>
+    json(route, { error: "The template changed since you opened it; reload it and try again" }, 409));
+  await page.route("**/api/ui/accounts", route => json(route, { accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] }));
+  await page.route("**/api/ui/hosts", route => json(route, { hosts: [] }));
+  await page.goto("/#/c/general");
+  await expect(page.getByText("Starting the worker")).toBeVisible();
+  await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
+  await page.getByRole("button", { name: /^Worker templates/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
+  await sheet.getByRole("button", { name: "Edit Codex" }).click();
+  await expect(sheet.getByRole("textbox", { name: "Name", exact: true })).toBeInViewport();
+  await expect(sheet.getByRole("region", { name: "Command preview" })).not.toBeInViewport();
+  await sheet.getByRole("button", { name: "Save template" }).click();
+  const alert = sheet.getByRole("alert");
+  await expect(alert).toContainText("The template changed since you opened it");
+  await expect(alert).toBeInViewport();
+  await expect(sheet.getByRole("button", { name: "Save template" })).toBeInViewport();
 });
 
 test("project settings: the Permission maximum is a labelled select with its explanation, without axe violations", async ({ page }) => {

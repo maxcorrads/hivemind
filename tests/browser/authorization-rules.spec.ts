@@ -19,8 +19,8 @@ async function install(page: Page) {
   const reads = { readInstance: "authorization-fixture", readRevision: 0, readSeq: 0, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
   const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human], channels: [room], queued: {} };
-  const state: { saved: AuthorizationRules; puts: Array<{ expectedRevision: number; rules: AuthorizationRule[] }> } =
-    { saved: { projectId: hive.id, revision: 0, updatedAt: null, rules: [] }, puts: [] };
+  const state: { saved: AuthorizationRules; puts: Array<{ expectedRevision: number; rules: AuthorizationRule[] }>; refuse: boolean } =
+    { saved: { projectId: hive.id, revision: 0, updatedAt: null, rules: [] }, puts: [], refuse: false };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
@@ -34,6 +34,7 @@ async function install(page: Page) {
     if (route.request().method() === "GET") return json(route, { rules: state.saved });
     const body = route.request().postDataJSON() as { expectedRevision: number; rules: AuthorizationRule[] };
     state.puts.push(body);
+    if (state.refuse) return json(route, { error: "The authorization rules changed since you opened them; reload them and try again" }, 409);
     state.saved = { projectId: hive.id, revision: body.expectedRevision + 1, updatedAt: Date.now(), rules: body.rules };
     return json(route, { rules: state.saved });
   });
@@ -49,34 +50,77 @@ async function expectNoAxeViolations(page: Page, label: string) {
     .toEqual([]);
 }
 
-test("Human adds authorization rules from Project settings, saves them, and the sheet passes accessibility checks", async ({ page }) => {
+test("Human sets authorization rules from Project settings, saves them, and the sheet passes accessibility checks", async ({ page }) => {
   const state = await install(page);
   await page.goto("/#/c/room");
   await page.getByRole("button", { name: "Settings for Alpha" }).first().click();
   await page.getByRole("button", { name: /^Authorization rules/ }).click();
   const sheet = page.getByRole("dialog", { name: "Authorization rules for Alpha" });
   await expect(sheet).toContainText("Nothing is allowed by default");
-  await expect(sheet).toContainText("No rules: agents ask you before they merge");
+  // One row per catalog action, Ask me until allowed; Save waits for a change.
+  const decision = (label: string) => sheet.getByRole("radiogroup", { name: label, exact: true });
+  await expect(decision("Merge a pull request").getByRole("radio", { name: "Ask me" })).toBeChecked();
+  await expect(sheet.getByRole("button", { name: "Save rules" })).toBeDisabled();
   await expectNoAxeViolations(page, "authorization rules, empty");
 
-  await sheet.getByRole("button", { name: "Add rule" }).click();
-  const merge = sheet.getByRole("region", { name: "Rule 1: Merge a pull request" });
-  await merge.getByRole("checkbox", { name: "Only when its CI checks are green" }).check();
-  await sheet.getByRole("button", { name: "Add rule" }).click();
-  const push = sheet.getByRole("region", { name: "Rule 2: Push to a branch other than the default branch" });
-  await push.getByText("Ask first").click();
-  await sheet.getByRole("button", { name: "Add rule" }).click();
-  const third = sheet.getByRole("region", { name: /^Rule 3/ });
-  await third.getByRole("combobox", { name: "Action" }).selectOption("custom");
+  await decision("Merge a pull request").getByText("Allowed").click();
+  await sheet.getByRole("checkbox", { name: "Only when its CI checks are green" }).check();
+  await decision("Open or update a pull request").getByText("Allowed").click();
+  await sheet.getByRole("button", { name: "Add custom rule" }).click();
   await expect(sheet.getByRole("button", { name: "Save rules" })).toBeDisabled();
-  await third.getByRole("textbox", { name: "Rule, in your words" }).fill("Rerun a flaky CI job");
+  // A new custom rule asks first; Human allows this one.
+  await expect(decision("Custom rule 1").getByRole("radio", { name: "Ask me" })).toBeChecked();
+  await sheet.getByRole("textbox", { name: "Custom rule 1, in your words" }).fill("Rerun a flaky CI job");
+  await decision("Custom rule 1").getByText("Allowed").click();
+  await sheet.getByRole("button", { name: "Add custom rule" }).click();
+  await sheet.getByRole("textbox", { name: "Custom rule 2, in your words" }).fill("Change a database migration");
   await expectNoAxeViolations(page, "authorization rules, editing");
-  await sheet.getByRole("button", { name: "Save rules" }).click();
 
+  // Closing with unsaved changes asks first.
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  const discard = page.getByRole("alertdialog", { name: "Discard unsaved changes?" });
+  await expect(discard).toBeVisible();
+  await discard.getByRole("button", { name: "Keep editing" }).click();
+  await expect(discard).toHaveCount(0);
+
+  // Save stays in the sheet's footer, in view however long the list.
+  const save = sheet.getByRole("button", { name: "Save rules" });
+  await expect(save).toBeInViewport();
+  await save.click();
+  // Every action's row is saved, Ask me as Ask first; the rule typed as an action alone asks.
   await expect.poll(() => state.puts).toEqual([{ expectedRevision: 0, rules: [
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
     { action: "push_branch", decision: "ask" },
+    { action: "open_pull_request", decision: "allow" },
+    { action: "deploy_non_production", decision: "ask" },
     { action: "custom", decision: "allow", text: "Rerun a flaky CI job" },
+    { action: "custom", decision: "ask", text: "Change a database migration" },
   ] }]);
-  await expect(sheet.getByRole("status")).toContainText("the next time they read their standing orders");
+  await expect(sheet.getByRole("status")).toContainText("Saved. Running agents read the new rules the next time they read their standing orders");
+  await expect(save).toBeDisabled();
+  await expectNoAxeViolations(page, "authorization rules, saved");
+  // Nothing unsaved: Close closes at once.
+  await sheet.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(sheet).toHaveCount(0);
+});
+
+test("a save refused from the bottom of the rules shows why beside Save, with Reload the rules in view", async ({ page }) => {
+  const state = await install(page);
+  await page.setViewportSize({ width: 1280, height: 560 });
+  await page.goto("/#/c/room");
+  await page.getByRole("button", { name: "Settings for Alpha" }).first().click();
+  await page.getByRole("button", { name: /^Authorization rules/ }).click();
+  const sheet = page.getByRole("dialog", { name: "Authorization rules for Alpha" });
+  for (const index of [1, 2, 3, 4]) {
+    await sheet.getByRole("button", { name: "Add custom rule" }).click();
+    await sheet.getByRole("textbox", { name: `Custom rule ${index}, in your words` }).fill(`Change migration ${index}`);
+  }
+  await expect(sheet.getByRole("heading", { name: "Actions" })).not.toBeInViewport();
+  state.refuse = true;
+  await sheet.getByRole("button", { name: "Save rules" }).click();
+  const alert = sheet.getByRole("alert");
+  await expect(alert).toContainText("changed since you opened them");
+  await expect(alert).toBeInViewport();
+  await expect(alert.getByRole("button", { name: "Reload the rules" })).toBeInViewport();
+  await expectNoAxeViolations(page, "authorization rules, refused");
 });

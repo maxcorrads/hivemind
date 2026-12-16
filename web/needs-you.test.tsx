@@ -118,7 +118,7 @@ test("the header counts what waits and says how long the oldest has waited; ever
   assert.deepEqual(oldestFirst(view).map(({ item, group: entry }) => `${entry.project.slug}:${item.id}`), ["alpha:a2", "beta:b1", "alpha:a1"]);
   assert.equal(needsYouHeadline({ ...view, count: 1, projects: [group("beta", { items: [blocked("b1", now - 30_000)] })] }, now),
     "1 thing needs you · waiting under a minute");
-  assert.equal(needsYouHeadline({ ...view, count: 0, projects: [] }, now), "Nothing waits for you.");
+  assert.equal(needsYouHeadline({ ...view, count: 0, projects: [] }, now), "Nothing needs you.");
   assert.equal(needsYouHeadline(null, now), "What waits for you, in every project.");
   assert.deepEqual([waitedFor(59_000), waitedFor(52 * 60_000), waitedFor(8 * HOUR + 1), waitedFor(73 * HOUR)],
     ["under a minute", "52 min", "8 h", "3 days"]);
@@ -237,6 +237,16 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   assert.match(card("Disconnected").textContent!, /Session hm-acme-idle/);
   assert.ok(card("Question").querySelector("section.question-card"), "the question set is answerable on its card");
   assert.match(desk().querySelector(".needs-you-group-head p")!.textContent!, /1 active task · 1 worker and 1 brain online/);
+  // Each card: a stripe in its kind's tone, its time beside the chip ("Blocked for 52m", not "since 52m ago"), and
+  // at most one primary button.
+  assert.match(card("Blocked task").querySelector(".needs-you-card-top")!.textContent!, /^Blockedfor (under a minute|\d+[mhd])$/);
+  // Hosts share one card: its top names the kind, each host says how long ago its problem began.
+  assert.match(card("Host Build Mac").querySelector(".needs-you-meta")!.textContent!, /^ · 10m ago$/);
+  assert.deepEqual(["Blocked task", "Hosts", "Disconnected", "Question"].map(label => card(label).className),
+    ["needs-you-card tone-warn", "needs-you-card needs-you-hosts tone-bad", "needs-you-card tone-muted", "needs-you-card tone-accent"]);
+  assert.ok(Array.from(desk().querySelectorAll("article.needs-you-card")).every(item => item.querySelectorAll(".btn-primary").length <= 1));
+  assert.equal(ui.button("Open thread", card("Blocked task"))!.classList.contains("btn-primary"), true);
+  assert.equal(desk().textContent!.includes("since"), false);
 
   // Retry asks Hivemind Server, over the broker's connection, to retry this host only; the log only opens a file.
   assert.equal(ui.button("Retry", card("Host Build Mac"))!.disabled, true, "no broker, no retry");
@@ -246,7 +256,7 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   assert.equal(retry?.host, HOST);
   await ui.fromApp({ type: "host-retried", id: retry!.id, host: HOST });
   assert.equal(ui.button("Retrying…", card("Host Build Mac"))!.disabled, true);
-  await ui.click("Show Hosts Log", desk().querySelector('article[aria-label="Hosts"]')!);
+  await ui.click("Show host log", desk().querySelector('article[aria-label="Hosts"]')!);
   assert.deepEqual(ui.opened, ["hivemind-server://hosts-log"], "no URL changes what runs");
 
   // Answered inline, the set leaves; the live count follows.
@@ -455,8 +465,14 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   const card = desk().querySelector(`article[aria-label="Authorization from ${worker.name}"]`)!;
   assert.ok(card, "the request is listed as an authorization");
   assert.equal(card.querySelector(".needs-you-card-top .tone-chip")!.textContent, "Authorization");
-  assert.match(card.querySelector("section.question-card .tone-chip")!.textContent!, /Needs your decision/);
-  assert.match(card.textContent!, /Push to a branch other than the default branch: Push the importer branch/);
+  // Embedded: no frame or chip of its own, the action as a caption over the request, and one primary button.
+  const embedded = card.querySelector("section.question-card.embedded")!;
+  assert.equal(embedded.querySelector(".tone-chip"), null);
+  assert.equal(embedded.querySelector(".question-caption")!.textContent, "Push to a branch other than the default branch");
+  assert.equal(embedded.querySelector(".question-request")!.textContent, "Push the importer branch");
+  assert.deepEqual(Array.from(card.querySelectorAll(".card-actions button")).filter(button => button.classList.contains("btn-primary"))
+    .map(button => button.textContent), ["Approve"]);
+  assert.ok(Array.from(card.querySelectorAll(".card-actions button")).some(button => button.textContent === "Open thread"));
   // What it is about: the task it was asked in, which opens the thread, and the brain the task is from.
   assert.equal(card.querySelector(".needs-you-task")!.textContent, `Task Ship the importer · task from ${brain.name}`);
   assert.match(card.querySelector(".authorization-why")!.textContent!, /^No rule for pushes in acme$/);
@@ -563,7 +579,8 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   f.hive.needsYou.refresh();
   await ui.deliver();
   await ui.until(() => !card(), "the agent that listens again leaves Needs you");
-  assert.match(ui.host.querySelector("main.desk h1 + p")!.textContent!, /Nothing waits for you/);
+  assert.equal(ui.host.querySelector("main.desk h1 + p")!.textContent, "Nothing needs you.");
+  assert.equal(/Nothing (waits|needs)/.test(ui.host.querySelector(".needs-you-stream")!.textContent!), false, "said once, in the header");
 });
 
 test("mounted app: Resume stops a stalled agent's session before Launch agent, and Open terminal shows that session", async t => {
@@ -600,7 +617,7 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume it");
   // It looks up the agent's last conversation and the account that holds it at once, as Find last conversations does.
   await ui.until(() => ui.requests.some(request => request === "GET /api/ui/agents/conversations"), "the conversation is looked up");
-  await ui.until(() => /Found the last conversation of 0 of 1 employees/.test(
+  await ui.until(() => /Found the last conversation of 0 of 1 agents/.test(
     ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!), "and the sheet says what it found");
 });
 
@@ -621,7 +638,8 @@ test("mounted app: with no session known, a stalled agent's actions say why they
 
   const settings = ui.host.querySelector('section[aria-label="Needs you settings"]')!;
   const [stalled, disconnected] = Array.from(settings.querySelectorAll("select")) as unknown as HTMLSelectElement[];
-  assert.match(settings.textContent!, /List an agent that is not listening \(mail queued, no wait in flight\) once it has been so for/);
+  assert.match(settings.textContent!, /Show an agent that is not listening \(mail queued, no wait in flight\) here after/);
+  assert.match(settings.textContent!, /Show a disconnected agent's session here after/);
   assert.deepEqual([stalled!.value, disconnected!.value], ["10", "6"]);
   assert.deepEqual(Array.from(stalled!.options).map(option => option.textContent), ["2 minutes", "5 minutes", "10 minutes", "30 minutes", "60 minutes"]);
   await act(async () => {
@@ -629,6 +647,7 @@ test("mounted app: with no session known, a stalled agent's actions say why they
     stalled!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
   await ui.until(() => f.hive.needsYou.settings().stalledAfterMs === 30 * 60_000, "the threshold is saved");
+  await ui.until(() => settings.querySelector('[role="status"]')?.textContent === "Saved.", "and says so beside it");
   assert.equal(f.hive.needsYou.settings().disconnectedAfterMs, 6 * HOUR, "the other one stays");
   await ui.until(() => !card(), "15 minutes is under the new threshold: the item leaves");
 });
@@ -994,7 +1013,8 @@ test("mounted app: a decision that lands while Human types elsewhere leaves the 
   const reply = card("Blocked task: Deploy the preview").querySelector(".needs-you-reply input") as unknown as HTMLInputElement;
   await act(async () => reply.focus());
   release();
-  await ui.until(() => merges[0]!.querySelector("section.question-card .tone-chip")?.textContent === "Approved", "the approval lands");
+  // Embedded in its Needs you card, the decision reads as text with its mark.
+  await ui.until(() => merges[0]!.querySelector("section.question-card .question-decision strong")?.textContent === "Approved", "the approval lands");
   assert.equal(document.activeElement, reply, "the focus stays in the field Human is typing in");
   await key("a");
   assert.equal(f.hive.messageQueries.getMessageById(lower).questionSet!.answers, undefined, "typing a is typing");
@@ -1159,4 +1179,37 @@ test("mounted app: a reply sent again after its answer was lost is posted once",
   await ui.click("Send", card());
   await ui.until(() => /Sent to .* in the task thread/.test(card().textContent!), "sent again");
   assert.equal(listRows(f.hive, "messages", { where: { body: "Use npm ci instead" } }).length, 1, "posted once");
+});
+
+test("mounted app: a threshold shows the value saved beside Saved., though the view cannot reload, and a failed save puts it back", async t => {
+  const f = stalledSeed(false);
+  let refreshes = true, saves = true;
+  const offline = () => Promise.reject(new Error("Hivemind Server is restarting"));
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url =>
+    !refreshes && url === "/api/ui/needs-you" ? offline() : !saves && url === "/api/ui/needs-you/settings" ? offline() : null);
+  const settings = () => ui.host.querySelector('section[aria-label="Needs you settings"]');
+  await ui.until(() => Boolean(settings()), "the view loads");
+  const disconnected = () => settings()!.querySelectorAll("select")[1] as unknown as HTMLSelectElement;
+  const choose = (value: string) => act(async () => {
+    disconnected().value = value;
+    disconnected().dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  const saved = () => settings()!.querySelector('[role="status"]')?.textContent ?? null;
+
+  // The save answers; the view's reload after it does not.
+  refreshes = false;
+  await choose("12");
+  await ui.until(() => saved() === "Saved.", "the save says so");
+  assert.equal(f.hive.needsYou.settings().disconnectedAfterMs, 12 * HOUR);
+  await ui.settle();
+  assert.equal(disconnected().value, "12", "Saved. stands beside the value saved, not the view's older one");
+  assert.equal(disconnected().disabled, false, "the next save may start");
+
+  // The save's answer is lost: the select shows the value last saved again, and says what to do.
+  refreshes = true; saves = false;
+  await choose("24");
+  await ui.until(() => /Could not save the setting: Hivemind Server is restarting\. Choose the value again to retry\./
+    .test(settings()!.textContent!), "the failure is shown");
+  assert.equal(disconnected().value, "12");
+  assert.equal(saved(), null, "no Saved. beside a value that did not save");
 });

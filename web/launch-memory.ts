@@ -7,7 +7,7 @@ import type { TerminalSessionInfo } from "./native-bridge.ts";
 import { useTerminalState } from "./use-terminal.ts";
 
 // Where each employee last ran (docs/remote-hosts.md#launch), kept on its Resume card whatever launched it and however
-// its session ended, so Resume same employees and restart recovery start it there again: every employee seen running
+// its session ended, so Resume same agents and restart recovery start it there again: every employee seen running
 // leaves its host, and a new employee's launch (hm-<project>-new-<n>, which has no name yet) leaves its host and
 // account under its session's name until the employee that joined from it reports it.
 

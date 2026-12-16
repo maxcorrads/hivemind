@@ -152,7 +152,7 @@ public struct BrokerLaunch: Equatable, Sendable {
   public let command: String
   /// The session this agent last reported (agent.terminalSession), to reuse
   /// when it is still running: an agent first launched as hm-<p>-new-<n>
-  /// keeps that session on "Resume same employees". Only a hint: the broker
+  /// keeps that session on "Resume same agents". Only a hint: the broker
   /// never creates a session under a name the client picked.
   public let session: SessionName?
   /// The sheet's Environment variables, passed through a private file and
