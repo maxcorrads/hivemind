@@ -18,14 +18,6 @@ public enum BridgeMessage: Equatable, Sendable {
   /// `target` is the hash route the notice opens ("#" + hashFor(notice.target)).
   case notify(title: String, body: String, tag: String?, target: String?)
   case badge(count: Int)
-  /// The iOS app only (docs/ios.md): the Settings menu's "Switch Mac…",
-  /// which opens the app's Macs picker. Hivemind.app on the Mac ignores it.
-  case switchMac
-  /// The iOS app only (docs/remote-access.md#device-sessions): the gateway
-  /// answered the page 401 with X-Hivemind-Device-Session: required (it
-  /// forgot the device session, say after Hivemind Server restarted). The
-  /// app renews the session and puts the new cookie in the web view.
-  case deviceSessionExpired
 
   // Terminals (docs/terminal-broker.md#bridge). The app relays each to the
   // broker; `id` is the page's own request id, echoed on the answer.
@@ -44,8 +36,9 @@ public enum BridgeMessage: Equatable, Sendable {
   /// The page drew `bytes` (decoded) of a stream's terminal-output; the app
   /// stops reading the broker while too much is not acked (TerminalOutputFlow).
   case terminalAck(stream: BrokerStreamID, bytes: Int)
-  /// Kill a session (after the page's confirm modal); answered with terminal-killed.
-  case terminalKill(id: String?, session: SessionName)
+  /// Kill a session (after the page's confirm modal); answered with terminal-killed. With `expect` (`host`, null for
+  /// this Mac, and `createdAt`), only that exact session (Needs you's Stop): BrokerRequest.kill.
+  case terminalKill(id: String?, session: SessionName, expect: BrokerSessionExpectation? = nil)
   /// Kill several sessions (Terminate all, after the page's confirm modal):
   /// terminal-kill with `sessions` instead of `session`, 1–`maxKillSessions`
   /// names, each valid, repeats dropped. The app kills them one after
@@ -61,17 +54,28 @@ public enum BridgeMessage: Equatable, Sendable {
   case templateSecretsSet(id: String?, template: TemplateID, name: String, value: TemplateSecretValue)
   /// `name` nil: every secret of the template.
   case templateSecretsDelete(id: String?, template: TemplateID, name: String?)
-  /// A Human decision travels through the verified native bridge and the
-  /// Server.app broker, which signs the HTTP request with its instance secret.
-  case launcherApprove(id: String?, requestId: String, templateId: TemplateID?)
-  case launcherReject(id: String?, requestId: String)
   /// The Accounts sheet's Prepare (docs/accounts.md): the broker builds the
   /// account's directory before its login; answered with account-prepared.
   /// The account is checked as a launch's is, and its "~/" left to the broker.
   /// With `host`, on that remote host (docs/remote-hosts.md#accounts).
   case accountPrepare(id: String?, account: LaunchAccount, host: String? = nil)
-  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found.
-  case conversationsFind(id: String?, host: String, agents: [ConversationAgent])
+  /// Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no host on this Mac
+  /// (docs/terminal-broker.md#conversation-size); answered with conversations-found. `homes`: account homes to read too.
+  /// `accounts`: the catalog's, so each conversation names the ones whose folder holds it. `since` (Unix ms): look back
+  /// that far instead of the scan's default week (restart recovery, for sessions that ran long).
+  case conversationsFind(id: String?, host: String?, agents: [ConversationAgent], homes: [ConversationHome] = [],
+                         accounts: [ConversationAccount] = [], since: Int64? = nil)
+  /// The sessions lost to a restart (docs/terminal-broker.md#restart-recovery); answered with recovery.
+  case recoveryList(id: String?)
+  /// Human resumed or dismissed these lost sessions; answered with recovery, what is left.
+  case recoveryDismiss(id: String?, sessions: [SessionName])
+  /// Clone a project folder missing on a remote host, after Human confirmed it (docs/remote-hosts.md#launch); answered
+  /// with project-cloned, its progress coming as clone-progress with the same `id`, which is required.
+  case projectClone(id: String, host: String, cwd: String)
+  /// Stop the clone of this page with `id`: the host removes what it cloned.
+  case projectCloneCancel(id: String)
+  /// Needs you's Retry of one remote host (docs/needs-you.md); answered with host-retried.
+  case hostRetry(id: String?, host: String)
   /// Text tmux copied in an in-app terminal (a mouse selection), which the
   /// page's xterm got as OSC 52 (docs/terminal-broker.md#copying): the app
   /// puts it on the clipboard. 1–`maxCopyBytes` bytes of UTF-8. Never relayed
@@ -89,10 +93,6 @@ public enum BridgeMessage: Equatable, Sendable {
     switch type {
     case "ready":
       self = .ready
-    case "switch-mac":
-      self = .switchMac
-    case "device-session-expired":
-      self = .deviceSessionExpired
     case "notify":
       guard let title = Self.text(object["title"]), !title.isEmpty else { return nil }
       self = .notify(
@@ -141,7 +141,17 @@ public enum BridgeMessage: Equatable, Sendable {
         self = .terminalKillMany(id: id, sessions: sessions)
       } else {
         guard let session = Self.session(object["session"]) else { return nil }
-        self = .terminalKill(id: id, session: session)
+        switch object["expect"] {
+        case nil:
+          self = .terminalKill(id: id, session: session)
+        case let fields as [String: Any]:
+          // Exactly host (a host id, or null for this Mac) and createdAt (Unix ms).
+          guard Set(fields.keys) == ["host", "createdAt"], let createdAt = Self.timestamp(fields["createdAt"]),
+                let host = Self.host(fields["host"]) else { return nil }
+          self = .terminalKill(id: id, session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
+        default:
+          return nil
+        }
       }
     case "sessions-subscribe":
       self = .sessionsSubscribe
@@ -162,29 +172,22 @@ public enum BridgeMessage: Equatable, Sendable {
       case let name as String where TemplateSecrets.isValidName(name): self = .templateSecretsDelete(id: id, template: template, name: name)
       default: return nil
       }
-    case "launcher-approve":
-      guard let id = Self.requestID(object["id"]), let requestId = object["requestId"] as? String,
-            UUID(uuidString: requestId) != nil else { return nil }
-      let templateId: TemplateID?
-      switch object["templateId"] {
-      case nil, is NSNull: templateId = nil
-      case let value as String:
-        guard let parsed = TemplateID(value) else { return nil }
-        templateId = parsed
-      default: return nil
-      }
-      self = .launcherApprove(id: id, requestId: requestId, templateId: templateId)
-    case "launcher-reject":
-      guard let id = Self.requestID(object["id"]), let requestId = object["requestId"] as? String,
-            UUID(uuidString: requestId) != nil else { return nil }
-      self = .launcherReject(id: id, requestId: requestId)
     case "account-prepare":
       guard let id = Self.requestID(object["id"]), let account = LaunchAccount(bridge: object["account"]),
             (try? account.validate()) != nil, let host = Self.host(object["host"]) else { return nil }
       self = .accountPrepare(id: id, account: account, host: host)
     case "conversations-find":
-      guard let id = Self.requestID(object["id"]), let host = object["host"] as? String, RemoteHost.isID(host),
-            let items = object["agents"] as? [Any], items.count <= BrokerLimits.maxConversationAgents else { return nil }
+      guard let id = Self.requestID(object["id"]), let host = Self.host(object["host"]),
+            let items = object["agents"] as? [Any], items.count <= BrokerLimits.maxConversationAgents,
+            let accounts = Self.conversationAccounts(object["accounts"]) else { return nil }
+      let since: Int64?
+      switch object["since"] {
+      case nil, is NSNull: since = nil
+      case let number as NSNumber where CFGetTypeID(number) != CFBooleanGetTypeID() && number.doubleValue >= 0
+        && number.doubleValue <= 9_007_199_254_740_991 && number.doubleValue.rounded() == number.doubleValue:
+        since = number.int64Value
+      default: return nil
+      }
       var agents: [ConversationAgent] = []
       for item in items {
         guard let fields = item as? [String: Any], let agentID = fields["id"] as? String, let name = fields["name"] as? String else { return nil }
@@ -198,7 +201,43 @@ public enum BridgeMessage: Equatable, Sendable {
         guard agent.isValid else { return nil }
         agents.append(agent)
       }
-      self = .conversationsFind(id: id, host: host, agents: agents)
+      var homes: [ConversationHome] = []
+      switch object["homes"] {
+      case nil, is NSNull: break
+      case let items as [Any] where items.count <= BrokerLimits.maxConversationHomes:
+        for item in items {
+          guard let fields = item as? [String: Any], let driver = (fields["driver"] as? String).flatMap(LaunchAccount.Driver.init(rawValue:)),
+                let path = fields["path"] as? String else { return nil }
+          let home = ConversationHome(driver: driver, path: path)
+          guard home.isValid else { return nil }
+          homes.append(home)
+        }
+      default: return nil
+      }
+      self = .conversationsFind(id: id, host: host, agents: agents, homes: homes, accounts: accounts, since: since)
+    case "recovery-list":
+      guard let id = Self.requestID(object["id"]) else { return nil }
+      self = .recoveryList(id: id)
+    case "recovery-dismiss":
+      guard let id = Self.requestID(object["id"]), let items = object["sessions"] as? [Any],
+            (1...BrokerLimits.maxRecoverySessions).contains(items.count) else { return nil }
+      var sessions: [SessionName] = []
+      for item in items {
+        guard let name = Self.session(item) else { return nil }
+        if !sessions.contains(name) { sessions.append(name) }
+      }
+      self = .recoveryDismiss(id: id, sessions: sessions)
+    case "project-clone":
+      guard let id = Self.requestID(object["id"]) ?? nil, let host = object["host"] as? String, RemoteHost.isID(host),
+            let cwd = object["cwd"] as? String, cwd.hasPrefix("/"), cwd.count > 1, cwd.utf8.count <= BrokerLimits.maxCwdBytes,
+            !BrokerText.hasControlCharacters(cwd) else { return nil }
+      self = .projectClone(id: id, host: host, cwd: cwd)
+    case "project-clone-cancel":
+      guard let id = Self.requestID(object["id"]) ?? nil else { return nil }
+      self = .projectCloneCancel(id: id)
+    case "host-retry":
+      guard let id = Self.requestID(object["id"]), let host = object["host"] as? String, RemoteHost.isID(host) else { return nil }
+      self = .hostRetry(id: id, host: host)
     case "terminal-copy":
       // A UTF-16 count over the limit is over it in UTF-8 too, and is cheap on a long string.
       guard let text = object["text"] as? String, !text.isEmpty, text.utf16.count <= Self.maxCopyBytes,
@@ -206,6 +245,27 @@ public enum BridgeMessage: Equatable, Sendable {
       self = .terminalCopy(text: text)
     default:
       return nil
+    }
+  }
+
+  /// Missing or null: none. Otherwise up to ConversationAccount.maxCount accounts of strings, each valid; nil drops the
+  /// message.
+  private static func conversationAccounts(_ value: Any?) -> [ConversationAccount]? {
+    switch value {
+    case nil, is NSNull: return []
+    case let items as [Any]:
+      guard items.count <= ConversationAccount.maxCount else { return nil }
+      var accounts: [ConversationAccount] = []
+      for item in items {
+        guard let fields = item as? [String: Any], let id = fields["id"] as? String,
+              let driver = (fields["driver"] as? String).flatMap(LaunchAccount.Driver.init(rawValue:)),
+              let homePath = fields["homePath"] as? String, let shadowPath = fields["shadowPath"] as? String else { return nil }
+        let account = ConversationAccount(id: id, driver: driver, homePath: homePath, shadowPath: shadowPath)
+        guard account.isValid else { return nil }
+        accounts.append(account)
+      }
+      return accounts
+    default: return nil
     }
   }
 
@@ -228,6 +288,14 @@ public enum BridgeMessage: Equatable, Sendable {
   }
 
   /// A JS integer (NSNumber, not a Bool, no fraction), or nil.
+  /// A Unix time in milliseconds: a whole, non-negative number JavaScript holds exactly.
+  static func timestamp(_ value: Any?) -> Int64? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let double = number.doubleValue
+    guard double.isFinite, double == double.rounded(), double >= 0, double <= 9_007_199_254_740_991 else { return nil }
+    return Int64(double)
+  }
+
   static func integer(_ value: Any?) -> Int? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
     let double = number.doubleValue
@@ -284,9 +352,6 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   public let command: String
   /// The agent's last reported session, reused when it still runs (BrokerLaunch.session).
   public let session: SessionName?
-  /// OPENCODE_API_KEY, typed into the sheet for this launch only
-  /// (BrokerLaunch.secrets). Never logged: LaunchSecrets redacts itself.
-  public let secrets: LaunchSecrets?
   /// The sheet's Environment variables (BrokerLaunch.environment). Never
   /// logged: LaunchEnvironment redacts itself.
   public let environment: LaunchEnvironment?
@@ -300,11 +365,11 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
 
   public init?(
     project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName? = nil,
-    secrets: LaunchSecrets? = nil, environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
+    environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
     host: String? = nil
   ) {
     // Validate with the home folder standing in for "~" and a missing folder.
-    guard Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    guard Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
                       environment: environment, template: template, account: account, host: host, home: "/") != nil else { return nil }
     if let cwd {
       guard cwd.hasPrefix("/") || cwd == "~" || cwd.hasPrefix("~/"), cwd.utf8.count <= BrokerLimits.maxCwdBytes else { return nil }
@@ -315,7 +380,6 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     self.cwd = cwd
     self.command = command
     self.session = session
-    self.secrets = secrets
     self.environment = environment
     self.template = template
     self.account = account
@@ -347,21 +411,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
       session = valid
     default: return nil
     }
-    // Only allowlisted names with valid values; anything else drops the message.
-    let secrets: LaunchSecrets?
-    switch object["secrets"] {
-    case nil, is NSNull: secrets = nil
-    case let entries as [String: Any]:
-      var values: [String: String] = [:]
-      for (name, value) in entries {
-        guard let text = value as? String else { return nil }
-        values[name] = text
-      }
-      guard let valid = try? LaunchSecrets(values) else { return nil }
-      secrets = valid
-    default: return nil
-    }
-    // The same for the environment: every name and value valid, or no message.
+    // Every name and value of the environment valid, or no message.
     let environment: LaunchEnvironment?
     switch object["environment"] {
     case nil, is NSNull: environment = nil
@@ -399,7 +449,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
       host = id
     default: return nil
     }
-    self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
               environment: environment, template: template, account: account, host: host)
   }
 
@@ -418,12 +468,12 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   /// folder meaning `home`, the account unchanged. Nil only when the
   /// expanded folder breaks the broker's limits.
   public func brokerLaunch(home: String) -> BrokerLaunch? {
-    Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session, secrets: secrets,
+    Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
                 environment: environment, template: template, account: account, host: host, home: home)
   }
 
   private static func launch(
-    project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName?, secrets: LaunchSecrets?,
+    project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName?,
     environment: LaunchEnvironment?, template: TemplateID?, account: LaunchAccount?, host: String?, home: String
   ) -> BrokerLaunch? {
     let base = home.hasSuffix("/") && home.count > 1 ? String(home.dropLast()) : home
@@ -433,14 +483,15 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     case let path? where path.hasPrefix("~/"): folder = (base == "/" ? "" : base) + path.dropFirst()
     case let path?: folder = path
     }
-    return try? BrokerLaunch(project: project, agent: agent, title: title, cwd: folder, command: command, session: session, secrets: secrets,
+    return try? BrokerLaunch(project: project, agent: agent, title: title, cwd: folder, command: command, session: session,
                              environment: environment, template: template, account: account, host: host)
   }
 }
 
 extension LaunchAccount {
   /// An account as the page sends it: an object whose five fields are strings,
-  /// with a known driver. Nil for anything else; the values are not checked here.
+  /// with a known driver, and whose `command` is a string when it is there.
+  /// Nil for anything else; the values are not checked here.
   init?(bridge value: Any?) {
     guard let fields = value as? [String: Any],
           let id = fields["id"] as? String,
@@ -448,7 +499,13 @@ extension LaunchAccount {
           let label = fields["label"] as? String,
           let homePath = fields["homePath"] as? String,
           let shadowPath = fields["shadowPath"] as? String else { return nil }
-    self.init(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath)
+    let command: String
+    switch fields["command"] {
+    case nil: command = ""
+    case let named as String: command = named
+    default: return nil
+    }
+    self.init(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath, command: command)
   }
 }
 
@@ -472,11 +529,19 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
   case killedMany(id: String?, sessions: [SessionName], errors: [BridgeKillFailure])
   /// A template's secret names, answering a template-secrets-* message.
   case templateSecrets(id: String?, template: TemplateID, names: [String])
-  case launcherDecided(id: String?, requestId: String, action: String)
   /// The answer to account-prepare: `ok`, `loggedIn`, and `error` when not ok.
   case accountPrepared(id: String?, AccountPreparation)
-  /// The answer to conversations-find: each agent's last conversation on the host, by agent id.
+  /// The answer to conversations-find: each agent's last conversation on the host or on this Mac, by agent id.
   case conversationsFound(id: String?, [String: BrokerConversation])
+  /// The sessions lost to a restart: the answer to recovery-list and recovery-dismiss (with their id), and pushed
+  /// (no id) to a subscribed page whenever they change.
+  case recovery(id: String?, [RecordedSession])
+  /// The answer to project-clone: the folder is there now.
+  case cloned(id: String?, host: String, cwd: String)
+  /// A line of a project-clone's progress, with its id.
+  case cloneProgress(id: String, text: String)
+  /// The answer to host-retry.
+  case hostRetried(id: String?, host: String)
   case error(id: String?, code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
   public enum TmuxStatus: String, Sendable, Equatable {
@@ -506,19 +571,25 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .exit: "terminal-exit"
     case .killed, .killedMany: "terminal-killed"
     case .templateSecrets: "template-secrets"
-    case .launcherDecided: "launcher-decided"
     case .accountPrepared: "account-prepared"
     case .conversationsFound: "conversations-found"
+    case .recovery: "recovery"
+    case .cloned: "project-cloned"
+    case .cloneProgress: "clone-progress"
+    case .hostRetried: "host-retried"
     case .error: "terminal-error"
     }
   }
 
   /// The page's event for a broker event, with the page's request id. Nil
   /// for welcome, which becomes a status once the app knows the broker's tmux,
-  /// and for attach.command, a line only the app's Terminal.app windows run.
+  /// for attach.command, a line only the app's Terminal.app windows run, and
+  /// for clone.progress, whose tag the router maps to the page's id.
   public init?(_ frame: BrokerEventFrame, id: String? = nil) {
     switch frame.event {
-    case .welcome, .attachCommand: return nil
+    case .welcome, .attachCommand, .cloneProgress: return nil
+    case .recovery(let items): self = .recovery(id: id, items)
+    case .cloned(let host, let cwd): self = .cloned(id: id, host: host, cwd: cwd)
     case .sessions(let items): self = .sessions(items)
     case .launched(let names, let created, let errors): self = .launched(id: id, names: names, created: created, errors: errors)
     case .attached(let stream, let session): self = .attached(id: id, stream: stream, session: session)
@@ -526,9 +597,9 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .exit(let stream, let status): self = .exit(stream: stream, status: status)
     case .killed(let session): self = .killed(id: id, session: session)
     case .secrets(let template, let names): self = .templateSecrets(id: id, template: template, names: names)
-    case .launcherDecided(let requestId, let action): self = .launcherDecided(id: id, requestId: requestId, action: action)
     case .accountPrepared(let preparation): self = .accountPrepared(id: id, preparation)
     case .conversations(let found): self = .conversationsFound(id: id, found)
+    case .hostRetried(let host): self = .hostRetried(id: id, host: host)
     case .error(let code, let message, let stream): self = .error(id: id, code: code, message: message, stream: stream)
     }
   }
@@ -553,7 +624,14 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
       put("id", id)
       detail["names"] = names.map { $0?.rawValue ?? NSNull() as Any }
       detail["created"] = created.map(\.rawValue)
-      detail["errors"] = errors.map { ["index": $0.index, "code": $0.code.rawValue, "message": $0.message] as [String: Any] }
+      detail["errors"] = errors.map { failure -> [String: Any] in
+        var fields: [String: Any] = ["index": failure.index, "code": failure.code.rawValue, "message": failure.message]
+        // A clone-required failure carries what the clone would take, for the page to ask Human.
+        if let clone = failure.clone {
+          fields["clone"] = ["host": clone.host, "cwd": clone.cwd, "bytes": clone.bytes.map { $0 as Any } ?? NSNull()] as [String: Any]
+        }
+        return fields
+      }
     case .attached(let id, let stream, let session):
       put("id", id)
       detail["stream"] = stream
@@ -575,10 +653,6 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
       put("id", id)
       detail["template"] = template.rawValue
       detail["names"] = names
-    case .launcherDecided(let id, let requestId, let action):
-      put("id", id)
-      detail["requestId"] = requestId
-      detail["action"] = action
     case .accountPrepared(let id, let preparation):
       put("id", id)
       detail["ok"] = preparation.ok
@@ -588,9 +662,34 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
       put("id", id)
       detail["conversations"] = found.mapValues { item -> [String: Any] in
         var fields: [String: Any] = ["cli": item.cli, "software": item.software, "id": item.id, "cwd": item.cwd ?? NSNull(), "at": item.at]
+        // Only a host's conversation names one, and only a transcript file has a size.
         if let host = item.host { fields["host"] = host }
+        if let size = item.size { fields["size"] = size }
+        if let folder = item.folder { fields["folder"] = folder }
+        if let accounts = item.accounts { fields["accounts"] = accounts }
         return fields
       }
+    case .recovery(let id, let items):
+      put("id", id)
+      detail["items"] = items.map { item -> [String: Any] in
+        var fields: [String: Any] = ["name": item.name.rawValue, "project": item.project ?? NSNull(), "agent": item.agent ?? NSNull(),
+                                     "createdAt": item.createdAt]
+        if let host = item.host { fields["host"] = host }
+        if let account = item.account { fields["account"] = account }
+        if let driver = item.driver { fields["driver"] = driver.rawValue }
+        if let lostAt = item.lostAt { fields["lostAt"] = lostAt }
+        return fields
+      }
+    case .cloned(let id, let host, let cwd):
+      put("id", id)
+      detail["host"] = host
+      detail["cwd"] = cwd
+    case .cloneProgress(let id, let text):
+      detail["id"] = id
+      detail["text"] = text
+    case .hostRetried(let id, let host):
+      put("id", id)
+      detail["host"] = host
     case .error(let id, let code, let message, let stream):
       put("id", id)
       detail["code"] = code.rawValue

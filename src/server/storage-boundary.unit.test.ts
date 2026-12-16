@@ -8,9 +8,6 @@ import { fileURLToPath } from "node:url";
 // SAVEPOINT/RELEASE statement bypasses savepoint nesting and after-commit effects.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const OWNER = "src/server/storage.ts";
-// These benchmarks load an arbitrary (possibly older) checkout's hive.ts to compare
-// revisions, so they cannot rely on Storage existing there.
-const CROSS_VERSION_BENCHMARKS = new Set(["scripts/benchmark-storage-matrix.mjs", "scripts/benchmark-storage-queries.mjs"]);
 // A statement that starts a string passed to exec()/prepare(). Trigger bodies
 // (`... AFTER INSERT ON t BEGIN`) never start that string, so they do not match.
 const TRANSACTION_SQL = /\b(?:exec|prepare)\([^;]*?["'`]\s*(?:BEGIN|COMMIT|END TRANSACTION|ROLLBACK|SAVEPOINT|RELEASE)\b/;
@@ -25,7 +22,7 @@ function sources(dir: string): string[] {
 
 test("only storage.ts issues transaction statements", () => {
   const offenders = ["src", "scripts"].flatMap(sources)
-    .filter(file => file !== OWNER && !CROSS_VERSION_BENCHMARKS.has(file))
+    .filter(file => file !== OWNER)
     .flatMap(file => readFileSync(path.join(root, file), "utf8").split("\n")
       .map((line, index) => [file, index + 1, line.trim()] as const)
       .filter(([, , line]) => TRANSACTION_SQL.test(line)))

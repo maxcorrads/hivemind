@@ -165,30 +165,6 @@ test("attachment-bearing progress stays full and expansion returns metadata with
   assert.equal(JSON.stringify(expanded).includes("private fixture file bytes"), false);
 });
 
-test("typed bot observations survive replay/restart and do not acquire command authority", async t => {
-  const f = fixture(t);
-  const bot = f.hive.bots.createBot(f.hive.identity.getAgent("human"), f.room.projectId, { name: "ReportBot" });
-  f.hive.channels.invite(f.brain.agent, f.room.id, [bot.bot.name]);
-  const payload = { eventId: "event-1", body: "Permission denied", eventType: "blocker" };
-  const sent = f.hive.bots.postBotMessage(bot.bot, f.room.id, payload).message;
-  f.hive.bots.postBotMessage(bot.bot, f.room.id, { eventId: "event-2", threadId: sent.id, body: "Thanks", eventType: "progress" });
-  f.send("Other task", "progress");
-  const batch = await f.wait(); bounded(batch);
-  const item = batch.mail!.find(m => m.seq === sent.seq)!;
-  assert.equal(item.body, sent.body); assert.equal(item.eventType, "blocker");
-  assert.equal(item.authorRole, "bot"); assert.equal(item.source, "bot");
-  assert.equal(f.hive.bots.postBotMessage(bot.bot, f.room.id, payload).duplicate, true);
-  assert.throws(() => f.hive.bots.postBotMessage(bot.bot, f.room.id, { ...payload, eventType: "progress" }), /already used/);
-  const legacy = { eventId: "untyped", body: "Legacy sender" };
-  f.hive.bots.postBotMessage(bot.bot, f.room.id, legacy);
-  f.reopen();
-  assert.equal(f.hive.bots.postBotMessage(bot.bot, f.room.id, legacy).duplicate, true);
-  const replay = await f.wait(); bounded(replay);
-  assert.equal(replay.delivery!.id, batch.delivery!.id);
-  assert.deepEqual(replay.mail, batch.mail);
-  assert.equal(f.hive.messageQueries.getVisibleMessage(f.brain.agent, sent.seq).eventType, "blocker");
-});
-
 test("HTTP send validates event types and exposes read-only exact expansion", async t => {
   const f = fixture(t); const app = createApp(f.hive);
   const post = (url: string, body: unknown, token = f.worker.token) => app.request(url, { method: "POST",

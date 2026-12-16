@@ -4,6 +4,8 @@ Status: Phase T is in #275; A1 is in #281 → #282 → #283 → #285, with #284 
 
 This document is the single source of truth for a multi-phase effort: brains launch task-bound workers from Human-defined templates (automatically or after Human approval), Human follows every job and task with its progress and can pause, cancel or discuss it, and agents spend fewer tokens on Hivemind traffic. It is written so that work can resume from here alone, without the conversation that produced it. Each phase has its own GitHub issue; the tracking issue, #274, lists them all (see [Issues](#issues)).
 
+**Removed since.** Rooms and channel contracts, notification subscriptions, worker capability cards and matching (`set_capabilities`, `worker_match_*`) and advisory claims (`preview_task_claim`) were removed; the sections below mention them as they were when each phase was written. Three things this roadmap designed are gone too, and the sections below keep them only as the record of what was built: the per-brain **Approval** launch mode with its approval cards, notifications and `awaiting_approval`/`rejected` request states (every brain launches workers automatically); **agent rename** with its resume aliases (a name stays as assigned); and a launch's own `secrets` field. A plain browser no longer copies launch commands either: launching is the apps'. See [Worker templates](worker-templates.md) and [Identity lifecycle](identity-lifecycle.md) for how it works now.
+
 ## How to resume work
 
 1. Read [Decisions](#decisions) and [Development safety rules](#development-safety-rules) first.
@@ -27,12 +29,12 @@ Taken by Human on 2026-09-27. Do not reopen them without a new Human decision.
 
 | Topic | Decision |
 | --- | --- |
-| Platforms to optimize for | Hivemind.app on the Mac and the iPhone/iPad app. The plain browser keeps working but cannot launch or approve launches. |
-| Who launches | **Hivemind Server.app** (always running in the menu bar), so launches and approvals work with no window open and from the iPhone. The Node server never runs a command. |
-| What a brain may launch | Only **worker templates** Human defines per project: command (e.g. `codex2`, `opencode-hm`), model, effort, flags, environment variables, secrets, seniority and a "when to use" description. A brain picks a template and a task; it never supplies a command. |
+| Platforms to optimize for | Hivemind.app on the Mac. The plain browser keeps working but cannot launch or approve launches. |
+| Who launches | **Hivemind Server.app** (always running in the menu bar), so launches and approvals work with no window open. The Node server never runs a command. |
+| What a brain may launch | Only **worker templates** Human defines per project: command (e.g. `codex`, `codex2`), model, effort, flags, environment variables, secrets, seniority and a "when to use" description. A brain picks a template and a task; it never supplies a command. |
 | Limits | A maximum number of concurrent instances **per template**. No other cap. |
 | Auto vs approval | A toggle **per brain**. A new brain starts in **Approval** mode. |
-| Approvals | In Hivemind.app on the Mac and in the iPhone/iPad app (card plus native notification). Not in Telegram. |
+| Approvals | In Hivemind.app on the Mac (card plus native notification). |
 | Template secrets | Human enters them in the template like any other field. They go only to Hivemind Server.app, which keeps them in the macOS Keychain and hands them to the session through the existing private launch file. They are never stored in the Node database. |
 | Worker lifecycle | A task-bound worker is created for one task. When its task is accepted-complete (or cancelled) its session is closed and the worker is **archived**: gone from the roster, history kept. |
 | Worker names | Tied to the task, e.g. `Forge-settings-page` (mentionable, valid in a tmux session name; a numeric suffix on collision). |
@@ -51,7 +53,7 @@ Taken by Human on 2026-09-27. Do not reopen them without a new Human decision.
 Human runs a production Hivemind while this work happens. Nothing done for this roadmap may disturb it.
 
 - **The running setup lives in another checkout.** Hivemind Server.app, Hivemind.app and every agent's `hivemind mcp` process run from `~/Documents/develop/hivemind` (server on `127.0.0.1:7420`, state in `~/.hivemind`, tmux server `-L hivemind`). Development happens in a separate checkout, `~/Documents/develop/hivemind-dev/hivemind`. Never edit, build, install or run anything in the production checkout.
-- **Never bind 7420 or 7421.** Do not run `npm run dev`, `npm start`, `browser:server` or the coordination benchmarks' live executor (it uses port 7420) from the development checkout while the production server runs. The unit and integration suites start their own servers on ephemeral ports and are safe.
+- **Never bind 7420 or 7421.** Do not run `npm run dev`, `npm start`, `browser:server` from the development checkout while the production server runs. The unit and integration suites start their own servers on ephemeral ports and are safe.
 - **Never touch `~/.hivemind`.** Any manual server run uses a throwaway home and a free port, for example `HIVEMIND_HOME=$(mktemp -d) npx tsx src/cli.ts serve --port 7520` (`HIVEMIND_PORT` also works). The instance lock is per home, so a separate home never conflicts with the production server.
 - **Never touch the production tmux server** (`tmux -L hivemind`), the production broker socket or `~/Library/Application Support/Hivemind/`. Never run a development build of Hivemind Server.app while the production one runs: they share the broker socket, the discovery file and the Keychain service name. Swift work is tested with `swift test` in `macos/` (fakes only) until Human decides how to run a development app side by side.
 - **Migrations.** Phases A1–A5 and Phase 3 add SQLite migrations. They apply to `~/.hivemind` the first time Human runs the new code in production. Call this out in each PR, and remind Human to back up `~/.hivemind` with every server stopped before upgrading (see [Storage, backup and restore](storage-and-backup.md)).
@@ -78,14 +80,14 @@ Findings from reading the code at `8f0e583`. File paths are relative to the repo
 ### Launch and terminals
 
 - The Launch sheet (`web/LaunchSheet.tsx`, about 1000 lines, about 25 `useState`) builds a command plus prompt (`src/shared/launch-prompt.ts`, `src/shared/launch-models.ts`). In the apps it starts the agent in its own tmux session through the broker ([Terminal broker](terminal-broker.md)).
-- Software, model, effort, flags, per-agent model overrides (`tunes`) and environment variables are kept only in the browser's `localStorage` (`hivemind-launch`). The server does not know which CLI or model an agent runs, and a resume from the iPhone or another window uses different settings.
+- Software, model, effort, flags, per-agent model overrides (`tunes`) and environment variables are kept only in the browser's `localStorage` (`hivemind-launch`). The server does not know which CLI or model an agent runs, and a resume from another window uses different settings.
 - Resume is all-or-nothing in the sheet ("Resume same employees" lists every agent). There is no per-agent Resume, Restart or Stop in the roster.
 - A new agent's session is `hm-<project>-new-<n>` until it joins; the Terminals sheet shows it as "Waiting to join" (`web/SessionsSheet.tsx`). The agent reports its session through `HIVEMIND_TMUX_SESSION`, which Codex drops unless its config lists `env_vars` ([Agent connection](agent-connection.md#terminal-session-label)). The fallback maps an unlabelled agent to the one live session the broker recorded for its name (`recordedSession` in `web/use-terminal.ts`).
 - The agent ↔ session logic is spread over `web/use-terminal.ts` (`agentTerminalSession`, `liveSession`, `recordedSession`, `agentLiveSession`), `web/ChannelDesk.tsx` (`hadTerminal` state for the DM's Terminal tab) and `web/SessionsSheet.tsx` (`sessionOwner`, `sessionStatus`).
 
 ### Roster and agent UI
 
-- The roster (`web/AgentList.tsx`, rendered by `web/Sidebar.tsx`) shows Human, brains, workers by seniority and bots. Per-row actions: Clear context (workers only) and Remove. Clicking an agent opens its DM (`App.tsx`, `onAgent`).
+- The roster (`web/AgentList.tsx`, rendered by `web/Sidebar.tsx`) shows Human, brains and workers by seniority. Per-row actions: Clear context (workers only) and Remove. Clicking an agent opens its DM (`App.tsx`, `onAgent`).
 - Agent information is scattered: status line and queue badge in the roster, `InboxReceipt`, the DM header (`DmTitle` in `ChannelDesk.tsx`), the DM's Terminal tab. There is no agent overview.
 - Offline agents stay in the roster forever; Remove is the only way out and it is final.
 
@@ -100,7 +102,7 @@ Measured with `node --experimental-transform-types` on the source (script in [Me
 
 | Item | Size | Paid |
 | --- | --- | --- |
-| Standing orders, worker | 6,584 chars | once per new session (resume returns `ordersRef: "unchanged"`) |
+| Standing orders, worker | 6,584 chars | once per new session (resume returns only `authorizationRevision`) |
 | Standing orders, brain | 7,671 chars | once per new session |
 | MCP tool descriptions | 31 tools, 8,163 chars, plus JSON schemas | in every turn's tool list (usually cached) |
 | Of which brain-only tools | 1,675 chars (`assign_task`, `worker_match_*`, `preview_task_claim`, `create_channel`, `invite`, `clear_context`) | also shown to workers, who cannot use them |
@@ -120,9 +122,9 @@ Where the waste is, in code:
 
 - Brains split work with `assign_task` (`src/server/tasks.ts`, `src/shared/tasks.ts`), but only to workers Human launched by hand. Task states: `sent`, `delivered`, `accepted`, `blocked`, `result_submitted`, `changes_requested`, `rejected`, `accepted_complete`, `cancelled` (the last only when the worker is removed). There is no pause, no Human cancel and no parent "job" grouping tasks.
 - Tasks are listed only per channel, in the channel's Tasks tab (`web/ChannelDesk.tsx`, `web/TaskCard.tsx`); `agentWork` gives one status line per agent. There is no cross-channel or cross-project task view.
-- Only the terminal broker inside Hivemind Server.app can start a terminal. Today it takes requests only from a page in Hivemind.app or the iPhone/iPad app ([Terminal broker](terminal-broker.md)). The Node server has no terminal API.
+- Only the terminal broker inside Hivemind Server.app can start a terminal. Today it takes requests only from a page in Hivemind.app ([Terminal broker](terminal-broker.md)). The Node server has no terminal API.
 - Hivemind Server.app starts the Node server with a per-start instance secret (`HIVEMIND_INSTANCE_SECRET`, read and deleted by `src/server/instance-proof.ts`; kept by the app in memory and in the `0600` `server.json`). Only Hivemind Server.app and that server know it ([Verifying the server](macos.md#verifying-the-server)).
-- Launch secrets reach a session through a private `0600` file the session reads and deletes; today the only allowed secret name is `OPENCODE_API_KEY` (`LaunchSecrets.swift`).
+- A launch's environment variables and a template's secrets reach a session through a private `0600` file the session reads and deletes (`LaunchSecrets.swift`).
 
 ## Phases
 
@@ -146,7 +148,7 @@ Implemented in #275: compact JSON for MCP tool results and the CLI `wait`; the M
 
 - Table `worker_templates` (migration): `id`, `project_id`, `slug` (unique per project), `label`, `description` ("when to use", shown to brains), `software`, `model`, `effort`, `extra_flags`, `environment` (non-secret, rules of `src/shared/launch-environment.ts`), `secret_names` (names only), `seniority`, `focus`, `max_concurrent` (required, ≥1), `enabled`, `revision`, timestamps.
 - Human-only API: `GET/POST/PATCH/DELETE /api/ui/projects/:id/worker-templates` with revision checks. Deleting a template with running instances is refused.
-- Secrets: the template editor sends secret values only to Hivemind Server.app over the native bridge (new messages, e.g. `template-secret-set {templateId, name, value}` / `template-secret-delete`, relayed to the broker or the launcher service; from iOS through the remote gateway). Server.app stores them in the Keychain under `hivemind.template.<templateId>.<NAME>`. The Node server stores only `secret_names`. Generalize `LaunchSecrets` from the single `OPENCODE_API_KEY` to template-declared names (same value rules, same denylist as environment variables).
+- Secrets: the template editor sends secret values only to Hivemind Server.app over the native bridge (new messages, e.g. `template-secret-set {templateId, name, value}` / `template-secret-delete`, relayed to the broker or the launcher service). Server.app stores them in the Keychain under `hivemind.template.<templateId>.<NAME>`. The Node server stores only `secret_names`. Generalize `LaunchSecrets` from the single `OPENCODE_API_KEY` to template-declared names (same value rules, same denylist as environment variables).
 - Launch command: built by the Node server from the template with the shared launch builder (`src/shared/launch-prompt.ts`), the reserved name and a one-time claim ticket. The prompt never contains brain-supplied text: the worker reads its task with `get_task` after joining.
 - Task-bound identity: a **pending** agent row (new state; no session, invisible to agents, excluded from roster, mentions and delivery) with a reserved name `<Base>-<task-slug>` (numeric suffix on collision) and `template_id`, `task_id`, `origin` (`template`). The launch prompt joins with `claim=<ticket>` (random, single-use, expires after 30 minutes; stored hashed). Claiming turns the pending row into a normal worker and records its tmux session. An unclaimed identity expires and its launch request fails.
 - The tmux session is `hm-<project>-<name>` from the start, so no `new-<n>` session and no dependency on Codex `env_vars` for mapping.
@@ -165,13 +167,13 @@ Implemented in #275: compact JSON for MCP tool results and the CLI `wait`; the M
 - Table `launch_requests` (migration): `id`, `project_id`, `brain_id`, `template_id`, `task_id`, `job_id`, `agent_id` (pending identity), `ticket_hash`, `state` (`awaiting_approval`, `approved`, `launching`, `launched`, `failed`, `rejected`, `cancelled`, `expired`), `reason`, `requested_at`, `decided_by`, `decided_at`, `session`, `error`. Table `launcher_commands` for `kill` (stop, hard pause, cancel, archive) with the same durability.
 - Launcher channel: `GET /api/launcher/next` (long poll) and `POST /api/launcher/:id/result`, outside Human and agent auth, authenticated by an HMAC over method, path, timestamp, nonce and body hash with the **instance secret** (±60 s window, nonce replay cache). Without an instance secret (a `hivemind serve` started by hand) the endpoints answer 404 and the UI says launches need Hivemind Server.app.
 - Server.app `LauncherService`: long-polls the queue, launches through its in-process broker with the template's command, cwd (project worktree), environment and Keychain secrets, reports the session name or the error; runs `kill` commands. Idempotent by request id (a session that already exists counts as launched). Survives restarts of either side.
-- Approvals: a request from a brain in Approval mode waits in `awaiting_approval`; Human sees a card in Hivemind.app and the iPhone/iPad app (plus a native notification) with **Approve**, **Change template** and **Reject**. Auto mode goes straight to `approved`. Per-template `max_concurrent` is enforced when approving (a request over the cap waits, visible as such).
+- Approvals: a request from a brain in Approval mode waits in `awaiting_approval`; Human sees a card in Hivemind.app (plus a native notification) with **Approve**, **Change template** and **Reject**. Auto mode goes straight to `approved`. Per-template `max_concurrent` is enforced when approving (a request over the cap waits, visible as such).
 
 **Trust boundary (document it in [Terminal broker](terminal-broker.md) and [Local Human security](local-human-security.md)).** Server.app trusts the Node server it started and verified, as Hivemind.app already trusts its page. A brain never supplies a command: only a template id and a task. Any local process can pass for a brain (identities have no credentials), so in Auto mode such a process could start workers, but only from Human's templates, within their caps.
 
-**Acceptance.** Queue and HMAC channel tested (replay, clock skew, wrong secret, no secret); Swift launcher tested with fake broker and fake HTTP; a request is launched exactly once across restarts; caps enforced; approvals from Mac and iOS.
+**Acceptance.** Queue and HMAC channel tested (replay, clock skew, wrong secret, no secret); Swift launcher tested with fake broker and fake HTTP; a request is launched exactly once across restarts; caps enforced; approvals from the Mac.
 
-**Implementation decisions (2026-09-27).** A2 is split into the durable Node queue/channel (#286), the Swift launcher/native approval transport (#287), and approval cards (#288). Local checks passed at each exact commit; the approval UI additionally passed all 99 browser contracts and the launcher passed 664 Swift tests with fakes. Approval mutations travel through the verified native bridge and broker to the signed launcher channel; the ordinary Human cookie deliberately cannot approve a launch. Signing a request does not authenticate its response, so the launcher also verifies the server's instance proof. The launcher journals intent before a side effect and the result afterwards: after an uncertain crash it reconciles an existing session, but never launches again solely because a session disappeared. An uncertain launch is reported as a failure requiring an explicit new request. This provides at-most-once execution rather than promising an impossible atomic transaction across SQLite and tmux. Server.app posts Mac approval notifications even when Hivemind.app has no open window; iOS reuses its existing native notification bridge. A suspended or closed iOS app has no background push transport, and sees pending requests when reopened.
+**Implementation decisions (2026-09-27).** A2 is split into the durable Node queue/channel (#286), the Swift launcher/native approval transport (#287), and approval cards (#288). Local checks passed at each exact commit; the approval UI additionally passed all 99 browser contracts and the launcher passed 664 Swift tests with fakes. Approval mutations travel through the verified native bridge and broker to the signed launcher channel; the ordinary Human cookie deliberately cannot approve a launch. Signing a request does not authenticate its response, so the launcher also verifies the server's instance proof. The launcher journals intent before a side effect and the result afterwards: after an uncertain crash it reconciles an existing session, but never launches again solely because a session disappeared. An uncertain launch is reported as a failure requiring an explicit new request. This provides at-most-once execution rather than promising an impossible atomic transaction across SQLite and tmux. Server.app posts Mac approval notifications even when Hivemind.app has no open window.
 
 ### Phase A3 — Brain tools and per-brain mode
 
@@ -223,13 +225,13 @@ projection fixes the visibility gap in #258 without changing native host timeout
 
 **Design.**
 
-- **Tasks** entry per project in the sidebar and an **All tasks** view across projects (project rail / top bar), also on iPhone.
+- **Tasks** entry per project in the sidebar and an **All tasks** view across projects (project rail / top bar).
 - Grouped by job: title, brain, state, counts. Each task: objective, worker and template, state chip, progress (latest checkpoint: completed steps, open questions, next action, age), bytes consumed (Phase T counter), terminal link, and actions **Pause soft / hard**, **Resume**, **Cancel**, **Open thread**, **Message brain**.
 - **Requests** section with pending launch approvals (same cards as A2).
 - Talking: **Open thread** posts in the task thread (the brain, as assigner, and the worker are woken as task participants); **Message brain** opens the brain's DM with the task referenced (`Task <id>` link).
 - Built on `agentRuntime` (Phase 0) and realtime task/job events.
 
-**Acceptance.** UI tests for grouping, progress and every action's request; accessibility checks as in the existing UI suites; works in Hivemind.app and the iPhone/iPad app.
+**Acceptance.** UI tests for grouping, progress and every action's request; accessibility checks as in the existing UI suites; works in Hivemind.app.
 
 **Implementation.** Human-only task pages use project-bound keyset cursors and retain archived identities, saved
 template labels and worker traffic. Migration 37 adds pagination/lookup indexes. Desktop and mobile navigation expose
@@ -245,7 +247,7 @@ Agent panel for fixed and task-bound agents (identity, template, session, activi
 **Implementation choices.** Identity edits use revisions and reserve former names as resume-only aliases. Stored Human
 focus/seniority overrides survive stale resume arguments and template retargeting. The Human overview exposes aliases
 for matching an already-running native session after rename, without treating an arbitrary reported label as authority.
-DM ids and memberships remain stable; historical messages and existing native/Telegram labels keep their old text.
+DM ids and memberships remain stable; historical messages and existing native labels keep their old text.
 Current template settings are labelled as configuration, not verified running-process software/model. Fixed-agent
 Resume asks Human to select launch settings; Stop requires native broker evidence. Remove rechecks the preview against
 task revisions and native launch state. Lifecycle history is retained as an operational log (migration 38).

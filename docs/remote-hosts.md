@@ -82,7 +82,11 @@ would read it as an option; each forward is stored as its flag (`-L`, `-R` or
 those two arguments. At most 16 hosts. A `hosts.json` that cannot be read is
 never overwritten: the menu says to move it away.
 
-The control Mac's server knows hosts by `id`, `label` and `online` only. They come
+The control Mac's server knows hosts by `id`, `label` and `online` only, plus, for a host with a problem, what
+[Needs you](needs-you.md) lists: `problem: {kind, message, since}`, where `kind` is `unreachable` (its connection
+fails), `runtime` (its runtime failed) or `listing` (the broker's last list of it failed), and `message` one of a fixed
+set of explanations chosen by what went wrong: ssh's and tmux's own lines, which can name the destination, a user or a
+path, stay in the Hosts log. They come
 from Server.app over the launcher channel (`PUT /api/launcher/hosts`, signed like
 the usage probe's posts), as the whole catalog, sent again when a host is added
 or removed, when one goes online or offline, and to every new server. The server
@@ -170,7 +174,7 @@ So the Node server gets a second listener, **agent-only**:
   /api/agent/join`, the unauthenticated route an agent uses to get one by name,
   resume or launch claim ticket. It also answers `GET /api/health`, the
   session-independent check `hivemind doctor` reads. Nothing under `/api/ui/*`,
-  `/api/launcher/*`, `/api/bot/*`, `/api/health/instance`, `/ws` or the static UI is
+  `/api/launcher/*`, `/api/health/instance`, `/ws` or the static UI is
   reachable through it: those, and every other path, answer 404 with
   `{"error":"Not found"}`.
 - Two layers keep it that way. The listener classifies the decoded path before the
@@ -188,9 +192,7 @@ So the Node server gets a second listener, **agent-only**:
 
 The MCP needs no change: its client takes any `HIVEMIND_URL` that is a plain
 origin (`identityOrigin` in `src/client/identity.ts`), and on the remote host that
-origin is loopback too. Bots keep using the Human listener's origin: the server
-hands them that one (and checks it with `localOrigin`) even when a brain calls a
-bot tool through the agent listener.
+origin is loopback too.
 
 *Shipped on the Server.app side.* While at least one host is configured,
 Server.app starts `hivemind serve` with `--agent-port 7422`; with none it passes
@@ -248,10 +250,11 @@ A launch on a host does what the broker does locally, over SSH:
    hosts: the broker checks every host before choosing. The one-writer checks for
    Codex threads and Claude sessions run on the host that owns the conversation.
 2. **Workspace.** The project's path is the same on every host. If it is missing,
-   the broker clones it there first, from the control Mac's
-   `git remote get-url origin`, and stops with the clone's error if that fails.
+   the launch stops and asks Human, with the repository's size, before cloning it
+   there from the control Mac's `git remote get-url origin`; the clone shows its
+   progress and stops on the host when it is cancelled or the connection drops.
    Credentials for the clone are the host's own (an SSH key or `gh auth login`
-   there).
+   there); credentials in this Mac's origin URL never leave this Mac.
 3. **Account.** Resolved on the control Mac as today. Its home exists on the host
    at the same path (see [Accounts](#accounts)). Shadow homes are prepared on the
    host by the same `ShadowHome` steps, run there.
@@ -266,9 +269,9 @@ A launch on a host does what the broker does locally, over SSH:
 
 *Shipped* (steps 1–6; reading the tap back is [Usage](#usage), plan step 5), with these details:
 
-- **Where the Host field is.** The Launch sheet (Launch agent and **Resume same employees**, one field for the
-  sheet), **From a template…** (the template's host) and the template editor (`hostId`, see
-  [Worker templates](worker-templates.md)). It lists **This Mac** and each host of the server's catalog
+- **Where the Host field is.** The Launch sheet (Launch agent, one field for the sheet; with **Resume same
+  employees** each card has its own, see [Resume where it ran](#resume-where-it-ran)), **From a template…** (the
+  template's host) and the template editor (`hostId`, see [Worker templates](worker-templates.md)). It lists **This Mac** and each host of the server's catalog
   (`GET /api/ui/hosts`, `{hosts: [{id, label, online}]}`), an offline one as "(offline)", and shows only in the apps
   and only while the catalog has a host. The sheet remembers the pick in this browser with its other settings and
   falls back to This Mac when that host is gone. A launch on an offline host is refused there and says why. The
@@ -277,21 +280,55 @@ A launch on a host does what the broker does locally, over SSH:
 - **On the wire.** A `terminal-launch` item and a broker `launch` item carry `host`, a host id; a template's launcher
   command carries it as `host` (absent with none, so a journal entry from before hosts keeps its digest). The server
   records it on the request (`launch_requests.host_id`, migration 45): the template's host when the request is made,
-  the replacement template's on approval, and for a resume the host the worker last ran on. A request whose host is
+  and for a resume the host the worker last ran on. A request whose host is
   not online waits, queued (`hostWaiting` on the request), without holding up the commands behind it; a catalog put
   wakes the launcher's long poll. So does the kill of a request on a host (a stop, a cancel, a hard pause): Server.app
   cannot list an offline host, so it could not tell its session from a gone one.
 - **The broker** (`BrokerRemote.swift`, `RemoteHostLaunch.swift`) runs each step as one `/bin/sh` script over the
   host's master (`HostsService` as `BrokerRemoteHosts`), built from quoted values only and read back from marker
   lines, so the host's shell startup files may print what they like. A launch takes three: a **probe** (the host's
-  `$HOME`, its tmux, Homebrew's first, and its sessions), a **prepare** (the clone, then the host's facts) and a
-  **start**. When a launch goes to a host, the probe of each ready host runs before the names are chosen; launches all
+  `$HOME`, its tmux, Homebrew's first, and its sessions), a **prepare** (the host's facts) and a **start**; a missing
+  project folder adds a **clone**, only once Human confirms it. When a launch goes to a host, the probe of each ready host runs before the names are chosen; launches all
   on this Mac take the hosts' last lists (waiting only for a host's first), which hold each host's own launches and
   kills, so a slow host does not hold them up. A host that is offline keeps its last sessions' names taken. A launch
   that names a session running on any host reuses it where it runs.
-- **Clone.** The origin goes on the prepare's stdin, not on a command line (an origin URL may hold a token), and
-  `git clone` runs with `GIT_TERMINAL_PROMPT=0` into the missing folder, its parent created. A folder missing with no
-  origin here fails with `cwd-missing`.
+- **Clone.** A launch whose project folder is missing on the host (nothing at that path) starts nothing: when this
+  Mac's copy has an origin, its item fails with `clone-required` and an offer, `{host, cwd, bytes}`, where `bytes` is
+  what `git count-objects -v` counts in this Mac's checkout (packs and loose objects), an estimate of the download;
+  with no origin it fails with `cwd-missing`. Hivemind.app then asks Human (**Clone the project on <host>?**, with the
+  folder and the size) for each host and folder once. **Clone and launch** sends `clone` (`project-clone` from the
+  page); **Don't clone** leaves those launches out ("Not launched: <folder> is missing there and was not cloned.").
+  The clone runs in a task of its own, one at a time per host and folder (the folder is taken before anything waits, so
+  a second request for it is refused at once: "`<folder>` is already being cloned on <host>"), and a launch into that
+  folder on that host meanwhile is refused too ("… is being cloned on <host>; launch again once the clone is done").
+  The origin the host clones from is this Mac's `git remote get-url origin` without the credentials it may hold
+  (`RemoteHostScripts.cloneOrigin`): an `http(s)` or `ftp(s)` URL loses its user info (`https://token@…`,
+  `https://user:password@…`), another URL with a scheme keeps its user name but never a password (`ssh://git@…`), and an
+  scp-like `git@host:path` is kept as it is. So no token of this Mac's reaches the host's process list or its clone's
+  `.git/config`; the host clones with its own credentials, and the log says when credentials were left out. A URL's
+  user info is also left out of every progress line and error the page or the log shows. The script, over the host's
+  master, is the host's `/usr/bin/perl`: it reads the origin from the first line of stdin, creates the missing parent
+  folders and a staging folder of its own beside the project folder (`.<name>.hivemind-clone-<pid>-<random>`, 0700),
+  and runs `git clone --progress` into it in a process group of its own with `GIT_TERMINAL_PROMPT=0`, the host's own
+  credentials. Only once git has finished does one rename move the staging folder to the project folder, so no launch
+  ever starts in a half-cloned folder; if something was put at that path meanwhile it is left alone and the clone is
+  removed instead ("something was put at <folder> while cloning; it was left alone"). git's progress comes back as
+  marker lines, at most two a second, naming the project folder, and reaches the page as `clone-progress` (the dialog
+  shows the last line, **Cancel clone** beside it). The rest of stdin stays open while git runs, and the broker writes a newline to it every 10 s
+  (`SSHProcessRunner.heartbeat`). When stdin ends, because **Cancel clone** sent `clone.cancel`, the sheet or window
+  closed, the page went away or the SSH connection dropped, when it stays silent for 45 s
+  (`RemoteHostScripts.cloneSilence`: a connection that dropped before the host noticed), or when the script is
+  signalled, perl stops git's whole process group (TERM, then KILL after 5 s) and removes the staging folder, only while
+  it is still the one it made (the same device and inode: one moved away and replaced is left alone), and the parents it
+  created when they are empty, and nothing else: something already at the path is never cloned over or removed. After a
+  cancel, ssh is ended if the host has not answered within 15 s. A clone that fails says git's last line and removes
+  what it created too. Once cloned, the page launches those employees again (a second apart from the first launch, the
+  app's throttle), unless Human cancelled the clone or the sheet went away meanwhile: a clone that still ended well then
+  launches nobody ("Not launched: the clone was cancelled."). A template launch gives its reserved worker back while
+  Human decides and the clone runs (the reservation would count against the template's limit, and its ticket could
+  expire during a long clone), and reserves a new one, with a new ticket, right before it launches again. A brain's
+  request, or a queued template launch, never clones: its launch fails with the `clone-required` message until the
+  folder is there.
 - **Facts.** The host's own `/usr/bin/perl` (part of macOS, with its `JSON::PP`) reads what the local checks read and
   nothing more: the folder; the Codex writer lock with the same `flock`s; the five keys of each Claude session record,
   its folder resolved and its process's `ps -o lstart=` while it answers signal 0; `apiKeyHelper` and the `env` names
@@ -366,6 +403,9 @@ details:
   minutes). Each host gets a line under the row: "<host>: Ready", what is wrong, "offline. Prepare again once it is
   online", or "not logged in. Run this in a terminal on <host>:" with the account's login command and **Copy**. The
   command is the one this Mac shows: its `~/` is the host's home there. With no host the row is as before hosts.
+- **The account's command.** An account that names its [command](accounts.md#command) runs it on a host as it does
+  here: the launch's command, the login command and the same-account check's `app-server` all use it. The wrapper or
+  alias must exist on the host under the same name; Prepare copies configuration, never a script of the `PATH`.
 - **What a host gets.** Each directory of the account is created there when missing (0700), at the same path, its
   `~/` the host's home: the home, and for a Claude shadow the shadow too, whose settings, skills and plugins are its own.
   Into it goes a `tar` of this Mac's configuration, links followed: for Codex `config.toml`, `<profile>.config.toml`,
@@ -389,8 +429,8 @@ details:
 - **Same account check.** Prepare, and every launch of an account on a host, reads where its login lives there
   (`AccountLogin`: the shadow, else the home, else the default; for a Claude primary with neither path,
   `~/.claude.json`): the layout's login check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the
-  host's perl. For Codex the host runs `codex app-server` in its login shell with the account's variables, as its
-  sessions would, and asks only `account/read`; its perl hashes `chatgpt:<email>` (an API key login is `api-key`) and
+  host's perl. For Codex the host runs `codex app-server` (or the account's own command, `codex-work app-server`) in its
+  login shell with the account's variables, as its sessions would, and asks only `account/read`; its perl hashes `chatgpt:<email>` (an API key login is `api-key`) and
   prints the digest, so the email never leaves the host. This Mac's side is the same (`LocalAccountIdentity`: the
   `.claude.json`, or the usage probe's `codex app-server`). Only digests are compared, and none is logged. A Codex match
   is kept while both `auth.json` files keep their `dev:ino:size:mtime`, so a launch asks `account/read` again only after
@@ -433,9 +473,43 @@ for each online host's (`conversations.find`, with the agents the server's scan 
 worktree written as `null`, which the command requires). The broker
 runs `hivemind conversations` there with the host's own [runtime](#remote-runtime), the agents on stdin: the server's
 own `lastConversations`, on the host's home. Each answer carries its `host`; the newest conversation of an agent wins.
-When an agent's conversation is on another Mac than the sheet's Host, the sheet says so ("Atlas last talked on Build
-Mac: pick that Host to resume there, or copy the conversation's files first."), and a host it could not ask is named
-too. Copying a conversation between hosts is not built. With no host the sheet asks the server only, as before.
+The broker also passes the catalog's accounts (`accounts`), so each conversation names the accounts whose folder holds
+it on that host ([Resuming a conversation](accounts.md#resuming-a-conversation)). A host it could not ask is named in the
+sheet's note. Copying a conversation between hosts is not built. With no host the sheet asks the server only, as before.
+
+### Resume where it ran
+
+Each **Resume same employees** card has its own **Host** (shown once a host exists), and it defaults to where the
+employee last ran:
+
+1. a running session's host: a live session the broker recorded for the employee (its project and name), or recorded
+   for no agent and reported by it; never another employee's, whatever it reported (the session is reused where it
+   runs, and the card's Host is disabled);
+2. the card's own Host: where **Find last conversations** found its conversation, else where the employee last ran
+   (whatever launched it: every employee Hivemind.app sees running leaves its host on its card, a launch from the sheet
+   or a template leaves its host and account, a new employee's launch once it joins and reports its session), else
+   Human's pick on the card;
+3. the host a restart took its session on ([Restart recovery](terminal-broker.md#restart-recovery));
+4. otherwise the sheet's Host, which is also what new launches use.
+
+A known host is kept while Hivemind Server's hosts are read ("Reading the hosts…", the launch waits) or when they cannot
+be read ("Cannot read the hosts …"), and when it is no longer configured the card says "It last ran on a host that is
+no longer configured in Hivemind Server: pick a Host."; the launch is blocked until Human picks one. A card never moves
+to This Mac by itself. The sheet's own Host, remembered on a host, waits for the hosts the same way, and falls back to
+This Mac only once they are read and it is gone.
+
+The card says where its conversation is ("Last conversation on Build Mac, in ~/.claude (Work)."). Human can pick another
+Host; when the conversation is not on that one the card says so, "This conversation is on Build Mac: pick that Host, or
+clear Conversation to start a new one.", and the launch is blocked until it is fixed. Each card's launch gets the
+Hivemind connection of its own host (a host's MCP for a host). A fixed agent's **Resume** keeps the host it last ran on
+too.
+
+The same scan gives each conversation the size of its transcript file, which the agent panel shows
+([Conversation size](terminal-broker.md#conversation-size)). The panel asks the broker for one agent: the host that runs
+the agent's session, so the size is read on the host that has the file, or this Mac (`conversations.find` with no
+`host`, which runs the same command with the server Hivemind Server.app bundles). When that host goes offline it is still
+the one asked, and the panel says `unknown · <host> is offline`. An agent with no session is looked for on this Mac and on
+every online host. The panel's scans also read the account catalog's homes (`homes`), a `~/` path in the host's home.
 
 ## Security
 
@@ -448,7 +522,7 @@ too. Copying a conversation between hosts is not built. With no host the sheet a
   key refuses the connection, with no prompt.
 - **Extra forwards** are the user's. Hivemind adds them to the connection and does
   nothing else with them.
-- **Launch secrets** travel only inside the SSH channel and land in a 0600 file
+- **A launch's variables and template secrets** travel only inside the SSH channel and land in a 0600 file
   that the session deletes on start.
 
 ## Limits

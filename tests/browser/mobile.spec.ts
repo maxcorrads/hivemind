@@ -37,7 +37,7 @@ async function installHive(page: Page) {
   const snap: Snapshot = { readInstance: "mobile-fixture", readRevision: 0, readSeq: 3, mentionCounts: { alpha: 2 },
     you: human, projects: [alpha], agents: [human, { ...human, id: "brain", name: "Beacon", role: "worker", projectId: alpha.id,
       project: alpha.slug }], channels: [general, build, dm], unread: { "dm-beacon": 1 }, mentions: [],
-    mentionsHasMore: false, queued: {}, telegram: { running: false, configured: false } };
+    mentionsHasMore: false, queued: {} };
   await page.route("**/api/**", route => {
     unexpected.push(`${route.request().method()} ${new URL(route.request().url()).pathname}`);
     return route.fulfill({ status: 501, contentType: "application/json", body: "{}" });
@@ -47,9 +47,6 @@ async function installHive(page: Page) {
   await page.route("**/api/ui/activity?*", route => json(route, {
     readInstance: "mobile-fixture", readRevision: 0, readSeq: 3, items: [], hasMore: false }));
   await page.route("**/api/ui/nav-status", route => json(route, { agentWork: {} }));
-  await page.route("**/api/ui/launch-requests", route => json(route, { requests: [] }));
-  await page.route("**/api/ui/channels/*/room", route => json(route, { room: null, tasks: [], activeTaskCount: 0,
-    tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] }));
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
   await page.route("**/api/ui/channels/*/messages*", route => {
     const url = new URL(route.request().url());

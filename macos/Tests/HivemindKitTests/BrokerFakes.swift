@@ -223,6 +223,13 @@ final class BrokerHarness {
   /// test says otherwise); set before the broker is first used.
   var accountIdentity: (any AccountIdentityReading)?
   var remoteCodex = RemoteCodexLookup(shell: ["/bin/sh", "-c"], codex: "/nonexistent/codex")
+  /// This Mac's transcript scan (none unless a test says otherwise); set before the broker is first used.
+  var localConversations: (@MainActor (Data) async -> SSHResult)?
+  /// The session record (none unless a test says otherwise), what this Mac's checkouts weigh and the git a host's clone
+  /// runs; set before the broker is first used.
+  var sessionRecord: SessionRecordStore?
+  var repositorySizes: [String: Int64] = [:]
+  var remoteGit = "git"
   nonisolated static let environment = ["PATH": "/usr/bin:/bin", "HOME": "/Users/me", "TMUX": "/private/tmp/tmux-501/default,1,0", "LANG": "it_IT.UTF-8"]
 
   lazy var broker: TerminalBroker = {
@@ -237,7 +244,8 @@ final class BrokerHarness {
         templateSecrets: templateSecrets,
         home: home, shadowHomes: shadowHomes, claudeTap: claudeTap, processStart: processStart,
         remoteHosts: remoteHosts, originURL: { [unowned self] in self.origins[$0] }, remoteTmux: remoteTmux,
-        accountIdentity: accountIdentity, remoteCodex: remoteCodex,
+        accountIdentity: accountIdentity, remoteCodex: remoteCodex, localConversations: localConversations,
+        sessionRecord: sessionRecord, repositorySize: { [unowned self] in self.repositorySizes[$0] }, remoteGit: remoteGit,
         log: { [unowned self] in self.logs.append($0) }))
     broker.onChange = { [unowned self] in self.changes += 1 }
     return broker

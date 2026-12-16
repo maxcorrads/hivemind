@@ -83,10 +83,13 @@ public struct TerminalTrustGate: Equatable, Sendable {
     }
     switch message {
     case .sessionsSubscribe: return .answer(.status(tmux: .unknown, broker: .unverified))
-    case .terminalLaunch(let id, _, _), .terminalAttach(let id, _, _), .terminalKill(let id, _),
+    case .terminalLaunch(let id, _, _), .terminalAttach(let id, _, _), .terminalKill(let id, _, _),
          .terminalKillMany(let id, _), .templateSecretsList(let id, _), .templateSecretsSet(let id, _, _, _),
-         .templateSecretsDelete(let id, _, _), .launcherApprove(let id, _, _), .launcherReject(let id, _),
-         .accountPrepare(let id, _, _), .conversationsFind(let id, _, _): return error(id)
+         .templateSecretsDelete(let id, _, _),
+         .accountPrepare(let id, _, _), .conversationsFind(let id, _, _, _, _, _), .recoveryList(let id), .recoveryDismiss(let id, _),
+         .hostRetry(let id, _):
+      return error(id)
+    case .projectClone(let id, _, _): return error(id)
     case .terminalOpen: return error(nil)
     default: return .drop
     }

@@ -1,8 +1,8 @@
 /**
- * Keeps `--visual-height` and `--visual-top` on <html> equal to the visual viewport's height and offset. On iOS
- * (Safari and the iPhone/iPad app's web view) the on-screen keyboard shrinks only the visual viewport: a fixed
- * modal sized with `dvh` stays full height, and whatever sits at the bottom of its sheet ends up under the
- * keyboard. That hid the in-app terminal's last rows and its Esc/Ctrl/Tab/arrow row while typing. Modals and
+ * Keeps `--visual-height` and `--visual-top` on <html> equal to the visual viewport's height and offset. On a touch
+ * screen (Safari on a phone or tablet) the on-screen keyboard shrinks only the visual viewport: a fixed modal sized
+ * with `dvh` stays full height, and whatever sits at the bottom of its sheet ends up under the keyboard. That hides a
+ * terminal's last rows and its Esc/Ctrl/Tab/arrow row while typing. Modals and
  * sheets size themselves with these (styles.css `.modal`, `.sheet`; terminal.css `.sessions-sheet`) and fall back
  * to the full viewport where they are unset. Returns a function that stops tracking.
  */

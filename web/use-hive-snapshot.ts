@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { ReadSnapshot } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import { createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
-import { newerTelegramHealth, type TelegramHealth } from "./telegram-health.ts";
 
 /**
  * The least time between two read-state refetches. Every message asks for the read state again, and with a long
@@ -18,12 +18,13 @@ const READ_REFRESH_GAP_MS = 2000;
  */
 export function useHiveSnapshot(setErr: (error: string) => void) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const latestTelegramHealth = useRef<TelegramHealth | null>(null);
   const readFence = useRef(createReadFence());
   const snapshotLoad = useRef(createRequestGate());
   const workEvent = useRef<{ version: number; value: Record<string, AgentWork> | null }>({ version: 0, value: null });
-  // Full and room-only loads share ordering for this projection, not for the
-  // roster/read state. A late room response must never replace the whole hive.
+  // The latest `needs-you` event, kept also before any snapshot: one received while a snapshot was fetched outlives it.
+  const needsYouEvent = useRef<{ version: number; value: NeedsYouSummary | null }>({ version: 0, value: null });
+  // Full and archive-only loads share ordering for this projection, not for the
+  // roster/read state. A late archive-only response must never replace the whole hive.
   const archivedLoad = useRef(createRequestGate());
   const archivedRequest = useRef(0);
   const archivedAccepted = useRef(0);
@@ -95,9 +96,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, []);
 
   /**
-   * Applies a `room` event's archive state without refetching the snapshot. It
-   * counts as the newest accepted room result, so an older in-flight snapshot or
-   * room-only read cannot undo it. Before any snapshot there is nothing to patch.
+   * Applies a `channel-archive` event's state without refetching the snapshot. It
+   * counts as the newest accepted archive result, so an older in-flight snapshot or
+   * archive-only read cannot undo it. Before any snapshot there is nothing to patch.
    */
   const setArchivedChannel = useCallback((channelId: string, archived: boolean) => {
     const current = latestArchivedChannelIds.current;
@@ -116,25 +117,32 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     setSnap(previous => previous ? { ...previous, agentWork } : previous);
   }, []);
 
+  /** A `needs-you` event: the sidebar's count now, and a newer one than any snapshot being fetched. */
+  const receiveNeedsYou = useCallback((summary: NeedsYouSummary) => {
+    needsYouEvent.current = { version: needsYouEvent.current.version + 1, value: summary };
+    setSnap(previous => previous ? { ...previous, needsYou: summary } : previous);
+  }, []);
+
   const refreshSnap = useCallback(async () => {
     const load = snapshotLoad.current.begin();
     const workVersion = workEvent.current.version;
+    const needsYouVersion = needsYouEvent.current.version;
     const request = ++archivedRequest.current;
     const ticket = readFence.current.ticket();
     const raw = await api.snapshot(load.signal);
-    latestTelegramHealth.current = newerTelegramHealth(latestTelegramHealth.current, raw.telegram);
+    const lateNeedsYou = needsYouEvent.current.version > needsYouVersion ? needsYouEvent.current.value : null;
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
       ? workEvent.current.value ?? {} : raw.agentWork ?? {},
-      telegram: { running: false, configured: false, ...raw.telegram, ...latestTelegramHealth.current } };
+      needsYou: lateNeedsYou ? currentNeedsYou(raw.needsYou, lateNeedsYou) : raw.needsYou };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
-    // A pending/failed room request cannot invalidate usable archive metadata.
+    // A pending/failed archive-only request cannot invalidate usable archive metadata.
     // Only a newer successfully accepted result supersedes this response.
     if (request > archivedAccepted.current) {
       archivedAccepted.current = request;
       latestArchivedChannelIds.current = next.archivedChannelIds;
     }
-    // Abort an older room-only request only once this snapshot has been
-    // accepted; if this refresh fails, the pending room request still lands.
+    // Abort an older archive-only request only once this snapshot has been
+    // accepted; if this refresh fails, the pending archive-only request still lands.
     if (archivedRequest.current === request) archivedLoad.current.cancel();
     const accepted = acceptRead(next, ticket);
     setSnap((previous) => ({ ...next, archivedChannelIds: latestArchivedChannelIds.current,
@@ -144,9 +152,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, [acceptRead]);
 
   return {
-    snap, setSnap, latestTelegramHealth, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
+    snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou,
   };
 }
 

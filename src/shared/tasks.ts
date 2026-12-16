@@ -1,6 +1,13 @@
 import { z } from "zod";
-import { roomTaskSchema, type RoomTask } from './rooms.ts';
-import { claimActions, isClaimAction, type TaskClaim, type TaskCoordinationView } from './task-claims.ts';
+import { AUTHORIZATION_SNAPSHOT_MAX_BYTES, ruleLines, type AuthorizationSnapshot } from "./authorization.ts";
+
+/** The brain's budget for one task event: its envelope as JSON, without the rules copied from the project settings. */
+export const TASK_ENVELOPE_MAX_BYTES = 16_000;
+/**
+ * The most a stored task envelope takes: the brain's budget plus the largest authorization snapshot. Writers stay
+ * within it and wait reads every envelope up to it whole; the wait byte budget (WAIT_MAX_BYTES) is checked apart.
+ */
+export const STORED_TASK_ENVELOPE_MAX = TASK_ENVELOPE_MAX_BYTES + AUTHORIZATION_SNAPSHOT_MAX_BYTES;
 
 const text = z.string().trim().min(1).max(700)
   .describe('Concise text, 1-700 characters.');
@@ -53,18 +60,31 @@ export const taskCheckpointInputSchema = z.object({
   evidenceSeqs: seqs,
 }).strict();
 export type TaskCheckpointInput = z.infer<typeof taskCheckpointInputSchema>;
+/**
+ * Why a worker is blocked (docs/worker-templates.md#statistics): Human must allow an action (`authorization`), the
+ * worker's CLI or sandbox refused one (`permission`: the brain may then relaunch it with a wider profile,
+ * docs/worker-templates.md#permissions), tools, network or credentials fail (`environment`), a choice is
+ * needed (`decision`), or anything else. Optional: older blocks have none.
+ */
+export const BLOCK_REASONS = ['authorization', 'permission', 'environment', 'decision', 'other'] as const;
+export type BlockReason = (typeof BLOCK_REASONS)[number];
+export const BLOCK_REASON_LABELS: Record<BlockReason, string> = {
+  authorization: 'Human authorization', permission: 'Permissions', environment: 'Environment', decision: 'Decision', other: 'Other',
+};
 export type TaskCheckpoint = {
   version: number; taskRevision: number; contractVersion: number;
   workerId: string; objective: string; worktree?: string; branch?: string;
   savedAt: number; state: TaskState; messageId: string; messageSeq: number;
   data: TaskCheckpointInput;
 };
+/** A block reason inline, as in `Needs (permission): …`: `human authorization`, `permission`, `environment`… */
+export const blockReasonLabel = (reason: BlockReason): string => reason === 'authorization' ? 'human authorization' : reason;
 export const taskActionSchema = z.discriminatedUnion('type', [
-  ...claimActions,
   z.object({ type: z.literal('checkpoint'), checkpoint: taskCheckpointInputSchema }).strict(),
   z.object({ type: z.literal('accept') }).strict(),
   z.object({ type: z.literal('reject'), reason: text }).strict(),
-  z.object({ type: z.literal('block'), needed: text }).strict(),
+  z.object({ type: z.literal('block'), needed: text, reason: z.enum(BLOCK_REASONS).optional()
+    .describe('authorization: Human must allow an action; permission: your CLI or sandbox refused one; environment: tools, network, credentials.') }).strict(),
   z.object({ type: z.literal('result'), result: taskResultSchema }).strict(),
   z.object({ type: z.literal('review'), decision: z.enum(['accepted', 'changes_requested']),
     summary: text, evidenceSeqs: seqs }).strict(),
@@ -76,7 +96,6 @@ export const assignTaskSchema = z.object({
   worker: z.string().min(1).max(100).describe('Exact worker name in this project.'),
   channel: z.string().min(1).max(200).optional().describe('Existing channel UUID or name; omit for the default task DM.'),
   contract: taskContractSchema.describe('Contract object, never a string.'),
-  room: roomTaskSchema.optional().describe('Only in a channel with a room contract: current contractVersion from get_room and a stable actionKey.'),
 }).strict();
 export const taskEventSchema = z.object({
   requestId: requestId.describe('Idempotency key: reuse the same key and payload on retry.'),
@@ -97,18 +116,35 @@ export type TaskEnvelope = {
   actorId: string; actorRole: 'brain' | 'worker' | 'human'; assignerId: string; workerId: string;
   previousWorkerId?: string;
   checkpointVersion?: number;
-  claimVersion?: number;
+  /**
+   * The project's authorization rules when the contract was sent (docs/authorization-rules.md): on assign and revise
+   * events written since the rules exist. The worker's standing orders carry the current ones.
+   */
+  authorization?: AuthorizationSnapshot;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
+    // `rejected` is only read: task history written while a launch could wait for Human's approval.
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
     { type: 'pause'; mode: 'soft' | 'hard'; reason?: string } |
     { type: 'resume'; reason?: string } |
     { type: 'cancel'; reason: string } |
     { type: 'hard_stop_requested' } | { type: 'hard_stopped' };
 };
+/**
+ * Task events of the removed advisory claims stay in a thread's history. Nothing writes them any more; a reader
+ * shows them by their type.
+ */
+export const LEGACY_CLAIM_ACTIONS = ['claim', 'renew_claim', 'release_claim', 'reconcile_claim'] as const;
+export type LegacyClaimAction = { type: (typeof LEGACY_CLAIM_ACTIONS)[number] };
+/** A task event as stored and read back: a current envelope, or one of an action that was since removed. */
+export type StoredTaskEnvelope = TaskEnvelope | (Omit<TaskEnvelope, 'action'> & { action: LegacyClaimAction });
+/** A task validates at most this many prerequisites, direct and transitive. */
+export const DEPENDENCY_GRAPH_LIMIT = 256;
+/** Each immediate prerequisite of a task, as its reader may see it. */
+export type TaskCoordinationView = {
+  dependencies: Array<{ taskId: string; status: 'accepted_complete' | 'not_complete' | 'unavailable' }>;
+};
 export type TaskSnapshot = {
-  room?: RoomTask;
   checkpoint?: TaskCheckpoint;
-  claim?: TaskClaim;
   coordination?: TaskCoordinationView;
   /** Why the task was cancelled; cleared when it is revised. */
   cancellation?: { reason: string; at: number };
@@ -123,7 +159,9 @@ export type TaskSnapshot = {
 /** What an agent is doing right now, for the Human roster status line. */
 export type AgentWork = {
   /** The most recently updated unfinished task this agent works on, if any. */
-  task: { id: string; channelId: string; state: TaskState; objective: string; needed: string | null } | null;
+  task: { id: string; channelId: string; state: TaskState; objective: string; needed: string | null;
+    /** Why it is blocked, when the worker said (BLOCK_REASONS). */
+    blockReason?: BlockReason | null } | null;
   /** Unfinished tasks assigned to this agent. */
   assigned: number;
   /** Unfinished tasks this agent assigned to others. */
@@ -137,6 +175,13 @@ export type TaskSummary = Pick<TaskSnapshot, 'id' | 'channelId' | 'state' | 'wor
 };
 export type ChannelTaskPage = { items: TaskSummary[]; hasMore: boolean };
 
+/**
+ * A brain's text in a readable contract: every line after the first is indented and marked as quoted, so nothing in it
+ * reads as a line Hivemind wrote, such as a forged authorization section.
+ */
+const quoted = (text: string) => text.replace(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/g, '\n  > ');
+const quotedList = (items: readonly string[]) => items.map(quoted).join('; ');
+
 /** Human-readable chat stays the primary record; metadata is authenticated by the server. */
 export function taskBody(envelope: TaskEnvelope): string {
   const a = envelope.action;
@@ -149,17 +194,14 @@ export function taskBody(envelope: TaskEnvelope): string {
   if (a.type === 'hard_stop_requested') return `${header}\nThe hard-pause grace period ended; the worker session is being closed.`;
   if (a.type === 'assign' || a.type === 'revise') {
     const c = a.contract;
-    return [header, a.type === 'revise' ? `Reason: ${a.reason}` : '', `Objective: ${c.objective}`,
-      `Scope: ${c.scope.join('; ') || 'none specified'}`, `Non-goals: ${c.nonGoals.join('; ') || 'none specified'}`,
-      `Acceptance: ${c.acceptanceCriteria.join('; ')}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
+    return [header, a.type === 'revise' ? `Reason: ${quoted(a.reason)}` : '', `Objective: ${quoted(c.objective)}`,
+      `Scope: ${quotedList(c.scope) || 'none specified'}`, `Non-goals: ${quotedList(c.nonGoals) || 'none specified'}`,
+      `Acceptance: ${quotedList(c.acceptanceCriteria)}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
       `Worktree: ${c.worktree ?? 'not specified'}; branch: ${c.branch ?? 'not specified'}`,
-      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`].filter(Boolean).join('\n');
-  }
-  if (isClaimAction(a.type)) {
-    return [header, `Advisory claim version ${envelope.claimVersion}`,
-      'reason' in a ? `Reason: ${a.reason}` : '',
-      'paths' in a ? `Declared intent: ${a.paths.join('; ') || 'no paths declared'}` : '',
-      'leaseSeconds' in a ? `Lease requested: ${a.leaseSeconds} seconds` : ''].filter(Boolean).join('\n');
+      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`,
+      // Written by Hivemind from the project settings, never from the brain's text; taskEvent.authorization holds the same.
+      ...(envelope.authorization ? [`Authorization rules (revision ${envelope.authorization.revision}, from the project settings, as in taskEvent.authorization):`,
+        ...ruleLines(envelope.authorization.rules).map(line => `- ${line}`)] : [])].filter(Boolean).join('\n');
   }
   if (a.type === 'checkpoint') {
     const c = a.checkpoint;
@@ -172,7 +214,7 @@ export function taskBody(envelope: TaskEnvelope): string {
   }
   if (a.type === 'accept') return `${header}\nWorker explicitly accepted the current contract.`;
   if (a.type === 'reject') return `${header}\nReason: ${a.reason}`;
-  if (a.type === 'block') return `${header}\nDecision/input needed: ${a.needed}`;
+  if (a.type === 'block') return `${header}\nDecision/input needed: ${a.needed}${a.reason ? `\nBlock reason: ${BLOCK_REASON_LABELS[a.reason]}` : ''}`;
   if (a.type === 'review') return `${header}\nReview: ${a.decision}\n${a.summary}\nEvidence seqs: ${a.evidenceSeqs.join(', ') || 'none'}`;
   if (a.type !== 'result') throw new Error('Unknown task action');
   const r = a.result;

@@ -174,7 +174,7 @@ test("HTTP, CLI, and real MCP stdio expose the same history cursor semantics", a
     expected.push(hive.messages.postMessage(human, { channel: "general", body: `root ${i}` }).seq);
     if (i % 4 === 0) hive.messages.postMessage(human, { channel: dm.id, body: `interleaved ${i}` });
   }
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
   let mcp: ChildProcessWithoutNullStreams | undefined;

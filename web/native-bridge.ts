@@ -1,16 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
-import { accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
+import { accountCommandProblem, accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
-import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import { MAX_CONVERSATION_ACCOUNTS, type CliConversation, type ConversationAccount, type ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
-// Hivemind.app on the Mac (macos/) and the iPhone/iPad app (ios/) load this UI
-// in a WKWebView and register window.webkit.messageHandlers.hivemind; the
-// contract is HivemindKit/Bridge.swift. Everything here is inert in a browser:
-// no handler, no messages, no listener.
+// Hivemind.app on the Mac (macos/) loads this UI in a WKWebView and registers
+// window.webkit.messageHandlers.hivemind; the contract is HivemindKit/Bridge.swift.
+// Everything here is inert in a browser: no handler, no messages, no listener.
 
 /** The DOM event native commands arrive as: CustomEvent with detail {command, hash?}. */
 export const NATIVE_EVENT = "hivemind:native";
@@ -26,77 +25,11 @@ export function nativeBridge(win: unknown = globalThis.window): Poster | null {
 
 export const inNativeApp = (win?: unknown) => nativeBridge(win) !== null;
 
-/**
- * Which app hosts the page. "macos" is Hivemind.app on the Mac, which can open Terminal.app and start Hivemind
- * Server; "ios" is the iPhone/iPad app, whose terminals run on the Mac and show only in the page. The iOS app names
- * it in its answer to ready (a "ready" native command) and in every terminal-status; the Mac app predates both.
- */
-export type NativePlatform = "macos" | "ios";
-
-/**
- * The platform the app names. Hivemind.app on the Mac predates the field, so an absent one is "macos";
- * any other value is a device that is not the Mac and is offered nothing that runs on the Mac's desktop.
- */
-export function nativePlatform(value: unknown): NativePlatform {
-  return value === undefined || value === null || value === "macos" ? "macos" : "ios";
-}
-
-let reported: NativePlatform | null = null;
-const platformListeners = new Set<(platform: NativePlatform) => void>();
-const reportPlatform = (platform: NativePlatform) => {
-  reported = platform;
-  for (const listener of platformListeners) listener(platform);
-};
-
-/**
- * The platform the app named in its answer to ready, or null before one (always, from Hivemind.app on the Mac).
- * The terminal hub starts from it, so a sheet opened after the answer never shows the Mac's actions on a device.
- */
-export const reportedNativePlatform = () => reported;
-
-/** Calls `listener` with every platform the app reports from now on; returns the unsubscribe. */
-export function onNativePlatform(listener: (platform: NativePlatform) => void): () => void {
-  platformListeners.add(listener);
-  return () => { platformListeners.delete(listener); };
-}
-
-/** Tests only: forget the reported platform. */
-export function resetNativePlatform() { reported = null; }
-
-/**
- * Which app hosts the page, kept current: null in a browser; inside an app the platform it reported, "macos" until it
- * reports one (Hivemind.app on the Mac never does). Follows a ready answer that arrives after the first render.
- */
-export function useNativePlatform(win?: unknown): NativePlatform | null {
-  const [platform, setPlatform] = useState<NativePlatform | null>(() => inNativeApp(win) ? reported ?? "macos" : null);
-  useEffect(() => {
-    if (!inNativeApp(win)) return;
-    setPlatform(reported ?? "macos");
-    return onNativePlatform(setPlatform);
-  }, [win]);
-  return platform;
-}
-
-/** Asks the iPhone/iPad app to show its list of paired Macs (only it has one); false elsewhere. */
-export function switchMac(win?: unknown): boolean {
-  return postNative({ type: "switch-mac" }, win);
-}
-
 export type NativeMessage =
   | { type: "ready" }
   /** `target` is the hash route the notice opens; the app hands it back as a "navigate" command on click. */
   | { type: "notify"; title: string; body: string; tag: string; target: string }
   | { type: "badge"; count: number }
-  /** The iPhone/iPad app only (Settings → Switch Mac…): show the paired Macs to pick another. */
-  | { type: "switch-mac" }
-  /**
-   * The iPhone/iPad app only: the gateway answered 401 with X-Hivemind-Device-Session: required (it forgot or expired
-   * the device session). The app renews it with its device token and installs the new cookie; the page just retries.
-   */
-  | { type: "device-session-expired" }
-  /** Native app forwards approval decisions over its verified broker and signed launcher channel. */
-  | { type: "launcher-approve"; id: string; requestId: string; templateId?: string }
-  | { type: "launcher-reject"; id: string; requestId: string }
   | TerminalMessage;
 
 /** Posts to the app; false in a browser or when WebKit refuses the message. */
@@ -137,13 +70,8 @@ export type NativeCommandHandlers = {
 /** Runs one native command; false for anything unknown or malformed. */
 export function runNativeCommand(detail: unknown, handlers: NativeCommandHandlers): boolean {
   if (!detail || typeof detail !== "object") return false;
-  const { command, hash, platform } = detail as { command?: unknown; hash?: unknown; platform?: unknown };
+  const { command, hash } = detail as { command?: unknown; hash?: unknown };
   switch (command) {
-    // The iOS app's answer to the page's ready (Hivemind.app on the Mac sends none): which app hosts the page.
-    case "ready":
-      if (typeof platform !== "string") return false;
-      reportPlatform(nativePlatform(platform));
-      return true;
     case "jump": handlers.jump(); return true;
     case "for-you": handlers.forYou(); return true;
     case "new-channel": handlers.newChannel(); return true;
@@ -187,6 +115,9 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 /** What the connect screen's Start Hivemind Server opens; the app intercepts it from the page too and cancels the navigation. */
 export const SERVER_START_URL = "hivemind-server://start";
 
+/** Asks Hivemind Server to show its Hosts log (Needs you's host card); the app forwards it there. It changes nothing. */
+export const SERVER_HOSTS_LOG_URL = "hivemind-server://hosts-log";
+
 /** How the page opens a URL the app intercepts. Tests, which have no app to cancel it, replace `open`. */
 export const appLinks = { open(url: string) { window.location.assign(url); } };
 
@@ -204,10 +135,23 @@ export function startHivemindServer(win?: unknown): boolean {
   }
 }
 
+/**
+ * Asks Hivemind Server, through Hivemind.app, to show its Hosts log, as the Hosts menu's Show Hosts Log does. False in
+ * a browser, which is never offered it.
+ */
+export function showHostsLog(win?: unknown): boolean {
+  if (!nativeBridge(win)) return false;
+  try {
+    appLinks.open(SERVER_HOSTS_LOG_URL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // Terminals (the apps only; docs/terminal-broker.md#bridge). Agents launched
 // from Hivemind run in tmux sessions that Hivemind Server.app's broker owns on
-// the Mac; the app relays these messages to it, over a Unix socket on the Mac
-// and through the remote gateway on iOS (docs/remote-access.md). The page side
+// the Mac; the app relays these messages to it over a Unix socket. The page side
 // (requests, streams, the session list) is web/use-terminal.ts.
 
 /** The DOM event terminal events arrive as: CustomEvent with detail {type, …}. */
@@ -223,24 +167,6 @@ export const BROKER_UNAVAILABLE_HINT = "Start Hivemind Server to use terminals";
  */
 export const SERVER_UNVERIFIED_HINT =
   "Terminals are off in this window: Hivemind couldn't verify that Hivemind Server started this server. Start the server from Hivemind Server, then reload.";
-/** The same two hints on a device: tmux and the broker are the Mac's, and the device cannot start either. */
-export const REMOTE_TMUX_INSTALL_HINT = `Install tmux on your Mac: ${TMUX_INSTALL_COMMAND}`;
-export const REMOTE_BROKER_UNAVAILABLE_HINT = "Terminals need Hivemind Server running on your Mac";
-
-/** Terminal.app (Open in Terminal) and Start Hivemind Server exist only for the page in Hivemind.app on the Mac. */
-export const onMacDesktop = (platform: NativePlatform | null) => platform === "macos";
-
-export const brokerUnavailableHint = (platform: NativePlatform | null) =>
-  platform === "ios" ? REMOTE_BROKER_UNAVAILABLE_HINT : BROKER_UNAVAILABLE_HINT;
-export const tmuxInstallHint = (platform: NativePlatform | null) => platform === "ios" ? REMOTE_TMUX_INSTALL_HINT : TMUX_INSTALL_HINT;
-/**
- * Broker `unverified` on a device: the Mac's Hivemind Server could not verify its local terminal broker
- * (docs/remote-access.md#verified-server), so the gateway does not carry terminals.
- */
-export const REMOTE_SERVER_UNVERIFIED_HINT =
-  "Terminals are off: Hivemind Server on your Mac couldn't verify its terminal broker. Restart Hivemind Server on your Mac.";
-export const serverUnverifiedHint = (platform: NativePlatform | null) =>
-  platform === "ios" ? REMOTE_SERVER_UNVERIFIED_HINT : SERVER_UNVERIFIED_HINT;
 
 /** The broker's limits (HivemindKit BrokerLimits); the app drops a message that breaks any. */
 export const TERMINAL_BROKER_LIMITS = {
@@ -250,27 +176,8 @@ export const TERMINAL_BROKER_LIMITS = {
   requestBytes: 1024 * 1024,
 } as const;
 
-/**
- * Environment variables a launch hands its agent without argv (HivemindKit LaunchSecrets): today only OpenCode's
- * OPENCODE_API_KEY, read by its opencode-go and opencode (Zen) providers. Pasted per launch and never saved; see
- * docs/terminal-broker.md#launch-secrets.
- */
-export type TerminalLaunchSecrets = { OPENCODE_API_KEY: string };
-
-/** The only secret names the app and the broker take; any other drops the whole message. */
-export const TERMINAL_SECRET_NAMES: readonly (keyof TerminalLaunchSecrets)[] = ["OPENCODE_API_KEY"];
-/** Bytes of one secret value, at most (HivemindKit LaunchSecrets.maxValueBytes). */
-export const TERMINAL_SECRET_MAX_BYTES = 512;
-/** 1–512 printable ASCII characters: no space, tab, newline, NUL or anything outside ASCII. */
+/** A template secret's value (HivemindKit TemplateSecretValue): 1–512 printable ASCII characters, no space, tab, newline or NUL. */
 const SECRET_VALUE = /^[\x21-\x7e]{1,512}$/;
-
-export const OPENCODE_API_KEY_PROBLEM =
-  `The OpenCode Go API key must be at most ${TERMINAL_SECRET_MAX_BYTES} printable characters, without spaces or line breaks`;
-
-/** Why the app would refuse this secret value, or null. Never quotes the value. */
-export function terminalSecretProblem(value: string): string | null {
-  return SECRET_VALUE.test(value) ? null : OPENCODE_API_KEY_PROBLEM;
-}
 
 /** One agent session to start, or reuse when it already runs (the same project + agent). */
 export type TerminalSessionLaunch = {
@@ -282,7 +189,7 @@ export type TerminalSessionLaunch = {
   title: string;
   /** Absolute, "~" or "~/…"; null or absent: the home folder. */
   cwd?: string | null;
-  /** Shell text run by /bin/zsh -lic in the folder, as Copy would copy it (without its cd). */
+  /** Shell text run by /bin/zsh -lic in the folder. */
   command: string;
   /**
    * The session the agent last reported (agent.terminalSession): the broker reuses it while it runs, so an agent
@@ -290,20 +197,16 @@ export type TerminalSessionLaunch = {
    */
   session?: string | null;
   /**
-   * Handed to the agent's shell through a private file, never argv, and never saved. Ignored when the launch reuses a
-   * running session (nothing is started). Never part of the copied command.
-   */
-  secrets?: TerminalLaunchSecrets;
-  /**
-   * The sheet's Environment variables (src/shared/launch-environment.ts), handed to the agent's shell through the
-   * same private file as `secrets`, never argv. Ignored when the launch reuses a running session. Absent when none.
+   * The sheet's Environment variables (src/shared/launch-environment.ts), handed to the agent's shell through a
+   * private file, never argv. Ignored when the launch reuses a running session. Absent when none.
    */
   environment?: Record<string, string>;
   /** The worker template launched: Hivemind Server adds the template's secrets from its Keychain (docs/terminal-broker.md#template-secrets). */
   template?: string;
   /**
    * The account the server resolved for this launch (docs/accounts.md), paths as stored: the broker expands their
-   * `~/`. Ignored when the launch reuses a running session, which keeps its account. Absent: no account.
+   * `~/`. Its `command`, when it names one, is the word `command` above runs (docs/accounts.md#command). Ignored when
+   * the launch reuses a running session, which keeps its account. Absent: no account.
    */
   account?: LaunchAccount;
   /**
@@ -331,8 +234,11 @@ export type TerminalMessage =
    * more than 1 MiB of a window's output is not acked, and reads again at 256 KiB (HivemindKit TerminalOutputFlow).
    */
   | { type: "terminal-ack"; stream: number; bytes: number }
-  /** Answered with terminal-killed. The page confirms with the user first. */
-  | { type: "terminal-kill"; id?: string; session: string }
+  /**
+   * Answered with terminal-killed. The page confirms with the user first. With `expect`, only that exact session (its
+   * host, null for this Mac, and tmux creation time, as listed): one replaced meanwhile is refused with no-such-session.
+   */
+  | { type: "terminal-kill"; id?: string; session: string; expect?: { host: string | null; createdAt: number } }
   /**
    * Terminate all: 1–24 sessions (TERMINAL_BROKER_LIMITS.kills), killed one after another and counted as one request
    * against the app's kill throttle. Answered once, with terminal-killed carrying `sessions` and `errors`.
@@ -356,8 +262,32 @@ export type TerminalMessage =
    * its login there is checked against this Mac's.
    */
   | { type: "account-prepare"; id: string; account: LaunchAccount; host?: string }
-  /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found. */
-  | { type: "conversations-find"; id: string; host: string; agents: ConversationAgent[] }
+  /**
+   * Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no `host` on this Mac, which
+   * the agent panel asks for its conversation's size (docs/terminal-broker.md#conversation-size); answered with
+   * conversations-found. `homes`: account homes the scan reads besides `~/.claude*` and `~/.codex*`. With the catalog's
+   * `accounts`, each conversation names the ones whose config folder holds it there; `since` (Unix ms) looks further
+   * back than the last week (restart recovery).
+   */
+  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[]; homes?: ConversationHome[];
+      accounts?: ConversationAccount[]; since?: number }
+  /** The sessions a restart took (docs/terminal-broker.md#restart-recovery); answered with recovery. */
+  | { type: "recovery-list"; id: string }
+  /** Human resumed or dismissed these lost sessions (1–64 names); answered with recovery, what is left. */
+  | { type: "recovery-dismiss"; id: string; sessions: string[] }
+  /**
+   * Clone a project folder missing on a remote host from this Mac's origin, once Human confirmed it
+   * (docs/remote-hosts.md#launch): answered with project-cloned or terminal-error, its progress coming as clone-progress
+   * with the same id.
+   */
+  | { type: "project-clone"; id: string; host: string; cwd: string }
+  /** Stop that clone: the host stops it and removes what it cloned. */
+  | { type: "project-clone-cancel"; id: string }
+  /**
+   * Needs you's Retry of one remote host (docs/needs-you.md): a failed list is asked again over its connection, a host
+   * that cannot be reached reconnects. Answered with host-retried.
+   */
+  | { type: "host-retry"; id: string; host: string }
   /**
    * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 right after the user's
    * copy gesture in that view (web/terminal-clipboard.ts): Hivemind.app puts it on the Mac's clipboard. Never relayed
@@ -388,15 +318,27 @@ export type TerminalSessionInfo = {
   host?: string;
 };
 
-export type TerminalLaunchFailure = { index: number; code: string; message: string };
+/** A project folder missing on a remote host, which a clone from this Mac's origin can fill (code clone-required). */
+export type CloneOffer = { host: string; cwd: string; bytes: number | null };
+export type TerminalLaunchFailure = { index: number; code: string; message: string; clone?: CloneOffer };
+/** A session a restart took (HivemindKit RecordedSession): where it ran, and the account it started under, when known. */
+export type RecoveredSession = {
+  name: string;
+  project: string | null;
+  agent: string | null;
+  host?: string;
+  account?: string;
+  driver?: "codex" | "claude";
+  /** Unix ms. */
+  createdAt: number;
+  lostAt?: number;
+};
 /** A session of a batch terminal-kill that did not end; `code` no-such-session when it had already gone. */
 export type TerminalKillFailure = { session: string; code: string; message: string };
 
 /** App → page, as the detail of a TERMINAL_EVENT. */
 export type TerminalEvent =
-  /** `platform` is absent from Hivemind.app on the Mac, which predates it; nativePlatform reads that as "macos". */
-  | { type: "terminal-status"; tmux: "available" | "missing" | "unknown"; broker: "connected" | "connecting" | "unavailable" | "unverified";
-      platform: NativePlatform }
+  | { type: "terminal-status"; tmux: "available" | "missing" | "unknown"; broker: "connected" | "connecting" | "unavailable" | "unverified" }
   | { type: "sessions"; items: TerminalSessionInfo[] }
   /** names[i] is launches[i]'s session, or null when it failed (see errors). */
   | { type: "terminal-launched"; id: string | null; names: (string | null)[]; created: string[]; errors: TerminalLaunchFailure[] }
@@ -409,12 +351,18 @@ export type TerminalEvent =
   | { type: "terminal-killed"; id: string | null; sessions: string[]; errors: TerminalKillFailure[] }
   /** A template's secret names, answering a template-secrets-* message. */
   | { type: "template-secrets"; id: string | null; template: string; names: string[] }
-  /** The broker relayed a signed Human decision to the launcher channel. */
-  | { type: "launcher-decided"; id: string; requestId: string; action: "approve" | "reject" }
   /** The answer to account-prepare: `error` (never a token or file contents) exactly when not `ok`. */
   | { type: "account-prepared"; id: string | null; ok: boolean; loggedIn: boolean; error?: string }
-  /** The answer to conversations-find: each agent's last conversation on the host, by agent id, carrying the host. */
+  /** The answer to conversations-find: each agent's last conversation, by agent id; a host's carries the host, this Mac's none. */
   | { type: "conversations-found"; id: string | null; conversations: Record<string, CliConversation> }
+  /** The sessions a restart took: answering recovery-list or recovery-dismiss, or pushed (id null) when they change. */
+  | { type: "recovery"; id: string | null; items: RecoveredSession[] }
+  /** The answer to project-clone: the folder is there now. */
+  | { type: "project-cloned"; id: string | null; host: string; cwd: string }
+  /** A line of a project-clone's progress. */
+  | { type: "clone-progress"; id: string; text: string }
+  /** The answer to host-retry. */
+  | { type: "host-retried"; id: string | null; host: string }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
 
@@ -438,14 +386,49 @@ function sessionInfo(value: unknown): TerminalSessionInfo | null {
 
 const CLIS = new Set(["claude", "codex", "cursor"]);
 
-/** A host's conversation as the app relays it (HivemindKit BrokerConversation), or null. */
-function hostConversation(value: unknown): CliConversation | null {
+/**
+ * A conversation as the app relays it (HivemindKit BrokerConversation), or null: a host's with its `host`, this Mac's
+ * with none; `size` in whole bytes when the scan gave one.
+ */
+function brokerConversation(value: unknown): CliConversation | null {
   if (!isRecord(value)) return null;
-  const { cli, software, id, cwd, at, host } = value;
+  const { cli, software, id, cwd, at, host, size, folder, accounts } = value;
   if (typeof cli !== "string" || !CLIS.has(cli) || typeof software !== "string" || !software || typeof id !== "string" || !id) return null;
   if (!(cwd === null || typeof cwd === "string") || typeof at !== "number" || !Number.isFinite(at)) return null;
-  if (typeof host !== "string" || !HOST_ID_PATTERN.test(host)) return null;
-  return { cli: cli as CliConversation["cli"], software, id, cwd, at, host };
+  if (host !== undefined && host !== null && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
+  if (size !== undefined && size !== null && (!Number.isSafeInteger(size) || (size as number) < 0)) return null;
+  if (folder !== undefined && typeof folder !== "string") return null;
+  if (accounts !== undefined && !(Array.isArray(accounts) && accounts.length <= MAX_CONVERSATION_ACCOUNTS &&
+      accounts.every(item => typeof item === "string" && item))) return null;
+  return { cli: cli as CliConversation["cli"], software, id, cwd, at,
+    ...(typeof size === "number" ? { size } : {}), ...(typeof host === "string" ? { host } : {}),
+    ...(typeof folder === "string" ? { folder } : {}), ...(Array.isArray(accounts) ? { accounts: accounts as string[] } : {}) };
+}
+
+/** A clone-required failure's offer, or null when it is malformed; undefined when there is none. */
+function cloneOffer(value: unknown): CloneOffer | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { host, cwd, bytes } = value;
+  if (typeof host !== "string" || !HOST_ID_PATTERN.test(host) || typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+  if (!(bytes === null || bytes === undefined || (typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0))) return null;
+  return { host, cwd, bytes: typeof bytes === "number" ? bytes : null };
+}
+
+/** A lost session as the app relays it (HivemindKit RecordedSession), or null. */
+function recoveredSession(value: unknown): RecoveredSession | null {
+  if (!isRecord(value)) return null;
+  const name = terminalSessionName(value.name);
+  const project = nullableString(value.project);
+  const agent = nullableString(value.agent);
+  const { host, account, driver, createdAt, lostAt } = value;
+  if (!name || project === undefined || agent === undefined || typeof createdAt !== "number" || !Number.isFinite(createdAt)) return null;
+  if (host !== undefined && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
+  if (account !== undefined && (typeof account !== "string" || !account)) return null;
+  if (driver !== undefined && driver !== "codex" && driver !== "claude") return null;
+  if (lostAt !== undefined && (typeof lostAt !== "number" || !Number.isFinite(lostAt))) return null;
+  return { name, project, agent, createdAt, ...(typeof host === "string" ? { host } : {}), ...(typeof account === "string" ? { account } : {}),
+    ...(driver ? { driver } : {}), ...(typeof lostAt === "number" ? { lostAt } : {}) };
 }
 
 /** A worker template's id as the server issues it (crypto.randomUUID). */
@@ -454,7 +437,7 @@ const TEMPLATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 /** Why a template secret's name would be refused (the app's TemplateSecrets.isValidName), or null. */
 export const templateSecretNameProblem = workerSecretNameProblem;
 
-/** Why the app would refuse a template secret's value (the OpenCode Go API key's rule), or null. Never quotes it. */
+/** Why the app would refuse a template secret's value, or null. Never quotes it. */
 export function templateSecretValueProblem(value: string): string | null {
   return SECRET_VALUE.test(value) ? null : "A secret is 1–512 printable ASCII characters, without spaces.";
 }
@@ -469,7 +452,7 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       const { tmux, broker } = detail;
       if (tmux !== "available" && tmux !== "missing" && tmux !== "unknown") return null;
       if (broker !== "connected" && broker !== "connecting" && broker !== "unavailable" && broker !== "unverified") return null;
-      return { type: "terminal-status", tmux, broker, platform: nativePlatform(detail.platform) };
+      return { type: "terminal-status", tmux, broker };
     }
     case "sessions": {
       if (!Array.isArray(detail.items)) return null;
@@ -481,9 +464,12 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       if (!Array.isArray(names) || !names.every(name => name === null || terminalSessionName(name))) return null;
       if (!Array.isArray(created) || !created.every(name => terminalSessionName(name))) return null;
       if (!Array.isArray(errors) || !errors.every(e => isRecord(e) && Number.isInteger(e.index) &&
-          typeof e.code === "string" && typeof e.message === "string")) return null;
+          typeof e.code === "string" && typeof e.message === "string" && cloneOffer(e.clone) !== null)) return null;
       return { type: "terminal-launched", id, names: names as (string | null)[], created: created as string[],
-        errors: (errors as TerminalLaunchFailure[]).map(({ index, code, message }) => ({ index, code, message })) };
+        errors: (errors as TerminalLaunchFailure[]).map(({ index, code, message, clone }) => {
+          const offer = cloneOffer(clone);
+          return { index, code, message, ...(offer ? { clone: offer } : {}) };
+        }) };
     }
     case "terminal-attached": {
       const session = terminalSessionName(detail.session);
@@ -515,10 +501,6 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       if (!Array.isArray(names) || !names.every(name => typeof name === "string" && templateSecretNameProblem(name) === null)) return null;
       return { type: "template-secrets", id, template, names: names as string[] };
     }
-    case "launcher-decided":
-      return id !== null && typeof detail.requestId === "string" && detail.requestId.length > 0 &&
-        (detail.action === "approve" || detail.action === "reject")
-        ? { type: "launcher-decided", id, requestId: detail.requestId, action: detail.action } : null;
     case "account-prepared": {
       const { ok, loggedIn, error } = detail;
       if (typeof ok !== "boolean" || typeof loggedIn !== "boolean") return null;
@@ -527,10 +509,22 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
     }
     case "conversations-found": {
       if (!isRecord(detail.conversations)) return null;
-      const entries = Object.entries(detail.conversations).map(([agent, value]) => [agent, hostConversation(value)] as const);
+      const entries = Object.entries(detail.conversations).map(([agent, value]) => [agent, brokerConversation(value)] as const);
       if (!entries.every(([, value]) => value !== null)) return null;
       return { type: "conversations-found", id, conversations: Object.fromEntries(entries) as Record<string, CliConversation> };
     }
+    case "recovery": {
+      if (!Array.isArray(detail.items)) return null;
+      const items = detail.items.map(recoveredSession);
+      return items.every(item => item !== null) ? { type: "recovery", id, items: items as RecoveredSession[] } : null;
+    }
+    case "project-cloned":
+      return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) && typeof detail.cwd === "string"
+        ? { type: "project-cloned", id, host: detail.host, cwd: detail.cwd } : null;
+    case "clone-progress":
+      return id && typeof detail.text === "string" ? { type: "clone-progress", id, text: detail.text } : null;
+    case "host-retried":
+      return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) ? { type: "host-retried", id, host: detail.host } : null;
     case "terminal-error": {
       const stream = nullableStream(detail.stream);
       return typeof detail.code === "string" && typeof detail.message === "string" && stream !== undefined
@@ -596,15 +590,17 @@ const ACCOUNT_ID_MAX_BYTES = 64;
 /** Why the app would refuse a launch's or a Prepare's account (HivemindKit LaunchAccount.validate), or null. */
 export function launchAccountProblem(value: unknown): string | null {
   if (!isRecord(value)) return "Not a Codex or Claude account";
-  const { id, driver, label, homePath, shadowPath } = value;
+  const { id, driver, label, homePath, shadowPath, command } = value;
   if (typeof id !== "string" || !id || utf8Length(id) > ACCOUNT_ID_MAX_BYTES || typeof driver !== "string" ||
       !(ACCOUNT_DRIVERS as readonly string[]).includes(driver) || typeof label !== "string" ||
-      typeof homePath !== "string" || typeof shadowPath !== "string") return "Not a Codex or Claude account";
+      typeof homePath !== "string" || typeof shadowPath !== "string" ||
+      (command !== undefined && typeof command !== "string")) return "Not a Codex or Claude account";
   // UTF-16 code units, as the app counts them.
   if (!label.trim() || label.length > ACCOUNT_LIMITS.label) return `An account's label is 1–${ACCOUNT_LIMITS.label} characters`;
-  // The paths, then the catalog's own rule left: a shadow is not the shared tree.
+  // The paths, then the catalog's own rule left: a shadow is not the shared tree. Then the command, when it names one.
   const problem = accountPathProblem(homePath) ?? accountPathProblem(shadowPath) ??
-    accountSpecSchema.safeParse({ driver, label, homePath, shadowPath }).error?.issues[0]?.message;
+    accountSpecSchema.safeParse({ driver, label, homePath, shadowPath }).error?.issues[0]?.message ??
+    accountCommandProblem(command ?? "");
   return problem ? `The account ${label}: ${problem}` : null;
 }
 
@@ -621,20 +617,8 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
     }
     if ([...launch.title].length > limits.titleChars || launch.title.includes("\0")) return "The title is too long";
     if (!launch.command.trim() || launch.command.includes("\0")) return "The command is empty";
-    if (utf8Length(launch.command) > limits.commandBytes) return "The command is too long to launch; copy it instead";
+    if (utf8Length(launch.command) > limits.commandBytes) return "The command is too long to launch";
     if (launch.session != null && !terminalSessionName(launch.session)) return "Not a Hivemind session";
-    if (launch.secrets !== undefined) {
-      const secrets = launch.secrets as unknown;
-      if (!isRecord(secrets)) return "Launch secrets must be an object";
-      const names = Object.keys(secrets);
-      if (names.length === 0 || names.some(name => !(TERMINAL_SECRET_NAMES as readonly string[]).includes(name))) {
-        return "Only an OpenCode Go API key can be passed to a launch";
-      }
-      for (const name of names) {
-        const value = secrets[name];
-        if (typeof value !== "string" || terminalSecretProblem(value)) return OPENCODE_API_KEY_PROBLEM;
-      }
-    }
     if (launch.environment !== undefined) {
       const problem = launchEnvironmentProblem(launch.environment);
       if (problem) return problem;
@@ -661,8 +645,8 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
 
 /** The launches as a terminal-launch message carries them: absent fields left out. */
 export function terminalLaunchItems(launches: readonly TerminalSessionLaunch[]) {
-  return launches.map(({ project, agent, title, cwd, command, session, secrets, environment, template, account, host }) =>
-    ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}), ...(secrets ? { secrets } : {}),
+  return launches.map(({ project, agent, title, cwd, command, session, environment, template, account, host }) =>
+    ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}),
       ...(environment ? { environment } : {}), ...(template ? { template } : {}), ...(account ? { account } : {}),
       ...(host ? { host } : {}) }));
 }

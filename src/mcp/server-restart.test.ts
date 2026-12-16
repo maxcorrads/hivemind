@@ -17,7 +17,7 @@ async function fixture(t: TestContext) {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-restart-mcp-"));
   const database = path.join(dir, "hive.db");
-  let hive = new Hive(database), server = startServer({ hive, port: 0, telegram: false });
+  let hive = new Hive(database), server = startServer({ hive, port: 0 });
   const port = await server.ready;
   const client = new Client({ name: "restart-fixture", version: "1" });
   const transport = new StdioClientTransport({ command: process.execPath,
@@ -54,7 +54,7 @@ async function fixture(t: TestContext) {
     get hive() { return hive; }, client, raw, call, worker, channel, task: task.task, observeWait,
     async stop() { await server.shutdown(); hive.close(); },
     reopen() { hive = new Hive(database); },
-    async start() { server = startServer({ hive, port, telegram: false }); await server.ready; },
+    async start() { server = startServer({ hive, port }); await server.ready; },
     post(body: string) { return hive.messages.postMessage(hive.identity.getAgent("human"), { channel: channel.id, body }); },
   };
 }

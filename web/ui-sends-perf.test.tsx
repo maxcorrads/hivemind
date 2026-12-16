@@ -136,12 +136,12 @@ test('a failed send keeps the draft; Send is disabled while a send is in flight'
 test('mention autocomplete: arrows move, Enter/Tab insert, Escape closes, Enter sends only when closed and not composing', async t => {
   const sent: string[] = [];
   const f = mount(t);
-  const agents = [agent('Ada'), agent('Adrian', 'brain'), agent('Adfeed', 'bot'), agent('Bob')];
+  const agents = [agent('Ada'), agent('Adrian', 'brain'), agent('Bob')];
   await f.render(<Composer agents={agents} placeholder="Message" onSend={async body => { sent.push(body); return true; }} />);
   await f.type('Hi @');
-  assert.deepEqual(f.hints().map(h => h.text), ['@Adaworker', '@Adrianbrain', '@Bobworker'], 'a bare @ offers every non-bot');
+  assert.deepEqual(f.hints().map(h => h.text), ['@Adaworker', '@Adrianbrain', '@Bobworker'], 'a bare @ offers everyone');
   await f.type('Hi @Ad');
-  assert.deepEqual(f.hints(), [{ text: '@Adaworker', active: true }, { text: '@Adrianbrain', active: false }], 'bots are never offered');
+  assert.deepEqual(f.hints(), [{ text: '@Adaworker', active: true }, { text: '@Adrianbrain', active: false }]);
   assert.equal(f.textarea().getAttribute('aria-activedescendant'), f.host.querySelector('[role="option"][aria-selected="true"]')!.id);
   assert.equal(await f.key('ArrowDown'), true);
   assert.deepEqual(f.hints().map(h => h.active), [false, true]);
@@ -238,8 +238,8 @@ test('typing re-renders only the composer; a live update re-renders only the cha
     update = setPane;
     const channelPane = { pane, setPane, channelStream: useRef(null), channelJournal: useRef(null),
       loadChannel: async () => {} } as unknown as ChannelPane;
-    return <ChannelDesk channelId={channel.id} activeChannel={channel} agents={[]} roomAgents={[]} channel={channelPane}
-      threadPaneId={null} stickBottom={useRef(true)} threadOpenAnchor={useRef(null)} go={go} roomTick={0}
+    return <ChannelDesk channelId={channel.id} activeChannel={channel} agents={[]} projectAgents={[]} channel={channelPane}
+      threadPaneId={null} stickBottom={useRef(true)} threadOpenAnchor={useRef(null)} go={go} channelTick={0}
       onInvite={go} onBack={go} compose={compose} setErr={go} onMarkUnread={async () => {}} />;
   }
   await f.render(<Desk />);

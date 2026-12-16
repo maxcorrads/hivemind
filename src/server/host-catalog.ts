@@ -9,10 +9,17 @@ import { hostCatalogSchema, type HostCatalogEntry } from "../shared/hosts.ts";
  */
 export class HostCatalog {
   private hosts: readonly HostCatalogEntry[] = [];
+  private reported = false;
 
   /** Replaces the catalog with `raw`, a `PUT /api/launcher/hosts` body; refused whole when it does not validate. */
   replace(raw: unknown): void {
     this.hosts = validated(hostCatalogSchema, raw).hosts.map(host => ({ ...host }));
+    this.reported = true;
+  }
+
+  /** True once Server.app sent a catalog to this server (it sends none while it has no host). */
+  get known(): boolean {
+    return this.reported;
   }
 
   list(): HostCatalogEntry[] {

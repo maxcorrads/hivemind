@@ -36,17 +36,16 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.controller.launch()
     model.terminals.start()
     model.hosts.start()
-    model.approvalNotifier.install()
     model.launcher.serverChanged()
     model.usage.serverChanged()
-    model.remote.startIfEnabled()
-    #if DEBUG
-    DebugPairingHook.install(model.remote)
-    #endif
+    model.needsYouNotifier.install()
+    model.needsYou.start()
+    model.sessionReport.serverChanged()
   }
 
-  /// hivemind-server://start from Hivemind.app's connect screen. Anything
-  /// else is ignored (ServerAppURLCommand).
+  /// hivemind-server://start from Hivemind.app's connect screen, and
+  /// hivemind-server://hosts-log from Needs you's host card. Anything else is
+  /// ignored (ServerAppURLCommand).
   @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
     guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
           let command = ServerAppURLCommand(string: string) else { return }
@@ -54,6 +53,8 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     case .start:
       // A launch by this URL starts the server in applicationDidFinishLaunching.
       if launched { model.start() }
+    case .hostsLog:
+      model.showHostsLog()
     }
   }
 
@@ -62,10 +63,11 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
   /// its PTY children at once; tmux sessions (and the agents in them) keep
   /// running, on this Mac and on the hosts, whose SSH masters end at once.
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-    model.remote.stop()
     model.hosts.stop()
     model.launcher.stop()
     model.usage.stop()
+    model.needsYou.stop()
+    model.sessionReport.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild else {
@@ -99,7 +101,6 @@ private struct ServerMenu: View {
     Text(status.title)
     if let detail = status.detail { Text(detail) }
     Text(model.terminalsStatus.title)
-    if model.remote.isEnabled { Text(model.remote.status.title) }
     if let hosts = model.hosts.summary { Text(hosts) }
     Divider()
     Button("Open Hivemind") { model.openHivemind() }
@@ -131,7 +132,6 @@ private struct ServerMenu: View {
     Button("Install Command-Line Tool…") { model.installCommandLineTool() }
       .disabled(!model.canInstallCommandLineTool)
     Divider()
-    RemoteAccessMenu(model: model)
     HostsMenu(model: model)
     Divider()
     Button("About Hivemind Server") { model.showAbout() }
@@ -142,7 +142,8 @@ private struct ServerMenu: View {
 
 /// Remote hosts (docs/remote-hosts.md): each one's status, Reconnect and Remove, and Add Host.
 private struct HostsMenu: View {
-  // Observed like RemoteAccessMenu: HostsService reports changes through the model's objectWillChange.
+  // Observed like ServerMenu: a plain HostsService reference never changes, so SwiftUI would skip re-rendering
+  // this submenu and keep showing the state from launch. HostsService reports changes through the model's objectWillChange.
   @ObservedObject var model: ServerMenuModel
 
   var body: some View {
@@ -164,28 +165,6 @@ private struct HostsMenu: View {
       Button("Add Host…") { model.addHost() }
         .disabled(!hosts.canAdd)
       Button("Show Hosts Log") { model.showHostsLog() }
-    }
-  }
-}
-
-/// Remote access for paired iPhones and iPads (docs/remote-access.md).
-private struct RemoteAccessMenu: View {
-  // Observed like ServerMenu: a plain RemoteAccessService reference never changes, so SwiftUI would
-  // skip re-rendering this submenu and keep showing the state from launch (toggle unchecked, Pair
-  // a Device… disabled). RemoteAccessService reports changes through the model's objectWillChange.
-  @ObservedObject var model: ServerMenuModel
-
-  var body: some View {
-    let remote = model.remote
-    Toggle("Remote Access", isOn: Binding(get: { remote.isEnabled }, set: { remote.setEnabled($0) }))
-    Button("Pair a Device…") { remote.openPairing() }
-      .disabled(!remote.canPair)
-    Button("Devices (\(remote.deviceList.count))…") { remote.showDevices() }
-    Menu("Remote Access Settings") {
-      Button("Port: \(remote.port.description)…") { remote.changePort() }
-      Button("Show Remote Access Log") { remote.showLog() }
-      Divider()
-      Button("Reset Identity…") { remote.resetIdentity() }
     }
   }
 }

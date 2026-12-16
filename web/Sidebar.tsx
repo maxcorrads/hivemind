@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
+import { BellRing, ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
 import { isLiveSearchQuery } from "../src/shared/search-query.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
@@ -17,10 +17,7 @@ import type { ProjectSheets } from "./use-sheets.ts";
 type AgentActions = {
   onAgent: (agent: Agent) => void;
   onOpenPanel: (agent: Agent) => void;
-  onCreateBot: (projectId: string) => void;
-  onManageBot: (agent: Agent) => void;
   onAskAgent: (name: string, kind: "clear" | "remove") => void;
-  onSetLaunchMode?: (agent: Agent, mode: "approval" | "auto") => Promise<void>;
 };
 
 /**
@@ -30,7 +27,7 @@ type AgentActions = {
  * connection state. Settings sits at the foot of the project rail, or in the top bar.
  */
 export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearchNow, onLaunch, selectedProject,
-  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, onUnread,
+  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, needsYou = 0, onUnread,
   resizable, threadOpen }: {
   snap: Snapshot;
   sel: Sel;
@@ -50,6 +47,8 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
   dms: DmNav;
   agentActions: AgentActions;
   agentWork: Record<string, AgentWork>;
+  /** What waits for Human across every project (Needs you). */
+  needsYou?: number;
   onUnread: (channelId: string) => void;
   resizable?: boolean;
   threadOpen?: boolean;
@@ -115,6 +114,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
               {tools}
             </div>
             {find}
+            <NeedsYouNav sel={sel} go={go} count={needsYou} />
             <div className="group-h">
               <span>No projects.</span>
               <button type="button" className="plus" onClick={() => projectSheets.setCreatingProject(true)} title="New project"
@@ -129,11 +129,11 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
             onProjectSwitcher={onProjectSwitcher}
             onSettings={() => projectSheets.editProject(project)} inboxBox={inboxBox} onNewChannel={onNewChannel}
             dms={dms} agentActions={agentActions} onLaunch={onLaunch} onUnread={onUnread}
-            agentWork={agentWork} />
+            agentWork={agentWork} needsYou={needsYou} />
         )}
       </div>
       {terminals.native && (
-        <button type="button" className="sessions-cta" data-platform={terminals.platform ?? undefined} onClick={() => setSessionsOpen(true)}
+        <button type="button" className="sessions-cta" onClick={() => setSessionsOpen(true)}
           aria-haspopup="dialog">
           <SquareTerminal size={14} aria-hidden="true" /> <span>Terminal sessions</span>
           {running > 0 && <em className="count soft" aria-label={`${running} running`}>{running}</em>}
@@ -154,6 +154,16 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
 }
 
 /** Single-sidebar layout: the current project as a card that opens the project picker, with other projects' alerts or unread. */
+/** The Needs you entry with its live count; it belongs to no project, so it is there with no project too. */
+function NeedsYouNav({ sel, go, count }: { sel: Sel; go: (sel: Sel) => void; count: number }) {
+  return <button type="button" className={`nav ${sel.kind === "needs-you" ? "active" : ""}`}
+    aria-current={sel.kind === "needs-you" ? "page" : undefined} onClick={() => go({ kind: "needs-you", project: null })}>
+    <BellRing className="nav-icon" size={15} aria-hidden="true" />
+    <span>Needs you</span>
+    {count > 0 && <em aria-label={`${count} waiting`}>{count > 99 ? "99+" : count}</em>}
+  </button>;
+}
+
 function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Project; onOpen: () => void }) {
   const online = snap.agents.filter(agent => agent.project === project.slug && agent.online
     && (agent.role === "brain" || agent.role === "worker")).length;
@@ -181,15 +191,8 @@ function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Pro
   );
 }
 
-/** "#general", or "#general +2" for a bot linked to several channels. */
-function botWhere(channels: Channel[], bot: Agent): string | undefined {
-  const linked = channels.filter(ch => ch.type !== "dm" && ch.memberIds.includes(bot.id));
-  if (!linked.length) return undefined;
-  return `#${linked[0]!.name}${linked.length > 1 ? ` +${linked.length - 1}` : ""}`;
-}
-
 function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, onNewChannel, dms,
-  agentActions, onLaunch, agentWork, onUnread }: {
+  agentActions, onLaunch, agentWork, needsYou, onUnread }: {
   project: Project;
   snap: Snapshot;
   sel: Sel;
@@ -207,6 +210,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   agentActions: AgentActions;
   onLaunch: (project: string) => void;
   agentWork: Record<string, AgentWork>;
+  needsYou: number;
   onUnread: (channelId: string) => void;
 }) {
   const { closedDms, closeDm, reopenDm, dmPicker, setDmPicker, dmPickQ, setDmPickQ, dmMenu, setDmMenu } = dms;
@@ -259,8 +263,6 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
     .sort((a, b) => a.name.localeCompare(b.name));
   const hiveAgents = (snap.agents ?? []).filter((a) => a.role === "human" || a.project === project.slug);
   const online = hiveAgents.filter(a => a.online && (a.role === "brain" || a.role === "worker")).length;
-  const botChannels = Object.fromEntries(hiveAgents.filter(a => a.role === "bot")
-    .flatMap(bot => { const where = botWhere(channels, bot); return where ? [[bot.id, where]] : []; }));
   const n = snap.mentionCounts[project.slug] ?? 0;
   const inboxActive = sel.kind === "inbox" && sel.project === project.slug;
   const tasksActive = sel.kind === "tasks" && sel.project === project.slug;
@@ -306,6 +308,8 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         </>}
       </div>
       {find}
+      {/* Needs you spans every project, so its count is the same in each project's sidebar. */}
+      <NeedsYouNav sel={sel} go={go} count={needsYou} />
       <button
         className={`nav ${inboxActive ? "active" : ""}`}
         aria-current={inboxActive ? "page" : undefined}
@@ -401,18 +405,14 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         <AgentList
           agents={hiveAgents}
           projectName={project.name}
-          onCreateBot={() => agentActions.onCreateBot(project.id)}
           onLaunch={() => onLaunch(project.slug)}
-          onManageBot={agentActions.onManageBot}
           queued={snap.queued ?? {}}
           inbox={snap.inbox}
           work={agentWork}
-          botChannels={botChannels}
           onOpen={agentActions.onAgent}
           onPanel={agentActions.onOpenPanel}
           onAskClear={(name) => agentActions.onAskAgent(name, "clear")}
           onAskRemove={(name) => agentActions.onAskAgent(name, "remove")}
-          onSetLaunchMode={agentActions.onSetLaunchMode}
         />
       </div>
     </div>

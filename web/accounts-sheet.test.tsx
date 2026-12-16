@@ -88,7 +88,8 @@ test("Human lists, adds, edits, reorders, changes the policy and removes account
   await f.type("Label", "Codex personal");
   await f.type("Shadow path", "~/.codex_personal");
   await f.submit();
-  assert.deepEqual(f.changes.splice(0), [["POST", "/api/ui/accounts", { driver: "codex", label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal" }]]);
+  assert.deepEqual(f.changes.splice(0), [["POST", "/api/ui/accounts",
+    { driver: "codex", label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal", command: "" }]]);
   assert.deepEqual(f.labels("codex"), ["Codex work", "Codex home", "Codex personal"]);
   assert.match(f.section("Codex").textContent!, /Codex personal/);
   const personal = f.hive.accounts.list().accounts.find(item => item.label === "Codex personal")!;
@@ -96,7 +97,8 @@ test("Human lists, adds, edits, reorders, changes the policy and removes account
   await f.click("Edit Codex home");
   await f.type("Label", "Codex team");
   await f.submit();
-  assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${home.id}`, { expectedRevision: 3, label: "Codex team", homePath: "~/.codex-home", shadowPath: "" }]]);
+  assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${home.id}`,
+    { expectedRevision: 3, label: "Codex team", homePath: "~/.codex-home", shadowPath: "", command: "" }]]);
   assert.equal(f.hive.accounts.get(home.id).revision, 4);
   assert.match(f.section("Codex").textContent!, /Codex team/);
 
@@ -179,6 +181,78 @@ test("the login command follows the paths typed, a bad path is refused inline, a
   assert.deepEqual(f.changes, []);
 });
 
+test("an account's Command is checked as typed, saved, shown on its row and run by its login command", async t => {
+  const f = await fixture(t);
+  const plain = f.hive.accounts.create(f.human, spec());
+  await f.render();
+  const row = (label: string) => Array.from(f.host.querySelectorAll<HTMLElement>(".accounts-list li"))
+    .find(li => li.querySelector("strong")?.textContent === label)!;
+  const command = () => Array.from(f.host.querySelectorAll("label")).find(l => l.firstChild?.textContent?.trim() === "Command")!
+    .querySelector("input")! as unknown as HTMLInputElement;
+  const save = () => f.host.querySelector<HTMLButtonElement>('form button[type="submit"]')!;
+  // An account that runs its driver's own command shows no Command on its row.
+  assert.doesNotMatch(row("Codex work").textContent!, /Command/);
+
+  await f.click("Add account", f.section("Claude"));
+  assert.equal(command().placeholder, "empty for claude, or a wrapper such as claude-work");
+  assert.match(f.host.querySelector("form")!.textContent!, /What a launch under this account runs in place of claude: a wrapper script or an alias your shell\s+knows\. Software stays claude/);
+  await f.type("Label", "Claude work");
+  // More than one plain word is refused as it is typed: nothing the shell would read as syntax reaches a launch.
+  for (const bad of ["claude work", "claude --dangerously-skip-permissions", "claude;rm -rf ~", "~/bin/claude", "$(id)"]) {
+    await f.type("Command", bad);
+    assert.match(f.host.textContent!, /Command: a command is one name or path \(letters, digits, \. _ \+ - \/\)/, bad);
+    assert.equal(command().getAttribute("aria-invalid"), "true");
+    assert.equal(save().disabled, true, bad);
+    assert.equal(f.host.querySelector(".launch-pre"), null, "no login command for a command that cannot run");
+  }
+  // A relative path would name another program in each folder it runs from: the sheet asks for the whole path.
+  await f.type("Command", "tools/claude-work");
+  assert.match(f.host.textContent!, /Command: a command is a name or an absolute path, not a relative path/);
+  assert.equal(save().disabled, true);
+  await f.submit();
+  assert.deepEqual(f.changes, [], "a bad command is never sent");
+
+  // Spaces around a good command are dropped; the login command runs it with the account's variable.
+  await f.type("Command", "  claude-work ");
+  assert.doesNotMatch(f.host.textContent!, /Command: a command/);
+  assert.equal(save().disabled, false);
+  assert.equal(f.host.querySelector(".launch-pre")!.textContent, "claude-work auth login");
+  await f.type("Home path", "~/.claude-work");
+  assert.equal(f.host.querySelector(".launch-pre")!.textContent, "mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude-work auth login");
+  await f.submit();
+  assert.deepEqual(f.changes.splice(0), [["POST", "/api/ui/accounts",
+    { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "claude-work" }]]);
+  const work = f.hive.accounts.list().accounts.find(item => item.label === "Claude work")!;
+  assert.equal(work.command, "claude-work");
+  assert.match(row("Claude work").textContent!, /Command claude-work/);
+
+  // Edit starts from the command the account names; an account on its driver's own starts empty.
+  await f.click("Edit Codex work");
+  assert.equal(command().value, "");
+  assert.equal(command().placeholder, "empty for codex, or a wrapper such as codex-work");
+  await f.type("Command", "/opt/tools/codex-work");
+  await f.submit();
+  assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${plain.id}`,
+    { expectedRevision: 1, label: "Codex work", homePath: "", shadowPath: "", command: "/opt/tools/codex-work" }]]);
+  assert.match(row("Codex work").textContent!, /Command \/opt\/tools\/codex-work/);
+
+  // Emptied, the account runs its driver's own again.
+  await f.click("Edit Claude work");
+  assert.equal(command().value, "claude-work");
+  await f.type("Command", "");
+  await f.submit();
+  assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${work.id}`,
+    { expectedRevision: 1, label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "" }]]);
+  assert.equal(f.hive.accounts.get(work.id).command, "claude");
+  assert.doesNotMatch(row("Claude work").textContent!, /Command/);
+
+  // The server's own refusal shows as text, like any other.
+  await f.click("Edit Claude work");
+  await f.type("Command", "opencode");
+  assert.match(f.host.textContent!, /Command: OpenCode is no longer supported/);
+  assert.equal(save().disabled, true);
+});
+
 test("an accounts event refreshes the open list", async t => {
   const f = await fixture(t);
   f.hive.accounts.create(f.human, spec());
@@ -257,6 +331,16 @@ test("in the app Prepare asks Hivemind Server for the row's account, shows its s
   await f.submit();
   assert.equal(status("Codex work"), null);
   assert.deepEqual(f.changes.map(change => change[0]), ["PUT"], "Prepare never goes to the server");
+
+  // An account that names its command sends it with Prepare, and its login command runs it.
+  const wrapped = f.hive.accounts.create(f.human, spec({ label: "Codex wrapped", shadowPath: "~/.codex_wrapped", command: "codex-work" }));
+  await f.render(1);
+  await f.click("Prepare Codex wrapped");
+  const last = prepares().at(-1)!;
+  assert.deepEqual(last.account, { id: wrapped.id, driver: "codex", label: "Codex wrapped", homePath: "", shadowPath: "~/.codex_wrapped", command: "codex-work" });
+  await answer({ type: "account-prepared", id: last.id, ok: true, loggedIn: false });
+  assert.equal(row("Codex wrapped").querySelector(".launch-pre")!.textContent,
+    "mkdir -p ~/.codex_wrapped && CODEX_HOME=~/.codex_wrapped CODEX_SQLITE_HOME=~/.codex codex-work -c cli_auth_credentials_store=file login");
 });
 
 test("with hosts, Prepare runs on this Mac and each online host, and lists the homes there that still need a login", async t => {

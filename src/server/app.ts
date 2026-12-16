@@ -1,8 +1,5 @@
 import os from "node:os";
 import { Readable } from "node:stream";
-import { z } from 'zod';
-import { botAccessSchema } from '../shared/bot-capabilities.ts';
-import { createBotSchema } from '../shared/bot-message.ts';
 import { Hono, type Context, type ErrorHandler } from "hono";
 import { requestJson, validateRequest } from "./api-input.ts";
 import { integerArgument, threadResponseSchema, uploadLength } from "../shared/api-contract.ts";
@@ -11,10 +8,9 @@ import { canonicalMime, isInlineMime, resolveUploadMime } from "../shared/mime.t
 import { standingOrders } from "../shared/standing-orders.ts";
 import { Hive, describeAgent } from "./hive.ts";
 import { safeFileName } from "./files.ts";
-import { telegramDestinationForSeq, loadTelegramConfig, telegramConfigKey, publicTelegramView, readTelegramFile, removeTelegramProjectSlug, writeTelegramFile, type TelegramFileInput } from "./telegram.ts";
 import { parseProjectSlug } from "../shared/project.ts";
-import { launchContext, projectBotConfigurations, saveProjectBotConfiguration, setProjectBotAvailability, botErrorMessage, callProjectBot, connectProjectBot } from "./bot-definitions.ts";
-import { BotIngressBudget, readLimitedJson, assertLocalHumanRequest, BOT_JSON_BYTES, BOT_CONFIGURATION_REQUEST_BYTES, CREDENTIAL_JSON_BYTES } from "./ingress.ts";
+import { launchContext } from "./launch-context.ts";
+import { assertLocalHumanRequest } from "./ingress.ts";
 import { ACTIVITY_REASONS, type ActivityReason } from "../shared/read-state.ts";
 import { installInstanceProof } from "./instance-proof.ts";
 import { installLauncherChannel } from "./launcher-channel.ts";
@@ -23,11 +19,8 @@ import { sendAgentMessage } from './agent-send.ts';
 import { parseByteRange } from "./byte-range.ts";
 
 export type AppHooks = {
-  /** Trusted listener origin for local bot processes and MCP clients, never proxy/request headers. */
+  /** Trusted listener origin for launched agents' MCP clients, never proxy/request headers. */
   serverOrigin?: () => string;
-  telegramRunning?: () => boolean;
-  reloadTelegram?: () => boolean | Promise<boolean>;
-  configureTelegram?: (input: TelegramFileInput) => Promise<boolean>;
   /** Hivemind Server.app's per-start secret (instance-proof.ts); null or absent answers the challenge with 404. */
   instanceSecret?: Buffer | null;
 };
@@ -75,11 +68,6 @@ export function createApp(hive: Hive, hooks: AppHooks = {}) {
 export function createApps(hive: Hive, hooks: AppHooks = {}) {
   // HTTP hosting supplies its actual bound address. Request-only apps retain their own origin.
   const serverOrigin = (requestUrl: string) => hooks.serverOrigin ? hooks.serverOrigin() : requestUrl;
-  const parseBotInput = <T>(schema: z.ZodType<T>, input: unknown): T => {
-    const parsed = schema.safeParse(input);
-    if (!parsed.success) throw new HiveError(400, 'Invalid bot request');
-    return parsed.data;
-  };
   const onError: ErrorHandler = (err, c) => {
     if (err instanceof HiveError) {
       if (err.status === 429) c.header("Retry-After", "1");
@@ -109,113 +97,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await validateRequest(c.req.raw);
     await next();
   });
-  // Register the static catalog before identity routes: a definition may be named "access".
-  ui.get("/projects/:slug/bots/catalog", c => c.json({ configurations: projectBotConfigurations(hive.home, hive.projects.getProjectBySlug(c.req.param("slug"))) }));
-  ui.patch("/projects/:slug/bots/catalog/:id", async c => {
-    const project = hive.projects.getProjectBySlug(c.req.param("slug"));
-    try {
-      return c.json({ configuration: await setProjectBotAvailability(hive.home, project, c.req.param("id"), await readLimitedJson(c.req.raw, BOT_CONFIGURATION_REQUEST_BYTES)) });
-    } catch (error) {
-      if (error instanceof HiveError) throw error;
-      throw new HiveError(400, botErrorMessage(error));
-    }
-  });
-  ui.put("/projects/:slug/bots/catalog/:id", async c => {
-    const project = hive.projects.getProjectBySlug(c.req.param("slug"));
-    try {
-      return c.json({ configuration: await saveProjectBotConfiguration(hive.home, project, serverOrigin(c.req.url), c.req.param("id"), await readLimitedJson(c.req.raw, BOT_CONFIGURATION_REQUEST_BYTES)) });
-    } catch (error) {
-      if (error instanceof HiveError) throw error;
-      throw new HiveError(400, botErrorMessage(error));
-    }
-  });
-  const botDefinition = (projectId: string, id: string) => {
-    const project = hive.projects.getProject(projectId);
-    const definition = projectBotConfigurations(hive.home, project).find(p => p.id === id);
-    if (!definition || definition.error) throw new HiveError(409, 'Bot definition is unavailable; check its configuration');
-    return { project, definition };
-  };
-  ui.get('/projects/:id/bots/:botId/access', c => c.json(hive.bots.botAccess(hive.identity.getAgent('human'), c.req.param('id'), c.req.param('botId'))));
-  ui.get('/projects/:id/bots', c => {
-    const human = hive.identity.getAgent('human'), project = hive.projects.requireActorProject(human, c.req.param('id'));
-    // Catalog/profile metadata must not make identity and credential recovery
-    // unavailable. Mutations that need a definition still validate it separately.
-    let catalog: { definitions: ReturnType<typeof projectBotConfigurations>; catalogError?: string };
-    try { catalog = { definitions: projectBotConfigurations(hive.home, project) }; }
-    catch { catalog = { definitions: [], catalogError: 'Bot catalog unavailable. Existing identities, access and credentials remain manageable. Repair the local catalog/configuration files and refresh. Running processes are unchanged.' }; }
-    return c.json({ bots: hive.identity.listAgents(human).filter(bot => bot.role === 'bot' && bot.projectId === project.id)
-      .map(bot => ({ bot, access: hive.bots.access(bot), credential: hive.bots.botCredential(human, project.id, bot.id).credential })),
-      ...catalog, channels: hive.channels.listChannels(human).filter(channel => channel.projectId === project.id) });
-  });
-  ui.put('/projects/:id/bots/:botId/access', async c => {
-    const input = parseBotInput(botAccessSchema, await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES));
-    const current = hive.bots.botAccess(hive.identity.getAgent('human'), c.req.param('id'), c.req.param('botId'));
-    // Revoking access must not depend on a healthy executable or readable profile.
-    // New capabilities, subscriptions or bindings still validate the current definition.
-    const reduction = input.definitionId === current.definitionId && input.capabilities.every(cap => current.capabilities.includes(cap)) &&
-      input.receiveChannels.every(channel => current.receiveChannels.includes(channel));
-    if (input.definitionId && !reduction) {
-      const { definition } = botDefinition(c.req.param('id'), input.definitionId);
-      if (!Array.isArray(input.capabilities) || input.capabilities.some((cap: unknown) => !definition.capabilities?.includes(cap as never)))
-        throw new HiveError(400, 'Selected capabilities are not supported by this bot definition');
-    }
-    return c.json(hive.bots.setAccess(hive.identity.getAgent('human'), c.req.param('id'), c.req.param('botId'), input));
-  });
-  ui.post('/projects/:id/bots/:botId/control', async c => {
-    const human = hive.identity.getAgent('human');
-    const { bot } = hive.bots.botCredential(human, c.req.param('id'), c.req.param('botId'));
-    const access = hive.bots.access(bot), body = parseBotInput(z.object({ action: z.enum(['status', 'start', 'stop']),
-      expectedAccessRevision: z.number().int().positive().safe() }).strict(), await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES));
-    if (access.revision !== body.expectedAccessRevision) throw new HiveError(409, 'Bot access changed; refresh before this operation');
-    if (!access.definitionId) throw new HiveError(409, 'Connect a bot definition first');
-    if (!['status', 'start', 'stop'].includes(body?.action)) throw new HiveError(400, 'Choose status, start or stop');
-    try {
-      const { project } = botDefinition(bot.projectId!, access.definitionId);
-      return c.json({ result: await callProjectBot(hive.home, project, serverOrigin(c.req.url), access.definitionId, bot, { tool: body.action, arguments: {} }, true, () => {
-        const current = hive.bots.botCredential(human, project.id, bot.id);
-        if (hive.bots.access(current.bot).revision !== access.revision) throw new HiveError(409, 'Bot access changed; refresh before this operation');
-        if (body.action === 'start' && current.credential.revoked) throw new HiveError(403, 'Reconnect active credentials before starting');
-      }) });
-    } catch (error) { if (error instanceof HiveError) throw error; throw new HiveError(400, botErrorMessage(error)); }
-  });
-  ui.post('/projects/:id/bots/setup', async c => {
-    const human = hive.identity.getAgent('human'), body = parseBotInput(createBotSchema.extend({ definitionId: z.string().min(1).max(64) }), await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES));
-    const project = hive.projects.requireActorProject(human, c.req.param('id'));
-    if (typeof body?.definitionId !== 'string') throw new HiveError(400, 'Choose a bot definition');
-    const { definition } = botDefinition(project.id, body.definitionId);
-    if (!definition.configured || !definition.enabled) throw new HiveError(409, 'Configure and enable this bot definition first');
-    if (hive.identity.listAgents(human).some(bot => bot.role === 'bot' && bot.projectId === project.id && hive.bots.access(bot).definitionId === definition.id))
-      throw new HiveError(409, 'A bot already uses this definition in the project');
-    const created = hive.bots.createBot(human, project.id, { name: body.name });
-    hive.bots.setAccess(human, project.id, created.bot.id, { capabilities: definition.capabilities!.filter(cap => cap !== 'receive'),
-      definitionId: definition.id, receiveChannels: [], expectedRevision: 1 });
-    try {
-      await connectProjectBot(hive.home, project, serverOrigin(c.req.url), definition.id, created.bot, created.token, () => {
-        const bot = hive.identity.agentByToken(created.token);
-        if (hive.bots.access(bot).definitionId !== definition.id) throw new HiveError(409, 'Bot connection changed before setup');
-      });
-      return c.json({ bot: created.bot, connected: true }, 201);
-    } catch {
-      // Preserve the created identity on ambiguous outcomes. A new request must not duplicate it.
-      return c.json({ bot: created.bot, connected: false, error: 'Identity created; definition connection needs attention. Open its settings and reconnect instead of creating another bot.' }, 201);
-    }
-  });
-  ui.post('/projects/:id/bots/:botId/connect', async c => {
-    const human = hive.identity.getAgent('human'), input = parseBotInput(z.object({ expectedRevision: z.number().int().positive().safe(),
-      expectedAccessRevision: z.number().int().positive().safe() }).strict(), await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES));
-    const current = hive.bots.botCredential(human, c.req.param('id'), c.req.param('botId'));
-    const access = hive.bots.access(current.bot);
-    if (access.revision !== input.expectedAccessRevision) throw new HiveError(409, 'Bot access changed; refresh before reconnecting');
-    if (!access.definitionId) throw new HiveError(409, 'Select and save a definition first');
-    const { project, definition } = botDefinition(current.bot.projectId!, access.definitionId);
-    if (!definition.configured) throw new HiveError(409, 'Configure the definition first');
-    const rotated = hive.bots.changeBotCredential(human, project.id, current.bot.id, { action: 'rotate', expectedRevision: input?.expectedRevision });
-    try { return c.json(await connectProjectBot(hive.home, project, serverOrigin(c.req.url), access.definitionId, current.bot, rotated.token!, () => {
-      const bot = hive.identity.agentByToken(rotated.token!);
-      if (hive.bots.access(bot).revision !== access.revision) throw new HiveError(409, 'Bot access changed before connection');
-    })); }
-    catch { throw new HiveError(502, 'Credential replaced; connection outcome is unknown. Check definition status before reconnecting.'); }
-  });
   ui.get("/launch-context", c => {
     const slug = c.req.query("project");
     // A launch on a remote host (docs/remote-hosts.md#launch) gets that host's MCP; the host must be in the catalog.
@@ -236,82 +117,34 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const agents = hive.identity.listAgents().map(agent => ({ ...agent, activity: hive.activity.forAgent(agent, queue.queued[agent.id] ?? 0) }));
     return c.json({ you: human, projects: hive.projects.listProjects(), agents, channels,
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
-      archivedChannelIds: hive.rooms.archivedChannelIds(channels), autoArchiveTaskChannels: hive.rooms.autoArchiveTaskChannels(),
-      ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(),
-      telegram: { running: Boolean(hooks.telegramRunning?.()), configured: publicTelegramView(hive.home).configured, ...hive.telegramAdmin.health() },
-      launcherAvailable: Boolean(hooks.instanceSecret) });
+      archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
+      ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
+      });
   });
-  // Public Human-session projection; launch commands and claim tickets stay in the signed native channel.
-  ui.get("/launch-requests", c => c.json({ requests: hive.launcherQueue.listPending() }));
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
   ui.get("/agents/conversations", async c => {
     hive.identity.getAgent("human");
     const agents = hive.identity.listAgents().filter(agent => agent.role === "brain" || agent.role === "worker")
       .map(agent => ({ id: agent.id, name: agent.name,
         worktree: agent.projectId ? hive.projects.getProject(agent.projectId).worktree ?? null : null }));
-    return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents) });
+    // Each conversation names the accounts whose folder holds it (docs/accounts.md#resuming-a-conversation).
+    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath, shadowPath }) => ({ id, driver, homePath, shadowPath }));
+    // `since` (Unix ms) looks further back than the last week: restart recovery, for sessions that ran long.
+    const since = Number(c.req.query("since"));
+    return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
+      Number.isSafeInteger(since) && since >= 0 ? since : undefined) });
   });
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));
   ui.get("/read-state", c => c.json(hive.reads.readSnapshot(hive.identity.getAgent("human"))));
-  ui.get("/telegram", c => {
-    hive.identity.getAgent("human");
-    return c.json({ ...publicTelegramView(hive.home, Boolean(hooks.telegramRunning?.())), ...hive.telegramAdmin.health() });
-  });
-  ui.get("/telegram/failures", c => {
-    hive.identity.getAgent("human");
-    return c.json({ failures: hive.telegramAdmin.failures(Number(c.req.query("limit") ?? 50)) });
-  });
-  ui.post("/telegram/failures/:id/retry", c => {
-    hive.identity.getAgent("human");
-    hive.telegramAdmin.retryFailure(c.req.param("id"), seq => telegramDestinationForSeq(hive, seq));
-    return c.json({ ok: true, failures: hive.telegramAdmin.failureCount() });
-  });
-  ui.post("/telegram/failures/:id/discard", c => {
-    hive.identity.getAgent("human"); hive.telegramAdmin.discardFailure(c.req.param("id"));
-    return c.json({ ok: true, failures: hive.telegramAdmin.failureCount() });
-  });
-  ui.get('/telegram/quarantine', c => {
-    hive.identity.getAgent('human'); return c.json({ updates: hive.telegramAdmin.quarantine(Number(c.req.query('limit') ?? 50)) });
-  });
-  ui.post('/telegram/quarantine/:id/retry', c => {
-    hive.identity.getAgent('human');
-    const cfg = loadTelegramConfig(hive.home);
-    hive.telegramAdmin.retryUpdate(c.req.param('id'), scope => {
-      const project = hive.projects.listProjects().find(project => project.id === scope.projectId);
-      return Boolean(cfg && project && scope.botKey === telegramConfigKey(cfg) && cfg.groups[project.slug] === scope.chatId);
-    });
-    return c.json({ ok: true });
-  });
-  ui.post('/telegram/quarantine/:id/discard', c => {
-    hive.identity.getAgent('human'); hive.telegramAdmin.discardUpdate(c.req.param('id')); return c.json({ ok: true });
-  });
-  ui.put("/telegram", async c => {
-    hive.identity.getAgent("human");
-    const body = await requestJson(c.req.raw);
-    const known = new Set(hive.projects.listProjects().map(p => p.slug));
-    const projects: Record<string, { groupChatId: number }> = {};
-    for (const [rawSlug, raw] of Object.entries(body.projects ?? {})) {
-      const slug = parseProjectSlug(rawSlug);
-      if (!known.has(slug)) throw new HiveError(404, `No project named ${slug}`);
-      const value = raw && typeof raw === 'object' ? (raw as { groupChatId?: unknown }).groupChatId : raw;
-      const id = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
-      if (!Number.isSafeInteger(id) || id === 0) throw new HiveError(400, `Invalid Telegram group id for ${slug}`);
-      projects[slug] = { groupChatId: id };
-    }
-    const input: TelegramFileInput = { botToken: body.botToken,
-      allowUserIds: Array.isArray(body.allowUserIds) ? body.allowUserIds : String(body.allowUserIds ?? '').split(/[,\s]+/).filter(Boolean), projects };
-    if (hooks.telegramRunning?.() && !hooks.configureTelegram) throw new HiveError(503, 'Telegram configuration lifecycle unavailable');
-    const running = hooks.configureTelegram ? await hooks.configureTelegram(input) : (writeTelegramFile(input, hive.home), false);
-    return c.json({ ...publicTelegramView(hive.home, running), ...hive.telegramAdmin.health() });
-  });
   ui.post("/projects", async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ project: hive.projects.createProject(hive.identity.getAgent('human'), { name: String(body.name ?? ''), slug: body.slug, worktree: body.worktree ?? null }) });
   });
   ui.patch("/projects/:slug", async c => {
     const body = await requestJson(c.req.raw);
-    return c.json({ project: hive.projects.updateProject(hive.identity.getAgent('human'), c.req.param('slug'), { name: body.name, worktree: body.worktree }) });
+    return c.json({ project: hive.projects.updateProject(hive.identity.getAgent('human'), c.req.param('slug'), { name: body.name, worktree: body.worktree,
+      maxPermissionProfile: body.maxPermissionProfile, expectedMaxPermissionProfile: body.expectedMaxPermissionProfile }) });
   });
   ui.delete("/agents/:name", (c) => {
     const human = hive.identity.getAgent("human");
@@ -321,8 +154,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/agents/:id/overview', c => c.json(hive.management.overview(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.patch('/agents/:id/identity', async c => c.json(hive.management.editIdentity(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
-  ui.put('/agents/:id/capability', async c => c.json({ capability: hive.routing.setForHuman(hive.identity.getAgent('human'),
-    c.req.param('id'), await requestJson(c.req.raw)) }));
   ui.get('/agents/:id/remove-impact', c => c.json(hive.management.removeImpact(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/agents/:id/remove', async c => c.json({ agent: hive.management.remove(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw)) }));
@@ -344,17 +175,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/tasks/:id/control', async c => c.json(hive.tasks.control(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
-  ui.patch("/agents/:name/launch-mode", async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ agent: hive.identity.setLaunchMode(hive.identity.getAgent("human"), decodeURIComponent(c.req.param("name")), body.mode) });
-  });
-  ui.delete("/projects/:slug", async c => {
-    const human = hive.identity.getAgent('human'), slug = parseProjectSlug(c.req.param('slug'));
-    const chatId = readTelegramFile(hive.home)?.projects[slug];
-    hive.projects.deleteProject(human, slug, { telegramChatId: chatId });
-    try { removeTelegramProjectSlug(slug, hive.home); } catch { /* Hive row already removed. */ }
-    try { await hooks.reloadTelegram?.(); } catch { /* Next serve rereads configuration. */ }
-    if (chatId != null) hive.telegramAdmin.forgetChat(chatId);
+  ui.delete("/projects/:slug", c => {
+    hive.projects.deleteProject(hive.identity.getAgent('human'), parseProjectSlug(c.req.param('slug')));
     return c.json({ ok: true });
   });
   ui.get("/mentions", c => {
@@ -415,22 +237,34 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ channel: hive.channels.createChannel(hive.identity.getAgent('human'), { name: String(body.name ?? ''), type: body.type ?? 'public',
       topic: body.topic, memberNames: body.memberNames, project: body.project ?? null }) });
   });
-  ui.get('/channels/:id/room', c => c.json(hive.rooms.view(hive.identity.getAgent('human'), c.req.param('id'))));
-  ui.get('/channels/:id/room/history', c => c.json({ history: hive.rooms.history(hive.identity.getAgent('human'), c.req.param('id'), Number(c.req.query('before') ?? Number.MAX_SAFE_INTEGER)) }));
-  ui.post('/channels/:id/room', async c => c.json(hive.rooms.event(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  ui.post('/channels/:id/archive', c => c.json(hive.rooms.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
-  ui.delete('/channels/:id/archive', c => c.json(hive.rooms.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
+  ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
+  ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
+  // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
+  ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
+  ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
+    await requestJson(c.req.raw)) }));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
+  // Per-project authorization rules (docs/authorization-rules.md): the whole list, fenced by its revision.
+  ui.get('/projects/:id/authorization-rules', c => c.json({ rules: hive.authorization.get(projectRef(c.req.param('id')).id) }));
+  ui.put('/projects/:id/authorization-rules', async c => c.json({ rules: hive.authorization.update(hive.identity.getAgent('human'),
+    projectRef(c.req.param('id')).id, await requestJson(c.req.raw)) }));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));
+  // Statistics per template over a window (docs/worker-templates.md#statistics), from task history and launch records.
+  ui.get('/projects/:id/worker-templates/stats', c => c.json(hive.templateStats.forProject(hive.identity.getAgent('human'),
+    projectRef(c.req.param('id')).id, c.req.query('window') ?? '30d')));
   ui.post('/projects/:id/worker-templates', async c => c.json(hive.workerTemplates.create(hive.identity.getAgent('human'),
     projectRef(c.req.param('id')).id, await requestJson(c.req.raw)), 201));
   ui.put('/worker-templates/:id', async c => c.json(hive.workerTemplates.update(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  // A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers).
+  // A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). The sheet names the
+  // revision it built the command from, so the worker records what it runs (docs/worker-templates.md#statistics).
   ui.post('/worker-templates/:id/reserve', async c => {
     c.header('Cache-Control', 'no-store');
     const body = await requestJson(c.req.raw);
-    return c.json(hive.identity.reserve(hive.identity.getAgent('human'), hive.workerTemplates.get(c.req.param('id')), body.label ?? null), 201);
+    const template = hive.workerTemplates.get(c.req.param('id'));
+    if (body.revision !== undefined && body.revision !== template.revision)
+      throw new HiveError(409, 'Worker template changed: reload it before launching');
+    return c.json(hive.identity.reserve(hive.identity.getAgent('human'), template, body.label ?? null), 201);
   });
   ui.delete('/worker-templates/:id', c => {
     hive.workerTemplates.delete(hive.identity.getAgent('human'), c.req.param('id'), integerArgument(c.req.query('revision') ?? '', 1));
@@ -458,18 +292,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.accounts.delete(hive.identity.getAgent('human'), c.req.param('id'), integerArgument(c.req.query('revision') ?? '', 1));
     return c.json({ ok: true });
   });
-  ui.post('/projects/:id/bots', async c => {
-    c.header('Cache-Control', 'no-store');
-    return c.json(hive.bots.createBot(hive.identity.getAgent('human'), c.req.param('id'), await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES)), 201);
-  });
-  ui.get('/projects/:id/bots/:botId/credential', c => {
-    c.header('Cache-Control', 'no-store');
-    return c.json(hive.bots.botCredential(hive.identity.getAgent('human'), c.req.param('id'), c.req.param('botId')));
-  });
-  ui.post('/projects/:id/bots/:botId/credential', async c => {
-    c.header('Cache-Control', 'no-store');
-    return c.json(hive.bots.changeBotCredential(hive.identity.getAgent('human'), c.req.param('id'), c.req.param('botId'), await readLimitedJson(c.req.raw, CREDENTIAL_JSON_BYTES)));
-  });
   ui.post('/channels/:id/messages', async c => {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw), channel = hive.channels.getChannel(c.req.param('id'));
     const originalBody = String(body.body ?? ''), threadId = body.threadId ?? null;
@@ -492,6 +314,23 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/dms', async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ channel: hive.channels.openDm(hive.identity.getAgent('human'), String(body.name ?? '')) });
+  });
+  // Question sets that wait for Human's answer (docs/questions.md), oldest first; with `project`, that project's.
+  ui.get('/questions', c => c.json(hive.questions.open(hive.identity.getAgent('human'), {
+    projectId: c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined,
+    limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+    afterSeq: c.req.query('afterSeq') ? Number(c.req.query('afterSeq')) : undefined,
+  })));
+  ui.post('/questions/:id/answer', async c => {
+    const human = hive.identity.getAgent('human'), id = c.req.param('id'), body = await requestJson(c.req.raw);
+    try {
+      return c.json(hive.questions.answer(human, id, body));
+    } catch (error) {
+      // Answered elsewhere, or closed: the refusal carries the set as it stands now, so the card shows it at once.
+      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id], human.id)[0] : undefined;
+      if (message?.questionSet) return c.json({ error: (error as HiveError).message, message }, 409);
+      throw error;
+    }
   });
   ui.post('/threads/:id/status', async c => {
     const body = await requestJson(c.req.raw);
@@ -524,8 +363,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.reads.markUnreadFrom(human, String(body.channelId), body.fromSeq);
     return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
   });
-  ui.post('/tasks/:id/routing', async c => c.json(hive.routing.suggest(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  ui.post('/tasks/:id/routing-override', async c => c.json(hive.routing.override(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
   ui.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(hive.identity.getAgent('human'), c.req.param('id')) }));
 
@@ -563,51 +400,35 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
       token: bearer || body.token || null, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
-    return c.json({ ...result, describe: describeAgent(result.agent), standingOrders: result.created ? standingOrders(result.agent) : undefined,
-      ordersRef: result.created ? undefined : 'unchanged', handoffs: hive.tasks.handoffs(result.agent) });
+    // A returning agent is not sent its orders again, only the revision of its project's authorization rules: when its
+    // orders show another one, it rereads them (docs/authorization-rules.md).
+    const authorization = hive.authorization.snapshot(result.agent.projectId);
+    const readOnly = hive.workerOrchestration.sessionProfile(result.agent) === 'read-only';
+    return c.json({ ...result, describe: describeAgent(result.agent),
+      standingOrders: result.created ? standingOrders(result.agent, { readOnly, authorization }) : undefined,
+      authorizationRevision: authorization.revision, handoffs: hive.tasks.handoffs(result.agent) });
   });
   agent.get('/me', c => {
     const me = c.get('me');
-    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online,
-      project: me.project, ...(me.role === 'brain' ? { launchMode: me.launchMode } : {}) };
-    if (c.req.query('orders') === '1') return c.json({ you, standingOrders: standingOrders(me) });
-    return c.json({ you, ordersRef: 'unchanged' });
+    // A task-bound worker's permission profile: fetch_file keeps a Read-only worker's downloads out of its workspace.
+    const permissionProfile = hive.workerOrchestration.sessionProfile(me);
+    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
+      ...(permissionProfile ? { permissionProfile } : {}) };
+    const authorization = hive.authorization.snapshot(me.projectId);
+    if (c.req.query('orders') === '1') {
+      return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only', authorization }),
+        authorizationRevision: authorization.revision });
+    }
+    return c.json({ you, authorizationRevision: authorization.revision });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
   agent.get('/agents', c => c.json({ agents: hive.workerOrchestration.roster(c.get('me')).map(agent => { const { createdAt: _c, terminalSession: _t, ...a } = agent; return { ...a, activity: hive.activity.forAgent(agent) }; }) }));
-  agent.get('/bot-tools', c => {
-    const me = c.get('me');
-    if (me.role !== 'brain' || !me.projectId) throw new HiveError(403, 'Bot tools require a project brain');
-    const definitions = projectBotConfigurations(hive.home, hive.projects.getProject(me.projectId));
-    const bots = hive.identity.listAgents(me).filter(bot => bot.role === 'bot' && bot.projectId === me.projectId);
-    return c.json({ bots: bots.flatMap(bot => {
-      const access = hive.bots.access(bot), definition = definitions.find(p => p.id === access.definitionId);
-      const credential = hive.bots.botCredential(hive.identity.getAgent('human'), me.projectId!, bot.id).credential;
-      return !credential.revoked && access.capabilities.includes('tools') && definition?.enabled && definition.configured && !definition.error
-        ? [{ id: bot.id, name: bot.name, tools: definition.tools ?? [] }] : [];
-    }) });
-  });
-  agent.post('/bots/:botId/tools', async c => {
-    const me = c.get('me');
-    if (me.role !== 'brain' || !me.projectId) throw new HiveError(403, 'Bot tools require a project brain');
-    const { bot, credential } = hive.bots.botCredential(hive.identity.getAgent('human'), me.projectId, c.req.param('botId'));
-    if (credential.revoked) throw new HiveError(403, 'Bot credentials are revoked');
-    const access = hive.bots.requireCapability(bot, 'tools');
-    if (!access.definitionId) throw new HiveError(409, 'Bot definition is not connected');
-    const input = await readLimitedJson(c.req.raw, BOT_CONFIGURATION_REQUEST_BYTES);
-    try {
-      return c.json({ result: await callProjectBot(hive.home, hive.projects.getProject(me.projectId), serverOrigin(c.req.url), access.definitionId, bot, input, false, () => {
-        const actor = hive.identity.agentByToken(c.get('token'));
-        if (actor.role !== 'brain' || actor.projectId !== bot.projectId) throw new HiveError(403, 'Project brain access changed');
-        const current = hive.bots.botCredential(hive.identity.getAgent('human'), actor.projectId!, bot.id);
-        if (current.credential.revoked || hive.bots.requireCapability(current.bot, 'tools').revision !== access.revision)
-          throw new HiveError(403, 'Bot access changed before execution');
-      }) });
-    } catch (error) { if (error instanceof HiveError) throw error; throw new HiveError(400, botErrorMessage(error)); }
-  });
   agent.post('/jobs/events', async c => c.json({ job: hive.jobs.event(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/worker-templates', c => c.json(hive.workerOrchestration.templates(c.get('me'))));
   agent.post('/workers/request', async c => c.json(hive.workerOrchestration.request(c.get('me'), await requestJson(c.req.raw))));
+  // The transcript lookup is asynchronous: the session key is read again before anything is closed (docs/api-boundaries.md).
+  agent.post('/workers/relaunch', async c => c.json(await hive.workerOrchestration.relaunch(c.get('me'), await requestJson(c.req.raw),
+    undefined, () => hive.identity.agentByToken(c.get('token')))));
   agent.post('/workers/release', async c => c.json(hive.workerOrchestration.release(c.get('me'), await requestJson(c.req.raw))));
   agent.get('/search', c => {
     const me = c.get('me');
@@ -615,9 +436,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       channel: c.req.query('channel') || undefined, beforeSeq: c.req.query('beforeSeq') ? Number(c.req.query('beforeSeq')) : undefined,
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined }));
   });
-  agent.get('/subscriptions', c => c.json({ subscriptions: hive.notifications.list(c.get('me')) }));
-  agent.post('/subscriptions', async c => c.json({ subscriptions: hive.notifications.set(c.get('me'), await requestJson(c.req.raw)) }));
-  agent.post('/subscriptions/reset', async c => c.json({ subscriptions: hive.notifications.reset(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/channels', c => {
     const me = c.get('me');
     return c.json({ channels: hive.channels.listChannels(me), unread: c.req.query('unread') === '1' ? hive.reads.unreadCounts(me) : undefined });
@@ -642,17 +460,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive, c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/messages/:seq', c => c.json({ message: hive.messageQueries.getVisibleMessage(c.get('me'), Number(c.req.param('seq'))) }));
   agent.post('/messages/expand', async c => c.json(hive.messageQueries.expandDigest(c.get('me'), await requestJson(c.req.raw))));
+  agent.post('/questions', async c => c.json(hive.questions.ask(c.get('me'), await requestJson(c.req.raw))));
   agent.post('/tasks', async c => c.json(hive.tasks.assign(c.get('me'), await requestJson(c.req.raw))));
-  agent.get('/channels/:id/room', c => c.json(hive.rooms.view(c.get('me'), c.req.param('id'), c.req.query('beforeTask'))));
-  agent.get('/channels/:id/room/history', c => c.json({ history: hive.rooms.history(c.get('me'), c.req.param('id'), Number(c.req.query('before') ?? Number.MAX_SAFE_INTEGER)) }));
-  agent.post('/channels/:id/room', async c => c.json(hive.rooms.event(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.get('/workers/:id/capabilities', c => c.json({ capability: hive.routing.get(c.get('me'), c.req.param('id')) }));
-  agent.post('/capabilities', async c => c.json({ capability: hive.routing.set(c.get('me'), await requestJson(c.req.raw)) }));
-  agent.post('/tasks/:id/routing', async c => c.json(hive.routing.suggest(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.post('/tasks/:id/routing-outcome', async c => c.json(hive.routing.recordOutcome(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.post('/tasks/:id/routing-override', async c => c.json(hive.routing.override(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/handoffs', c => c.json(hive.tasks.handoffs(c.get('me'), c.req.query('beforeTask'))));
-  agent.post('/tasks/:id/claim-preview', async c => c.json(hive.tasks.previewClaim(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/tasks/:id/handoff', c => c.json(hive.tasks.handoff(c.get('me'), c.req.param('id'))));
   agent.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(c.get('me'), c.req.param('id')) }));
   agent.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(c.get('me'), c.req.param('id')) }));
@@ -707,47 +517,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/ping', c => c.json({ ok: true, name: c.get('me').name, online: true }));
   agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
-  const botBudget = new BotIngressBudget();
-  const bot = new Hono<{ Variables: { me: Agent; token: string } }>();
-  bot.use('*', async (c, next) => {
-    const match = /^Bearer\s+(\S+)$/i.exec(c.req.header('authorization') ?? '');
-    if (!match) throw new HiveError(401, 'A Bearer bot token is required');
-    const me = hive.identity.agentByToken(match[1]!);
-    if (me.role !== 'bot') throw new HiveError(403, 'A bot identity is required');
-    const release = botBudget.acquire(me.id);
-    if (!release) { c.header('Retry-After', '1'); throw new HiveError(429, 'Bot ingress is busy; retry with the same event ID'); }
-    c.set('me', me); c.set('token', match[1]!);
-    try { await next(); } finally { release(); }
-  });
-  bot.post('/channels/:id/messages', async c => {
-    const body = await readLimitedJson(c.req.raw, BOT_JSON_BYTES);
-    const actor = hive.identity.agentByToken(c.get('token'));
-    const result = hive.bots.postBotMessage(actor, c.req.param('id'), body);
-    return c.json(result, result.duplicate ? 200 : 201);
-  });
-  bot.get('/channels/:id/messages', c => c.json(hive.bots.receive(c.get('me'), c.req.param('id'), Number(c.req.query('afterSeq') ?? 0), Number(c.req.query('limit') ?? 50))));
-  bot.get('/channels/:id/links', c => c.json({ links: hive.rooms.botLinks(c.get('me'), c.req.param('id')) }));
-  bot.post('/channels/:id/links', async c => {
-    const body = await requestJson(c.req.raw);
-    const actor = hive.identity.agentByToken(c.get('token'));
-    return c.json({ link: hive.rooms.registerLink(actor, c.req.param('id'), body) });
-  });
-  bot.post('/channels/:id/links/:link/status', async c => {
-    const body = await requestJson(c.req.raw);
-    const actor = hive.identity.agentByToken(c.get('token'));
-    return c.json({ link: hive.rooms.reportLink(actor, c.req.param('id'), c.req.param('link'), body) });
-  });
-  bot.post('/files', async c => {
-    hive.bots.requireCapability(c.get('me'), 'publish');
-    const name = c.req.header('x-file-name') || 'file';
-    const file = await hive.files.createFile(c.get('me'), { authorize: () => {
-      const actor = hive.identity.agentByToken(c.get('token')); hive.bots.requireCapability(actor, 'publish'); return actor;
-    }, name,
-      mime: resolveUploadMime(c.req.header('x-file-mime'), name), body: c.req.raw.body, signal: c.req.raw.signal,
-      declaredBytes: uploadLength(c.req.header('content-length') ?? null) });
-    return c.json({ file }, 201);
-  });
-  app.route('/api/bot', bot); app.route('/api/ui', ui); app.route('/api/agent', agent);
+  app.route('/api/ui', ui); app.route('/api/agent', agent);
   // What a remote host reaches: the agent API (join and claim included) and the health check `hivemind doctor` reads.
   const agentApp = new Hono();
   agentApp.onError(onError);

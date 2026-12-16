@@ -19,7 +19,11 @@ export type ThreadView = {
   /** Owner of a pending unread jump, retained on failure until superseded. */
   unreadJump?: UnreadTarget;
   confirmations?: Message[];
-  pendingLoad?: { id: number; liveMessages: Message[]; liveThread?: Thread; truncated?: boolean };
+  pendingLoad?: {
+    id: number; liveMessages: Message[]; liveThread?: Thread; truncated?: boolean;
+    /** Fresher states of messages (a reaction, an answered question set) for the page this load returns, never new rows. */
+    liveUpdates?: Message[];
+  };
 };
 
 export function selectThread(view: ThreadView | null, channelId: string, threadId: string): ThreadView {
@@ -52,13 +56,10 @@ export function reconcileTask(current: TaskSnapshot | undefined, incoming: TaskS
   if (!current) return incoming;
   if (!incoming) return current;
   if (current.id !== incoming.id || current.channelId !== incoming.channelId) return incoming;
-  let latest = incoming.revision >= current.revision ? incoming : current;
+  const latest = incoming.revision >= current.revision ? incoming : current;
   // ACK does not increment revision. Keep it only for the same dispatch; a revised
   // contract/reassignment must still reset receipt, even if its state looks earlier.
   if (current.dispatchSeq !== incoming.dispatchSeq || current.workerId !== incoming.workerId) return latest;
-  const incomingRoomRevision = incoming.room?.roomRevision ?? 0, currentRoomRevision = current.room?.roomRevision ?? 0;
-  const room = incomingRoomRevision === currentRoomRevision ? latest.room : incomingRoomRevision > currentRoomRevision ? incoming.room : current.room;
-  if (room && latest.room !== room) latest = { ...latest, room };
   const receivedAt = latest.receivedAt ?? current.receivedAt ?? incoming.receivedAt;
   return receivedAt === latest.receivedAt ? latest : {
     ...latest, receivedAt, state: latest.state === 'sent' ? 'delivered' : latest.state,
@@ -101,6 +102,30 @@ export function receiveThreadMessage(view: ThreadView, message: Message): Thread
   return { ...view, pendingLoad, pane: boundLivePane({ ...view.pane, messages: mergeMessages(view.pane.messages, [message]) }) };
 }
 
+/** Each loaded message that `updates` holds a fresher state of, in its place; messages that are not loaded stay out. */
+function replaceLoaded(messages: Message[], updates: readonly Message[]): Message[] {
+  if (!updates.length) return messages;
+  const byId = new Map(updates.map(message => [message.id, message]));
+  return messages.some(message => byId.has(message.id)) ? messages.map(message => byId.get(message.id) ?? message) : messages;
+}
+
+/**
+ * A message of the thread again, in a fresher state (a reaction, a question set answered elsewhere). It replaces the
+ * loaded copy and is never inserted: an update to a message outside the loaded page must not move the page's edge,
+ * or "Load earlier" would skip what lies between. A load in flight applies it to the page it returns.
+ */
+export function receiveThreadUpdate(view: ThreadView, message: Message): ThreadView {
+  if (!belongs(view, message)) return view;
+  const pendingLoad = view.pendingLoad && {
+    ...view.pendingLoad, liveUpdates: [...(view.pendingLoad.liveUpdates ?? []).filter(item => item.id !== message.id), message],
+  };
+  const pendingMessages = replaceLoaded(view.pendingMessages, [message]);
+  const loaded = view.pane ? replaceLoaded(view.pane.messages, [message]) : null;
+  const pane = view.pane && loaded !== view.pane.messages ? { ...view.pane, messages: loaded! } : view.pane;
+  if (!pendingLoad && pendingMessages === view.pendingMessages && pane === view.pane) return view;
+  return { ...view, pendingLoad, pendingMessages, pane };
+}
+
 /** A status event belongs to the selected thread, including while HTTP is pending. */
 export function receiveThreadStatus(view: ThreadView, thread: Thread): ThreadView {
   if (view.channelId !== thread.channelId || view.threadId !== thread.id) return view;
@@ -122,10 +147,10 @@ export function receiveThreadSnapshot(view: ThreadView | null, threadId: string,
   const currentMessages = returnToLive ? [] : view.pane?.messages ?? view.pendingMessages;
   // HTTP refreshes pre-request metadata (including missed reactions while offline).
   // Only live updates received during THIS request take precedence over its snapshot.
-  const messages = mergeMessages(
+  const messages = replaceLoaded(mergeMessages(
     mergeMessages(mergeMessages(view.confirmations ?? [], currentMessages), data.messages),
     view.pendingLoad.liveMessages,
-  );
+  ), view.pendingLoad.liveUpdates ?? []);
   const liveThread = view.pendingLoad.liveThread;
   const threads = liveThread ? [...data.threads.filter(thread => thread.id !== liveThread.id), liveThread] : data.threads;
   return {

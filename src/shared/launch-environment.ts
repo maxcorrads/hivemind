@@ -2,8 +2,9 @@
 // line, handed to the agent it launches. In the apps they travel as the
 // launch's `environment` and reach the session's shell through the broker's
 // private launch file, never argv (docs/terminal-broker.md#launch-environment);
-// in a browser they prefix the copied command, single-quoted. HivemindKit's
-// LaunchEnvironment checks exactly the same rules again: keep the two in step.
+// the sheet's command preview shows them before the command, single-quoted.
+// HivemindKit's LaunchEnvironment checks exactly the same rules again: keep
+// the two in step.
 
 export const LAUNCH_ENVIRONMENT_LIMITS = {
   /** Variables in one launch. */
@@ -27,7 +28,7 @@ const BAD_VALUE = /(?!\t)\p{Cc}|\p{Cs}/u;
  */
 export const LAUNCH_ENVIRONMENT_DENIED = [
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "PWD", "OLDPWD", "IFS", "ENV", "BASH_ENV", "ZDOTDIR",
-  "CDPATH", "FPATH", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "TERM", "TMUX", "TMUX_PANE", "OPENCODE_API_KEY",
+  "CDPATH", "FPATH", "PS1", "PS2", "PS3", "PS4", "PROMPT_COMMAND", "TERM", "TMUX", "TMUX_PANE",
 ] as const;
 /** Prefixes refused the same way (without case). */
 export const LAUNCH_ENVIRONMENT_DENIED_PREFIXES = ["LD_", "DYLD_", "HIVEMIND_"] as const;
@@ -42,7 +43,6 @@ export function launchEnvironmentNameProblem(name: string): string | null {
     return "a name is letters, digits and _, starts with a letter or _, and has at most 64 characters";
   }
   const upper = name.toUpperCase();
-  if (upper === "OPENCODE_API_KEY") return "OPENCODE_API_KEY goes in the OpenCode Go API key field, which is never saved";
   if (upper.startsWith("HIVEMIND_")) return `${name}: Hivemind sets HIVEMIND_* variables itself`;
   if (upper.startsWith("LD_") || upper.startsWith("DYLD_")) return `${name}: LD_* and DYLD_* change how programs load and cannot be set`;
   if ((LAUNCH_ENVIRONMENT_DENIED as readonly string[]).includes(upper)) {
@@ -138,8 +138,8 @@ export function parseLaunchEnvironment(text: string): ParsedLaunchEnvironment {
 }
 
 /**
- * The copied command's prefix: `NAME='value' NAME2='value' `, each value single-quoted so nothing in it is expanded,
- * or "" for none. Only for text a person pastes into a terminal; the apps never put a value in a command line.
+ * The command preview's prefix: `NAME='value' NAME2='value' `, each value single-quoted as a shell would need it,
+ * or "" for none. Only for text a person reads; the apps never put a value in a command line.
  */
 export function launchEnvironmentPrefix(environment: Record<string, string> | null | undefined): string {
   const entries = Object.entries(environment ?? {});

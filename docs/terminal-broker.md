@@ -3,11 +3,9 @@
 Agents launched from Hivemind run in **tmux sessions**. Hivemind Server.app runs
 a **terminal broker** inside its own process. The broker owns a dedicated tmux
 server and the PTYs attached to it, and it serves clients over a small,
-versioned JSON protocol. Hivemind.app is the first client. It relays the
+versioned JSON protocol. Hivemind.app is its client. It relays the
 broker to the page (the Launch sheet, the Sessions panel and the in-app
-terminal) through the WebKit bridge. The iPhone/iPad app is the second: it
-speaks the same protocol through Hivemind Server.app's
-[remote gateway](remote-access.md#terminal-broker), over TLS.
+terminal) through the WebKit bridge.
 
 The Node server never runs a command or touches a terminal. It stores the
 session name an agent reports on join as a label (`agent.terminalSession`),
@@ -29,23 +27,25 @@ The channel uses the per-start instance secret, independently of Human
 cookies and agent bearer tokens:
 
 - `GET /api/launcher/next?timeoutMs=25000` long-polls one command.
-- `GET /api/launcher/approvals` reads pending approval cards for Server.app's
-  native notifications, including while Hivemind.app has no open window.
 - `POST /api/launcher/:id/result` reports `launched`, `killed`, or `failed`.
-- `POST /api/launcher/requests/:id/approve` and `/reject` decide a request.
-  Approval may include a replacement `templateId` in the same project.
 - `GET /api/launcher/accounts` reads the [account](accounts.md) catalog as
   launches carry it, and `POST /api/launcher/usage` stores up to 16 usage
   snapshots (a 64 KiB body; every other route but the next one takes at most
   4 KiB). Both are for Server.app's `UsageProbeService`, which asks a server
   only after its instance proof; see [Usage](accounts.md#usage).
 - `PUT /api/launcher/hosts` replaces the [remote host](remote-hosts.md#hosts)
-  catalog the server holds in memory: up to 16 `{id, label, online}` (a 16 KiB
-  body). Server.app's `HostsService` sends it, after the instance proof, only
+  catalog the server holds in memory: up to 16 `{id, label, online, problem?}` (a 32 KiB
+  body), `problem` being what [Needs you](needs-you.md) lists for the host. Server.app's `HostsService` sends it, after the instance proof, only
   once a host exists. A put wakes `next`: a launch or kill command for a host
   waits, queued, while that host is not online, and the commands behind it go
   first ([Launch](remote-hosts.md#launch)). A launch for a host carries `host`;
-  a kill stays `{id, kind, session}`.
+  a kill stays `{id, kind, session}`. A launch also waits, the same way, while
+  its template has no free slot ([Brain requests](worker-templates.md#brain-requests)).
+- `PUT /api/launcher/sessions` replaces the broker's session list the server
+  holds in memory (up to 512 `{name, host?, project, agent}`, a 256 KiB body),
+  and `GET /api/launcher/needs-you` long-polls what Hivemind Server.app notifies
+  of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
+  `SessionReportService` and `NeedsYouNotices` after the instance proof.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex
@@ -60,15 +60,8 @@ used nonces for the entire acceptance window, including future-dated
 timestamps. A server without an instance secret returns 404. Signing a
 request does not authenticate the server's answer: the Swift service also
 checks the existing instance-proof challenge before accepting commands.
-Ordinary browser pages can read pending requests with their Human session,
-but approval mutations travel through the verified native bridge and broker
-to this signed channel. The iOS gateway carries the same broker messages;
-an unverified page cannot send a sensitive approval operation.
-
-Server.app deduplicates Mac notifications by request ID. Activating one opens
-Hivemind.app's inbox through the narrowly validated `hivemind://inbox` URL.
-The iOS app uses its existing native notification bridge while active; there
-is no background push transport for a suspended iOS app.
+A request is queued when a brain makes it: there is no approval step, and no
+page or app decides a launch.
 
 Commands keep a stable ID across polling and Node restarts. Server.app writes
 a private journal entry before a broker side effect and records its result
@@ -102,11 +95,12 @@ The contract lives in `macos/Sources/HivemindKit`:
 | `TmuxCommand.swift` | Every tmux argv, the `list-sessions` parser and the tmux config text |
 | `TmuxLocator.swift` | Finding tmux |
 | `BrokerPaths.swift` | The socket, token and config paths, and `BrokerToken` |
-| `LaunchSecrets.swift` | A launch's secrets (`LaunchSecrets`, the OpenCode Go API key) and the private file that hands them, with its environment variables, to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch secrets](#launch-secrets) |
+| `LaunchSecrets.swift` | The private file that hands a launch's environment variables and template secrets to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch file](#launch-file) |
 | `LaunchEnvironment.swift` | A launch's environment variables (`LaunchEnvironment`: the rules, the denylist and the limits); see [Launch environment](#launch-environment) |
-| `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
+| `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path and command rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
 | `ShadowHome.swift`, `ShadowHomePreparing.swift`, `ClaudeLiveSessions.swift` | Building and checking a Codex or Claude shadow (`ShadowHome`, `ShadowLayout`, `FileShadowHomes`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
 | `ClaudeStatusTap.swift`, `ClaudeUsage.swift`, `CodexUsage.swift`, `UsageProbeService.swift` | Usage: the Claude status-line tap, the parsers of each source, and the probe that posts every account's snapshot ([Usage](accounts.md#usage)) |
+| `SessionRecord.swift`, `BrokerRecovery.swift` | [Restart recovery](#restart-recovery): the record of the sessions that run and of the ones a restart took (`SessionRecord`, its file `SessionRecordStore`), and the broker's side of it |
 | `Bridge.swift` | The page ↔ app terminal messages (`BridgeMessage`, `BridgeTerminalEvent`) |
 | `BrokerServer.swift`, `BrokerIO.swift`, `BrokerOutput.swift`, `BrokerFiles.swift`, `BrokerStatus.swift` | The broker itself (`TerminalBroker`, `BrokerConnection`) behind injectable tmux, PTY and transport seams, output batching and backpressure, its files, and the menu's status line |
 | `ClientBroker.swift`, `ClientTransport.swift`, `ClientTerminalRouter.swift` | The client (`BrokerClient`), the Unix-socket transport, and the per-window relay to the page (`TerminalBridgeRouter`) |
@@ -175,9 +169,7 @@ characters):
 
 - `hm-<project>-<agent>` for a named agent. With an unchanged project/name, a
   relaunch resolves to the same generated session (for example with **Resume same employees**).
-  Human renames keep the existing native label; a subsequent launch may generate a different name.
-  The fixed-agent panel uses reserved identity aliases to detect its verified live session and asks Human
-  to stop it before resuming. A rename alone does not rename or restart a native process.
+  The fixed-agent panel detects the agent's verified live session and asks Human to stop it before resuming.
   A launch that names the agent's running session (`session`, from
   `agent.terminalSession`) reuses that one instead, whatever its name, but
   only when the broker launched that session for the same project and for no
@@ -240,8 +232,8 @@ exec /bin/zsh -l" \
   server stores it and returns it as `agent.terminalSession` (see
   [The session label](#the-session-label)).
 - The two user options record the project and the agent for `sessions`.
-- A launch with [secrets](#launch-secrets),
-  [environment variables](#launch-environment) or an
+- A launch with [environment variables](#launch-environment),
+  [template secrets](#template-secrets) or an
   [account](accounts.md#choosing-an-account) that sets a variable starts its
   script with one line that loads them from a private file and deletes the
   file. Only the file's path is in the script; no value ever is. A launch with
@@ -270,7 +262,7 @@ The protocol is the same over every transport. It is a byte stream carrying
 newline-delimited JSON, and nothing in HivemindKit's protocol code knows which
 transport carries it.
 
-- **Now: a local Unix socket** at `~/Library/Application Support/Hivemind/broker.sock`
+- **A local Unix socket** at `~/Library/Application Support/Hivemind/broker.sock`
   (`HivemindPaths.brokerSocket`). The broker creates the folder at mode 0700 and
   the socket at 0600, and replaces a stale socket file on start. It refuses to
   start when the path is not a socket, or when another broker still answers on
@@ -279,14 +271,6 @@ transport carries it.
   `sockaddr_un` allows (103 bytes, `BrokerPaths.fitsSocketAddress`) is reported
   as an error, never truncated. Each accepted connection must come from the
   same user (`getpeereid`); any other is closed at once.
-- **Through the remote gateway** (off by default), for the iPhone/iPad app: a
-  WebSocket at `wss://<gateway>/_hivemind/broker`, one frame per text
-  message, with the same frames and the same `hello`. The broker still
-  listens on nothing but the Unix socket: the gateway, inside Hivemind
-  Server.app, is a local client of it that holds `broker.token` itself and
-  puts it into the device's `hello`, so no device ever sees the token. A
-  device is let in by its pairing and device session instead
-  ([Remote access](remote-access.md#terminal-broker)).
 
 ## Authentication
 
@@ -336,13 +320,18 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
-| `kill` | `session` name | `killed` |
+| `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone. |
 | `attach.command` | `session` name | `attach.command`: the line a Terminal.app window runs to attach to the session wherever it runs. Hivemind.app asks only for a [remote host](remote-hosts.md#sessions-and-terminals)'s session. Refused as `attach` is, with the same codes. |
 | `secrets.list` | `template` id | `secrets` |
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
 | `secrets.delete` | `template` id, `name`? (absent or null: every secret of the template) | `secrets` |
 | `account.prepare` | `account`: as a launch's `account` below, required; `host`?: a [remote host](remote-hosts.md#accounts) id | `account.prepared` |
-| `conversations.find` | `host`: a remote host id; `agents`: up to 1000 of `{id, name, worktree}` ([Find last conversations on a host](remote-hosts.md#conversations)) | `conversations` |
+| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs). `accounts`?: up to 16 of `{id, driver, homePath, shadowPath}`, the [account](accounts.md#resuming-a-conversation) catalog's paths as stored. `since`?: Unix ms, to look further back than the last week ([Restart recovery](#restart-recovery), at most 90 days) | `conversations` |
+| `recovery.list` | none | `recovery`: the sessions a restart took ([Restart recovery](#restart-recovery)) |
+| `recovery.dismiss` | `sessions`: 1–64 session names | `recovery`: what is still offered |
+| `clone` | `host`: a remote host id; `cwd`: the absolute project folder (≤1024 bytes); `tag`: 1–64 characters, no control characters | `cloned` once the folder is there, after `clone.progress` pushes; an `error` when it failed or was stopped ([Clone](remote-hosts.md#launch)) |
+| `clone.cancel` | `tag` | none: the clone's own answer says it stopped |
+| `host.retry` | `host`: a remote host id ([Needs you](needs-you.md)'s Retry) | `host.retried`. A ready host (only its list can have failed) is listed again over its connection; any other is reconnected by Server.app's HostsService when it cannot be reached or its runtime failed. An unknown host is `bad-message`. |
 
 A launch is:
 
@@ -354,9 +343,8 @@ A launch is:
 | `cwd` | absolute (`/…`), at most 1024 bytes, no NUL. The broker refuses a folder that is not a directory with `cwd-missing`. |
 | `command` | not blank, at most 8 KiB (8192 bytes), no NUL |
 | `session` | optional session name: the session this agent last reported (`agent.terminalSession`). When it is running and was launched for the same project and for no agent or this one, the launch reuses it, so an agent first launched as `hm-<project>-new-<n>` keeps that session on resume. Otherwise it is ignored: the broker never creates a session under a name the client picked. |
-| `secrets` | optional object of environment variables for the agent: `{"OPENCODE_API_KEY": "<key>"}`, the only name allowed. The value is 1–512 bytes of printable ASCII (`0x21`–`0x7E`: no space, tab, newline or NUL). Any other name, an empty object, a value that is not a string or breaks the rule refuses the whole frame with `bad-message`, and the error names the field, never the value. See [Launch secrets](#launch-secrets). |
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
-| `account` | optional object `{id, driver, label, homePath, shadowPath}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
+| `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
 
 ### Broker → client
@@ -365,7 +353,7 @@ A launch is:
 | --- | --- |
 | `welcome` | `version` int, `tmuxPath` string or null |
 | `sessions` | `items`: `[{name, project?, agent?, alive, attached, createdAt, host?}]`, sorted by name. `project` and `agent` are what the launch recorded, or absent. `alive` is false when the pane is dead. `attached` counts clients (Terminal.app windows and streams). `createdAt` is Unix milliseconds. `host` is present only on a [remote host](remote-hosts.md#sessions-and-terminals)'s session: its host id. |
-| `launched` | `names`: one per launch, the session name or null when that launch failed. `created`: the sessions this launch started; the others were reused. `errors`: `[{index, code, message}]`. |
+| `launched` | `names`: one per launch, the session name or null when that launch failed. `created`: the sessions this launch started; the others were reused. `errors`: `[{index, code, message, clone?}]`; a `clone-required` failure carries `clone`: `{host, cwd, bytes}` (`bytes` an estimate, or null). |
 | `attached` | `stream` int, `session` |
 | `output` | `stream`, `data` base64 (1 B–64 KiB decoded) |
 | `exit` | `stream`, `status` int or null. The stream is over: detached, the session ended, or its tmux client exited. |
@@ -373,7 +361,11 @@ A launch is:
 | `attach.command` | `session`, `command`: shell text for a `.command` file, 1 B–8 KiB, no NUL: `exec '<tmux>' … 'attach-session' '-t' '=<name>'` for this Mac's session, `exec '/usr/bin/ssh' … '-tt' '<ssh>' '/bin/sh -c …'` for a host's |
 | `secrets` | `template`, `names`: the template's secret names after the request, sorted; never a value |
 | `account.prepared` | `ok` boolean, `loggedIn` boolean, `error` string exactly when `ok` is false. See [Preparing an account](#preparing-an-account). |
-| `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, host}}`, each agent's last conversation on the host |
+| `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, size?, host?, folder?, accounts?}}`, each agent's last conversation where it was asked for. `host` is on a host's conversation only, its host id. `size` is the transcript file's size in bytes, absent when the scan gives none ([Conversation size](#conversation-size)). `folder` is the CLI home it was found in (`~/…`) and `accounts` the ids of the accounts whose folder holds it ([Resuming a conversation](accounts.md#resuming-a-conversation)) |
+| `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
+| `cloned` | `host`, `cwd` |
+| `clone.progress` | `tag`, `text`: one line of git's progress (≤300 characters), pushed at most twice a second |
+| `host.retried` | `host` |
 | `error` | `code`, `message`, `stream`? |
 
 Error codes (`BrokerErrorCode`):
@@ -391,6 +383,7 @@ Error codes (`BrokerErrorCode`):
 | `too-many-streams` | More than 16 streams on this connection |
 | `cwd-missing` | A launch's folder is not a directory |
 | `tmux-failed` | tmux ran and failed; the message has its first stderr line |
+| `clone-required` | A launch on a remote host whose project folder is missing there, while this Mac's copy has an origin: nothing ran. The failure carries what a clone would take; the client asks Human, then sends `clone` ([Clone](remote-hosts.md#launch)) |
 | `internal` | Anything else. A client also reads an error code it does not know as this. |
 
 ### Limits and flow control (`BrokerLimits`)
@@ -400,6 +393,8 @@ Error codes (`BrokerErrorCode`):
 | One client → broker line | 1 MiB. `BrokerLineReader` refuses a longer line before buffering all of it. |
 | One broker → client line | 4 MiB |
 | Launches per message | 24 |
+| Lost sessions | 64 offered at most (`SessionRecord.maxRecoverable`, the oldest go first), 512 running sessions recorded; `recovery.dismiss` names at most 64 |
+| A clone | At most 60 minutes (`RemoteHostScripts.cloneTimeout`); one at a time per host and folder; a heartbeat on its stdin every 10 s, and the host stops it after 45 s without one; after `clone.cancel` the host has 15 s (`SSHProcessRunner.cancelGrace`) to stop it before ssh is ended |
 | One tmux command | A launch's `new-session` arguments (with the folder, title, project and agent) may take at most 15 KiB (`TmuxCommand.maxCommandLineBytes`); tmux refuses a command over about 16 KiB. The field limits above keep every valid launch under it, and the broker still checks each one before running tmux: a longer one fails alone with `bad-message` ("too long for tmux"). |
 | Streams per connection | 16 |
 | Connections at once | 32 |
@@ -423,44 +418,131 @@ never runs `kill-session`: the tmux server, its sessions and the agents in them
 keep running, and the next broker finds them. The broker logs to
 `~/Library/Logs/Hivemind/broker.log`, never with the token.
 
-## Launch secrets
+## Restart recovery
 
-The Launch agent sheet has an **OpenCode Go API key** field (see
-[Launch agent sheet](macos.md#terminals)). OpenCode's `opencode-go` and
-`opencode` (Zen) providers read their key from `OPENCODE_API_KEY`, so a key
-typed there reaches the agent as that variable, in that agent's session only.
-Hivemind never saves it: not in the page's storage, not in the Node server, not
-in the apps, not in tmux's environment, not in a log.
+tmux sessions do not survive a restart of the Mac, and a remote host's do not
+survive that host's. So the broker keeps a record of the Hivemind sessions that
+run, on this Mac and on each [remote host](remote-hosts.md), and after a
+restart Hivemind.app offers to resume the ones that are gone
+(`SessionRecord.swift`, `BrokerRecovery.swift`).
 
-On its way:
+**The record.** `~/Library/Application Support/Hivemind/sessions.json`
+(`HivemindPaths.sessionRecord`, written 0600 through a rename in the 0700
+folder, as `hosts.json`). For each session it keeps its name, the project and
+agent tmux recorded at launch (labels, as in `sessions`), its host (absent on
+this Mac), its creation time and, for a session this broker created, the
+[account](accounts.md) it started under (id and driver). Every list of a host
+updates it, and so does every launch that creates a session (at once, so a
+crash before the next list still finds it) and every `kill`. It is saved only
+when it changed. A file that cannot be read is set aside in the log and
+replaced: losing it costs only the offer to resume. Nothing in it is a secret;
+no command, prompt, variable or path is recorded.
 
-1. **Page.** The key lives in the open sheet's state only, and is cleared once
-   a launch started and when the sheet closes. It goes into the launch as
-   `secrets: {OPENCODE_API_KEY: <key>}` (surrounding spaces trimmed) and never
-   into the copied command, a URL or a message. The page checks the value as
-   the broker does (`terminalSecretProblem`, `terminalSessionLaunchProblem` in
-   `web/native-bridge.ts`) and says what is wrong without quoting it.
-2. **App.** `terminal-launch` parses `secrets` strictly (`TerminalSessionLaunch`,
-   `LaunchSecrets`): only `OPENCODE_API_KEY`, a string of 1–512 printable ASCII
-   bytes without whitespace. Anything else drops the whole message. The app
-   passes it on in the broker's `launch`. On iOS the frame goes through the
-   remote gateway unchanged ([Remote access](remote-access.md#terminal-broker)),
-   inside its TLS connection; the gateway reads only the first frame, `hello`.
-3. **Broker.** The frame is checked again. `LaunchSecrets` prints as
-   `LaunchSecrets(OPENCODE_API_KEY: <redacted>)` in every description, debug
-   description and `dump`, so a launch that reaches a log shows no value; the
-   broker logs names, counts and paths only.
-4. **File.** For a session it is about to create, the broker writes one
+**What counts as lost.** The first list of a host after the broker started, or
+after that host was unreachable (offline, or its list failed), compares the
+host's sessions with the record: a recorded session that is gone there was
+lost to a restart of Server.app's Mac or of the host, and is offered. On every
+later list a session that is gone ended while the broker watched (a kill, a
+shell that exited, Terminate in the app) and is only forgotten. So:
+
+- Server.app alone restarted: the tmux server kept running, every session is
+  still listed, and nothing is offered;
+- the Mac restarted: this Mac's sessions are offered; a host's sessions that
+  survived are listed there and are not;
+- a host restarted while this Mac kept running: its sessions are offered once
+  the host is back.
+
+A lost session stops being offered when Human resumes or dismisses it
+(`recovery.dismiss`), when a launch through the broker starts the same agent
+(by project and agent name) or reuses its name, when a list shows the same
+agent running again anywhere (resumed by hand, say), or when its host is
+removed from Hivemind Server. A session the broker never saw run (one started
+while it was not running and gone before it started) is not known. The record
+keeps at most 512 running sessions and the 64 most recent lost ones; past 64
+the oldest lost session is dropped (and logged).
+
+**Names that are not confirmed.** Until a host is listed (Server.app just
+started and the host is not connected yet, or it was unreachable), its recorded
+sessions may still run there, so their names stay reserved
+(`SessionRecord.reservedNames`): a new agent never takes one, and a launch on
+another host for that agent is refused with "`hm-acme-atlas` ran on Build Mac,
+which Hivemind Server has not listed since it started, so it may still run
+there. Launch again once Build Mac is connected". The record of that session
+keeps its host and account. A new agent's lost session
+(`hm-<project>-new-<n>`) stays reserved too until it is resumed or dismissed, so
+a new launch does not take its name and its offer.
+
+**No offer missed.** `recovery.list` is answered at once, so an answer before
+the first list of the sessions may be empty. The broker therefore pushes the
+lost sessions to a connection as its `sessions.subscribe` completes, after that
+first list, and to every subscriber whenever they change; the page asks again
+on every new connection.
+
+**In Hivemind.app.** Once the broker is connected and has listed its sessions,
+the page asks `recovery-list` and listens for the pushes. Each lost session is
+mapped to its employee by what the broker recorded: the agent of its project
+and agent name (a brain or a worker that joined, not archived or removed). A
+session recorded for no agent (a new agent's `hm-<project>-new-<n>`) is the
+employee's that reported it (`agent.terminalSession`). The label alone never
+maps a session recorded for another employee: any agent can report any session
+name. A reserved worker that never joined is not offered (only its launch, with
+its ticket, can join it), and an agent that runs again is left out. When any remain, the app shows **N agents were running before
+Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
+**Dismiss**:
+
+- **Resume selected** resumes each selected employee where it ran, through the
+  same path as **Resume same employees** ([Resuming conversations](#resuming-conversations)):
+  its last conversation is looked for on the host it ran on only (this Mac's
+  scan on the server, a host's through `conversations.find`), as far back as a
+  day before its session started (`since`, at most 90 days) rather than the
+  last week, so a session that ran for weeks is still found; its account is the
+  one it started under (else the one it last ran under), unless the
+  conversation lives in another account's folder
+  ([Resuming a conversation](accounts.md#resuming-a-conversation)); and its
+  software, model, effort and environment variables are its Resume card's,
+  else the Launch sheet's. They start in the background, each in its own
+  session on its host, in batches the app takes at once (at most 24, one batch
+  a second), a missing project folder on a host cloned once Human agrees
+  ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now
+  run and the account they started under. One that cannot start says why and
+  stays offered, still selected; the others, and the ones left unchecked, are
+  dismissed. Nothing starts in place of what was lost: an employee whose last
+  conversation is not found there ("Its last conversation was not found on This
+  Mac. Choose one, or a new conversation, in Launch agent → Resume same
+  employees.") never starts a new one, nor one a card remembers; and one whose
+  account cannot be checked (the account catalog cannot be read, the account
+  was removed, or its config folder changed since) does not start without it.
+  Its host offline, its account used up, its conversation in no account's
+  folder are refused the same way.
+- **Dismiss** stops offering all of them; nothing starts. Each employee's
+  Resume card keeps where it ran, so Resume same employees still starts it
+  there.
+- Closing the dialog (**Not now**, Escape) hides it until the offer changes or
+  the app opens again.
+
+Every window of the app shows the same offer, and a choice in one closes it in
+the others (the broker pushes `recovery` to every subscriber). A plain browser
+has no broker, and no offer.
+
+## Launch file
+
+A launch hands its session variables without putting a value on a command
+line: the sheet's [environment variables](#launch-environment), the variables
+of its [account](accounts.md#choosing-an-account) and, for a worker template,
+its [template secrets](#template-secrets). Hivemind never puts one in tmux's
+environment or in a log.
+
+1. **File.** For a session it is about to create, the broker writes one
    `NAME=value` line per variable, the launch's
-   [environment variables](#launch-environment) first and then its secrets, to
-   a new file named `<random UUID>.env` in
+   [environment variables](#launch-environment) first and then the template's
+   secrets, to a new file named `<random UUID>.env` in
    `~/Library/Application Support/Hivemind/launch-secrets/`
    (`HivemindPaths.launchSecrets`, `LaunchSecretStore`). One launch, one file. The folder is created
    at `0700`, checked with `lstat` (a real folder, never a symlink, owned by the
    user) and tightened to `0700` if needed. The file is opened with
    `O_CREAT | O_EXCL | O_NOFOLLOW` and `fchmod`ed to `0600`, so it never
    replaces or follows anything already there.
-5. **Script.** The session's `zsh -lic` script starts with one line (shown
+2. **Script.** The session's `zsh -lic` script starts with one line (shown
    here folded) that loads the file:
 
    ```sh
@@ -483,8 +565,7 @@ On its way:
    terminal naming them. `builtin` and `/bin/rm`, because the shell is
    interactive and `~/.zshrc` aliases and functions apply. The two helper
    variables are `hivemind_*`, which no launch may set, and are unset after. A
-   file that cannot be read sets nothing and the launch goes on: OpenCode then
-   uses the key saved with `/connect`. The variables are exported in the
+   file that cannot be read sets nothing and the launch goes on. The variables are exported in the
    session's shell, so the agent and the login shell the session stays in
    afterwards have them. They are never in tmux's global or session environment
    (`tmux show-environment` does not list them): the only `-e` is
@@ -504,14 +585,13 @@ name meanwhile), the broker deletes it at once. Any file left in the folder for
 more than 10 minutes (`LaunchSecretStore.maxAge`), for example because a
 `~/.zshrc` exited early, is deleted when the broker starts and before every
 launch (`sweep`). A broker without a store (none in the app) refuses a launch
-with secrets or environment variables (`internal`) rather than start it
+with environment variables or a template (`internal`) rather than start it
 without them.
 
 **Reused sessions.** A launch that reuses a running session (the same agent's,
 or the `session` hint on **Resume same employees**) starts nothing, so its
-secrets are ignored and no file is written: that session keeps whatever key it
-started with. To give a running agent a new key, terminate its session and
-launch it again.
+variables are ignored and no file is written: that session keeps what it
+started with. To change it, terminate its session and launch it again.
 
 ## Launch environment
 
@@ -520,8 +600,8 @@ variables** field (see [Launch agent sheet](macos.md#terminals)): one
 `NAME=value` per line, for example
 
 ```text
-OPENCODE_DISABLE_FFF=1
-OPENCODE_CONFIG_CONTENT={"snapshot":false}
+NO_COLOR=1
+TOOL_CONFIG_CONTENT={"snapshot":false}
 ```
 
 Blank lines and lines starting with `#` are skipped, and leading spaces
@@ -541,36 +621,36 @@ in the app and the broker; both read the cases in
 | Variables | At most 32 |
 | One value | At most 8 KiB (UTF-8 bytes) |
 | In all | At most 32 KiB of `NAME=value` |
-| Denied | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `PWD`, `OLDPWD`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `CDPATH`, `FPATH`, `PS1`–`PS4`, `PROMPT_COMMAND`, `TERM`, `TMUX`, `TMUX_PANE`, `LD_*`, `DYLD_*`, `HIVEMIND_*` (Hivemind's own) and `OPENCODE_API_KEY` (the masked [OpenCode Go API key](#launch-secrets) field, which is never saved). Names are compared without case: zsh ties lowercase `path`, `cdpath` and `fpath` to the uppercase ones. |
+| Denied | `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `TMPDIR`, `PWD`, `OLDPWD`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `CDPATH`, `FPATH`, `PS1`–`PS4`, `PROMPT_COMMAND`, `TERM`, `TMUX`, `TMUX_PANE`, `LD_*`, `DYLD_*` and `HIVEMIND_*` (Hivemind's own). Names are compared without case: zsh ties lowercase `path`, `cdpath` and `fpath` to the uppercase ones. |
 
 The sheet names the line and the variable that broke a rule and never quotes a
-value; it offers neither Copy nor a launch until the field is fixed.
+value; it offers no launch until the field is fixed.
 
 **Where it is kept.** The field's text is remembered per software (the
 Software field, trimmed) in this browser's `localStorage`, under
 `hivemind-launch`, and comes back when that software is chosen again. It is
 never sent to the Node server. Because it is stored, the sheet says under the
-field not to put secrets there: the OpenCode Go API key has its own field.
+field not to put secrets there: a worker template keeps its secrets in the
+Keychain ([Template secrets](#template-secrets)).
 
-**In a browser** (no app), the copied command and its preview put the
-variables before the command, each value single-quoted:
+**The command preview** puts the variables before the command, each value
+single-quoted:
 
 ```sh
-cd -- '<path>' && OPENCODE_DISABLE_FFF='1' OPENCODE_CONFIG_CONTENT='{"snapshot":false}' opencode …
+cd -- '<path>' && NO_COLOR='1' TOOL_CONFIG_CONTENT='{"snapshot":false}' codex …
 ```
 
-That text is for a person to paste; nothing runs it. The apps copy the same
-text.
+That text is for a person to read; nothing runs it.
 
-**In the apps**, a launch carries the variables as `environment`, beside its
+**A launch** carries the variables as `environment`, beside its
 `command` and never in it. The app checks them again (`TerminalSessionLaunch`,
 `LaunchEnvironment`) and drops the whole `terminal-launch` if any is off; the
 broker checks the frame again and refuses it with `bad-message`.
 `LaunchEnvironment` prints as `LaunchEnvironment(NAME: <redacted>, …)` in every
 description, debug description and `dump`, and the broker logs names, counts
-and paths only. For a session it is about to create, the broker writes them,
-with any [secret](#launch-secrets), to the launch's private `0600` file, which
-the script loads before the `cd` and deletes (steps 4 and 5 above). They are
+and paths only. For a session it is about to create, the broker writes them
+to the launch's private `0600` file, which the script loads before the `cd`
+and deletes ([Launch file](#launch-file)). They are
 never in argv (tmux's or the shell's), never in `tmux -e` or tmux's
 environment, and never in the script text.
 
@@ -609,9 +689,8 @@ start with `~/` is used as written.
 `CODEX_SQLITE_HOME`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` for Codex;
 `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
 `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` for Claude. A
-launch with an account may not carry one of them in its environment variables,
-its [secret](#launch-secrets) names or, for a template, its template secret
-names, compared without case, even when the account sets no variable. Such an
+launch with an account may not carry one of them in its environment variables
+or, for a template, its template secret names, compared without case, even when the account sets no variable. Such an
 item is refused alone: its `names` entry is `null`, and `errors` gets
 `{index, code: "bad-message", message: "launches[<i>].account: <NAME> is managed
 by the account <label>; remove it."}`. The message names the variable, never a
@@ -659,8 +738,8 @@ the Node server. `secrets.set`, `secrets.delete` and `secrets.list` are answered
 `secrets`: the template's secret **names**. No request returns a value.
 
 - **Rules** (`TemplateSecrets.swift`): `template` is a lowercase UUID (the server's template id); a `name` is an
-  environment variable name a launch may set ([Launch environment](#launch-environment) rules) or `OPENCODE_API_KEY`;
-  a `value` follows the [Launch secrets](#launch-secrets) rule (1–512 printable ASCII characters, no whitespace). A
+  environment variable name a launch may set ([Launch environment](#launch-environment) rules);
+  a `value` is 1–512 printable ASCII characters (`0x21`–`0x7E`), no whitespace. A
   template keeps at most 8 secrets; a ninth name is refused with `bad-message`, replacing a value is not. Errors name
   the field, never the value; `TemplateSecretValue` prints as `<redacted>`; the broker logs the template and the name.
 - **Vault** (`TemplateSecretVault`): the app passes `KeychainTemplateSecretVault`, one generic password per secret in
@@ -705,9 +784,7 @@ A bad `account` is refused with `bad-message`, as in a launch.
 ## Clients
 
 `BrokerClient` (HivemindKit, `ClientBroker.swift`) is the client Hivemind.app
-uses, over `UnixSocketBrokerConnector` (`ClientTransport.swift`). The iOS app
-reuses it over `WebSocketBrokerConnector` (`GatewayBrokerTransport.swift`),
-which sends the placeholder token the gateway replaces.
+uses, over `UnixSocketBrokerConnector` (`ClientTransport.swift`).
 
 - It reads `broker.token` before every connection (refusing a symlink or a file
   over 256 bytes) and sends `hello{version: 1, token, client: "Hivemind.app"}`
@@ -765,12 +842,9 @@ reported on join, stored as `agent.terminalSession` (migration 31,
 
 ## Bridge (Hivemind.app ↔ page)
 
-Only the apps have the bridge: Hivemind.app on the Mac, and the iPhone/iPad
-app with the differences listed in
-[Remote access](remote-access.md#terminal-broker) (no Terminal.app, a
-`platform` of `ios`). In a browser none of this exists, and the page
-shows no terminal UI. The app takes these messages only from the main frame of
-the pinned loopback origin (on iOS, the paired Mac's gateway origin), parses them strictly, and drops a message as a
+Only Hivemind.app on the Mac has the bridge. In a browser none of this exists,
+and the page shows no terminal UI. The app takes these messages only from the
+main frame of the pinned loopback origin, parses them strictly, and drops a message as a
 whole if any part is wrong. Each window keeps its own broker connection, so the
 page's stream ids are that connection's ids. Input, resize and detach go only to
 streams this page attached, and a reload, navigation or the connect screen
@@ -784,19 +858,24 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 
 | type | fields | notes |
 | --- | --- | --- |
-| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, secrets?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `secrets` is `{OPENCODE_API_KEY}` only ([Launch secrets](#launch-secrets)); `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in either is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
+| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
 | `terminal-open` | `session` | Opens Terminal.app attached to a running session (the app checks with `sessions.list` first; a [remote host](remote-hosts.md#sessions-and-terminals)'s session runs the broker's `attach.command` line). No answer on success. At most 1 per second per window. |
 | `terminal-attach` | `id`?, `session`, `cols`, `rows` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first |
 | `terminal-input` | `stream`, `data` base64 ≤64 KiB | `encodeTerminalInput` splits a paste into chunks |
 | `terminal-resize` | `stream`, `cols`, `rows` | |
 | `terminal-detach` | `stream` | |
 | `terminal-ack` | `stream`, `bytes` int ≥1 | The page drew `bytes` (decoded) of the stream's `terminal-output`; see [Flow control to the page](#flow-control-to-the-page) |
-| `terminal-kill` | `id`?, `session` | The page confirms with a modal first. At most 1 per second per window. |
+| `terminal-kill` | `id`?, `session`, `expect`?: `{host, createdAt}` (`host` null for this Mac) | The page confirms with a modal first. At most 1 per second per window. With `expect`, the broker's `kill` with `createdAt` and `host`: only that exact session. |
 | `terminal-kill` (batch) | `id`?, `sessions`: 1–24 names | **Terminate all**, after its confirm modal. Instead of `session`, never with it; every name must be a Hivemind session name or the message is dropped, and repeats are dropped. The app sends the broker one `kill` after another (a failure does not stop the rest) and answers once. The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). |
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
-| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
-| `conversations-find` | `id`?, `host`, `agents`: `[{id, name, worktree}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host; answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
+| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
+| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]`, `accounts`?: `[{id, driver, homePath, shadowPath}]` (up to 16), `since`?: Unix ms, a whole number | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. With the catalog's accounts each conversation names the ones whose folder holds it there. A page of an unverified server is answered `unauthorized`. |
+| `recovery-list` | `id` | [Restart recovery](#restart-recovery); answered with `recovery`. A page of an unverified server is answered `unauthorized`. |
+| `recovery-dismiss` | `id`, `sessions`: 1–64 session names | Repeats are dropped; answered with `recovery`, what is left. |
+| `project-clone` | `id` (required), `host`, `cwd` (absolute) | A clone Human confirmed ([Clone](remote-hosts.md#launch)): answered with `project-cloned` or `terminal-error`, git's progress coming as `clone-progress` with the same `id`. At most 1 per second per window. A reload, navigation or the window closing stops it. |
+| `project-clone-cancel` | `id` | Stops that clone; its own answer follows. |
+| `host-retry` | `id`?, `host` | [Needs you](needs-you.md)'s Retry of one host: the broker's `host.retry`; answered with `host-retried`. A page of an unverified server is answered `unauthorized`. |
 | `terminal-copy` | `text`: 1 byte to 1 MiB of UTF-8 | A copy tmux made in an in-app terminal, which the app puts on the Mac's clipboard ([Copying](#copying)). The page sends it only right after the user's copy gesture in that view. Never relayed to the broker and never answered; from a page of an unverified server it is dropped. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
@@ -804,16 +883,20 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 
 | type | fields |
 | --- | --- |
-| `terminal-status` | `tmux`: `available` \| `missing` \| `unknown`; `broker`: `connected` \| `connecting` \| `unavailable` \| `unverified`; `platform`?: `ios` from the iPhone/iPad app, absent from Hivemind.app (read as `macos`) |
+| `terminal-status` | `tmux`: `available` \| `missing` \| `unknown`; `broker`: `connected` \| `connecting` \| `unavailable` \| `unverified` |
 | `sessions` | `items` as the broker sends them, with `null` for a missing project or agent, and `host` only on a host's session |
-| `terminal-launched` | `id`, `names`, `created`, `errors` |
+| `terminal-launched` | `id`, `names`, `created`, `errors` (a `clone-required` one with its `clone` offer) |
 | `terminal-attached` | `id`, `stream`, `session` |
 | `terminal-output` | `stream`, `data` base64 |
 | `terminal-exit` | `stream`, `status` |
 | `terminal-killed` | `id`, `session`; or, answering a batch `terminal-kill`, `id`, `sessions` (the names that ended, in order) and `errors`: `[{session, code, message}]` (`no-such-session` for one that had already ended) |
 | `template-secrets` | `id`, `template`, `names` |
 | `account-prepared` | `id`, `ok`, `loggedIn`, and `error` when `ok` is false |
-| `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at, host}` |
+| `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only, `size` (bytes) when the scan gave one, and `folder`?, `accounts`? |
+| `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, lostAt?}` |
+| `project-cloned` | `id`, `host`, `cwd` |
+| `clone-progress` | `id`, `text` |
+| `host-retried` | `id`, `host` |
 | `terminal-error` | `id`, `code`, `message`, `stream` |
 
 `terminal-status` is sent on every `sessions-subscribe`, and then on every
@@ -823,7 +906,7 @@ change once the page has sent any terminal message.
 
 A stream that ends without an exit status the page did not ask for is
 **lost**, not ended: the app's broker connection dropped (Hivemind Server
-restarted, a network blip, on iOS the gateway going away), or the broker no
+restarted), or the broker no
 longer knows the stream (`no-such-stream`). The in-app terminal then keeps its
 screen under **Reconnecting…** and, once `terminal-status` says the broker is
 `connected` again and the session list shows the session alive, attaches the
@@ -893,7 +976,7 @@ Mac and on a [remote host](remote-hosts.md#sessions-and-terminals) alike:
   [trust gate](macos.md#verifying-the-server) as every terminal message, so a
   page of an unverified server cannot write the clipboard. In a browser, which
   shows no in-app terminal, the page would use `navigator.clipboard.writeText`
-  and ignore a refusal. The iPhone/iPad app drops the message.
+  and ignore a refusal.
 - **Option+drag** makes a selection in xterm.js itself, copied with **⌘C**. It
   is also how to select while the program in the pane takes the mouse (mouse
   reporting): a plain drag then goes to the program, and tmux copies nothing.
@@ -1020,13 +1103,13 @@ that terminals are off in this window and offers no button.
 - **No shell built from strings.** Every tmux call is an argv array. The only
   shell text is the launch command itself, which is the agent's command by
   design, with the folder single-quoted before it, and before that the line
-  that loads a launch's secrets and environment variables from its
+  that loads a launch's environment variables and template secrets from its
   single-quoted file.
-- **No secret in argv or a log.** An OpenCode Go API key, and the sheet's
-  environment variables, travel in the launch message and a `0600` file that
+- **No secret in argv or a log.** The sheet's environment variables travel in
+  the launch message, and they and a template's secrets in a `0600` file that
   the session deletes on reading it, never in tmux's arguments, the script text
   or tmux's environment, and nothing prints a value
-  ([Launch secrets](#launch-secrets), [Launch environment](#launch-environment)). Whoever controls the page can
+  ([Launch file](#launch-file), [Launch environment](#launch-environment)). Whoever controls the page can
   of course read what the user types into it, as with any field. tmux format expansion and
   its `;` command separator are handled as described in
   [What tmux runs](#what-tmux-runs).
@@ -1066,19 +1149,165 @@ resume from here.
 **Find last conversations** fills every card from this Mac's transcripts
 (`GET /api/ui/agents/conversations`) and, in the apps, each online remote host's
 ([Conversations](remote-hosts.md#conversations)). It reads only the files written in the last
-7 days:
+7 days (restart recovery looks back further: [Restart recovery](#restart-recovery)):
 
-- Claude: `~/.claude*/projects/*/<session>.jsonl`;
-- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`. Homes that share one sessions
-  folder count it once, under the first home;
+- Claude: `~/.claude*/projects/*/<session>.jsonl`, and the `projects` folder of
+  each Claude [account](accounts.md)'s config folder. A shadow's `projects` is a
+  link to its shared tree's, so a transcript counts once, under the first home
+  that has it (`~/.claude` first);
+- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`, and each Codex account's
+  `sessions`. Homes that share one sessions folder count it once, under the
+  first home;
 - Cursor: `~/.cursor/chats/*/<chat>/store.db`.
 
 An agent's conversation is the newest transcript whose first agent name is its own
 and whose folder, when the transcript records one, is in the agent's project. The
-first name comes from the launch prompt (`resume=<name>`, "You are the Hivemind
-worker <name>") or from join's answer for an agent started by hand. A later name
-is one the agent talked about. The card also takes the command of the
-conversation's home, `claude2` for `~/.claude2` or `codex-tw` for `~/.codex-tw`,
-because only that home can continue it. Nothing else of a transcript is read or
-returned.
+first name comes only from what Hivemind writes there for that agent: the launch
+prompt (`Call the hivemind MCP tool join with role=…, resume=<name>`, or "You are
+the Hivemind worker <name>, reserved for one task"), join's answer
+(`{"name":"<name>","describe":…}`, the first answer of a new agent, whose prompt
+names no one), or whoami's or wait's (`"you":{"name":"<name>"…}`). A name merely
+mentioned, `resume=Atlas` in a message about these docs, names no one. A later
+name is one the agent talked about. Nothing else of a transcript is read or
+returned, but the file's size ([Conversation size](#conversation-size)).
 
+Each conversation also says the folder it was found in (`~/.claude2`) and the
+accounts whose config folder holds it, and its card follows it
+([Resuming a conversation](accounts.md#resuming-a-conversation)):
+
+- **Host.** The card's **Host** becomes the host whose transcripts hold it
+  (This Mac or a [remote host](remote-hosts.md#conversations)), whatever the
+  sheet's Host says. The sheet's Host is for new launches and for employees
+  whose host is not known; a card with no conversation found keeps the host it
+  last ran on, else the one a restart took its session on
+  ([Restart recovery](#restart-recovery)). Where an employee last ran is kept
+  on its card whatever launched it: every employee Hivemind.app sees running
+  in its own session leaves its host there, a launch from the sheet or a
+  template leaves its host and account, and a new employee's launch is kept
+  under its session's name (this browser's `hivemind-launch-sessions`, for a
+  week at most) until the employee that joined from it reports it.
+  A card's known host stays while the hosts are read (it waits: "Reading the
+  hosts…"), and when that host is no longer configured the card says so and
+  only Human picks another; it never falls back to This Mac by itself.
+- **Account.** When an account's folder holds it, the card's **Account** pins
+  that account (of several, the one it last ran under) and its Software is the
+  driver's own command (`claude`, `codex`), which reaches that folder through
+  the account, so the account's variables and [command](accounts.md#command)
+  apply. In no account's folder, the card takes the command named after
+  the home instead, `claude2` for `~/.claude2` or `codex2` for `~/.codex2`,
+  because only that home can continue it. Either way the command is on the
+  card itself, so changing the sheet's Software later never sends the
+  conversation to another CLI.
+- **Checks.** A card whose Host or Account cannot reach its conversation says
+  so under the card and blocks the launch: "This conversation is on Build Mac:
+  pick that Host, or clear Conversation to start a new one.", "This
+  conversation is in `~/.claude-personal`, which Work does not use: pick
+  Personal, …", and on Auto when only some accounts hold it, "pick the account
+  that holds it (Personal) instead of Auto." The card also keeps the CLI the
+  conversation belongs to ("This is a Claude conversation: set this card's
+  Software to claude, …") and each holder's config folder when it was found:
+  an account whose folder changed since no longer holds it ("Find last
+  conversations again"), checked again when Launch resolves the account. While
+  the account catalog cannot be read, a conversation whose account matters is
+  not launched. A conversation typed by hand, or found by an older Hivemind that
+  did not say where it was, is not checked.
+- **Running.** A card's employee runs when the broker lists a live session
+  recorded for it (its project and name), or recorded for no agent and reported
+  by it: that session is reused and keeps its host and account. A session
+  recorded for another employee is never this one's, whatever it reported.
+
+A fixed agent's **Resume** (its panel) starts from an empty card, but still on
+the host it last ran on.
+
+## Conversation size
+
+The agent panel shows an agent's CLI conversation and how large it has grown,
+in its **Overview**:
+
+```text
+Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2 on Build Mac
+```
+
+It is the conversation ID, the size of its transcript file, the command of the
+CLI home that holds it, and the remote host it is on, if any. This is
+information only: nothing warns, no size is a limit, and Hivemind never starts
+a new conversation for an agent by itself.
+
+- **Which conversation.** The agent's last one, found as
+  [Find last conversations](#resuming-conversations) finds it: the newest
+  transcript written in the last 7 days whose first agent name is the agent's
+  own, in its project's folder. For an agent with a session, it must also have
+  been written since that session started: an older one is not the session's,
+  and the line says `unknown · nothing written since its session started` (a
+  session whose CLI has written nothing yet, or one launched outside the
+  project's folder, below).
+- **Which session.** The one the agent reported on its latest join, when the
+  broker lists it as launched for the agent's project, and for this agent or for
+  a new one (a fresh launch records no name), and no other agent holds it: the
+  report is the agent's own word, so another agent's session is never asked
+  for. Else the one live session recorded for the agent's project and name.
+  When the reported session is no longer listed, because its host went offline,
+  the panel goes by where it last saw that session listed.
+- **Which size.** The bytes of that transcript file: Claude's
+  `projects/<folder>/<session>.jsonl` under the account's config folder, Codex's
+  `sessions/…/rollout-*.jsonl`. It reads as `B`, `KB`, `MB` or `GB` (1024 each).
+  A Cursor chat is a database, not a transcript file: the line says
+  `size unknown`. The CLI homes read are the `~/.claude*` and `~/.codex*`
+  folders of the user's home and, from the server's account catalog, every
+  account's `homePath` and `shadowPath` as stored, a `~/` one in the home of the
+  Mac that has the conversation ([Accounts](accounts.md)).
+- **Where it is read.** Where the conversation lives. The page asks the broker
+  (`conversations-find`, then `conversations.find`, with the account homes as
+  `homes`) for this one agent: on the remote host that runs the agent's session,
+  or on this Mac (no `host`) when the session runs here. When that host is
+  offline it is still the one asked, and the line says
+  `unknown · Build Mac is offline` until it is back, never another Mac's older
+  conversation. An agent with no session is looked for on this Mac and on every
+  online host, and its newest conversation is shown; a host that cannot be
+  asked is skipped.
+- **How the broker reads it.** It runs `hivemind conversations`, the server's
+  own scan (`lastConversations`, `src/server/cli-conversations.ts`), with the
+  agents on stdin: on a host with the host's
+  [runtime](remote-hosts.md#remote-runtime) (`conversationsOnHost`), on this Mac
+  with the Node.js and the server Hivemind Server.app bundles
+  (`ConversationScan`, `conversationsHere`), which is what a host's runtime is a
+  copy of. The command gets the user's home and `PATH=/usr/bin:/bin`, nothing
+  else of the app's environment, and 30 s. The broker reads no transcript itself
+  and logs only how many conversations were found.
+- **When.** Once, when the panel opens, and again when the agent's session
+  changes: another session, the same name created anew, a session that ends, a
+  host that goes offline or comes back, the agent's join (it comes online or
+  reports its session), or a reconnect of Hivemind Server. Meanwhile the line
+  says `looking…`, never the previous answer. It is not refreshed otherwise
+  while the panel stays open: close and reopen the panel for the current size.
+- **Unknown.** `Conversation: unknown` when no transcript of the last 7 days
+  names the agent (an agent that has not joined yet, or one whose CLI keeps no
+  such file), while Hivemind Server is not connected, or when the lookup failed:
+  the line then adds why (`unknown · Build Mac is offline`). An agent launched
+  outside its project's folder (another Workspace path, or with **cd into
+  workspace path** off) is `unknown` too: the transcript's folder is how a
+  same-named agent of another project is told apart, and Hivemind records no
+  launch folder. When Hivemind Server has not listed its sessions after 10 s
+  (a listing that failed answers nothing), the line says
+  `unknown · Hivemind Server did not list its sessions`, until a list comes. A
+  host or account catalog the server does not give within 10 s leaves this Mac
+  and the default homes. A Hivemind Server.app run outside a built bundle has no
+  server to run, and answers `This Hivemind Server cannot read this Mac's
+  conversations`.
+- **Only in the apps.** A browser has no broker and shows no Conversation
+  line. Neither does the panel of a removed or archived agent.
+
+`GET /api/ui/agents/conversations` and `hivemind conversations` return the same
+`size` with each conversation; the Launch sheet does not use it, nor `homes`.
+`hivemind conversations` reads `{"agents": [{id, name, worktree}], "accounts"?:
+[{id, driver, homePath, shadowPath}], "since"?: ms, "homes"?: [{driver, path}]}`
+on stdin: up to 32 homes, each `claude` or `codex` and a path an account may have.
+
+Tests: `src/server/cli-conversations.test.ts` (the size, the names a
+transcript gives, around the real launch prompt and join answer, and account
+homes), `macos/Tests/HivemindKitTests/ConversationScanTests.swift` (this Mac's
+lookup, with a fake bundled `node`), `RemoteHostAccountsTests` (a host's),
+`BridgeTerminalTests`, `web/native-bridge.unit.test.ts`,
+`web/agent-conversation.unit.test.ts` (which session is the agent's) and
+`web/agent-panel.unit.test.tsx` (the panel, each change of session, an offline
+host and a broker that lists nothing).

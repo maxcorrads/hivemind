@@ -1,13 +1,16 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
   BODY_MAX, FILES_PER_MESSAGE, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_URGENT_RESERVE,
-  HiveError, type Agent, type AttachmentMeta, type BotEvent, type InboxDelivery,
+  HiveError, type Agent, type AttachmentMeta, type InboxDelivery,
   type InboxPage, type Message, type QueueEstimate, type WaitResult,
 } from "../shared/types.ts";
+import { STORED_TASK_ENVELOPE_MAX } from "../shared/tasks.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
+import { retiredNotice } from "./retired-notices.ts";
+import { questionViews } from "./services/questions.ts";
 import { agentLabelSql } from "./services/rows.ts";
-import type { NotificationStore } from './notifications.ts';
+import type { NotificationRouter } from './notifications.ts';
 import { fairOrder, type NotificationHeader } from '../shared/notifications.ts';
 
 type Header = NotificationHeader & { addressed: number; urgent: number; routine: boolean };
@@ -16,7 +19,7 @@ type Window = { rows: Header[]; through: number; end: boolean };
 /** Only headers cross the scan boundary. Bodies and files are read after admission checks. */
 export class InboxReader {
   constructor(private db: DatabaseSync, private receipts: InboxDeliveryStore,
-    private notifications: NotificationStore, private routineBatchMs: number) {}
+    private notifications: NotificationRouter, private routineBatchMs: number) {}
 
   private cursor(actor: Agent): number {
     return Number(this.db.prepare("SELECT inbox_cursor FROM agents WHERE id = ?").get(actor.id)!.inbox_cursor);
@@ -83,14 +86,11 @@ export class InboxReader {
     const bodyBytes = (row.body ?? new Uint8Array()) as Uint8Array;
     const bodyClipped = Number(row.body_bytes) > bodyBytes.byteLength;
     const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bodyBytes, { stream: bodyClipped });
-    // Current bot metadata is schema-bounded. Avoid materializing oversized
-    // metadata left by another/older writer before applying the wire budget.
-    const bot = this.db.prepare(`SELECT substr(metadata, 1, 16384) AS metadata,
-      length(metadata) > 16384 AS oversized FROM bot_events WHERE message_id = ?`).get(row.id);
     const attachments = this.db.prepare(`SELECT id, name, mime, bytes FROM attachments
       WHERE message_id = ? ORDER BY id LIMIT ?`).all(row.id, FILES_PER_MESSAGE) as AttachmentMeta[];
-    const task = this.db.prepare(`SELECT substr(envelope, 1, 16000) AS envelope,
-      length(envelope) > 16000 AS oversized FROM task_events WHERE message_id = ?`).get(row.id);
+    // Every envelope a writer stores fits whole (STORED_TASK_ENVELOPE_MAX counts bytes, SQLite's length characters).
+    const task = this.db.prepare(`SELECT substr(envelope, 1, ?) AS envelope,
+      length(envelope) > ? AS oversized FROM task_events WHERE message_id = ?`).get(STORED_TASK_ENVELOPE_MAX, STORED_TASK_ENVELOPE_MAX, row.id);
     // Reactions are not necessary to deliver mail. History/UI retain them; don't
     // hydrate an unbounded list of reactors on this latency-sensitive path.
     const message: Message = {
@@ -102,18 +102,18 @@ export class InboxReader {
       ...(task && !task.oversized ? { taskEvent: JSON.parse(String(task.envelope)) as Message['taskEvent'] } : {}),
       mentions: JSON.parse(String(row.mentions)), createdAt: Number(row.created_at), attachments,
       ...(row.recipients !== '[]' ? { recipientIds: JSON.parse(String(row.recipients)) as string[] } : {}),
-      ...(bot ? { source: "bot" as const,
-        ...(bot.oversized ? {} : { botEvent: JSON.parse(String(bot.metadata)) as BotEvent }) } : {}),
+      // Human's answer to a question set, with the chosen labels; the set itself is mail for Human only.
+      ...questionViews(this.db, [String(row.id)]).get(String(row.id)),
     };
-    if (bodyClipped || message.body.length > BODY_MAX || bot?.oversized || task?.oversized) {
-      message.body = bot?.oversized || task?.oversized
+    if (bodyClipped || message.body.length > BODY_MAX || task?.oversized) {
+      message.body = task?.oversized
         ? "[Message metadata exceeds the wait budget. Read the original with history using recovery.]"
         : message.body.slice(0, BODY_MAX);
       // Do not split a surrogate pair at the character ceiling either.
       if (/[\uD800-\uDBFF]$/.test(message.body)) message.body = message.body.slice(0, -1);
       message.recovery = this.recovery(message);
     }
-    return message;
+    return retiredNotice(message);
   }
 
   private recovery(message: Message): NonNullable<Message["recovery"]> {
@@ -191,12 +191,20 @@ export class InboxReader {
       let message = this.hydrate(header.seq); hydrated++;
       if (!fits([...messages, message])) {
         if (messages.length) return false;
-        // A single oversized legacy/control item must not permanently block the
-        // inbox. Explicitly expose how to recover its original via history.
-        message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
-          attachments: [], botEvent: undefined, taskEvent: undefined, mentions: header.urgent ? [actor.id] : [],
-          recovery: this.recovery(message) };
-        if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");
+        // An answer to a question set repeats its choices in its readable body. Its first line goes with the
+        // structured answer, as in a compact wait, before the answer itself is given up; recovery reads the rest.
+        const shortened: Message | undefined = message.questionAnswer && {
+          ...message, body: message.body.split("\n", 1)[0]!, recovery: this.recovery(message) };
+        if (shortened && fits([shortened])) message = shortened;
+        else {
+          // A single oversized legacy/control item must not permanently block the
+          // inbox. Explicitly expose how to recover its original via history.
+          message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
+            attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
+            mentions: header.urgent ? [actor.id] : [],
+            recovery: this.recovery(message) };
+          if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");
+        }
       }
       messages.push(message); admitted.add(header.seq); channels.add(header.channel_id);
       return true;

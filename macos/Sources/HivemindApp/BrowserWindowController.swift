@@ -392,9 +392,6 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
       app.setBadge(count, for: id)
     case .notify(let title, let body, let tag, let target):
       app.notifier.post(UIAppNotice(title: title, body: body, tag: tag, target: target, windowID: id))
-    case .switchMac, .deviceSessionExpired:
-      // The iOS app's; there is one Mac here and no device session.
-      break
     default:
       // Terminals (docs/terminal-broker.md#bridge), only for a page from a
       // verified server (TerminalTrustGate). No confirmation for a launch,
@@ -546,13 +543,18 @@ extension BrowserWindowController: WKNavigationDelegate {
 
   /// hivemind-server://start from the page ("Start Hivemind Server to use
   /// terminals"): the same as the connect screen's button, then terminals
-  /// retry at once. It only ever starts the server, so it needs no gate
-  /// beyond coming from the main frame of this window.
+  /// retry at once. hivemind-server://hosts-log (Needs you's host card) is
+  /// forwarded to Hivemind Server as it is. Neither changes what runs, so
+  /// they need no gate beyond coming from the main frame of this window.
   private func startsServerApp(_ url: URL, isMainFrame: Bool) -> Bool {
-    guard ServerAppURLCommand(url: url) == .start else { return false }
-    if isPrimary, isMainFrame {
+    guard let command = ServerAppURLCommand(url: url) else { return false }
+    guard isPrimary, isMainFrame else { return true }
+    switch command {
+    case .start:
       app.startServerApp()
       terminals?.retry()
+    case .hostsLog:
+      app.showServerHostsLog()
     }
     return true
   }

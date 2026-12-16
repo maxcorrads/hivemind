@@ -41,7 +41,7 @@ async function fixture(page: Page, inThread: boolean) {
   let socket: WebSocketRoute | undefined, eventSequence = 0;
   const snap = (): Snapshot => ({ you: human, projects: [project], agents: [human], channels: [a, b],
     readInstance: 'post-send-fixture', readSeq: seq, readRevision: revision, unread: {}, mentionCounts: {},
-    mentions: [], mentionsHasMore: false, queued: {}, telegram: { configured: false, running: false } });
+    mentions: [], mentionsHasMore: false, queued: {} });
   const data = (messages: Message[], tid = threadId, ch = a): ChannelPayload => ({ channel: ch, threadId: tid, messages,
     threads: [{ id: root.id, channelId: a.id, status: 'open' }], replyCounts: {},
     snapshotSeq: Math.max(0, ...messages.map(m => m.seq)), hasOlder: false, hasNewer: false,
@@ -61,7 +61,7 @@ async function fixture(page: Page, inThread: boolean) {
       if (!socket) throw new Error('Fixture WebSocket not ready');
       socket.send(JSON.stringify({ type, payload, streamId: 'post-send-stream', sequence: ++eventSequence }));
     },
-    trigger(kind: 'task' | 'room' | 'project') {
+    trigger(kind: 'task' | 'channel-archive' | 'project') {
       if (kind === 'task') {
         task = { id: root.id, channelId: a.id, assignerId: 'brain', assignerName: 'Brain', workerId: 'worker', workerName: 'Worker',
           revision: 2, contractVersion: 1, state: 'accepted', dispatchSeq: 1, receivedAt: 1, lastEventSeq: 90, updatedAt: 90,
@@ -95,11 +95,8 @@ async function fixture(page: Page, inThread: boolean) {
   await page.route('**/api/ui/snapshot', route => json(route, snap()));
   await page.route('**/api/ui/read-state', route => json(route, snap()));
   await page.route('**/api/ui/nav-status', route => json(route, { agentWork: {} }));
-  await page.route("**/api/ui/launch-requests", route => json(route, { requests: [] }));
   await page.route('**/api/ui/read', route => { revision++; return json(route, snap()); });
   await page.route('**/api/ui/activity?*', route => json(route, { ...snap(), items: [], hasMore: false }));
-  await page.route('**/api/ui/channels/*/room', route => json(route, { room: null, tasks: [], activeTaskCount: 0,
-    tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] }));
   await page.route('**/api/ui/channels/*/tasks', route => json(route, { items: [], hasMore: false }));
   // Mounting TaskCard also mounts its timeline. Keep this expected read local;
   // the catch-all above must still fail any genuinely unexpected API request.
@@ -134,7 +131,7 @@ async function fixture(page: Page, inThread: boolean) {
   return h;
 }
 
-for (const trigger of ['task', 'room'] as const) {
+for (const trigger of ['task', 'channel-archive'] as const) {
   test(`post-send thread refresh survives a competing ${trigger} read`, async ({ page }) => {
     const h = await fixture(page, true), requested = deferred(), release = deferred(), settled = deferred();
     h.onRead = async (route, index) => {
@@ -195,7 +192,7 @@ for (const inThread of [false, true]) {
     try {
       await h.sendFromHistory();
       await requested.promise;
-      h.trigger(inThread ? 'room' : 'project');
+      h.trigger(inThread ? 'channel-archive' : 'project');
       await expect(page.locator('main .err')).toContainText(inThread ? 'could not refresh' : 'Fixture refresh failure');
       await expect(h.scope.locator('.msg')).toHaveCount(40);
       await h.scope.getByRole('button', { name: /jump to recent|refresh thread/i }).click();

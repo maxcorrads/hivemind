@@ -54,7 +54,7 @@ test('channel tabs, member stack and a mismatched thread link redirecting to its
   globalThis.WebSocket = BrowserSocket as unknown as typeof WebSocket;
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
-  const events = ['message', 'task', 'room', 'thread', 'channel'] as const;
+  const events = ['message', 'task', 'channel-archive', 'thread', 'channel'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => BrowserSocket.current?.event(type, payload);
     hive.bus.on(type, listener); return listener;
@@ -78,7 +78,7 @@ test('channel tabs, member stack and a mismatched thread link redirecting to its
   const tabs = () => [...host.querySelectorAll<HTMLButtonElement>('[role=tab]')];
   const tab = (name: string) => tabs().find(item => item.textContent?.startsWith(name))!;
   await until(() => tab('Tasks').textContent === 'Tasks1', 'tabs count open work');
-  assert.deepEqual(tabs().map(item => item.textContent?.replace(/\d+$/, '')), ['Messages', 'Tasks', 'Contract']);
+  assert.deepEqual(tabs().map(item => item.textContent?.replace(/\d+$/, '')), ['Messages', 'Tasks']);
   assert.equal(tab('Messages').getAttribute('aria-selected'), 'true');
   assert.ok(host.querySelector('main .composer'), 'Messages shows the stream and composer');
   assert.equal(host.querySelector<HTMLElement>('main .channel-messages')!.hidden, false);
@@ -89,12 +89,9 @@ test('channel tabs, member stack and a mismatched thread link redirecting to its
   assert.match(row.textContent!, /sent/); assert.match(row.textContent!, /Pick the parser boundary/);
   assert.equal(host.querySelector<HTMLElement>('main .channel-messages')!.hidden, true, 'Messages hides but keeps the composer draft');
 
-  await act(async () => tab('Contract').click());
-  assert.ok(host.querySelector('main .room-panel'), 'the room contract lives in its own tab');
-
-  // Another channel opens on Messages; a DM has no Contract tab.
+  // Another channel opens on Messages.
   await act(async () => { window.location.hash = `/c/${dm.id}`; });
   await until(() => host.querySelector('main h1')?.textContent === dm.name, 'the DM opens');
   assert.equal(tab('Messages').getAttribute('aria-selected'), 'true');
-  assert.equal(tab('Contract'), undefined);
+  assert.deepEqual(tabs().map(item => item.textContent?.replace(/\d+$/, '')), ['Messages', 'Tasks']);
 });

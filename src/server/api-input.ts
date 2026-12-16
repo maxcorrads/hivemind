@@ -1,4 +1,3 @@
-import { setCapabilitiesSchema, suggestWorkersSchema, routingOutcomeSchema, routingOverrideSchema } from '../shared/routing.ts';
 import { jobEventSchema, closeJobSchema } from '../shared/jobs.ts';
 import { taskControlSchema } from '../shared/task-control.ts';
 import { agentIdentityEditSchema, agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
@@ -7,12 +6,12 @@ import { readLimitedJson } from "./ingress.ts";
 import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
   joinInputSchema, memberNamesSchema, nameSchema, reactionInputSchema, referenceSchema, sendInputSchema,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
-import { subscriptionSchema, subscriptionScopeSchema } from "../shared/notifications.ts";
-import { claimPreviewSchema } from '../shared/task-claims.ts';
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
-import { launchModeSchema, requestWorkerSchema, releaseWorkerSchema } from "../shared/worker-orchestration.ts";
-import { roomEventSchema, sourceLinkSchema, sourceReportSchema } from "../shared/rooms.ts";
+import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
+import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
+import { needsYouSettingsSchema } from "../shared/needs-you.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
+import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
 
 const empty = z.object({}).strict();
@@ -30,19 +29,15 @@ const expand = z.object({ channel: referenceSchema, messageIds: z.array(z.string
   afterSeq: cursorSchema.optional() }).strict();
 const wait = z.object({ sessionId: z.string().uuid().optional(), compact: z.boolean().optional(), timeoutMs: waitDurationSchema.optional() }).strict();
 const join = joinInputSchema.extend({ resume: nameSchema.nullish() });
-const telegramId = z.union([z.number().int().safe(), z.string().regex(/^-?[0-9]+$/)]);
-const telegram = z.object({ botToken: z.string().max(512).optional(),
-  projects: z.record(z.string().max(32), z.union([telegramId, z.object({ groupChatId: telegramId }).strict()]))
-    .refine(value => Object.keys(value).length <= 128).optional(),
-  allowUserIds: z.union([z.array(telegramId).max(128), z.string().max(4096)]).optional(),
-}).strict();
 
 const workerTemplateEnvelope = z.object({ slug: z.unknown().optional(), expectedRevision: z.unknown().optional(),
   spec: z.record(z.string(), z.unknown()) }).strict();
 // Only the envelopes here: AccountStore validates each field and reports its reason. On an edit `driver` is accepted
 // only so that changing it is refused.
+// Only the envelope: AuthorizationRuleService validates each rule and reports its reason.
+const authorizationRulesEnvelope = z.object({ expectedRevision: z.unknown(), rules: z.unknown() }).strict();
 const accountEnvelope = z.object({ driver: z.unknown().optional(), label: z.unknown().optional(),
-  homePath: z.unknown().optional(), shadowPath: z.unknown().optional() }).strict();
+  homePath: z.unknown().optional(), shadowPath: z.unknown().optional(), command: z.unknown().optional() }).strict();
 const accountEditEnvelope = accountEnvelope.extend({ expectedRevision: z.unknown().optional() });
 const accountOrder = z.object({ driver: z.enum(ACCOUNT_DRIVERS), ids: z.array(z.string().min(1).max(64)).max(ACCOUNT_LIMITS.perDriver) }).strict();
 const accountPolicy = z.object({ driver: z.enum(ACCOUNT_DRIVERS), policy: z.enum(ACCOUNT_POLICIES) }).strict();
@@ -53,7 +48,6 @@ const launcherResult = z.object({ status: z.enum(["launched", "failed", "killed"
 
 function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;
-  if (/^\/api\/ui\/agents\/[^/]+\/capability$/.test(path) && method === 'PUT') return setCapabilitiesSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/remove$/.test(path) && method === 'POST') return agentRemoveSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
   if (path === "/api/agent/jobs/events" && method === "POST") return jobEventSchema;
@@ -61,23 +55,23 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;
   if (path === "/api/agent/workers/request" && method === "POST") return requestWorkerSchema;
   if (path === "/api/agent/workers/release" && method === "POST") return releaseWorkerSchema;
-  if (/^\/api\/ui\/agents\/[^/]+\/launch-mode$/.test(path) && method === "PATCH") return z.object({ mode: launchModeSchema }).strict();
+  if (path === "/api/agent/workers/relaunch" && method === "POST") return relaunchWorkerSchema;
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
-  if (/^\/api\/launcher\/requests\/[^/]+\/approve$/.test(path) && method === "POST")
-    return z.object({ templateId: z.string().uuid().optional() }).strict();
-  if (/^\/api\/launcher\/requests\/[^/]+\/reject$/.test(path) && method === "POST") return empty;
+  if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
+  if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
+  if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
+  if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
   if (path.endsWith('/api/agent/join')) return join;
-  if (/\/channels\/[^/]+\/messages$/.test(path)) {
-    return path.startsWith('/api/bot/') ? undefined : sendInputSchema;
-  }
+  if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;
   if (/\/messages\/[^/]+\/reactions$/.test(path)) return reactionInputSchema;
   if (/\/(?:dms|clear-context)$/.test(path)) return destination;
   if (/\/channels\/[^/]+\/invite$/.test(path)) return invite;
   if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
-  if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH') return project.pick({ name: true, worktree: true }).partial();
-  if (path === '/api/ui/telegram') return telegram;
+  if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH')
+    return project.pick({ name: true, worktree: true }).partial().extend({ maxPermissionProfile: z.enum(PERMISSION_PROFILES).optional(),
+      expectedMaxPermissionProfile: z.enum(PERMISSION_PROFILES).optional() });
   if (path === '/api/ui/read') return read;
   if (path === '/api/ui/unread') return unread;
   if (path === '/api/ui/mentions/seen') return z.object({ project: z.string().min(1).max(32).optional() }).strict();
@@ -85,19 +79,11 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/agent/inbox/session') return z.object({ sessionId: z.string().uuid() }).strict();
   if (path === '/api/agent/inbox/ack') return z.object({ sessionId: z.string().uuid(), deliveryId: z.string().uuid() }).strict();
   if (path.endsWith('/messages/expand')) return expand;
-  if (path.endsWith('/subscriptions')) return subscriptionSchema;
-  if (path.endsWith('/subscriptions/reset')) return subscriptionScopeSchema;
-  if (/\/tasks\/[^/]+\/claim-preview$/.test(path)) return claimPreviewSchema;
-  if (path.endsWith('/capabilities')) return setCapabilitiesSchema;
-  if (/\/tasks\/[^/]+\/routing$/.test(path)) return suggestWorkersSchema;
-  if (/\/tasks\/[^/]+\/routing-outcome$/.test(path)) return routingOutcomeSchema;
-  if (/\/tasks\/[^/]+\/routing-override$/.test(path)) return routingOverrideSchema;
   if (path.endsWith('/tasks')) return assignTaskSchema;
   if (/\/tasks\/[^/]+\/events$/.test(path)) return taskEventSchema;
-  if (/\/channels\/[^/]+\/room$/.test(path)) return roomEventSchema;
-  if (/\/channels\/[^/]+\/links$/.test(path)) return sourceLinkSchema;
-  if (/\/channels\/[^/]+\/links\/[^/]+\/status$/.test(path)) return sourceReportSchema;
-  if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish() }).strict();
+  // `revision`: the template revision the launch was built from (docs/worker-templates.md#statistics).
+  if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish(),
+    revision: z.number().int().positive().safe().optional() }).strict();
   // Only the envelope here: WorkerTemplateStore validates the spec itself, reporting each field's reason.
   if (/^\/api\/ui\/projects\/[^/]+\/worker-templates$/.test(path) || /^\/api\/ui\/worker-templates\/[^/]+$/.test(path)) return workerTemplateEnvelope;
   if (path === '/api/ui/accounts' && method === 'POST') return accountEnvelope;
@@ -106,11 +92,11 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/ui/accounts/resolve' && method === 'POST') return accountResolve;
   if (/^\/api\/ui\/accounts\/[^/]+$/.test(path) && method === 'PUT') return accountEditEnvelope;
   if (/\/(?:ping|leave)$/.test(path) || /\/(?:retry|discard)$/.test(path)) return empty;
-  // Bot/configuration/recovery schemas have their own narrower ingress readers.
+  // Configuration and recovery routes have their own narrower ingress readers.
   return undefined;
 }
 /** Agent coordination routes where older clients may still send the removed `executionId` (#211, #218). */
-const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/(?:messages|room)|tasks(?:\/[^/]+\/events)?)$/;
+const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/messages|tasks(?:\/[^/]+\/events)?)$/;
 /** Older agent clients may still send executionId: it is dropped unvalidated, never stored or forwarded. */
 function withoutLegacyFields(pathname: string, value: unknown): unknown {
   if (!LEGACY_EXECUTION_ID.test(pathname) || !value || typeof value !== 'object' || Array.isArray(value)) return value;

@@ -37,19 +37,15 @@ async function json(route: Route, body: unknown) {
 test("the stream groups, dividers, cards and system rows, and Mark unread moves the divider", async ({ page }) => {
   const reads = { readInstance: "stream-fixture", readRevision: 0, readSeq: 7, unread: { room: 2 }, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
-  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge], channels: [room], queued: {},
-    telegram: { running: false, configured: false } };
+  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge], channels: [room], queued: {} };
   const unread: unknown[] = [];
   await page.route("**/api/**", route => route.fulfill({ status: 501, body: "{}" }));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
   await page.route("**/api/ui/read-state", route => json(route, reads));
-  await page.route("**/api/ui/launch-requests", route => json(route, { requests: [] }));
   await page.route("**/api/ui/read", route => json(route, reads));
   await page.route("**/api/ui/unread", route => { unread.push(route.request().postDataJSON()); return json(route, { ...reads, readRevision: 1 }); });
   await page.route("**/api/ui/mentions?*", route => json(route, { ...reads, messages: [], hasMore: false }));
-  await page.route("**/api/ui/channels/*/room", route => json(route, { room: null, tasks: [], activeTaskCount: 0,
-    tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] }));
   await page.route("**/api/ui/channels/*/messages*", route => json(route, { channel: room, threadId: null, messages,
     hasOlder: false, hasNewer: false, threads: [], replyCounts: { m6: 2 }, snapshotSeq: 7, firstUnreadSeq: 6,
     cursors: { before: 1, after: 7 } } satisfies ChannelPayload));

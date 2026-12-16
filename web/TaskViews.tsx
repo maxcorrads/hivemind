@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
 import type { AgentTrafficView, Agent, Project } from '../src/shared/types.ts';
@@ -18,7 +18,6 @@ type Props = {
   agents: Agent[];
   traffic: Record<string, AgentTrafficView>;
   tick: number;
-  requests?: ReactNode;
   onProject: (slug: string) => void;
   onBack: () => void;
   onAll: () => void;
@@ -28,7 +27,7 @@ type Props = {
 };
 
 /** Cross-channel task list. Every card is server-projected, including historical agent/template labels. */
-export function TaskViews({ project, projects, agents, traffic, tick, requests, onProject, onBack, onAll, onOpenThread, onMessageBrain, onOpenWorker }: Props) {
+export function TaskViews({ project, projects, agents, traffic, tick, onProject, onBack, onAll, onOpenThread, onMessageBrain, onOpenWorker }: Props) {
   const [page, setPage] = useState<TaskViewsPage | null>(null);
   const [pageScope, setPageScope] = useState<string | null>(project);
   const [loading, setLoading] = useState(true);
@@ -137,7 +136,6 @@ export function TaskViews({ project, projects, agents, traffic, tick, requests, 
         {project ? <button type="button" className="btn" onClick={onAll}>All tasks</button>
           : projects.map(item => <button type="button" className="btn" key={item.id} onClick={() => onProject(item.slug)}>{item.name}</button>)}
       </nav>
-      {requests}
       {visibleError && <p className="err" role="alert">{visibleError} <button type="button" onClick={() => void load()}>Refresh</button></p>}
       {(loading || pageScope !== project) && !visiblePage && <p role="status" className="empty">Loading tasks…</p>}
       {!loading && !visiblePage && visibleError && <p className="empty">Tasks could not be loaded. Refresh to try again.</p>}

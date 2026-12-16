@@ -126,11 +126,11 @@ test("a new server forgets wait/action evidence and does not infer ready from a 
   assert.equal(afterRestart.forAgent(f.agent, 1, START + 1000 + ACTIVITY_STALL_MS).state, "stalled");
 });
 
-test("approved-but-unclaimed and launched-but-unclaimed reservations are distinct", () => {
+test("queued-but-unclaimed and launched-but-unclaimed reservations are distinct", () => {
   const f = fixture();
   f.agent.pending = { until: START + 30 * 60_000 };
   f.agent.online = false;
-  f.launch({ state: "awaiting_approval", since: START });
+  f.launch({ state: "approved", since: START });
   assert.equal(f.activity.forAgent(f.agent, 0, START + ACTIVITY_STALL_MS).state, "offline");
   f.launch({ state: "launched", since: START });
   const unclaimed = f.activity.forAgent(f.agent, 0, START + ACTIVITY_STALL_MS);

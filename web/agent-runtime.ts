@@ -1,4 +1,4 @@
-import type { AgentWork, TaskState } from "../src/shared/tasks.ts";
+import { blockReasonLabel, type AgentWork, type TaskState } from "../src/shared/tasks.ts";
 import type { Agent } from "../src/shared/types.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import type { TerminalSessionInfo } from "./native-bridge.ts";
@@ -20,6 +20,25 @@ export function agentSessionLabel(agent: Pick<Agent, "terminalSession"> | null |
   return terminalSessionName(agent?.terminalSession);
 }
 
+/**
+ * Whether the broker's record makes `session` `agent`'s: launched for the agent's project and its name, or for no agent
+ * yet (a new agent's hm-<project>-new-<n>) in its project and named by the label the agent reported. The label alone
+ * never does: any agent can report any session, so a session recorded for another employee stays that employee's.
+ */
+export function ownsSession(agent: Pick<Agent, "name" | "project" | "terminalSession">,
+  session: { name: string; project: string | null; agent: string | null }): boolean {
+  if (!agent.project || session.project !== agent.project) return false;
+  if (session.agent != null) return session.agent.toLowerCase() === agent.name.toLowerCase();
+  return agentSessionLabel(agent) === session.name;
+}
+
+/** The live session `agent` runs in by ownsSession, its reported one first; null when none. */
+export function ownedLiveSession(agent: Pick<Agent, "name" | "project" | "terminalSession">,
+  sessions: readonly TerminalSessionInfo[]): TerminalSessionInfo | null {
+  const owned = sessions.filter(session => session.alive && ownsSession(agent, session));
+  return owned.find(session => session.name === agentSessionLabel(agent)) ?? owned[0] ?? null;
+}
+
 /** Only one unclaimed, live session recorded for this project and name may stand in for a missing join label. */
 export function recordedAgentSession(agent: AgentIdentity, roster: Roster,
   sessions: readonly TerminalSessionInfo[]): TerminalSessionInfo | null {
@@ -30,15 +49,13 @@ export function recordedAgentSession(agent: AgentIdentity, roster: Roster,
   return matches.length === 1 ? matches[0]! : null;
 }
 
-/** Native Stop requires a connected broker and one live session owned by the current name or a server-owned alias. */
-export function verifiedStopSession(agent: Agent, agents: readonly Agent[], terminals: TerminalState,
-  resumeAliases: readonly string[] = []): string | null {
+/** Native Stop requires a connected broker and one live session owned by the agent's name. */
+export function verifiedStopSession(agent: Agent, agents: readonly Agent[], terminals: TerminalState): string | null {
   if (!terminals.native || terminals.broker !== 'connected' || !terminals.sessions || !agent.project ||
       agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
-  const names = new Set([agent.name, ...resumeAliases].map(name => name.toLowerCase()));
   const label = agentSessionLabel(agent);
   const matches = terminals.sessions.filter(session => session.alive && session.project === agent.project &&
-    session.agent && names.has(session.agent.toLowerCase()) && (!label || session.name === label));
+    session.agent?.toLowerCase() === agent.name.toLowerCase() && (!label || session.name === label));
   if (matches.length !== 1) return null;
   const session = matches[0]!;
   if (agents.some(other => other.id !== agent.id && other.project === agent.project &&
@@ -46,14 +63,40 @@ export function verifiedStopSession(agent: Agent, agents: readonly Agent[], term
   return session.name;
 }
 
+/** The exact session a Needs you card names: its host (null for this Mac), name and tmux creation time. */
+export type ExpectedSession = { name: string; host: string | null; createdAt: number };
+
+/**
+ * What Needs you's Stop may end for `agent`: the broker's live session that is exactly `expected` (same host, name and
+ * creation time), and on what authority. `owned` when the broker recorded the agent's name for it (verifiedStopSession);
+ * `unnamed` when it was launched for the agent's project without a name (Launch agent's new agent) and the agent
+ * reported it on join: the broker cannot vouch for the owner, so Human confirms that exact session. Null otherwise,
+ * also when another agent holds the session or the broker cannot be asked.
+ */
+export function stopTarget(agent: Agent, agents: readonly Agent[], terminals: TerminalState,
+  expected: ExpectedSession): { session: TerminalSessionInfo; authority: "owned" | "unnamed" } | null {
+  if (!terminals.native || terminals.broker !== "connected" || !terminals.sessions || !agent.project ||
+      agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
+  const session = terminals.sessions.find(entry => entry.name === expected.name && (entry.host ?? null) === expected.host &&
+    entry.createdAt === expected.createdAt && entry.alive);
+  if (!session || session.project !== agent.project) return null;
+  if (verifiedStopSession(agent, agents, terminals) === session.name && !terminals.sessions.some(entry =>
+    entry !== session && entry.name === session.name && entry.alive)) return { session, authority: "owned" };
+  if (session.agent !== null || agentSessionLabel(agent) !== session.name) return null;
+  if (agents.some(other => other.id !== agent.id && other.terminalSession === session.name && other.removedAt === undefined &&
+      other.archivedAt === undefined)) return null;
+  return { session, authority: "unnamed" };
+}
+
 function statusLine(agent: Agent, work?: AgentWork): string | null {
-  if (agent.role === "human" || agent.role === "bot") return null;
+  if (agent.role === "human") return null;
   if (agent.pending) return "starting…";
   let detail: string | null = null;
   if (work?.task) {
-    const { state, needed, objective } = work.task;
+    const { state, needed, objective, blockReason } = work.task;
     const more = work.assigned > 1 ? ` (+${work.assigned - 1} more)` : "";
-    detail = `${STATE_LABEL[state]}: ${state === "blocked" && needed ? needed : objective}${more}`;
+    const why = state === "blocked" && blockReason ? ` (${blockReasonLabel(blockReason)})` : "";
+    detail = `${STATE_LABEL[state]}${why}: ${state === "blocked" && needed ? needed : objective}${more}`;
   } else if (work?.toReview) detail = `reviewing ${plural(work.toReview, "result")}`;
   else if (work?.delegated) detail = `coordinating ${plural(work.delegated, "task")}`;
 

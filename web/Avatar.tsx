@@ -3,7 +3,7 @@ import { avatarHue } from "./labels.ts";
 
 /**
  * A rounded-square avatar with the author's initials on oklch(var(--avl) 0.06 hue), the hue derived from the
- * name so everyone keeps one colour everywhere. Bots get the neutral role-bot well instead.
+ * name so everyone keeps one colour everywhere.
  */
 export function Avatar({ name, role, online, small, size }: {
   name: string;

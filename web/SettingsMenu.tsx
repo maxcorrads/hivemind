@@ -1,9 +1,6 @@
 import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { Settings } from "lucide-react";
-import type { Snapshot } from "./api.ts";
 import type { DesktopNotifications } from "./desktop-notifications.ts";
-import { switchMac, useNativePlatform } from "./native-bridge.ts";
-import { telegramDegraded } from "./telegram-health.ts";
 import type { Layout } from "./use-layout.ts";
 
 export type SettingsMenuProps = {
@@ -12,8 +9,6 @@ export type SettingsMenuProps = {
   layout: Layout;
   onLayout: (layout: Layout) => void;
   notifications: DesktopNotifications;
-  telegram: Snapshot["telegram"];
-  onTelegram: () => void;
   onAccounts: () => void;
   onLaunch: () => void;
   onHelp: () => void;
@@ -29,8 +24,8 @@ const LAYOUTS: Array<[Layout, string]> = [["rail", "Project rail"], ["unified", 
 // choice the Human just made instead of dropping keyboard focus on <body>.
 let reopenAfterSwitch = 0;
 
-/** The Settings and tools menu: theme, layout, notifications, integrations, launch and help. */
-export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notifications, telegram, onTelegram,
+/** The Settings and tools menu: theme, layout, notifications, accounts, launch and help. */
+export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notifications,
   onAccounts, onLaunch, onHelp, autoArchive, openRequest, iconOnly }: SettingsMenuProps & { iconOnly?: boolean }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const layoutLabel = useId();
@@ -65,9 +60,6 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
     const step = event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 1;
     pick(LAYOUTS[(index + step + LAYOUTS.length) % LAYOUTS.length]![0]);
   };
-  const degraded = telegramDegraded(telegram);
-  // Only the iPhone/iPad app shows one Mac of several; it answers with its Macs list.
-  const onDevice = useNativePlatform() === "ios";
   return (
     <details className="tools-menu" ref={menu} onClick={event => {
       const button = (event.target as HTMLElement).closest("button");
@@ -107,14 +99,6 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
             Auto-archive task channels: {autoArchive.enabled ? "on" : "off"}
           </button>
         )}
-        <button
-          type="button"
-          className="tool-action"
-          title={degraded ? `Telegram · ${telegram?.failures ?? 0} outbound failures · ${telegram?.quarantined ?? 0} quarantined · ${telegram?.retrying ?? 0} retrying${telegram?.lastError ? ` · ${telegram.lastError}` : ""}` : "Telegram"}
-          onClick={onTelegram}
-        >
-          Telegram{degraded ? " · Needs attention" : ""}
-        </button>
         <button type="button" className="tool-action" title="Accounts" onClick={onAccounts}>
           Accounts
         </button>
@@ -124,11 +108,6 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
         <button type="button" className="tool-action" title="How to join" onClick={onHelp}>
           Help
         </button>
-        {onDevice && (
-          <button type="button" className="tool-action" title="Show another paired Mac" onClick={() => switchMac()}>
-            Switch Mac…
-          </button>
-        )}
       </div>
     </details>
   );

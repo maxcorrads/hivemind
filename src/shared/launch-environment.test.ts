@@ -55,11 +55,11 @@ test("the payload check enforces the counts and sizes the app does", () => {
 
 test("the field takes NAME=value lines, skips blanks and comments, and strips one pair of matching quotes", () => {
   const parsed = parseLaunchEnvironment([
-    "# OpenCode",
-    "OPENCODE_DISABLE_FFF=1",
+    "# Codex",
+    "TOOL_DISABLE_CACHE=1",
     "",
     "   ",
-    `OPENCODE_CONFIG_CONTENT=${JSON_VALUE}`,
+    `TOOL_CONFIG_CONTENT=${JSON_VALUE}`,
     "  INDENTED=kept",
     "SPACES=  both ends  ",
     "EMPTY=",
@@ -75,7 +75,7 @@ test("the field takes NAME=value lines, skips blanks and comments, and strips on
   assert.deepEqual(parsed.errors, []);
   assert.deepEqual(parsed.warnings, []);
   assert.deepEqual(parsed.environment, {
-    OPENCODE_DISABLE_FFF: "1", OPENCODE_CONFIG_CONTENT: JSON_VALUE, INDENTED: "kept", SPACES: "  both ends  ", EMPTY: "",
+    TOOL_DISABLE_CACHE: "1", TOOL_CONFIG_CONTENT: JSON_VALUE, INDENTED: "kept", SPACES: "  both ends  ", EMPTY: "",
     DQ: "double quoted", SQ: "single quoted", MIXED: `"not stripped'`, ONE: `"`, INNER: `a "b" c`, EQ: "a=b=c", HASH: "#not a comment",
   });
   assert.deepEqual(parseLaunchEnvironment(""), { environment: {}, errors: [], warnings: [] });
@@ -98,12 +98,11 @@ test("refused lines say why by line and name, never by value", () => {
     `LD_PRELOAD=${MARKER}`,
     `DYLD_INSERT_LIBRARIES=${MARKER}`,
     `HIVEMIND_TMUX_SESSION=${MARKER}`,
-    `OPENCODE_API_KEY=${MARKER}`,
     `TERM=${MARKER}`,
     `CTRL=${MARKER}\x1b[0m`,
     `BIG=${MARKER}${"x".repeat(8192)}`,
   ].join("\n"));
-  assert.equal(parsed.errors.length, 11);
+  assert.equal(parsed.errors.length, 10);
   assert.deepEqual(parsed.environment, {});
   assert.match(parsed.errors[0]!, /^Line 1: expected NAME=value$/);
   assert.match(parsed.errors[1]!, /^Line 2: a name is letters/);
@@ -111,9 +110,9 @@ test("refused lines say why by line and name, never by value", () => {
   assert.match(parsed.errors[3]!, /^Line 4: path belongs to the shell/);
   assert.match(parsed.errors[4]!, /^Line 5: LD_PRELOAD: LD_\* and DYLD_\*/);
   assert.match(parsed.errors[6]!, /^Line 7: HIVEMIND_TMUX_SESSION: Hivemind sets/);
-  assert.match(parsed.errors[7]!, /^Line 8: OPENCODE_API_KEY goes in the OpenCode Go API key field/);
-  assert.match(parsed.errors[9]!, /^Line 10: a value cannot hold/);
-  assert.match(parsed.errors[10]!, /^Line 11: a value is at most 8 KiB/);
+  assert.match(parsed.errors[7]!, /^Line 8: TERM belongs to the shell/);
+  assert.match(parsed.errors[8]!, /^Line 9: a value cannot hold/);
+  assert.match(parsed.errors[9]!, /^Line 10: a value is at most 8 KiB/);
   for (const text of [...parsed.errors, ...parsed.warnings]) assert.ok(!text.includes(MARKER), text);
   assert.ok(!(launchEnvironmentProblem({ PATH: MARKER }) ?? "").includes(MARKER));
   assert.ok(!(launchEnvironmentProblem({ A: `${MARKER}\n` }) ?? "").includes(MARKER));
@@ -128,19 +127,19 @@ test("more than 32 variables or 32 KiB in all is refused as a whole", () => {
   assert.deepEqual(parseLaunchEnvironment(Array.from({ length: 40 }, (_, i) => `V${i % 32}=x`).join("\n")).errors, []);
 });
 
-test("the copied command puts each variable, single-quoted, before the command and after the cd", () => {
-  const launch = { cwd: "/Users/me/My Acme", command: "opencode --prompt 'hi'" };
-  assert.equal(launchBlockText(launch), "cd -- '/Users/me/My Acme' && opencode --prompt 'hi'\n");
-  assert.equal(launchBlockText(launch, {}), "cd -- '/Users/me/My Acme' && opencode --prompt 'hi'\n");
-  assert.equal(launchBlockText(launch, { OPENCODE_DISABLE_FFF: "1", OPENCODE_CONFIG_CONTENT: '{"snapshot":false}' }),
-    `cd -- '/Users/me/My Acme' && OPENCODE_DISABLE_FFF='1' OPENCODE_CONFIG_CONTENT='{"snapshot":false}' opencode --prompt 'hi'\n`);
-  assert.equal(launchBlockText({ cwd: null, command: "opencode" }, { A: "it's" }), `A='it'\\''s' opencode\n`);
+test("the command preview puts each variable, single-quoted, before the command and after the cd", () => {
+  const launch = { cwd: "/Users/me/My Acme", command: "codex 'hi'" };
+  assert.equal(launchBlockText(launch), "cd -- '/Users/me/My Acme' && codex 'hi'\n");
+  assert.equal(launchBlockText(launch, {}), "cd -- '/Users/me/My Acme' && codex 'hi'\n");
+  assert.equal(launchBlockText(launch, { TOOL_DISABLE_CACHE: "1", TOOL_CONFIG_CONTENT: '{"snapshot":false}' }),
+    `cd -- '/Users/me/My Acme' && TOOL_DISABLE_CACHE='1' TOOL_CONFIG_CONTENT='{"snapshot":false}' codex 'hi'\n`);
+  assert.equal(launchBlockText({ cwd: null, command: "codex" }, { A: "it's" }), `A='it'\\''s' codex\n`);
   assert.equal(launchEnvironmentPrefix({ E: "" }), "E='' ");
   assert.throws(() => launchEnvironmentPrefix({ A: "a\nb" }), /not valid/);
   assert.throws(() => launchEnvironmentPrefix({ "A;id": "x" }), /not valid/);
 });
 
-test("a pasted block hands the agent every value exactly, expanding nothing", () => {
+test("the previewed block, run by a shell, hands the agent every value exactly, expanding nothing", () => {
   const dir = mkdtempSync(path.join(tmpdir(), "hivemind-launch-env-"));
   try {
     // The "agent" is a script in the workspace that prints its environment as JSON.
@@ -149,7 +148,7 @@ test("a pasted block hands the agent every value exactly, expanding nothing", ()
     writeFileSync(agent, `#!/bin/sh\nexec ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.env))'\n`);
     chmodSync(agent, 0o755);
     const environment = {
-      OPENCODE_CONFIG_CONTENT: JSON_VALUE,
+      TOOL_CONFIG_CONTENT: JSON_VALUE,
       QUOTE: "it's a 'quote' and \"double\"",
       DOLLAR: "$HOME ${USER} $(echo pwned) `echo pwned` $((1+1))",
       SPACES: "  lead and trail  ",

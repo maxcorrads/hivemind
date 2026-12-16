@@ -2,8 +2,10 @@
 
 An account is one named login of Codex or Claude that a launch of `codex` or `claude` can run under, instead of a
 shell alias that points `CODEX_HOME` or `CLAUDE_CONFIG_DIR` somewhere else. Human orders each driver's accounts and
-picks a policy; a launch or a worker template may pin one. HiveMind keeps paths, order and policy only. It never
-stores, reads or shows a provider token: login stays a CLI command Human runs once in a terminal.
+picks a policy; a launch or a worker template may pin one. An account may also name the [command](#command) it runs,
+so a CLI wrapper or an alias such as `claude-work` takes part in the policy and the usage like any other account.
+HiveMind keeps paths, the command, order and policy only. It never stores, reads or shows a provider token: login stays
+a CLI command Human runs once in a terminal.
 
 The design is [#319](https://github.com/maxcorrads/hivemind/issues/319); this page grows with its phases. Phase 0
 ([#320](https://github.com/maxcorrads/hivemind/issues/320)) fixes the names and rules below; phase 1
@@ -12,9 +14,10 @@ The design is [#319](https://github.com/maxcorrads/hivemind/issues/319); this pa
 ([Choosing an account](#choosing-an-account)); phases 3 and 4 ([#323](https://github.com/maxcorrads/hivemind/issues/323),
 [#324](https://github.com/maxcorrads/hivemind/issues/324)) build the [Codex shadow](#codex-shadow) and the
 [Claude shadow](#claude-shadow); phase 5 ([#325](https://github.com/maxcorrads/hivemind/issues/325)) reads each account's
-[Usage](#usage). The rules live in `src/shared/accounts.ts` and, for the broker, HivemindKit's `LaunchAccount`. Both read
-`src/shared/account-paths.vectors.json`, so the page and the app check paths and build variables the same way.
-[Acceptance](#acceptance) maps #319's test plan to the tests.
+[Usage](#usage). [#428](https://github.com/maxcorrads/hivemind/issues/428) adds the account's [Command](#command). The
+rules live in `src/shared/accounts.ts` and, for the broker, HivemindKit's `LaunchAccount`. Both read
+`src/shared/account-paths.vectors.json`, so the page and the app check paths and commands and build variables the same
+way. [Acceptance](#acceptance) maps #319's test plan to the tests.
 
 ## Decisions
 
@@ -26,13 +29,14 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Who resolves an account | The Node server. The broker receives the resolved paths and never reads the catalog (`TerminalBrokerService` does not know `HIVEMIND_HOME`). |
 | Empty catalog | A driver with no accounts launches exactly as today. |
 | Account paths | Same shape for both drivers. `homePath` is the shared tree (`""` = the CLI default `~/.codex` / `~/.claude`). `shadowPath` is this account's own directory (`""` = a primary account). The variable is `shadowPath` if set, else `homePath` if set, else not set. A primary with an empty `homePath` sets nothing: `CLAUDE_CONFIG_DIR=~/.claude` set explicitly changes which `.claude.json` and keychain item Claude uses. |
-| Aliases | Keep working. When `software` is in the codex/claude family (`softwareFamily`) but is not exactly `codex`/`claude`, and that driver has accounts, the Launch sheet and the template editor show a warning. Such a launch skips accounts. |
+| Aliases | Keep working. When `software` is in the codex/claude family (`softwareFamily`) but is not exactly `codex`/`claude`, and that driver has accounts, the Launch sheet and the template editor show a warning. Such a launch skips accounts. Since #428 the warning says how to keep the alias and use accounts: set Software to the driver and put the alias in an account's [Command](#command). |
+| Command (#428, 2026-12-15) | An account may name the command it runs. Software stays exactly `codex` or `claude` in the Launch sheet and in templates, and decides the flags and the prompt; the account's command is only the word that runs, with the account's variables as before. It is stored in `agent_accounts.command` (migration v51), `''` for the driver's own. The one place that puts it in a launch is `buildLaunchCommand`, which every launch path calls. |
 | Exhaustion | From usage snapshots only. Spikes 0.2/0.3 found no reliable limit-error source: Claude's `rate_limit` stop is shown next to the snapshot but not used by the policy, and Codex's limit errors cannot be tied to an account without reading the session. HiveMind does not read terminal output. |
 | Usage storage | SQLite, migration v42 (`agent_account_usage`): one row per account, the last good snapshot and the last attempt ([Stored usage](#stored-usage)). |
 | Balanced with partial data | Accounts without a snapshot are eligible but rank after accounts with one. When no eligible account has a snapshot: round-robin by `lastSelectedAt` (oldest first, `null` first, ties by order), marked stale. |
 | Pin on an exhausted account | The pin wins (it skips the policy). The result carries a warning the UI shows. |
 | Usage probe | Runs in Hivemind Server.app, on the Mac that launches. Snapshots go to Node over the signed launcher channel. Policy and dashboard read the same stored snapshot. |
-| Copy-only launches (browser) | No account. The sheet says that accounts apply to launches from the apps. |
+| A browser | Launches nothing, so it picks no account: the Launch sheet only says that launching needs the macOS app. |
 | Claude `~/.claude.json` | Confirmed by [Findings: Claude](#findings-claude): with `CLAUDE_CONFIG_DIR` set, Claude reads and writes `$CLAUDE_CONFIG_DIR/.claude.json` and never `~/.claude.json`. The swap in #319 and the "one Claude account at a time" limit are dropped. `.claude.json` is a private real file in each shadow, and parallel Claude accounts are allowed. |
 | Variables an account controls | Codex: `CODEX_HOME`, `CODEX_SQLITE_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`. Claude: `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`. With an account, none of them may appear in the free-form environment or among the secret names. The broker sets the account's own variables and unsets the rest, because a login shell's `.zshrc` could export them and they override the directory's login ([Claude](#findings-claude), [Codex](#findings-codex)). |
 | Codex shadow runs | `CODEX_HOME=<shadow>` and `CODEX_SQLITE_HOME=<absolute home>`. With the second variable, every SQLite database stays in the home and none is linked ([Findings: Codex](#findings-codex)). The shared `config.toml` must not set `cli_auth_credentials_store` to `keyring`, `auto` or `ephemeral`. Each shadow runs its own Codex daemon, as separate homes do today. |
@@ -46,7 +50,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | `id` | Stable id. Templates, launches and usage snapshots name this, never a path |
 | `driver` | `codex` or `claude` |
 | `label` | 1–80 characters, trimmed; shown in the pickers and in messages |
-| `command` | Always the driver itself (`codex` or `claude`), never an alias |
+| `command` | The command a launch under the account runs: the driver itself (`codex` or `claude`) unless Human names another ([Command](#command)) |
 | `order` | Position in the driver's list, from 0. Human reorders it |
 | `homePath` | The shared tree. `""` is the CLI's default (`~/.codex`, `~/.claude`) |
 | `shadowPath` | This account's own directory, where its login lives. `""` for a primary account, which logs in to `homePath` itself. Never the shared tree |
@@ -97,8 +101,94 @@ unsets the other controlled names, since a login shell could export them and a t
 directory's login. `HOME` is never set.
 
 Only Software that is exactly `codex` or `claude` takes an account (`accountDriverForSoftware`; an empty field is
-`codex`). An alias such as `codex2` or `claude-work` still launches, without an account; when its driver has
-accounts, `softwareAliasWarning` gives the hint the Launch sheet and the template editor show.
+`codex`). An alias such as `codex2` or `claude-work` as Software still launches, without an account; when its driver
+has accounts, `softwareAliasWarning` gives the hint the Launch sheet and the template editor show, which says to move
+the alias into an account's [Command](#command).
+
+## Command
+
+An account can name the command it runs: a CLI wrapper script or a shell alias, for example `claude-work`. A launch
+under the account then runs that command in place of `claude` or `codex`. Nothing else changes:
+
+- **Software stays `claude` or `codex`** in the Launch sheet and in worker templates. It still decides the flags
+  (`--model` or `-m`, the effort, the resume form), the Hivemind MCP binding and the prompt. Only the word that runs is
+  the account's.
+- **The account's variables are set as before** ([Variables](#variables)), and the other controlled names are unset.
+  A Claude account's command also gets the `--settings` flag of the [status-line tap](#claude-status-line-tap).
+- **The policy, the pins and the usage are the account's**, like any other account: Sequential and Balanced choose
+  among accounts whatever command each runs.
+
+An empty Command is the driver's own, and so is the driver's name typed out: both are stored as `''` and such an
+account launches, and travels to the broker, exactly as before the field.
+
+**The rule.** A command is one word, checked like Software (`accountCommandProblem`, `LaunchAccount.commandProblem`):
+either one name of letters, digits and `. _ + -`, or an absolute path of such names joined by `/`. It does not start
+with `-`, and no part is `.` or `..`. It is at most 200 characters, and a command named for OpenCode is refused as it
+is for Software. A space, a quote, `$`, `~` or any other shell syntax is refused: the command goes into the launch's
+shell text as written, so it cannot carry arguments or expand to anything. Put arguments in the wrapper, or in the
+template's CLI flags.
+
+A relative path such as `tools/claude-work` is refused ("a command is a name or an absolute path, not a relative
+path"). A launch starts in the project's worktree, while the usage probe and Prepare run from the home folder, so a
+relative path would run a different program in each, and a script inside a project could receive the account's login.
+Write the whole path, or put the folder on the login shell's `PATH` and give the name.
+
+| Command | Runs |
+| --- | --- |
+| *(empty)*, `claude`, `codex` | the driver's own |
+| `claude-work` | a script on the login shell's `PATH`, or an alias or function of `~/.zshrc` |
+| `/opt/tools/claude-work` | that file |
+
+Sessions run in a login, interactive `zsh` ([Launch environment](terminal-broker.md#launch-environment)), so a name
+resolves as it does in a new terminal window.
+
+**What runs through it.** Everything Hivemind runs or shows for the account uses its command:
+
+| Where | With a command `claude-work` / `codex-work` |
+| --- | --- |
+| A launch: the Launch sheet, **Resume same employees**, a template's **Start**, a brain's request, a resume, on this Mac or on a [remote host](remote-hosts.md#accounts) | `HIVEMIND_ROLE='worker' claude-work --model … -- '<prompt>'` |
+| The [login command](#logging-in), in the sheet and in every error that names it | `CLAUDE_CONFIG_DIR=<dir> claude-work auth login` |
+| The Codex [usage probe](#usage-probe) | `codex-work app-server` |
+| The same-account check on a [remote host](remote-hosts.md#accounts) | `codex-work app-server` there and here |
+| The one-writer checks ([Codex](#errors-and-fixes), [Claude](#one-writer-per-transcript)) | a `codex-work resume <id>` or `claude-work --resume <id>` launch is checked as `codex` and `claude` are |
+
+So the command must pass its arguments on to the CLI (`exec claude "$@"` in a script; an alias does it by itself). A
+wrapper that takes no arguments cannot log in or be read. On a remote host the command must exist there too, under
+the same name.
+
+**Where it is applied.** `buildLaunchCommand` (`src/shared/launch-prompt.ts`) builds every launch's command, for the
+Launch sheet, a template's **Start** and the launch queue alike, and takes the launch's account: it is the one place
+where the account's command replaces Software's. It checks the command again itself, whatever the catalog stored, and
+refuses an account whose driver is not Software. The broker receives the command with the account (`account.command`,
+absent for the driver's own) and uses it for the checks and reads above; it never rewrites a launch's command.
+
+**The login the command uses.** HiveMind sets the account's variables and then runs the command. If the command sets
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` itself, its value wins over the account's, and Prepare, the shadow and Claude's
+usage files would look at another folder than the one the session logs in to. Give the account the same folder as its
+`homePath` (or `shadowPath`), or take the variable out of the wrapper and let the account set it.
+
+**The preview.** The Launch sheet's and the template sheets' command preview shows the command of the pinned account.
+With **Auto**, or a template without a pin, the account is chosen only when the launch starts, so the preview shows
+Software's own command and a line names the accounts that would run another: "The account chosen at launch decides
+the command: Work runs claude-work." After a launch the sheet says "Account: Work · runs claude-work".
+
+### Moving an alias into an account
+
+Before the field, the only way to launch a wrapper was to type it as Software (`claude-work`, `codex2`). Such a launch
+still works and still takes no account: no policy, no usage, no pin. To use accounts with it:
+
+1. In **Settings → Accounts**, add an account for the driver (or edit one), and put the alias in **Command**. Set its
+   paths to the folder the alias logs in to: for an alias `claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`, a
+   home path of `~/.claude-work`. **Prepare** then checks that login.
+2. In each worker template that has the alias as **Software**, set Software to `claude` (or `codex`), and choose the
+   account in **Account** if every worker of the template must use it. Leave Account on the policy to let the account
+   be one of several. Model, effort and CLI flags stay as they are.
+3. In the Launch sheet, type `claude` (or `codex`) as Software and pick the account, or leave **Auto**. A Resume card
+   that has the alias as its own Software is changed the same way.
+
+Templates are not rewritten by the upgrade: a template whose Software is an alias keeps launching it, without an
+account, and its editor shows the hint until Software is the driver. If the alias only pointed the CLI at another
+folder, the account's paths already do that: leave Command empty and stop using the alias.
 
 ## Logging in
 
@@ -110,6 +200,9 @@ Each account logs in once, in a terminal on the Mac that launches (`accountLogin
 | Codex primary | `codex login`, or `CODEX_HOME=<home> codex login` for a home other than the default |
 | Claude | `mkdir -p <dir> && CLAUDE_CONFIG_DIR=<dir> claude auth login`, or `claude auth login` for the default |
 
+An account that names its [command](#command) logs in with it, in place of `codex` or `claude`: `CODEX_HOME=<home>
+codex-work login`, `CLAUDE_CONFIG_DIR=<dir> claude-work auth login`.
+
 For example `mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex -c
 cli_auth_credentials_store=file login`. A path with spaces or quotes is single-quoted after its leading `~/`, so the
 shell still expands `~` to `$HOME`, as the broker does later: Claude then finds the keychain item it logged in with.
@@ -119,8 +212,9 @@ files where the shared links belong.
 
 ## Catalog
 
-Human keeps the catalog in the server's database, from migration v41: `agent_accounts` has one row per account, and
-`agent_account_policies` one row per driver that has a chosen policy. Only Human changes it. Like the other Human
+Human keeps the catalog in the server's database, from migration v41 (v51, `agent_account_command`, adds the
+`command` column): `agent_accounts` has one row per account, and `agent_account_policies` one row per driver that has
+a chosen policy. Only Human changes it. Like the other Human
 routes, a request with an `Authorization` header gets 403. Launches pick their account from it
 ([Choosing an account](#choosing-an-account)).
 
@@ -132,12 +226,17 @@ routes, a request with an `Authorization` header gets 403. Launches pick their a
 | `order` | `position` | create (the end of the list), reorder, remove |
 | `homePath` | `home_path` | create, edit |
 | `shadowPath` | `shadow_path` | create, edit |
+| `command` | `command`, `''` for the driver's own | create, edit; an existing account has `''` after the upgrade |
 | `revision` | `revision` | 1 at create; +1 on each edit, on each reorder that moves the account, and on each remove that moves it up |
 | `lastSelectedAt` | `last_selected_at` | a launch that picks the account (internal, no event) |
 | `createdAt`, `updatedAt` | `created_at`, `updated_at` | create; `updatedAt` on each change |
 
-`command` is not stored: it is always the driver. A driver with no policy row is `sequential`. A policy change names
-the driver and the policy only; it has no revision check, so the last change wins.
+The API answers `command` as the command that runs, so an account on its driver's own reads `codex` or `claude`. A
+driver with no policy row is `sequential`. A policy change names the driver and the policy only; it has no revision
+check, so the last change wins.
+
+The agent panel's conversation size reads each account's `homePath` and `shadowPath` too, wherever they are, as the
+Mac that has the conversation resolves them ([Conversation size](terminal-broker.md#conversation-size)).
 
 Rules:
 
@@ -147,6 +246,8 @@ Rules:
 - `shadowPath` cannot be the shared tree: the same as `homePath`, or the CLI default when `homePath` is empty (400,
   compared after Unicode NFC).
 - Paths follow the rules in [An account](#an-account) and are checked on create and on edit (400).
+- `command` follows [the rule](#command) and is checked on create and on edit, after trimming (400). It need not be
+  unique: two accounts may run the same wrapper under different logins.
 - A refusal names the field or the rule. It never shows file contents or a token.
 - An edit names the `expectedRevision` it started from; another current revision is 409. Omitted fields keep their
   value.
@@ -165,25 +266,29 @@ Rules:
 | `PUT /api/ui/accounts/order` | `{driver, ids}` | `{accounts, policies}` |
 | `PUT /api/ui/accounts/policy` | `{driver, policy}` | `{accounts, policies}` |
 | `POST /api/ui/accounts/resolve` | `{driver, accountId?, record?}` | `{selection}`, see [Choosing an account](#choosing-an-account) |
-| `PUT /api/ui/accounts/:id` | `{expectedRevision, label?, homePath?, shadowPath?}` | the account |
+| `PUT /api/ui/accounts/:id` | `{expectedRevision, label?, homePath?, shadowPath?, command?}` | the account |
 | `DELETE /api/ui/accounts/:id?revision=N` | | `{ok: true}` |
 
-Errors: `400` for a bad body or path, a changed driver, a reorder with the wrong ids, or an unknown policy; `404` for an
+`AccountSpec` is `{driver, label, homePath, shadowPath, command?}`; a missing `command` is the driver's own.
+
+Errors: `400` for a bad body, path or command, a changed driver, a reorder with the wrong ids, or an unknown policy; `404` for an
 unknown account id; `409` for a stale revision, a duplicate label, shadow or primary, and a pinned remove; `429` for a
 ninth account in one driver; `403` for an `Authorization` header.
 
 ### Sheet
 
-Settings → **Accounts** opens the sheet, after **Telegram**. It has one section per driver:
+Settings → **Accounts** opens the sheet. It has one section per driver:
 
 - **Policy**: a Sequential / Balanced control. Each policy has one line saying what it does, as in
   [An account](#an-account).
-- The ordered list: label, home path and shadow path (`default` and `none` when empty), **Up**, **Down**, **Edit**
-  and **Remove**. Remove asks first. It says HiveMind forgets the account and that its folders and login stay where
-  they are.
-- **Add account**, disabled at 8 accounts: label, home path and shadow path, with the path problem shown under the
-  field. Once both paths are valid, the login command for them appears with a **Copy** button and the line "Log in
-  once in a terminal; HiveMind never stores tokens." Editing an account does not show the command.
+- The ordered list: label, home path and shadow path (`default` and `none` when empty), the command when the account
+  names one, **Up**, **Down**, **Edit** and **Remove**. Remove asks first. It says HiveMind forgets the account and
+  that its folders and login stay where they are.
+- **Add account**, disabled at 8 accounts: label, home path, shadow path and **Command**, with the path or command
+  problem shown under the field. Command is empty for the driver's own; its placeholder reads "empty for claude, or a
+  wrapper such as claude-work" ([Command](#command)). Once both paths and the command are valid, the login command for
+  them appears with a **Copy** button and the line "Log in once in a terminal; HiveMind never stores tokens." Editing
+  an account does not show the login command.
 - **Prepare**, in the apps only, on each account: Hivemind Server.app builds a shadow's folder and links before its
   login, and only checks a primary's login
   ([Preparing an account](terminal-broker.md#preparing-an-account)). The row then shows "Ready", "Not logged in" or
@@ -207,14 +312,23 @@ place, as [Logging in](#logging-in) describes.
 
 A launch of `codex` or `claude` runs under one account, chosen when its session starts. The Launch sheet and a worker
 template's **Start** ask the server with `POST /api/ui/accounts/resolve` (`{driver, accountId?, record?}`, answering
-`{selection}`); a brain's approved request is chosen the same way in the launch queue. The rules are in
+`{selection}`); a brain's request is chosen the same way in the launch queue. The rules are in
 `selectAccount` (`src/shared/account-selection.ts`). A driver with no accounts launches exactly as before, and so does
 a Software that is not exactly `codex` or `claude` (see Aliases below).
 
 **Pins.** A launch can pin one account: the Launch sheet's **Account** (anything but Auto) or a template's **Account**.
 A pin skips the policy and wins even when its account is used up. The launch then runs and, on the Mac, the sheet
 shows "<label> is used up until <ISO time>", or "<label> is used up" when no reset time is known; off the Mac the
-sheet gives way to the sessions as before. A pin to an account that has been removed does not launch.
+sheet gives way to the sessions as before. A pin to an account that has been removed does not launch, even when its
+driver has no account left: the server is asked about every pin, and the Account select still shows it, as "Removed
+account", until it is set back to Auto.
+
+**The catalog first.** The Launch sheet reads the catalog when it opens, for its Account selects and its preview. Until
+it has it, a launch of exactly `codex` or `claude` still honours its pin and its account's command: the server resolves
+every launch's account (each pin, and the driver's policy), and each new session's command is built again under the
+account the server answered. When the catalog cannot load, the sheet says why ("Cannot load the accounts (…): each launch
+of codex or claude takes the account the server picks.") with **Retry**. A Resume card whose conversation's account
+matters waits for the catalog ([Resuming a conversation](#resuming-a-conversation)).
 
 **Policies.** Without a pin, the driver's policy chooses among its accounts that are not used up, in Human's order:
 
@@ -244,28 +358,88 @@ counts as no snapshot.
 that session started with. In the Launch sheet, **Resume same employees** gives an account only to employees whose
 session is not running. A card can choose its own **Software**, so one launch can run both drivers: the sheet then
 shows one select per driver, "Account (Codex)" and "Account (Claude)", resolves each once and gives each new session
-its own driver's account. While one is running, the sheet says "This session keeps the account it started with. Terminate
-it and launch again to switch." The broker does the same for a reused session: it checks no account and writes nothing
-([Launch environment](terminal-broker.md#launch-environment)).
+its own driver's account. Each Resume card also has its own **Account**: **Same as above** (the sheet's select for its
+driver) or one account, a pin for that employee alone; the sheet resolves each driver and pin once. While one is running,
+the sheet says "This session keeps the account it started with. Terminate it and launch again to switch." The broker does
+the same for a reused session: it checks no account and writes nothing
+([Launch environment](terminal-broker.md#launch-environment)). A running employee's launch carries no account, so its
+command is Software's own, never an account's [command](#command): if that session ends before the launch reaches the
+app, the new session runs as it would without accounts, and never runs an account's wrapper without the account's
+variables and checks.
 
-**Copy-only launches.** **Copy**, **Copy all**, **Copy command** and **Reserve and copy** pick no account: the copied
-command runs without one, in whatever terminal it is pasted into. A browser picks no account either and keeps copying as
-before. Where its driver has accounts, the Launch sheet says "Accounts apply to launches from the apps."
+**A browser.** Only the apps launch, so only they pick an account: in a plain browser the Launch sheet says that
+launching needs the macOS app. An agent you start by hand in your own terminal runs with whatever login that terminal has.
 
 **Aliases.** Only a Software that is exactly `codex` or `claude` takes an account; an empty Software is `codex`.
-An alias such as `codex2` or `claude-work` still launches, but without an account, even when its driver has accounts.
-The Launch sheet and the template editor then show a hint, for example "codex2 launches without a Codex account:
-accounts apply only when Software is exactly codex." The hint never disables Launch or Save.
+An alias such as `codex2` or `claude-work` as Software still launches, but without an account, even when its driver has
+accounts. The Launch sheet and the template editor then show a hint, for example "codex2 launches without a Codex
+account: accounts apply only when Software is exactly codex. To run codex2 under an account, set Software to codex and
+put codex2 in an account's Command (Settings → Accounts)." The hint never disables Launch or Save.
+[Moving an alias into an account](#moving-an-alias-into-an-account) has the steps.
+
+**The command.** The account chosen for a launch also decides the word it runs ([Command](#command)): the pin's, or
+the policy's pick. The Account select shows it next to the label, "Work (claude-work)".
 
 **What a launch shows.**
 
 | Pick | In the apps: Launch sheet and template **Start** | A brain's request, or a queued template launch |
 | --- | --- | --- |
-| An account | Launches. On the Mac the sheet shows "Account: <label>", the pin's warning, and "usage unknown" when stale | Launches under it |
+| An account | Launches, running the account's [command](#command). On the Mac the sheet shows "Account: <label>", "runs <command>" when the account names one, the pin's warning, and "usage unknown" when stale | Launches under it, running its command |
 | Used up | Does not launch, with the message above. **Start** reserves no worker | Stays queued with "Every Codex account is used up until <local time>", as a launch without a worktree does, and is tried again on each poll |
 | Pin removed | Does not launch: "That account was removed; pick another." | Stays queued: "The pinned account no longer exists" |
+| Catalog not loaded | The Launch sheet waits for it, or says why it cannot load, with **Retry** | Not applicable: the server reads its own catalog |
 | Conflict | Launch is disabled and the conflict shows, as in [Variables](#variables) | Stays queued with the conflict message |
 | No accounts | Launches as before | Launches as before |
+
+## Resuming a conversation
+
+A CLI continues a conversation only from the config folder that holds its transcript: Claude's `CLAUDE_CONFIG_DIR`,
+Codex's `CODEX_HOME`. Under an account whose folder does not hold it, `claude --resume <id>` exits with "No conversation
+found". So a resumed conversation brings its account.
+
+**Find last conversations** ([Resuming conversations](terminal-broker.md#resuming-conversations)) is given the catalog's
+accounts, as stored: the server's scan on this Mac, and the broker's on each [remote host](remote-hosts.md#conversations)
+(`conversations.find` with `accounts`), where `~/` expands with that host's home. Besides the `~/.claude*` and `~/.codex*`
+homes it scans each account's config folder (its shadow path, else its home path, else `~/.claude` or `~/.codex`), and
+each conversation says:
+
+- `folder`: the CLI home it was found in, as `~/…`;
+- `accounts`: the ids of the accounts of its driver whose transcripts folder (`projects` for Claude, `sessions` for Codex,
+  links followed) holds it. A shadow's transcripts are its shared tree's, so a conversation in a shared tree is in every
+  account on it.
+
+**The card follows it.** The Resume card pins the first of those accounts (the one the employee last ran under when that
+is one of them, else the card's own pin when it is), and its Software becomes the driver's own command, so the launch
+sets that account's folder. The pin is the card's alone and is remembered with it, and so is the account each launch
+from Hivemind.app started under (a launch from the sheet, a template, or restart recovery; not a pin, only the
+preference among the accounts that hold a conversation). The account's variables and its [command](#command) then
+apply: a conversation in the folder of an account whose command is `/opt/work` runs `/opt/work --resume <id>`, and in the
+panel that resumes one agent the Software field itself takes the driver. With none of those accounts the card launches the home's own
+command (`claude2` for `~/.claude2`), which takes no account, as before. Either way the card keeps that command and the
+CLI the conversation belongs to: changing the sheet's Software later never sends it to another CLI ("This is a Claude
+conversation: set this card's Software to claude, or clear Conversation to start a new one."). The card also keeps each
+holder's config folder as it was when the conversation was found.
+
+**A pick that cannot reach it.** Human can still change the card's Account (or Host). When the chosen account's folder
+does not hold the conversation, the card shows why under it and Launch is disabled until it is fixed:
+
+| Card | Message |
+| --- | --- |
+| An account that does not hold it | This conversation is in `~/.claude-personal`, which Work does not use: pick Personal, or clear Conversation to start a new one. |
+| Auto, while only some accounts hold it | This conversation is in `~/.claude-personal`: pick the account that holds it (Personal) instead of Auto. |
+| No account of its driver holds it (none does any more, or the last one was removed) | This conversation is in `~/.claude`, which no Claude account uses: add an account for that folder, or clear Conversation to start a new one. |
+| The holder's config folder changed since it was found | The config folder of Personal changed since this conversation was found in `~/.claude-personal`: Find last conversations again, or clear Conversation to start a new one. |
+| The catalog cannot be read | Cannot read the accounts (…), so the account that reaches this conversation cannot be checked. |
+
+Auto is fine when every account of the driver holds it (they share one tree). An explicit pin, the card's or the
+sheet's, is always resolved, even while the catalog cannot be read or after the last account of its driver was removed:
+a removed one is refused ("That account was removed; pick another.") rather than skipped, and the card's Account still
+offers **Same as above** to clear it. While the catalog is not read, every launch's account is resolved by the server.
+When Launch resolves the account it is checked again against the conversation, so an account whose folder changed after
+the card was checked is refused too. A conversation typed by hand, or found by an older Hivemind that did not name its
+accounts, is not checked. [Restart recovery](terminal-broker.md#restart-recovery) resumes the same way: the account the
+session started under stays pinned unless the conversation lives in another account's folder, and an employee whose
+account cannot be checked is not started.
 
 ## Codex shadow
 
@@ -554,8 +728,9 @@ no tap.
 **The settings.** Before a created session of a Claude account starts, after its other checks and its shadow, the broker
 writes `<id>/settings.json` and the script, and puts `HIVEMIND_CLAUDE_SETTINGS=<that file>` in the launch file. The launch
 command of exactly `claude` carries `${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${HIVEMIND_CLAUDE_SETTINGS:+"$HIVEMIND_CLAUDE_SETTINGS"}`,
-so Claude gets `--settings <file>` only then: a copied block run outside such a session, an alias (`claude-work`) or a
-launch without an account gets nothing. The session's shell exports the variable, like `CLAUDE_CONFIG_DIR`, so a block run
+so Claude gets `--settings <file>` only then: the same command run outside such a session, an alias as Software
+(`claude-work`) or a launch without an account gets nothing. An account's own [command](#command) does get the flag,
+since its Software is `claude`: a wrapper has to pass it on. The session's shell exports the variable, like `CLAUDE_CONFIG_DIR`, so a block run
 there after Claude exits records for the same account. A launch never sets the variable itself: `HIVEMIND_` names are
 refused in its environment. When the files cannot be written, the session starts without `--settings` and the broker log
 says why. The file holds:
@@ -564,6 +739,10 @@ says why. The file holds:
   `settings.json`: `<shadowPath, else homePath, else ~/.claude>/settings.json`.
 - `hooks.StopFailure`: one entry with matcher `rate_limit` that runs `/bin/sh <tap> limit-error <account folder>`. Claude
   merges it with the other hooks.
+
+A worker template with a [permission profile](worker-templates.md#permissions) passes Claude one settings file of its
+own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`: written in the session from the tap's file and the profile's
+permissions, so the tap keeps working.
 
 **The tap.** `status` saves its input as `statusline.json`, then reads only `statusLine.command` from the own settings
 (`plutil`, each time) and runs it with `/bin/sh -c` on the same input, in Claude's folder and environment. It prints that
@@ -589,7 +768,9 @@ catalog's Claude accounts, so the [open-transcript check](#one-writer-per-transc
 the snapshot says "Shadow not ready: use Prepare in the Accounts sheet" and nothing runs. Then `codex app-server` runs in
 the login shell the sessions run (`/bin/zsh -lic`, in the home folder), so it is the `codex` a session finds. After the
 startup files the shell sets only the account's [variables](#variables), unsets the other controlled names and execs
-`'codex' app-server`. The probe writes the requests of [Findings: Codex](#findings-codex) and keeps stdin open until
+`'codex' app-server`. An account that names its [command](#command) is read through it, as its sessions run: the last
+line is `codex-work app-server`, unquoted and without `exec`, so that an alias of `~/.zshrc` applies. The usage posted
+is then that command's login; an account whose command cannot run `app-server` reads "Usage read failed". The probe writes the requests of [Findings: Codex](#findings-codex) and keeps stdin open until
 the replies to requests 2 and 3 arrive, in either order, or 20 s pass. Then it closes stdin, and ends codex if it has not
 exited 2 s later. stderr is discarded, and stdout goes only to the parser. The errors are "Not logged in" and "Usage read
 failed"; an API-key login is plan `api-key` with no windows.
@@ -708,6 +889,18 @@ runners), so none needs a login.
 | The dashboard shows used percent, reset time and countdown, and labels a stale snapshot with its age. | `web/account-usage.test.tsx` (fixed clock): all four tests; `src/server/accounts-http.test.ts` for the stored snapshot both read |
 | Logs and UI snapshots contain no token, `auth.json` body or keychain secret. | `src/server/account-redaction.test.ts` (usage post, Human routes the sheet renders, launches, every table); `AccountRedactionTests` (parsers, a probe round, a refused post, a shadow launch's journal, logs and files); `ClaudeUsageTests.parsedWindowsHoldNoEmailMcpValueOrUuid`, `CodexUsageTests.parsedResultHoldsNoEmail` |
 
+#428, the account's [command](#command):
+
+| #428 | Covered by |
+| --- | --- |
+| Storage: the column, the upgrade and the catalog | `src/server/migrations/agent-account-command.test.ts`; `src/server/migrations/runner.test.ts`: "agent_account_command upgrades a hive with accounts…"; `src/server/accounts.test.ts`: "an account names the command it runs…"; `src/server/accounts-http.test.ts`: "an account's command is added, edited and listed over HTTP…" |
+| Validation: one plain word, the same on both sides | `src/shared/account-paths.vectors.json` (`validCommands`, `invalidCommands`), read by `src/shared/accounts.test.ts` and `LaunchAccountTests.followsTheSameCommandRulesAsThePage`; `web/native-bridge.unit.test.ts`; `BrokerProtocolTests`, `BridgeTerminalTests` |
+| Launch wiring: every path runs the account's command | `src/shared/launch-prompt.test.ts`: "an account's command runs in place of Software…", "an account runs only its own driver's Software…"; `src/server/launcher-channel.test.ts`: "a queued launch runs the command its account names, for a template, a brain's request, a resume and a host"; `web/launch-sheet-accounts.test.tsx`: "on Auto the account the server picks decides the command…", "a pinned account's command shows in the preview…", "Resume gives each new session its own driver's account and command…"; `web/template-launch.test.tsx`: "a pinned account's command shows in the preview and is what Start runs…" |
+| The broker's checks and reads | `ClaudeLiveSessionsTests`, `CodexThreadLockTests` (a resume through the account's command is checked); `CodexAppServerProbeTests.anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns`; `UsageProbeServiceTests.anAccountIsReadThroughTheCommandItNames`; `RemoteHostLaunchTests.anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs`; `ShadowHomeTests.theLoginHintsRunTheAccountsOwnCommand`; `LauncherServiceTests.anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne` |
+| The editor and the hint | `web/accounts-sheet.test.tsx`: "an account's Command is checked as typed, saved, shown on its row and run by its login command"; `web/worker-templates.test.tsx`: "an alias of a driver with accounts shows a hint…", "a template pinned to an account that names its command previews that command…" |
+| A name or an absolute path, never a relative one | the `invalidCommands` vectors; `src/shared/launch-prompt.test.ts`: "an account runs only its own driver's Software…"; `src/server/accounts-http.test.ts`; `web/accounts-sheet.test.tsx`; `LaunchAccountTests.followsTheSameCommandRulesAsThePage` |
+| Resume and the catalog | `src/shared/accounts.test.ts`: "a conversation's CLI home is reached by the account whose folder it is…"; `web/launch-sheet-accounts.test.tsx`: "Find last conversations resumes a conversation of an account's home under that account…", "a conversation only some accounts reach…", "in the fixed-agent panel Find last conversations sets the Software field…", "a card's own account wins over the sheet's…", "until the catalog loads…", "a catalog that cannot load blocks a launch…", "a pin whose driver has no account left…", "a running employee's launch never names a pinned account's command…" |
+
 Manual checks, on the Mac with real logins, after the apps are installed; the fakes cannot prove what the CLIs do:
 
 - **Codex.** Add a Codex shadow, **Prepare**, run its login command, then launch `codex` once under each account and
@@ -716,6 +909,10 @@ Manual checks, on the Mac with real logins, after the apps are installed; the fa
 - **Claude.** Same with a Claude shadow and `claude --resume`. Run both accounts at once. After one answer in a session
   the row shows "Session (5 h)" and "Week" as `/usage` does, and the account's own status line still shows. An account
   with no session says "No usage yet", unless Claude's cache of the last 8 days has a window still running.
+- **A wrapper.** Put a script `claude-work` on the `PATH` that runs `exec claude "$@"`, add a Claude account with it
+  as Command, and launch `claude` under that account: the session's first line shows the wrapper running, and after
+  one answer the row shows its windows. Do the same with a `codex-work` alias in `~/.zshrc`: within 5 minutes its row
+  shows the windows `/status` shows in the session.
 - **Dashboard without the apps.** Start a server with a secret of 64 lowercase hex characters (any other value is
   ignored): `HIVEMIND_HOME=$(mktemp -d) HIVEMIND_INSTANCE_SECRET=<secret> npx tsx src/cli.ts serve --port 7520`. Add
   accounts in the sheet, post signed snapshots to `POST /api/launcher/usage` with that secret (as `launcherSignature` in

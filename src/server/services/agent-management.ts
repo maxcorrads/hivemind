@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import { HiveError, type Agent, type AgentTrafficView, type InboxStatus, type QueueEstimate } from '../../shared/types.ts';
 import { agentRemoveSchema, agentRuntimeEventSchema, type AgentOverview, type AgentProfile,
   type AgentRemoveImpact } from '../../shared/agent-management.ts';
-import type { CapabilityView } from '../../shared/routing.ts';
 import type { AgentWork } from '../../shared/tasks.ts';
 import type { TaskOverview } from '../../shared/task-views.ts';
 import { terminalSessionName } from '../../shared/terminal-session.ts';
@@ -20,7 +19,6 @@ type Deps = Core & {
   readonly taskViews: { get(actor: Agent, id: string): TaskOverview };
   readonly workerTemplates: { list(projectId: string): Array<{ id: string; spec: {
     label: string; software: string; model: string; effort: string } }> };
-  readonly routing: { get(actor: Agent, id: string): CapabilityView | null };
   readonly inbox: { status(agentId: string): InboxStatus };
   readonly inboxReader: { estimate(agent: Agent): QueueEstimate };
   readonly traffic: { snapshot(ids: Iterable<string>): Record<string, AgentTrafficView> };
@@ -36,7 +34,7 @@ export class AgentManagement {
   private target(actor: Agent, id: string): Agent {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human manages agents');
     const agent = this.deps.identity.getAgent(id);
-    if (agent.role === 'human' || agent.role === 'bot') throw new HiveError(404, 'Agent panel is for brains and workers');
+    if (agent.role !== 'brain' && agent.role !== 'worker') throw new HiveError(404, 'Agent panel is for brains and workers');
     return agent;
   }
 
@@ -62,13 +60,10 @@ export class AgentManagement {
       const currentTask = work?.task ? this.deps.taskViews.get(actor, work.task.id) : null;
       const inbox = { ...this.deps.inbox.status(id), queued: this.deps.inboxReader.estimate(agent) };
       const traffic = this.deps.traffic.snapshot([id])[id] ?? null;
-      const capability = agent.role === 'worker' ? this.deps.routing.get(actor, id) : null;
-      const resumeAliases = (this.db.prepare('SELECT name FROM agent_name_aliases WHERE agent_id=? ORDER BY created_at,name')
-        .all(id) as { name: string }[]).map(row => row.name);
       return { agent: agent.removedAt === undefined && agent.archivedAt === undefined
         ? { ...agent, activity: this.deps.activity.forAgent(agent) } : agent,
-        identityRevision: agent.identityRevision ?? 1, resumeAliases, profile: this.profile(agent), work, currentTask,
-        inbox, traffic, capability, lifecycle: this.deps.lifecycleLog.list(id, undefined, 20).items };
+        identityRevision: agent.identityRevision ?? 1, profile: this.profile(agent), work, currentTask,
+        inbox, traffic, lifecycle: this.deps.lifecycleLog.list(id, undefined, 20).items };
     }, { immediate: false });
   }
 
@@ -94,7 +89,7 @@ export class AgentManagement {
       ORDER BY rowid DESC LIMIT 1`).get(request.id) as { state: string } | undefined : undefined;
     const launch = request ? { requestId: request.id, state: request.state, session: request.session,
       closeState: close?.state ?? null } : null;
-    const pendingLaunch = Boolean(launch && ['awaiting_approval', 'approved', 'launching'].includes(launch.state));
+    const pendingLaunch = Boolean(launch && ['approved', 'launching'].includes(launch.state));
     const pendingNativeCleanup = Boolean(launch?.session && launch.closeState !== 'done');
     const impactToken = createHash('sha256').update(JSON.stringify({ id, identityRevision: agent.identityRevision,
       terminalSession, launch, cancelled, unreviewed })).digest('hex');
@@ -131,8 +126,7 @@ export class AgentManagement {
     if (!parsed.success) throw new HiveError(400, 'Invalid runtime observation');
     const { kind, session } = parsed.data;
     // The native broker verifies the actual project/session before a Human UI stop.
-    // This endpoint records that UI observation only; a renamed agent may keep an
-    // owned native session under an old alias after its server label was cleared.
+    // This endpoint records that UI observation only.
     if (!terminalSessionName(session)) throw new HiveError(400, 'Invalid native session label');
     return this.deps.lifecycleLog.record({ agentId: id, projectId: agent.projectId, actorId: actor.id,
       kind, summary: kind === 'stop_requested' ? `Human UI requested a native stop for ${session}.` :

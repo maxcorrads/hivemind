@@ -16,7 +16,7 @@ import { childEnv } from '../test-support/child-process.ts';
 test('real MCP: merged timeline, #name on invite/attach, legacy executionId and the attach denylist', { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'mcp-merged-'))), hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ hive, port: 0, telegram: false });
+  const server = startServer({ hive, port: 0 });
   const home = path.join(dir, 'home'), work = path.join(dir, 'work');
   mkdirSync(path.join(home, '.ssh'), { recursive: true }); mkdirSync(work);
   const client = new Client({ name: 'merged-fixture', version: '1' });

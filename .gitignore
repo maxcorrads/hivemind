@@ -7,6 +7,7 @@ web/dist
 .env.*
 *.db
 .hivemind-inbox
+# The removed Telegram bridge kept its bot token here; an old copy must never be committed.
 telegram.json
 
 # Local browser diagnostics and CI reports

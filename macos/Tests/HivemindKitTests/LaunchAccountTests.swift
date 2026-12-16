@@ -2,13 +2,18 @@ import Foundation
 import Testing
 @testable import HivemindKit
 
-// A launch's account (docs/accounts.md): the same path rules, variables and conflicts as the page
+// A launch's account (docs/accounts.md): the same path and command rules, variables and conflicts as the page
 // (src/shared/account-paths.vectors.json, src/shared/account-environment.vectors.json), validation and the wire shape.
 // Pure values only.
 
 private struct AccountVectors: Decodable {
   struct Invalid: Decodable {
     let path: String
+    let problem: String
+  }
+
+  struct InvalidCommand: Decodable {
+    let command: String
     let problem: String
   }
 
@@ -32,6 +37,8 @@ private struct AccountVectors: Decodable {
   let controlledEnv: [String: [String]]
   let validPaths: [String]
   let invalidPaths: [Invalid]
+  let validCommands: [String]
+  let invalidCommands: [InvalidCommand]
   let environments: [Case]
 
   static func load() throws -> AccountVectors {
@@ -68,8 +75,8 @@ private struct ConflictVectors: Decodable {
 }
 
 private func account(_ driver: LaunchAccount.Driver = .codex, id: String = "00000000-0000-4000-8000-000000000001", label: String = "Work",
-                     homePath: String = "", shadowPath: String = "") -> LaunchAccount {
-  LaunchAccount(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath)
+                     homePath: String = "", shadowPath: String = "", command: String = "") -> LaunchAccount {
+  LaunchAccount(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath, command: command)
 }
 
 /// validate()'s message, or nil when it passes.
@@ -99,6 +106,49 @@ struct LaunchAccountTests {
       #expect(problem(account(homePath: invalid.path)) == "account.homePath: \(invalid.problem)")
       #expect(problem(account(.claude, shadowPath: invalid.path)) == "account.shadowPath: \(invalid.problem)")
     }
+  }
+
+  @Test func followsTheSameCommandRulesAsThePage() throws {
+    let vectors = try AccountVectors.load()
+    #expect(vectors.limits["command"] == LaunchAccount.maxCommandLength)
+    #expect(vectors.validCommands.count >= 12 && vectors.invalidCommands.count >= 30)
+    let plain = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-/")
+    for command in vectors.validCommands {
+      #expect(LaunchAccount.commandProblem(command) == nil, "\(command.debugDescription)")
+      #expect(problem(account(.claude, command: command)) == nil, "\(command.debugDescription)")
+      #expect(command.allSatisfy(plain.contains), "safe as shell text exactly as written: \(command.debugDescription)")
+    }
+    for invalid in vectors.invalidCommands {
+      #expect(LaunchAccount.commandProblem(invalid.command) == invalid.problem, "\(invalid.command.debugDescription)")
+      #expect(problem(account(command: invalid.command)) == "account.command: \(invalid.problem)", "\(invalid.command.debugDescription)")
+    }
+    let max = LaunchAccount.maxCommandLength
+    #expect(LaunchAccount.commandProblem(String(repeating: "c", count: max)) == nil)
+    #expect(LaunchAccount.commandProblem("/" + String(repeating: "c", count: max - 1)) == nil)
+    #expect(LaunchAccount.commandProblem(String(repeating: "c", count: max + 1)) == "a command is at most 200 characters")
+    // Counted as the page counts: 150 two-byte characters are within the length, so the shape is what is wrong.
+    #expect(LaunchAccount.commandProblem(String(repeating: "é", count: 150)) == "a command is one name or path (letters, digits, . _ + - /)")
+    // A launch runs in the project's folder and the usage probe in the home folder: a relative path would name another
+    // program in each, so only a name or an absolute path is taken.
+    #expect(LaunchAccount.commandProblem("tools/codex-work") == "a command is a name or an absolute path, not a relative path")
+    #expect(LaunchAccount.commandProblem("/opt/tools/codex-work") == nil)
+  }
+
+  @Test func runsTheCommandItNamesElseItsDriversOwn() {
+    #expect(account(.codex).executable == "codex")
+    #expect(account(.claude).executable == "claude")
+    #expect(account(.claude, command: "claude-work").executable == "claude-work")
+    #expect(account(.codex, command: "/opt/tools/codex-work").executable == "/opt/tools/codex-work")
+    // The driver's own name is no command of its own: the account equals, and travels as, one that names none.
+    #expect(account(.codex, command: "codex") == account(.codex))
+    #expect(account(.codex, command: "codex").command.isEmpty)
+    #expect(account(.claude, command: "codex").command == "codex", "only its own driver's name")
+    #expect(account(.claude, command: "claude-work") != account(.claude))
+    // A login hint is text Human pastes into a shell: a command that is not one plain word never reaches it.
+    #expect(account(.claude, command: "claude-work").loginExecutable == "claude-work")
+    #expect(account(.claude, command: "claude; rm -rf ~").loginExecutable == "claude")
+    #expect(account(.codex, homePath: "~/.codex-work", command: "codex-work").loginCommand == "CODEX_HOME=~/.codex-work codex-work login")
+    #expect(account(.codex, homePath: "~/.codex-work", command: "$(id)").loginCommand == "CODEX_HOME=~/.codex-work codex login")
   }
 
   @Test func aPathIsAtMost1024Bytes() {
@@ -184,11 +234,35 @@ struct LaunchAccountTests {
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     #expect(String(decoding: try encoder.encode(decoded), as: UTF8.self) == json)
     for bad in [
-      #"{"driver":"opencode","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
+      #"{"driver":"cursor","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
       #"{"driver":"codex","id":"a1","label":"x","shadowPath":""}"#,
       #"{"driver":"codex","homePath":null,"id":"a1","label":"x","shadowPath":""}"#,
+      #"{"command":null,"driver":"codex","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
+      #"{"command":7,"driver":"codex","homePath":"","id":"a1","label":"x","shadowPath":""}"#,
     ] {
       #expect(throws: DecodingError.self, "\(bad)") { try JSONDecoder().decode(LaunchAccount.self, from: Data(bad.utf8)) }
     }
+  }
+
+  @Test func carriesItsCommandOnlyWhenItNamesOne() throws {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+    let named = #"{"command":"/opt/tools/claude-work","driver":"claude","homePath":"","id":"a1","label":"Claude work","shadowPath":"~/.claude-work"}"#
+    let decoded = try JSONDecoder().decode(LaunchAccount.self, from: Data(named.utf8))
+    #expect(decoded == account(.claude, id: "a1", label: "Claude work", shadowPath: "~/.claude-work", command: "/opt/tools/claude-work"))
+    #expect(String(decoding: try encoder.encode(decoded), as: UTF8.self) == named)
+    // An empty command, or the driver's own name, is the driver's own: it is not on the wire, so an account from
+    // before the field and its launcher journal digest are unchanged.
+    let plain = #"{"driver":"claude","homePath":"","id":"a1","label":"Claude work","shadowPath":"~/.claude-work"}"#
+    for command in ["", "claude"] {
+      let wire = #"{"command":"\#(command)","driver":"claude","homePath":"","id":"a1","label":"Claude work","shadowPath":"~/.claude-work"}"#
+      let account = try JSONDecoder().decode(LaunchAccount.self, from: Data(wire.utf8))
+      #expect(account == (try JSONDecoder().decode(LaunchAccount.self, from: Data(plain.utf8))))
+      #expect(String(decoding: try encoder.encode(account), as: UTF8.self) == plain)
+    }
+    // Decoding checks only the shape; validate() refuses what is not one plain word.
+    let unsafe = #"{"command":"claude; rm -rf ~","driver":"claude","homePath":"","id":"a1","label":"x","shadowPath":""}"#
+    let risky = try JSONDecoder().decode(LaunchAccount.self, from: Data(unsafe.utf8))
+    #expect(problem(risky) == "account.command: a command is one name or path (letters, digits, . _ + - /)")
   }
 }

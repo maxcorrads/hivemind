@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react';
 import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
-import { capabilityCardSchema, type CapabilityCard } from '../src/shared/routing.ts';
 import { agentLabel } from '../src/shared/types.ts';
+import { conversationSize, useAgentConversation, type AgentConversation } from './agent-conversation.ts';
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
 import { Modal } from './Modal.tsx';
@@ -14,30 +14,30 @@ import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
 
-type IdentityDraft = { name: string; focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
-type CapabilityDraft = { enabled: boolean; capabilities: string; modes: CapabilityCard['modes']; model: string;
-  host: string; availableContext: string; availability: CapabilityCard['availability']; maxInProgress: string };
+type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
 
 function identityDraft(agent: Agent): IdentityDraft {
-  return { name: agent.name, focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
+  return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
 }
-function capabilityDraft(card: CapabilityCard | null): CapabilityDraft {
-  return { enabled: card?.enabled ?? false, capabilities: card?.capabilities.join(', ') ?? '', modes: card?.modes ?? [],
-    model: card?.model ?? '', host: card?.host ?? '', availableContext: card?.availableContext?.toString() ?? '',
-    availability: card?.availability ?? 'unavailable', maxInProgress: card?.maxInProgress?.toString() ?? '' };
-}
-export function capabilityInput(draft: CapabilityDraft): CapabilityCard {
-  return capabilityCardSchema.parse({ enabled: draft.enabled,
-    capabilities: draft.capabilities.split(',').map(value => value.trim()).filter(Boolean), modes: draft.modes,
-    model: draft.model.trim() || null, host: draft.host.trim() || null,
-    availableContext: draft.availableContext.trim() ? Number(draft.availableContext) : null,
-    availability: draft.availability, maxInProgress: Number(draft.maxInProgress) });
+
+/**
+ * The agent's CLI conversation and the size of its transcript file (docs/terminal-broker.md#conversation-size).
+ * Information only: nothing warns or acts on it. The apps read it through the terminal broker, so a browser shows no
+ * such line. `host` is the label of the remote host that has the conversation, null on this Mac.
+ */
+function ConversationLine({ conversation, host }: { conversation: AgentConversation; host: string | null }) {
+  if (conversation.state === 'hidden') return null;
+  if (conversation.state === 'looking') return <p>Conversation: looking…</p>;
+  if (conversation.state === 'unknown') return <p>Conversation: unknown{conversation.reason ? ` · ${conversation.reason}` : ''}</p>;
+  const { id, size, software } = conversation.conversation;
+  return <p>Conversation: <code>{id}</code> · {size === undefined ? 'size unknown' : conversationSize(size)} · {software}
+    {host ? ` on ${host}` : ''}</p>;
 }
 
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
   agentId: string; agents: Agent[]; projects: Project[]; tick: number; onClose: () => void; onMessage: (agent: Agent) => void;
   onClear: (agent: Agent) => void;
-  onResume: (agent: Agent, resumeAliases: string[]) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
+  onResume: (agent: Agent) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onOpenThread: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onChanged: () => Promise<unknown>;
 }) {
@@ -46,11 +46,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [identity, setIdentity] = useState<IdentityDraft | null>(null);
-  const [capability, setCapability] = useState<CapabilityDraft | null>(null);
   const [identityConflict, setIdentityConflict] = useState(false);
-  const [capabilityConflict, setCapabilityConflict] = useState(false);
   const identityBase = useRef<number | null>(null);
-  const capabilityBase = useRef<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [impact, setImpact] = useState<AgentRemoveImpact | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
@@ -64,7 +61,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const terminals = useTerminalState();
   const generation = useRef(0);
 
-  const load = useCallback(async (resetDraft: 'both' | 'identity' | 'capability' | false = false) => {
+  const load = useCallback(async (resetDraft = false) => {
     const ticket = ++generation.current;
     setLoading(true);
     try {
@@ -73,25 +70,17 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
       setOverview(result);
       setLifecycle(result.lifecycle);
       setOlderBefore(result.lifecycle.at(-1)?.seq ?? null);
-      if (resetDraft === 'both' || resetDraft === 'identity') {
+      if (resetDraft) {
         setIdentity(identityDraft(result.agent)); identityBase.current = result.identityRevision; setIdentityConflict(false);
       } else {
         setIdentity(value => value ?? identityDraft(result.agent));
         if (identityBase.current !== null && identityBase.current !== result.identityRevision) setIdentityConflict(true);
       }
-      if (resetDraft === 'both' || resetDraft === 'capability') {
-        setCapability(capabilityDraft(result.capability?.card ?? null));
-        capabilityBase.current = result.capability?.revision ?? 0; setCapabilityConflict(false);
-      } else {
-        setCapability(value => value ?? capabilityDraft(result.capability?.card ?? null));
-        if (capabilityBase.current !== null && capabilityBase.current !== (result.capability?.revision ?? 0))
-          setCapabilityConflict(true);
-      }
       setError(null);
     } catch (failure) { if (ticket === generation.current) setError(String((failure as Error).message || failure)); }
     finally { if (ticket === generation.current) setLoading(false); }
   }, [agentId]);
-  useEffect(() => { void load('both'); return () => { generation.current++; }; }, [load]);
+  useEffect(() => { void load(true); return () => { generation.current++; }; }, [load]);
   // Realtime events refresh observations, but never replace an in-progress edit.
   useEffect(() => { if (tick) void load(); }, [tick, load]);
 
@@ -99,48 +88,34 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const active = agent && agent.removedAt === undefined && agent.archivedAt === undefined;
   const fixed = overview?.profile.type === 'fixed';
   const runtime = agent ? agentRuntime(agent, { agents }, terminals, overview?.work ?? undefined) : null;
-  const stopSession = agent ? verifiedStopSession(agent, agents, terminals, overview?.resumeAliases ?? []) : null;
+  const stopSession = agent ? verifiedStopSession(agent, agents, terminals) : null;
   // The session's host when it runs on one (docs/remote-hosts.md#sessions-and-terminals); Stop ends it there.
   const sessionName = stopSession ?? runtime?.sessionName ?? null;
   const sessionHostId = (terminals.sessions ?? terminals.lastKnownSessions)?.find(item => item.name === sessionName)?.host;
-  const hosts = useHosts(Boolean(sessionHostId));
+  // The agent's CLI conversation and its size, read where it lives (docs/terminal-broker.md#conversation-size).
+  const conversation = useAgentConversation(active && agent && agent.role !== 'human' ? agent : null, agents,
+    projects.find(item => item.id === agent?.projectId)?.worktree ?? null, terminals);
+  const found = conversation.state === 'found' ? conversation.conversation : null;
+  const hosts = useHosts(Boolean(sessionHostId ?? found?.host));
   const sessionHost = hostLabel(hosts, sessionHostId);
+  const conversationHost = hostLabel(hosts, found?.host);
 
   const saveIdentity = async (event: FormEvent) => {
     event.preventDefault();
     if (!agent || !identity || !overview || identityConflict) return;
-    const body: { expectedRevision: number; name?: string; focus?: string | null; seniority?: 'junior' | 'mid' | 'senior' } =
+    const body: { expectedRevision: number; focus?: string | null; seniority?: 'junior' | 'mid' | 'senior' } =
       { expectedRevision: identityBase.current ?? overview.identityRevision };
-    if (identity.name.trim() !== agent.name) body.name = identity.name.trim();
     if (identity.focus.trim() !== (agent.focus ?? '')) body.focus = identity.focus.trim() || null;
     if (identity.seniority && identity.seniority !== agent.seniority) body.seniority = identity.seniority;
     if (Object.keys(body).length === 1) return;
     setBusy('identity'); setActionError(null);
     try {
       await api.editAgentIdentity(agentId, body);
-      await onChanged(); await load('identity');
+      await onChanged(); await load(true);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
         setIdentityConflict(true); await load();
         setActionError('Identity changed elsewhere. Review the current values, then reload the form before editing again.');
-      } else setActionError(String((failure as Error).message || failure));
-    } finally { setBusy(null); }
-  };
-  const saveCapability = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!capability || !overview || capabilityConflict) return;
-    let card: CapabilityCard;
-    try { card = capabilityInput(capability); } catch (failure) {
-      setActionError(`Check capability fields: ${String((failure as Error).message || failure)}`); return;
-    }
-    setBusy('capability'); setActionError(null);
-    try {
-      await api.editAgentCapability(agentId, { expectedRevision: capabilityBase.current ?? overview.capability?.revision ?? 0, card });
-      await onChanged(); await load('capability');
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) {
-        setCapabilityConflict(true); await load();
-        setActionError('Capability changed elsewhere. Review the current card, then reload the form before editing again.');
       } else setActionError(String((failure as Error).message || failure));
     } finally { setBusy(null); }
   };
@@ -212,6 +187,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               {agent.activity?.hint ? ` · ${agent.activity.hint}` : ''}</p>
             <p>Session: {stopSession ? 'running' : runtime?.sessionState ?? 'unknown'}{sessionName ? ` · ${sessionName}` : ''}
               {sessionHost ? ` on ${sessionHost}` : ''}</p>
+            <ConversationLine conversation={conversation} host={conversationHost} />
             {agent.activity && <p>Activity since <RelativeTime at={agent.activity.since} /></p>}
             {fixed ? <p>Software and model: unknown. Choose launch settings when you resume this agent.</p> :
               <p>{overview.profile.type === 'task_bound' && 'configurationSource' in overview.profile && overview.profile.configurationSource === 'current_template'
@@ -241,7 +217,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             {/* A task-bound worker resumes the same way: it rejoins by name, with launch settings chosen afresh. */}
             <button type="button" className="btn" disabled={!active || Boolean(stopSession) || runtime?.sessionState === 'running'}
               title={stopSession || runtime?.sessionState === 'running' ? 'A session is already running' : undefined}
-              onClick={() => onResume(agent, overview.resumeAliases)}>Resume…</button>
+              onClick={() => onResume(agent)}>Resume…</button>
             {fixed && <button type="button" className="btn btn-danger" disabled={!active || !stopSession || Boolean(busy)}
               title={!stopSession ? 'A uniquely owned live session is required' : undefined}
               onClick={() => setStopConfirm(true)}>Stop session…</button>}
@@ -253,36 +229,14 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
           </div>}
           {active && identity && <form className="agent-panel-section" onSubmit={event => void saveIdentity(event)}>
             <h3>Identity</h3>
-            <label>Name<input value={identity.name} required maxLength={100} onChange={event => setIdentity({ ...identity, name: event.target.value })} /></label>
             <label>Focus<input value={identity.focus} maxLength={200} onChange={event => setIdentity({ ...identity, focus: event.target.value })} /></label>
             {agent.role === 'worker' && <label>Seniority<select value={identity.seniority} onChange={event => setIdentity({ ...identity, seniority: event.target.value as IdentityDraft['seniority'] })}>
               <option value="">Unspecified</option><option value="junior">Junior</option><option value="mid">Mid</option><option value="senior">Senior</option>
             </select></label>}
-            {identityConflict && <p role="status">Current saved name: {agent.name}; focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
+            {identityConflict && <p role="status">Current saved focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
             <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || identityConflict}>Save identity</button>
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>
-          </form>}
-          {active && agent.role === 'worker' && capability && <form className="agent-panel-section" onSubmit={event => void saveCapability(event)}>
-            <h3>Capability card</h3>
-            <p>Revision {overview.capability?.revision ?? 0}{overview.capability?.lastEditorId ? ` · last edited by ${overview.capability.lastEditorId}` : ''}</p>
-            <label className="check"><input type="checkbox" checked={capability.enabled} onChange={event => setCapability({ ...capability, enabled: event.target.checked })} />Enabled for routing</label>
-            <label>Capabilities (comma separated)<input value={capability.capabilities} onChange={event => setCapability({ ...capability, capabilities: event.target.value })} /></label>
-            <fieldset className="checks"><legend>Modes</legend>{(['implementation', 'review', 'read_only'] as const).map(mode =>
-              <label className="check" key={mode}><input type="checkbox" checked={capability.modes.includes(mode)} onChange={event => setCapability({ ...capability,
-                modes: event.target.checked ? [...capability.modes, mode] : capability.modes.filter(value => value !== mode) })} />{mode.replace('_', ' ')}</label>)}</fieldset>
-            <label>Model (optional)<input value={capability.model} onChange={event => setCapability({ ...capability, model: event.target.value })} /></label>
-            <label>Host (optional)<input value={capability.host} onChange={event => setCapability({ ...capability, host: event.target.value })} /></label>
-            <label>Available context (optional)<input type="number" min="1" max="10000000" value={capability.availableContext}
-              onChange={event => setCapability({ ...capability, availableContext: event.target.value })} /></label>
-            <label>Availability<select value={capability.availability} onChange={event => setCapability({ ...capability, availability: event.target.value as CapabilityCard['availability'] })}>
-              <option value="available">Available</option><option value="busy">Busy</option><option value="unavailable">Unavailable</option></select></label>
-            <label>Maximum in progress<input type="number" min="1" max="8" required value={capability.maxInProgress}
-              onChange={event => setCapability({ ...capability, maxInProgress: event.target.value })} /></label>
-            {capabilityConflict && <p role="status">The saved card is now revision {overview.capability?.revision ?? 0}. Reload before saving.</p>}
-            <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || capabilityConflict}>Save capability</button>
-              <button type="button" className="btn" onClick={() => { setCapability(capabilityDraft(overview.capability?.card ?? null));
-                capabilityBase.current = overview.capability?.revision ?? 0; setCapabilityConflict(false); }}>Reload saved card</button></div>
           </form>}
           <section className="agent-panel-section" aria-label="Lifecycle"><h3>Lifecycle</h3>
             {lifecycle.length === 0 && <p>No events recorded yet.</p>}

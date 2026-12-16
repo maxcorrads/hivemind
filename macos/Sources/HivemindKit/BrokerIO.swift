@@ -8,8 +8,7 @@ import Foundation
 
 // MARK: - Transport
 
-/// One client's byte stream, whatever carries it (a Unix socket now, TLS for
-/// an iOS client later). The transport reports what happens on it to the
+/// One client's byte stream, whatever carries it (a Unix socket). The transport reports what happens on it to the
 /// `BrokerConnection` that `TerminalBroker.accept` returned for it:
 /// `received(_:)`, `wrote(_:)` and `closed()`.
 @MainActor

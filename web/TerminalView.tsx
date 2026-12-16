@@ -65,7 +65,7 @@ const TOUCH_KEYS = [
 /**
  * An interactive terminal attached to one tmux session through the broker: keys, paste, Ctrl+C, resize
  * and tmux's scrollback (mouse on). Several viewers, here or in Terminal.app, may share a session. On a
- * coarse pointer, and always in the iPhone/iPad app, a row of Esc/Ctrl/Tab/arrow keys shows under it.
+ * coarse pointer a row of Esc/Ctrl/Tab/arrow keys shows under it.
  */
 export function TerminalView({
   session, hub = terminalHub(), loadScreen = loadXterm, autoFocus = true, reconnectDelays = RECONNECT_DELAYS,
@@ -186,15 +186,13 @@ export function TerminalView({
   }, [canReattach, reconnectDelays]);
 
   if (!hub) return null;
-  // A key tap must not move focus off xterm: that would blur its textarea and hide the on-screen keyboard. WebKit on
-  // iOS moves focus on the mousedown it synthesizes after a tap, which pointerdown's default does not cover.
+  // A key tap must not move focus off xterm: that would blur its textarea and hide the on-screen keyboard. WebKit on a
+  // touch screen moves focus on the mousedown it synthesizes after a tap, which pointerdown's default does not cover.
   const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
   const send = (key: (typeof TOUCH_KEYS)[number]["key"]) => {
     attachment.current?.input(touchKey(key, screen.current?.applicationCursor));
     screen.current?.focus();
   };
-  // An iPad with a keyboard or trackpad reports a fine pointer, and its keyboards may lack Esc: the row stays.
-  const platform = hub.state.platform;
   const gone = sessionGone(hubState, session);
   const shown = phase.kind === "reconnecting" && gone ? "ended" : phase.kind;
   const again = shown === "reconnecting" || (phase.kind === "attaching" && phase.again === true);
@@ -203,7 +201,7 @@ export function TerminalView({
     : shown === "ended" ? (gone ? "Session ended." : `Detached from ${session}.`)
     : phase.kind === "error" ? phase.message : null;
   return (
-    <div className="term" data-phase={shown} data-platform={platform ?? undefined}>
+    <div className="term" data-phase={shown}>
       {/* Keys stay in the terminal: Escape must not close a dialog, Ctrl+K must not open Jump to. ⌘ shortcuts pass.
           xterm opens in .term-fit, which has no padding or border, so the fit addon sizes the grid to the room it has. */}
       <div className="term-screen" aria-label={`Terminal: ${session}`} role="region"

@@ -1,4 +1,3 @@
-@import './bots.css';
 /* Self-hosted fonts (SIL OFL 1.1, see the OFL texts in web/fonts), from Fontsource
    @fontsource/ibm-plex-sans@5.3.0 and @fontsource/ibm-plex-mono@5.3.0.
    The UI must never fetch fonts (or anything else) from a third-party host. */
@@ -177,28 +176,27 @@ html.dark {
   --shadow: 0 20px 50px -20px rgba(0, 0, 0, 0.7);
 }
 
-.bot-setup p { margin: 8px 0; }
-.bot-setup input { display: block; width: 100%; }
-.bot-setup small, .bot-origin { color: var(--mute); font-size: 0.8em; }
-.bot-setup button, .bot-origin button { color: var(--moss); padding: 4px 0; }
-.bot-origin { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; }
-.bot-origin a { color: var(--moss); }
-
-.bot-settings-card { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
-.bot-settings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-.bot-settings-card p { margin: 8px 0; font-size: 0.9em; }
-.bot-settings-card small { color: var(--mute); font-size: 0.8em; }
-.bot-settings-card code { overflow-wrap: anywhere; }
-.bot-settings-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin: 16px 0; }
-.bot-settings-fields label { display: flex; flex-direction: column; gap: 5px; }
-.bot-settings-fields label.check { flex-direction: row; align-items: center; }
-.bot-settings-fields input, .bot-settings-fields select, .bot-settings-fields textarea { width: 100%; padding: 8px; }
-.bot-settings-card input[type=checkbox] { width: auto; }
-.bot-settings-fields textarea { resize: vertical; min-height: 75px; border: 1px solid var(--line); border-radius: 6px; background: var(--desk); }
+.settings-card { margin: 12px 0; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+.settings-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.settings-card p { margin: 8px 0; font-size: 0.9em; }
+.settings-card small { color: var(--mute); font-size: 0.8em; }
+.settings-card code { overflow-wrap: anywhere; }
+.settings-card input[type=checkbox] { width: auto; }
 .account-usage-window { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 4px 0; font-size: 0.9em; }
 .account-usage-window progress { width: 120px; accent-color: var(--moss); }
 .account-usage-forecast { flex-basis: 100%; opacity: 0.8; }
 .account-hosts { list-style: none; margin: 4px 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+/* Worker template statistics: the window select, the list's one line and the editor's table (docs/worker-templates.md). */
+.sheet label.template-stats-window { flex-direction: row; align-items: center; gap: 8px; }
+.template-stats-window select { width: auto; }
+.template-stats-line { font-variant-numeric: tabular-nums; }
+.template-stats { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.template-stats > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.template-stats-scroll { overflow-x: auto; }
+.template-stats-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.template-stats-table th, .template-stats-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.template-stats-table th:first-child { text-align: left; font-weight: 500; white-space: normal; }
+.template-stats-table thead th { color: var(--mute); font-weight: 500; }
 
 * { box-sizing: border-box; }
 html, body, #root {
@@ -238,7 +236,7 @@ pre {
 
 /* Shared primitives. The area partials in web/styles/ build on these and leave them alone:
    .btn               30px hairline button (13px/500); an icon goes first. Variants: .btn-primary (accent fill:
-                      Send, Copy command), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted).
+                      Send), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted).
    .icon-btn          28px square icon-only button, muted until hover; always give it an aria-label.
    .seg               segmented control well; a child lights up with aria-checked, aria-selected, aria-pressed or .on.
    .tone-chip         status pill with a leading dot: .accent (default) .ok .warn .bad .muted. Its text leans 15% toward
@@ -471,7 +469,7 @@ kbd { font-family: var(--mono); font-size: 11px; }
   font-weight: 500;
 }
 
-/* Rounded-square avatar tinted by name (--h from avatarHue in web/labels.ts); bots sit on a neutral well. */
+/* Rounded-square avatar tinted by name (--h from avatarHue in web/labels.ts). */
 .avatar {
   width: 32px;
   height: 32px;
@@ -487,7 +485,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 }
 .avatar.sm { width: 22px; height: 22px; border-radius: 6px; font-size: 9.5px; }
 .avatar.xs { width: 18px; height: 18px; border-radius: 5px; font-size: 9px; }
-.avatar.role-bot { color: var(--ink2); background: var(--sunk); box-shadow: inset 0 0 0 1px var(--line); }
 .avatar[data-on="1"]::after {
   content: "";
   position: absolute;
@@ -612,7 +609,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
   width: 100%;
   text-align: left;
 }
-.inbox-item > .bot-origin { padding: 0 1.2rem 0.7rem 3.7rem; }
 .inbox-item:hover { background: var(--hover); }
 .inbox-item .msg { padding-bottom: 0.2rem; }
 .inbox-item .msg:hover { background: transparent; }
@@ -800,10 +796,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .status-dot.st-in_progress { background: var(--warn); }
 .status-dot.st-blocked { background: var(--bad); }
 .status-dot.st-done { background: var(--ok); }
-.room-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.room-panel p { white-space: pre-wrap; }
-.room-panel form { display: grid; }
-.room-panel [role=alert] { color: var(--bad-ink); }
 
 /* Navigation, reading and configuration share the existing hive palette. */
 .brand { min-width: 0; }

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Project } from "../src/shared/types.ts";
-import { api, type Snapshot, type TelegramSettings } from "./api.ts";
+import { DEFAULT_PROJECT_MAXIMUM, type PermissionProfile } from "../src/shared/permission-profiles.ts";
+import { api, type Snapshot } from "./api.ts";
 
 // Sheet form state lives above the sheets so a cancelled draft is still there
 // when the sheet opens again.
@@ -34,6 +35,9 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectSlug, setNewProjectSlug] = useState("");
   const [newProjectTree, setNewProjectTree] = useState("");
+  const [projectMaximum, setProjectMaximum] = useState<PermissionProfile>(DEFAULT_PROJECT_MAXIMUM);
+  // The maximum as the sheet read it: only a change of it is sent, and only against this value.
+  const [projectMaximumRead, setProjectMaximumRead] = useState<PermissionProfile>(DEFAULT_PROJECT_MAXIMUM);
   const [projectDeleteConfirm, setProjectDeleteConfirm] = useState("");
   const [deletingProject, setDeletingProject] = useState(false);
 
@@ -51,53 +55,20 @@ export function useProjectSheets(snap: Snapshot | null, { createIn, setCreateIn 
     setEditingProject(project.slug);
     setNewProjectName(project.name);
     setNewProjectTree(project.worktree ?? "");
+    setProjectMaximum(project.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM);
+    setProjectMaximumRead(project.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM);
     setProjectDeleteConfirm("");
   };
 
   return {
     creatingProject, setCreatingProject, editingProject, setEditingProject,
     newProjectName, setNewProjectName, newProjectSlug, setNewProjectSlug, newProjectTree, setNewProjectTree,
+    projectMaximum, setProjectMaximum, projectMaximumRead,
     projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject, editProject,
   };
 }
 
 export type ProjectSheets = ReturnType<typeof useProjectSheets>;
-
-/** The Telegram sheet opens only once the saved settings are loaded into its fields. */
-export function useTelegramSheet(setErr: (error: string) => void) {
-  const [telegramOpen, setTelegramOpen] = useState(false);
-  const [telegram, setTelegram] = useState<TelegramSettings | null>(null);
-  const [tgToken, setTgToken] = useState("");
-  const [tgUsers, setTgUsers] = useState("");
-  const [tgGroups, setTgGroups] = useState<Record<string, string>>({});
-
-  const openTelegram = (projects: Project[]) => {
-    api
-      .telegram()
-      .then((t) => {
-        setTelegram(t);
-        setTgToken("");
-        setTgUsers(t.allowUserIds.join(", "));
-        setTgGroups(
-          Object.fromEntries(
-            projects.map((p) => [
-              p.slug,
-              t.projects[p.slug] != null ? String(t.projects[p.slug]) : "",
-            ]),
-          ),
-        );
-        setTelegramOpen(true);
-      })
-      .catch((e) => setErr(String(e.message || e)));
-  };
-
-  return {
-    telegramOpen, setTelegramOpen, telegram, setTelegram, tgToken, setTgToken, tgUsers, setTgUsers, tgGroups, setTgGroups,
-    openTelegram,
-  };
-}
-
-export type TelegramSheetState = ReturnType<typeof useTelegramSheet>;
 
 /** Clear-context and remove confirmations for a brain or worker. */
 export function useAgentConfirm(refreshSnap: () => Promise<unknown>, setErr: (error: string) => void) {
