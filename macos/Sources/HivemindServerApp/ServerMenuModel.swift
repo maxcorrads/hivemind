@@ -40,6 +40,17 @@ final class ServerMenuModel: ObservableObject {
   lazy var sessionReport = SessionReportService(
     server: { [weak self] in self?.launcherServer }, sessions: { [weak self] in self?.terminals.inProcessBroker?.sessions },
     log: { [weak self] in self?.needsYouLogLine($0) })
+  /// The daily backup of the data folder (docs/storage-and-backup.md#automatic-backups), logged in the server log.
+  lazy var backups: BackupService = {
+    let backups = BackupService(
+      launcher: FoundationProcessLauncher(), scheduler: MainQueueScheduler(), server: { [weak self] in self?.controller.server },
+      dataHome: { [weak self] in self?.controller.dataHome ?? HivemindPaths().defaultDataHome },
+      serverRunning: { [weak self] in self?.controller.isRunning ?? false },
+      baseEnvironment: ProcessInfo.processInfo.environment, home: controller.paths.home,
+      log: { [weak self] in self?.controller.appendLog("[backup] \($0)") })
+    backups.onChange = { [weak self] in self?.objectWillChange.send() }
+    return backups
+  }()
   private let loginItem: any LoginItemControlling
   private let installer: CommandLineInstaller
 
@@ -62,6 +73,7 @@ final class ServerMenuModel: ObservableObject {
       self?.hosts.serverChanged()
       self?.needsYou.serverChanged()
       self?.sessionReport.serverChanged()
+      self?.backups.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
     terminals.onChange = { [weak self] in
@@ -100,6 +112,14 @@ final class ServerMenuModel: ObservableObject {
   var previousServer: ServerDiscovery? { controller.previousServer }
   var launchesAtLogin: LoginItemStatus { loginItem.status }
   var canInstallCommandLineTool: Bool { controller.server != nil }
+  /// "Last backup: Today at 03:12", and why the last run failed when it did.
+  var backupLines: [String] {
+    let formatter = DateFormatter()
+    formatter.dateStyle = .medium
+    formatter.timeStyle = .short
+    formatter.doesRelativeDateFormatting = true
+    return backups.menuLines(format: formatter.string(from:))
+  }
 
   // MARK: Server
 
@@ -164,6 +184,15 @@ final class ServerMenuModel: ObservableObject {
       NSWorkspace.shared.activateFileViewerSelecting([folder])
     } else {
       Dialogs.error("The data folder does not exist yet", "The server creates \(folder.path) when it starts.")
+    }
+  }
+
+  func showBackups() {
+    let folder = backups.folder
+    if FileManager.default.fileExists(atPath: folder.path) {
+      NSWorkspace.shared.activateFileViewerSelecting([folder])
+    } else {
+      Dialogs.error("No backup yet", "Hivemind Server backs up the data folder into \(paths.abbreviated(folder)) once a day while the server runs.")
     }
   }
 

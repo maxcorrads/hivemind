@@ -52,6 +52,8 @@ export class Storage {
   private effects: Array<() => void> = [];
   /** SQLite discarded the whole transaction under a savepoint (e.g. RAISE(ROLLBACK)). */
   private aborted = false;
+  /** A readSnapshot is open on this handle. */
+  private snapshot = false;
 
   private constructor(readonly db: DatabaseSync) {}
 
@@ -68,6 +70,27 @@ export class Storage {
     return diagnostics.instrument(this.db, [Storage.prototype.transaction, Storage.prototype.optimize]);
   }
 
+  /**
+   * Keeps one read snapshot open while asynchronous `work` runs: BEGIN DEFERRED, then a read that pins what this
+   * connection sees until `work` settles. `hivemind backup` copies the database with SQLite's backup API inside it,
+   * so commits from the server's connection neither restart the copy nor end up in it (docs/storage-and-backup.md).
+   * Only for a connection nothing else uses: while the snapshot is open, `transaction` refuses to start.
+   */
+  async readSnapshot<T>(work: () => Promise<T>): Promise<T> {
+    if (this.depth > 0 || this.snapshot) throw new Error("A read snapshot needs a connection with no open transaction");
+    this.db.exec("BEGIN DEFERRED");
+    this.snapshot = true;
+    try {
+      // BEGIN DEFERRED takes no lock until the first read; this one takes the snapshot.
+      this.db.prepare("SELECT count(*) FROM sqlite_schema").get();
+      return await work();
+    } finally {
+      this.snapshot = false;
+      // A read transaction has nothing to keep; COMMIT only ends it.
+      this.db.exec("COMMIT");
+    }
+  }
+
   /** Lets SQLite refresh the planner statistics it considers stale (cheap; run periodically, never inside a transaction). */
   optimize(): void {
     if (this.depth > 0) throw new Error("PRAGMA optimize must run outside a transaction");
@@ -77,6 +100,7 @@ export class Storage {
   transaction<T>(work: () => T, options: TransactionOptions = {}): T {
     const depth = this.depth;
     const savepoint = `storage_${depth}`;
+    if (this.snapshot) throw new Error("A read snapshot is open on this connection");
     if (depth > 0 && this.aborted) throw new Error("The enclosing transaction was rolled back by SQLite");
     const effectCount = this.effects.length;
     const busyTimeout = depth === 0 && options.wait === false

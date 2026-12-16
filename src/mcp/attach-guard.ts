@@ -1,7 +1,6 @@
 import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
-import { hiveHome } from "../server/paths.ts";
 
 /**
  * Credential stores under the home directory that a file sent with MCP `send` or `hivemind send --file` never comes
@@ -17,7 +16,19 @@ const SENSITIVE_HOME_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials",
  */
 const SENSITIVE_NAMES = [/^\.env/i, /^id_[a-z0-9_-]+$/i, /\.(?:pem|key|p12|pfx|jks|keystore|ppk)$/i];
 
-export type AttachRoots = { home: string; hiveHome: string };
+/**
+ * `hiveHome`: this process's HIVEMIND_HOME. `serverHome`: the data folder of the server that launched this agent
+ * (HIVEMIND_SERVER_HOME, src/server/launch-context.ts), which a launched MCP's HIVEMIND_HOME (`<data folder>/clients`)
+ * is not.
+ */
+export type AttachRoots = { home: string; hiveHome: string; serverHome?: string };
+
+/** The roots of this process: its environment's HIVEMIND_HOME and HIVEMIND_SERVER_HOME. */
+export function attachRoots(env: NodeJS.ProcessEnv = process.env): AttachRoots {
+  const serverHome = env.HIVEMIND_SERVER_HOME;
+  return { home: homedir(), hiveHome: env.HIVEMIND_HOME ?? path.join(homedir(), ".hivemind"),
+    ...(serverHome && path.isAbsolute(serverHome) ? { serverHome } : {}) };
+}
 
 function canonical(target: string): string {
   try { return realpathSync.native(target); } catch { return path.resolve(target); }
@@ -36,12 +47,16 @@ function sensitiveReason(target: string, roots: AttachRoots): string | undefined
     for (const dir of SENSITIVE_HOME_DIRS) if (within(target, path.join(home, dir))) return `it is inside ~/${dir}`;
     for (const file of SENSITIVE_HOME_FILES) if (within(target, path.join(home, file))) return `it is ~/${file}`;
   }
-  for (const hive of new Set([roots.hiveHome, canonical(roots.hiveHome), ...homes.map(h => path.join(h, ".hivemind"))])) {
+  const data = [roots.hiveHome, ...(roots.serverHome ? [roots.serverHome] : []), ...homes.map(h => path.join(h, ".hivemind"))];
+  for (const hive of new Set(data.flatMap(folder => [path.resolve(folder), canonical(folder)]))) {
     if (within(target, hive)) return "it is inside the Hivemind data directory";
-    // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder; it holds the same private data.
-    const parent = path.dirname(hive), prefix = `${path.basename(hive).toLowerCase()}-backup-`;
+    // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder, and the daily backups go
+    // to `<name>-backups` (docs/storage-and-backup.md#automatic-backups); both hold the same private data.
+    const parent = path.dirname(hive), name = path.basename(hive).toLowerCase();
     const rel = path.relative(parent.toLowerCase(), target.toLowerCase()).split(path.sep)[0] ?? "";
-    if (rel.startsWith(prefix)) return "it is inside a Hivemind data backup directory";
+    if (rel.startsWith(`${name}-backup-`) || rel === `${name}-backups`) return "it is inside a Hivemind data backup directory";
+    // The backups folder may itself be a link to another disk.
+    if (within(target, canonical(`${hive}-backups`))) return "it is inside a Hivemind data backup directory";
   }
   return undefined;
 }
@@ -51,7 +66,7 @@ function sensitiveReason(target: string, roots: AttachRoots): string | undefined
  * (every symlink resolved) are checked, so a link cannot smuggle a key out and a key cannot hide behind a
  * harmless name. Returns the real path, which is what gets uploaded.
  */
-export function attachablePath(filePath: string, roots: AttachRoots = { home: homedir(), hiveHome: hiveHome() }): string {
+export function attachablePath(filePath: string, roots: AttachRoots = attachRoots()): string {
   const given = path.resolve(filePath);
   if (!existsSync(given)) throw new Error(`File not found: ${filePath}`);
   const real = realpathSync.native(given);
