@@ -14,6 +14,8 @@ struct BackupServiceTests {
   final class State {
     var running = true
     var log: [String] = []
+    /// Another data folder chosen in the menu; nil: `dataHome`.
+    var dataHome: URL?
   }
   let state = State()
 
@@ -30,7 +32,7 @@ struct BackupServiceTests {
     let dataHome = self.dataHome
     let server = self.server
     return BackupService(
-      launcher: launcher, scheduler: scheduler, server: { server }, dataHome: { dataHome },
+      launcher: launcher, scheduler: scheduler, server: { server }, dataHome: { state.dataHome ?? dataHome },
       serverRunning: { state.running },
       baseEnvironment: ["PATH": "/usr/bin:/bin", "NODE_OPTIONS": "--require evil", "HIVEMIND_HOME": "/elsewhere"],
       home: home, log: { state.log.append($0) })
@@ -230,6 +232,27 @@ struct BackupServiceTests {
     launcher.current?.say(okLine(name), on: .stdout)
     launcher.current?.crash(status: 0)
     #expect(backups.lastFailure == nil)
+  }
+
+  @Test func anotherDataFolderStartsWithoutThePreviousOnesFailure() throws {
+    let backups = service()
+    backups.start()
+    scheduler.advance(BackupPolicy.firstCheckDelay)
+    try #require(launcher.current).crash(status: 1)
+    #expect(backups.lastFailure != nil)
+    // Another data folder is chosen; the server restarts on it.
+    let other = home.appendingPathComponent("Other Hive", isDirectory: true)
+    try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+    state.dataHome = other
+    #expect(backups.menuLines(format: { _ in "" }) == ["Last backup: none yet"], "not the previous folder's failure")
+    state.running = false
+    backups.serverChanged()
+    state.running = true
+    backups.serverChanged()
+    #expect(backups.lastFailure == nil)
+    scheduler.advance(BackupPolicy.firstCheckDelay)
+    #expect(launcher.specs.count == 2, "its first backup runs at once, not an hour after the previous folder's failure")
+    #expect(launcher.specs.last?.environment["HIVEMIND_HOME"] == other.path)
   }
 
   @Test func aBackupStopsWithTheServerAndRunsAgainOnceItIsBack() throws {
