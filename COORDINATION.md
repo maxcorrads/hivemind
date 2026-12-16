@@ -36,7 +36,7 @@ hard stop went later (#474), for the same reason; migration 58 cleans what they 
 
 Two things survive the upgrade. A stop that a room recorded stays on the task: a
 stop the worker had confirmed cancels the task, and a stop that was only requested
-soft-paused it, until migration 58 put it back where it was
+soft-paused it, until migration 58 cancelled it, keeping the stop
 ([Storage and backup](docs/storage-and-backup.md)). And a notice these features
 posted that an agent had not yet acknowledged (a room change, a source report, a
 capability edit) is delivered as history: it names no removed tool, and the

@@ -330,13 +330,14 @@ sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matchin
 were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
 permission notes of `worker_templates` and `fetch_file` were added, with `ask_human` and its authorization marker, and
 after task dependencies, the `reject` action and the `traceId` (`send`, `attach`) and `present` (`react`) parameters
-were removed (#474), which saved 1 145 bytes with no role or for a brain and 783 for a worker.
+were removed (#474), which saved 1 116 bytes with no role or for a brain and 754 for a worker (`react` refuses the
+retired `present` rather than drop it, which costs 29 of them).
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 25 755 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 25 755 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 17 889 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 25 784 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 25 784 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 17 918 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 625 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)

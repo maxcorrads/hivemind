@@ -517,9 +517,11 @@ export async function startMcp() {
     },
   );
 
+  // Strict: a client from before #474 may still pass present=false to remove a reaction, which a plain shape would
+  // drop, adding the reaction instead. It is refused, and the HTTP API still removes one.
   server.registerTool(
     "react",
-    { ...declared("react"), inputSchema: { seq: sequenceSchema, emoji: z.string().trim().min(1).max(64) } },
+    { ...declared("react"), inputSchema: z.object({ seq: sequenceSchema, emoji: z.string().trim().min(1).max(64) }).strict() },
     async ({ seq, emoji }) => {
       return text(await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: true }, token()));
     },

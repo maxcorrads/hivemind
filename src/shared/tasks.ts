@@ -113,11 +113,13 @@ export type TaskContract = z.infer<typeof taskContractSchema>;
 export type TaskResult = z.infer<typeof taskResultSchema>;
 export type TaskAction = z.infer<typeof taskActionSchema>;
 /**
- * A contract as request hashes took it before #474 removed `dependencies`: with `[]` in its place. A retry of a request
- * made before the upgrade then still matches the request it repeats.
+ * A contract as request hashes took it before #474 removed `dependencies`: with the list in its place, `[]` for every
+ * request since. A request made before the upgrade was hashed with the list it sent, which its stored assign or revise
+ * event still holds: a retry is checked against that hash too, so it still matches the request it repeats.
  */
-export function hashedContract({ objective, scope, nonGoals, acceptanceCriteria, ...rest }: TaskContract) {
-  return { objective, scope, nonGoals, acceptanceCriteria, dependencies: [], ...rest };
+export function hashedContract({ objective, scope, nonGoals, acceptanceCriteria, ...rest }: TaskContract,
+  dependencies: readonly unknown[] = []) {
+  return { objective, scope, nonGoals, acceptanceCriteria, dependencies, ...rest };
 }
 export type TaskState = 'sent' | 'delivered' | 'accepted' | 'blocked' | 'result_submitted' | 'changes_requested' | 'accepted_complete'
   /** Only read: a task its worker rejected before the reject action was removed (#474). Finished; a revise reopens it. */

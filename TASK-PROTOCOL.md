@@ -205,5 +205,7 @@ the lease a task snapshot carried.
 The worker's `reject` and Human's `pause`, `resume` and the hard stop that followed a
 hard pause (`hard_stop_requested`, `hard_stopped`) were removed (#474). Their events
 stay readable in a task's thread; the server accepts none of them any more, and
-migration 58 puts a task Human had paused back in the state its pause held. Human's one
-task control is `cancel` ([Jobs and task control](docs/task-orchestration.md)).
+migration 58 puts a task Human had paused back in the state its pause held, or cancels it
+where the pause held a stop. An unread pause, resume or hard-stop event arrives as history,
+pointing to `get_task`. Human's one task control is `cancel`
+([Jobs and task control](docs/task-orchestration.md)).

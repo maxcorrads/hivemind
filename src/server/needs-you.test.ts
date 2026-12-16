@@ -384,6 +384,12 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   const got = await request("GET", "/api/ui/needs-you");
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
+  // For one release after #474 each project also says no task is paused: a page opened before the upgrade adds it up to
+  // decide whether a project shows (src/server/open-pages.ts).
+  const shown = (got.data as NeedsYouView).projects.map(group => group.running as NeedsYouView["projects"][number]["running"] & { paused: number });
+  assert.ok(shown.length > 0 && shown.every(running => running.paused === 0));
+  assert.ok(shown.some(running => running.tasks + running.paused + running.workers > 0), "the busy project is still shown");
+  assert.equal(Object.hasOwn(f.hive.needsYou.view(f.hive.identity.getAgent("human")).projects[0]!.running, "paused"), false);
   const snapshot = await request("GET", "/api/ui/snapshot");
   assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });

@@ -29,9 +29,10 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
  * the tool list"): every agent carries it in its context. About 3% above the size when it was set (26 628, 26 628 and
  * 18 400, after relaunch_worker, the block reason and ask_human; 26 900, 26 900 and 18 672 with ask_human's authorization
  * marker), so a new tool or a longer definition raises it on purpose, not unnoticed. Lowered by what a removal saves:
- * 1 145, 1 145 and 783 bytes for task dependencies, the reject action and send's traceId and react's present (#474).
+ * 1 116, 1 116 and 754 bytes for task dependencies, the reject action and send's traceId and react's present (#474),
+ * react's schema now strict.
  */
-const BUDGET = { 'no role': 26_305, brain: 26_305, worker: 18_167 } as const;
+const BUDGET = { 'no role': 26_334, brain: 26_334, worker: 18_196 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

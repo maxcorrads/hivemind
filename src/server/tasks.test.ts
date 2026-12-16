@@ -146,7 +146,8 @@ test('a contract from a client older than #474 may still carry dependencies: the
   const sent = f.assign({ requestId: 'legacy', contract: { ...contract(), dependencies: [crypto.randomUUID()] } });
   assert.deepEqual(sent.task.contract, contract(), 'nothing checks the task IDs or keeps them');
   assert.equal(JSON.parse(String(readValue(f.hive, 'task_records', 'snapshot', { id: sent.task.id }))).contract.dependencies, undefined);
-  // The request hash is the one this assignment had before the field went, so a client of either release retries it.
+  // Hashed as the release before hashed it with no dependencies; requests stored by that release, with or without a
+  // list, are retried in drop-task-pause-and-dependencies.test.ts against the hashes it really stored.
   const old = { assign: { requestId: 'legacy', worker: f.worker.agent.name, contract: { objective: contract().objective,
     scope: contract().scope, nonGoals: contract().nonGoals, acceptanceCriteria: contract().acceptanceCriteria, dependencies: [],
     worktree: contract().worktree, branch: contract().branch, evidenceSeqs: [] } } };

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { HiveError, type Agent } from "../../shared/types.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../../shared/worker-orchestration.ts";
+import { hashedContract } from "../../shared/tasks.ts";
 import { effectiveSoftware, softwareFamily } from "../../shared/launch-prompt.ts";
 import { accountDriverForSoftware } from "../../shared/accounts.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, permissionProfileApplication, permissionProfileApplied,
@@ -90,12 +91,16 @@ export class WorkerOrchestration {
     if (!parsed.success) throw new HiveError(400, `Invalid request_worker: ${parsed.error.message}`);
     const input = parsed.data;
     const projectId = brain.projectId;
-    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    // A request from before #474 was hashed with the dependencies its contract listed; its assignment still holds them.
+    const hashed = (dependencies?: unknown[]) =>
+      createHash("sha256").update(JSON.stringify({ ...input, contract: hashedContract(input.contract, dependencies) })).digest("hex");
+    const hash = hashed();
     return this.deps.storage.transaction(() => {
       const previous = this.db.prepare("SELECT brain_id, task_id, agent_id, request_hash FROM launch_requests WHERE id=?")
         .get(input.requestId) as { brain_id: string; task_id: string | null; agent_id: string; request_hash: string | null } | undefined;
       if (previous) {
-        if (previous.brain_id !== brain.id || previous.request_hash !== hash || !previous.task_id)
+        if (previous.brain_id !== brain.id || !previous.task_id || (previous.request_hash !== hash && previous.request_hash !==
+          hashed(this.deps.tasks.requestedDependencies(brain.id, [input.requestId, `${input.requestId}.task`]))))
           throw new HiveError(409, "requestId was already used for a different worker request");
         return { task: this.deps.tasks.view(brain, previous.task_id), request: this.deps.launcherQueue.get(input.requestId),
           worker: this.deps.identity.getAgent(previous.agent_id) };

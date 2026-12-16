@@ -153,14 +153,32 @@ export class TaskStore {
    * assignments that a room, before rooms were removed, answered with a task that already existed. Nothing adds to
    * it any more, and its IDs stay reserved.
    */
-  private retry(actor: Agent, requestId: string, hash: string) {
+  private retry(actor: Agent, requestId: string, hash: string, legacyHash?: (dependencies: unknown[]) => string) {
     const old = (this.db.prepare('SELECT message_id, task_id, request_hash FROM task_events WHERE actor_id = ? AND request_id = ?')
       .get(actor.id, requestId) ?? this.db.prepare('SELECT task_id AS message_id, task_id, request_hash FROM task_request_aliases WHERE actor_id = ? AND request_id = ?')
         .get(actor.id, requestId)) as StoredEvent | undefined;
     if (!old) return;
     const task = this.get(actor, old.task_id);
-    if (old.request_hash !== hash) throw new HiveError(409, 'requestId was already used for a different task event');
+    // An assignment or revise from before #474 was hashed with the dependencies it sent (hashedContract).
+    if (old.request_hash !== hash && !(legacyHash && old.request_hash === legacyHash(this.storedDependencies(old.message_id))))
+      throw new HiveError(409, 'requestId was already used for a different task event');
     return { task, message: this.deps.messageQueries.getMessageById(old.message_id), duplicate: true };
+  }
+  /** The dependencies the contract of a stored assign or revise event listed, written before #474; [] for any other. */
+  private storedDependencies(messageId: string): unknown[] {
+    const row = this.db.prepare("SELECT json_extract(envelope,'$.action.contract.dependencies') AS list FROM task_events WHERE message_id = ?")
+      .get(messageId) as { list: string | null } | undefined;
+    const list: unknown = row?.list ? JSON.parse(row.list) : [];
+    return Array.isArray(list) ? list : [];
+  }
+  /**
+   * The dependencies the brain's assignment or revise with one of `requestIds` listed before #474, or []: request_worker
+   * hashed its contract with them.
+   */
+  requestedDependencies(brainId: string, requestIds: string[]): unknown[] {
+    const row = this.db.prepare(`SELECT message_id FROM task_events WHERE actor_id = ? AND request_id IN (${requestIds.map(() => '?').join(',')})
+      ORDER BY rowid LIMIT 1`).get(brainId, ...requestIds) as { message_id: string } | undefined;
+    return row ? this.storedDependencies(row.message_id) : [];
   }
   private transaction<T>(f: () => T): T { return this.deps.storage.transaction(f); }
   private write(actor: Agent, task: TaskSnapshot, envelope: TaskEnvelope, requestId: string, hash: string, initial: boolean) {
@@ -213,10 +231,12 @@ export class TaskStore {
     if (actor.role !== 'brain') throw new HiveError(403, 'Only a brain can assign a structured task');
     const parsed = assignTaskSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid task assignment: ' + parsed.error.message);
-    const input = parsed.data, hash = this.hash({ assign: { ...input, contract: hashedContract(input.contract) } });
+    const input = parsed.data;
+    const hashed = (dependencies?: unknown[]) => this.hash({ assign: { ...input, contract: hashedContract(input.contract, dependencies) } });
+    const hash = hashed();
     let taskId = '', duplicate: ReturnType<TaskStore['retry']>;
     this.transaction(() => {
-      duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
+      duplicate = this.retry(actor, input.requestId, hash, hashed); if (duplicate) return;
       const worker = this.worker(actor, input.worker);
       this.contract(actor, input.contract); this.workerEvidence(worker, input.contract.evidenceSeqs);
       const channel = input.channel ? this.deps.channels.getChannel(input.channel, actor.projectId) : this.deps.channels.openDm(actor, worker.name);
@@ -239,11 +259,13 @@ export class TaskStore {
     const parsed = taskEventSchema.safeParse(raw);
     if (!parsed.success) throw new HiveError(400, 'Invalid task event: ' + parsed.error.message);
     const input = parsed.data, action = input.action;
-    const hash = this.hash({ taskId, event: action.type === 'revise' ? { ...input, action: { ...action, contract: hashedContract(action.contract) } } : input });
+    const hashed = (dependencies?: unknown[]) => this.hash({ taskId,
+      event: action.type === 'revise' ? { ...input, action: { ...action, contract: hashedContract(action.contract, dependencies) } } : input });
+    const hash = hashed();
     let messageId = '', duplicate: ReturnType<TaskStore['retry']>;
     this.transaction(() => {
       const task = this.get(actor, taskId);
-      duplicate = this.retry(actor, input.requestId, hash); if (duplicate) return;
+      duplicate = this.retry(actor, input.requestId, hash, action.type === 'revise' ? hashed : undefined); if (duplicate) return;
       const brainAction = action.type === 'revise' || action.type === 'review';
       if (brainAction ? actor.role !== 'brain' || actor.id !== task.assignerId : actor.role !== 'worker' || actor.id !== task.workerId)
         throw new HiveError(403, 'This event belongs to the assigning brain or the assigned worker');

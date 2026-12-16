@@ -20,7 +20,9 @@ worker receive it through normal delivery.
 
 Cancel is Human's one task control. Pause (soft or hard), resume and the hard stop were removed (#474): none was used.
 The server refuses them, their events stay readable in a task's thread, and migration 58 puts a task Human had paused
-back in the state its pause held ([Storage and backup](storage-and-backup.md)). A job is never paused any more.
+back in the state its pause held, or cancels it where the pause held a stop: a hard pause had closed the worker's
+session, which the brain then replaces with `request_worker` ([Storage and backup](storage-and-backup.md)). A job is
+never paused any more.
 
 An accepted result also archives and closes its task-bound worker automatically. Archive preserves history with an
 `(archived)` label, removes the identity from the roster and rejects old tokens and ordinary resume-by-name. Template

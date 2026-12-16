@@ -394,20 +394,23 @@ test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the
     rerunMigration(db, "drop_unused_coordination");
     assert.deepEqual(f.snapshots(), expected, "running it again changes nothing");
   });
-  // In the upgraded hive the stopped task is no open work: a result is refused at the revision the worker last saw
-  // and at the current one. Task pause is gone since (drop_task_pause_and_dependencies): the task whose stop was only
-  // requested is back where the pause held it, and so is its job.
+  // In the upgraded hive neither task is open work: a result is refused at the revision the worker last saw and at the
+  // current one. Task pause is gone since, and drop_task_pause_and_dependencies keeps the stop that was only requested
+  // by cancelling the task, so no work reopens without its brain's revise; its job ends with it.
   const hive = open(t, file);
   const human = hive.identity.getAgent("human"), worker = hive.identity.getAgent("w");
   const result = (taskId: string, expectedRevision: number) => () => hive.tasks.event(worker, taskId, { requestId: `late-${taskId}-${expectedRevision}`,
     expectedRevision, action: { type: "result", result: { summary: "Late", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } } });
   assert.throws(result("stopped", 2), /Task changed/);
   assert.throws(result("stopped", 3), /Accept the current contract before submitting work/);
+  for (const revision of [2, 3]) assert.throws(result("requested", revision), /Task changed/);
+  assert.throws(result("requested", 4), /Accept the current contract before submitting work/);
   assert.deepEqual(hive.tasks.get(human, "stopped").cancellation, { reason: "Stopped in its room before rooms were removed", at });
-  assert.equal(hive.tasks.isOpenFor("stopped", "w"), false);
   const requested = hive.tasks.get(human, "requested");
-  assert.deepEqual([requested.state, Object.hasOwn(requested, "pause"), requested.revision], ["result_submitted", false, 4]);
-  assert.equal(hive.jobs.get(human, "held").state, "active");
+  assert.deepEqual([requested.state, Object.hasOwn(requested, "pause"), requested.revision, requested.cancellation],
+    ["cancelled", false, 4, { reason: "Stop requested in its room before rooms were removed", at }]);
+  for (const taskId of ["stopped", "requested"]) assert.equal(hive.tasks.isOpenFor(taskId, "w"), false);
+  assert.equal(hive.jobs.get(human, "held").state, "cancelled");
 });
 
 test("agent_account_command upgrades a hive with accounts: each keeps its paths and order and runs its driver's own command", t => {
