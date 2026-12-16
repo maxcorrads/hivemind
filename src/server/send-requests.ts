@@ -3,18 +3,25 @@ import type { DatabaseSync } from "node:sqlite";
 import { HiveError, type Message } from "../shared/types.ts";
 import { requestIdSchema, SEND_RETENTION_MS, SEND_KEYS_PER_ACTOR, SEND_KEYS_TOTAL } from "../shared/mutation.ts";
 
+const payloadHash = (payload: unknown) => createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+
 /** Called INSIDE the message transaction; never publishes its own side effects. */
 export class SendRequests {
   constructor(private db: DatabaseSync) {}
+  /**
+   * `before`: the payload the same request had before an upgrade changed how it is normalized (a reply's id as threadId
+   * stood for itself until it stood for its root): an unexpired receipt with that hash is this request, retried.
+   */
   run(actor: string, project: string, requestId: string, payload: unknown,
-    create: () => Message, read: (id: string) => Message, now = Date.now()): Message {
+    create: () => Message, read: (id: string) => Message, now = Date.now(), before?: unknown): Message {
     if (!requestIdSchema.safeParse(requestId).success) throw new HiveError(400, "Invalid requestId");
-    const hash = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const hash = payloadHash(payload);
     const old = this.db.prepare(`SELECT payload_hash, message_id, expires_at FROM send_requests
       WHERE actor_id=? AND project_id=? AND request_id=?`).get(actor, project, requestId) as
       { payload_hash: string; message_id: string; expires_at: number } | undefined;
     if (old && old.expires_at > now) {
-      if (old.payload_hash !== hash) throw new HiveError(409, "requestId already used with another payload");
+      if (old.payload_hash !== hash && (before === undefined || old.payload_hash !== payloadHash(before)))
+        throw new HiveError(409, "requestId already used with another payload");
       return read(old.message_id);
     }
     // Work and state have hard bounds. Never evict an unexpired promise to make room.

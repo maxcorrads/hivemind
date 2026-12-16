@@ -63,6 +63,8 @@ export class MessageService implements MessagePoster {
     if (!this.deps.channels.canSeeChannel(actor, ch) || !this.deps.channels.canPost(actor, ch)) {
       throw new HiveError(403, `You cannot post to ${channelLabel(ch)}`);
     }
+    // The thread as the request named it, for a receipt written before a reply's id stood for its root (below).
+    const named = input.threadId ?? null;
     if (input.threadId) {
       const parent = this.db.prepare("SELECT id, channel_id, thread_id FROM messages WHERE id = ?").get(input.threadId) as
         | { id: string; channel_id: string; thread_id: string | null }
@@ -114,11 +116,18 @@ export class MessageService implements MessagePoster {
 
     // Validate the complete attachment set before any mutation. The transaction
     // below then owns every remaining database write caused by the send.
+    const requestPayload = (threadId: string | null, traced: typeof trace) => [ch.id, body, threadId, kind, input.control ?? null, "hive",
+      input.eventType ?? null, attachmentIds, [...recipients].sort(), traced.traceId, traced.causeMessageId];
     return this.deps.storage.transaction(() => {
       if (input.requestId !== undefined) return this.deps.sendRequests.run(actor.id, ch.projectId, input.requestId,
-        [ch.id, body, input.threadId ?? null, kind, input.control ?? null, "hive",
-          input.eventType ?? null, attachmentIds, [...recipients].sort(), trace.traceId, trace.causeMessageId],
-        () => this.postMessage(actor, { ...input, requestId: undefined }, persistReceipt), id => this.deps.messageQueries.getMessageById(id));
+        requestPayload(input.threadId ?? null, trace),
+        () => this.postMessage(actor, { ...input, requestId: undefined }, persistReceipt), id => this.deps.messageQueries.getMessageById(id),
+        undefined,
+        // Before replies' ids stood for their root, the reply's id was hashed, and was the default trace: a retry of a
+        // request sent then, within its 24 hours, still finds the message it posted.
+        named !== (input.threadId ?? null)
+          ? requestPayload(named, this.deps.timeline.prepare(actor, ch, { traceId: input.traceId, causeMessageId: input.causeMessageId }, named))
+          : undefined);
       if (attachmentIds.length) this.deps.files.validateAttachments(actor, attachmentIds);
       if (actor.role === "human" && !ch.memberIds.includes(actor.id)) {
         this.deps.channels.addMember(ch.id, actor.id);
