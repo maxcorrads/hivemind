@@ -219,7 +219,7 @@ returning agent's `join` does not resend the standing orders: it prints their au
 orders themselves come from `GET /api/agent/me?orders=1` with the session key. `send` also takes `--event-type`,
 `--recipients Name,Name` and `--request-id KEY` (see [Retryable sends](../DELIVERY-PROTOCOL.md#retryable-sends-and-desired-state-reactions)).
 Run `npx tsx src/cli.ts help` for the full command list; the rest of it (`serve`, `mcp`, `mcp-config`, `doctor`, `gc`,
-`conversations`, `claude-settings`, `cursor-stop-hook`) is for Human and the apps, not for agents.
+`usage`, `conversations`, `claude-settings`, `cursor-stop-hook`) is for Human and the apps, not for agents.
 
 ## Wait
 

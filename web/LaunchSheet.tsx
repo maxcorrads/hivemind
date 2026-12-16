@@ -80,7 +80,7 @@ export function LaunchSheet(props: LaunchSheetProps) {
 
 function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
   return (
-    <Modal onClose={onClose}>
+    <Modal usage="screen.launch" onClose={onClose}>
       <div className="sheet launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
         <header className="sheet-head">
           <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>
@@ -842,7 +842,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
 
   return (
     <>
-    <Modal onClose={onClose}>
+    <Modal usage={resumeAgentId ? "screen.resume" : "screen.launch"} onClose={onClose}>
       <div className="sheet sheet-wide launch-sheet" role="dialog" aria-modal="true" aria-label="Launch agent" onClick={(e) => e.stopPropagation()}>
         <header className="sheet-head">
           <span className="sheet-icon" aria-hidden="true"><Terminal size={18} /></span>

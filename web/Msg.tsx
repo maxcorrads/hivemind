@@ -8,6 +8,7 @@ import { formatTime } from "./message-stream.ts";
 import { QuestionAnswerCard, QuestionCard } from "./QuestionCard.tsx";
 import { hashFor } from "./selection.ts";
 import { TaskEventCard } from "./StreamCards.tsx";
+import { trackUi } from "./ui-usage.ts";
 
 const LONG_PRESS_MS = 450;
 /** Whole KB below 1 MiB, as before; MB above, since attachments go up to 512 MB. */
@@ -147,6 +148,7 @@ export const Msg = memo(function Msg({
             <button type="button" className="tool-btn" aria-label="Copy link" title={copied ? "Copied" : "Copy link"}
               onClick={() => {
                 done();
+                trackUi("action.message.copy-link");
                 void navigator.clipboard?.writeText(messageLink(m)).then(() => setCopied(true), () => undefined);
               }}>{copied ? <Check size={16} aria-hidden="true" /> : <Link size={16} aria-hidden="true" />}</button>
             {onMarkUnread && (

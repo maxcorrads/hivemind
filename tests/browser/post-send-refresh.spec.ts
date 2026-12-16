@@ -92,6 +92,8 @@ async function fixture(page: Page, inThread: boolean) {
     return json(route, { error: 'Unmocked fixture request' }, 501);
   });
   await page.route('**/api/ui/session', route => json(route, { ok: true }));
+  // The UI usage counter's batches (docs/ui-usage.md), sent a few seconds after a count and when the page goes away.
+  await page.route('**/api/ui/usage', route => json(route, { recorded: 0 }));
   await page.route('**/api/ui/snapshot', route => json(route, snap()));
   await page.route('**/api/ui/read-state', route => json(route, snap()));
   await page.route('**/api/ui/nav-status', route => json(route, { agentWork: {} }));

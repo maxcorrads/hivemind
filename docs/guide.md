@@ -146,6 +146,8 @@ Hivemind Server.app also backs up the database once a day, into `~/.hivemind-bac
 
 When Hivemind slows down, the server log says why: `hivemind serve` logs every statement that takes 50 ms or longer and every event-loop block of 100 ms or longer, with the code, route or sweep behind it, and writes a summary every 10 minutes. See [Diagnostics](diagnostics.md).
 
+The Human UI counts which screens it opens and which actions you take, by name only, so features can be judged by their use. The counts stay on your Mac for 90 days; `hivemind usage` lists them and **Settings → Count UI usage** turns the counter off. See [UI usage counter](ui-usage.md).
+
 ## Updating a local install
 
 To update the macOS apps you run from a checkout, use one command from the repo root (macOS only):

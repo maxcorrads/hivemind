@@ -90,7 +90,7 @@ export function ProjectSettingsSheet({ form, project, projectId, name, agents, r
     unmanaged: templates.filter(template => templatePermissionProfile(template.spec) === UNMANAGED_PROFILE).length })), [projectId, revisit]);
 
   return (
-    <Modal onClose={close}>
+    <Modal usage="screen.project.settings" onClose={close}>
       <form
         className="sheet"
         onClick={(e) => e.stopPropagation()}
@@ -212,7 +212,7 @@ export function CreateProjectSheet({ form, refreshSnap, onCreated, setErr }: {
   const { setCreatingProject, newProjectName, setNewProjectName, newProjectSlug, setNewProjectSlug,
     newProjectTree, setNewProjectTree } = form;
   return (
-    <Modal onClose={() => setCreatingProject(false)}>
+    <Modal usage="screen.project.create" onClose={() => setCreatingProject(false)}>
       <form
         className="sheet"
         onClick={(e) => e.stopPropagation()}

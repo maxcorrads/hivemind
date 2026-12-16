@@ -387,6 +387,8 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
     await fulfillJson(route, { ok: true });
   });
   await page.route("**/api/ui/snapshot", async route => fulfillJson(route, reads()));
+  // The UI usage counter's batches (docs/ui-usage.md), sent a few seconds after a count and when the page goes away.
+  await page.route("**/api/ui/usage", async route => fulfillJson(route, { recorded: 0 }));
   await page.route("**/api/ui/read-state", async route => fulfillJson(route, reads()));
   await page.route("**/api/ui/nav-status", async route => fulfillJson(route, { agentWork: {} }));
   await page.route("**/api/ui/read", async route => {

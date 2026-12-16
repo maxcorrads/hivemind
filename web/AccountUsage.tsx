@@ -48,15 +48,18 @@ function noUsageYet(driver: AccountDriver): string {
 /**
  * An account's quota usage (docs/accounts.md, "Usage"): each window as a bar of what is left, its reset time with a
  * countdown, and where the current pace leads, plus what is known about the latest read. `now` comes from the caller,
- * so every row shares one clock.
+ * so every row shares one clock. `seen` gets the element while it shows figures (the UI usage counter's
+ * `screen.accounts.usage`, docs/ui-usage.md).
  */
-export function AccountUsage({ usage, now, driver }: { usage: Usage | undefined; now: number; driver: AccountDriver }) {
+export function AccountUsage({ usage, now, driver, seen }: {
+  usage: Usage | undefined; now: number; driver: AccountDriver; seen?: (element: Element | null) => void;
+}) {
   const snapshot = usage?.snapshot ?? null;
   const stale = snapshot !== null && now - snapshot.capturedAt > USAGE_STALE_MS;
   const limitErrorAt = usage?.limitErrorAt ?? null;
   const lastError = usage?.lastError === LEGACY_NO_CLAUDE_DATA ? null : usage?.lastError ?? null;
   return (
-    <div className="account-usage">
+    <div className="account-usage" ref={snapshot ? seen : undefined}>
       <p className="help-p">
         {snapshot ? `Usage as of ${relativeTime(snapshot.capturedAt, now)}${stale ? " · stale" : ""}` : noUsageYet(driver)}
         {limitErrorAt !== null && <> · Limit error at <time dateTime={new Date(limitErrorAt).toISOString()}>{localTime(limitErrorAt)}</time></>}

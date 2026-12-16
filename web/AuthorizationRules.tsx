@@ -188,7 +188,7 @@ export function AuthorizationRulesSheet({ project, prefill, onClose }: { project
   const reloadRules = () => { setStatus(""); setReload(value => value + 1); };
 
   return (
-    <Modal onClose={requestClose}>
+    <Modal usage="screen.authorization-rules" onClose={requestClose}>
       <div className="sheet sheet-wide authorization-rules" role="dialog" aria-modal="true" aria-label={`Authorization rules for ${project.name}`}
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
@@ -255,7 +255,7 @@ export function AuthorizationRulesSheet({ project, prefill, onClose }: { project
         </div>
       </div>
       {discarding && (
-        <Modal onClose={() => setDiscarding(false)}>
+        <Modal usage="screen.authorization-rules.discard" onClose={() => setDiscarding(false)}>
           <div className="sheet" role="alertdialog" aria-modal="true" aria-label="Discard unsaved changes?" onClick={event => event.stopPropagation()}>
             <h2>Discard unsaved changes?</h2>
             <p className="help-p">Your changes to {project.name}'s authorization rules are not saved. Discarding keeps the rules as they were.</p>

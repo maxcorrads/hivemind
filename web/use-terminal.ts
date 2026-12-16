@@ -13,6 +13,7 @@ import {
   TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
   type TerminalKillFailure, type TerminalMessage, type TerminalSessionInfo, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
+import { trackUi } from "./ui-usage.ts";
 
 // The page side of the apps' terminals (docs/terminal-broker.md#bridge):
 // one hub per page holds the session list and the broker's status, matches
@@ -443,6 +444,11 @@ export function createTerminalHub(win: Win,
     launch(launches: readonly TerminalSessionLaunch[], openInTerminal: boolean): Promise<TerminalLaunched> {
       const problem = terminalSessionLaunchProblem(launches);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
+      // The UI usage counter (docs/ui-usage.md): one per launch request (a Launch or Resume, each relaunch of a restart
+      // recovery, a launch again after a clone), whether one went to a remote host and whether Terminal.app opens.
+      trackUi("action.agent.launch");
+      if (launches.some(launch => launch.host)) trackUi("action.agent.launch.remote-host");
+      if (openInTerminal) trackUi("action.agent.launch.terminal-app");
       const id = newId();
       return request<TerminalLaunched>("launch", {
         type: "terminal-launch", id, openInTerminal,
@@ -451,7 +457,9 @@ export function createTerminalHub(win: Win,
     },
     /** Opens Terminal.app attached to a running session; false when the page could not ask. */
     open(session: string) {
-      return terminalSessionName(session) !== null && post({ type: "terminal-open", session });
+      if (terminalSessionName(session) === null) return false;
+      trackUi("action.terminal.open-in-terminal-app");
+      return post({ type: "terminal-open", session });
     },
     /**
      * Ends `session`. With `expect` (its host, null for this Mac, and tmux creation time), only that exact session: the
@@ -459,11 +467,13 @@ export function createTerminalHub(win: Win,
      */
     kill(session: string, expect?: { host: string | null; createdAt: number }): Promise<void> {
       if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
+      trackUi("action.terminal.terminate");
       return request<void>("kill", { type: "terminal-kill", id: newId(), session, ...(expect ? { expect } : {}) });
     },
     /** Needs you's Retry of one remote host (docs/needs-you.md); resolves once Hivemind Server took it. */
     retryHost(host: string): Promise<void> {
       if (!HOST_ID_PATTERN.test(host)) return Promise.reject(new TerminalRequestError("bad-message", "Not a host id"));
+      trackUi("action.hosts.retry");
       return request<void>("host-retry", { type: "host-retry", id: newId(), host });
     },
     /**
@@ -479,6 +489,7 @@ export function createTerminalHub(win: Win,
       if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
       if (text.length > WAKE_TEXT_MAX || !WAKE_TEXT.test(text))
         return Promise.reject(new TerminalRequestError("bad-message", "Wake up types one line of printable ASCII"));
+      trackUi("action.agent.wake-up");
       return request<WakeOutcome>("wake", { type: "terminal-wake", id: newId(), session,
         expect: { host: expect.host, createdAt: expect.createdAt }, project: owner.project, agent: owner.agent, text,
         token: crypto.randomUUID(), issuedAt: Date.now() }, wakeTimeout);
@@ -493,6 +504,7 @@ export function createTerminalHub(win: Win,
       if (names.length === 0 || names.some(name => !terminalSessionName(name))) {
         throw new TerminalRequestError("bad-message", "Not a Hivemind session");
       }
+      trackUi("action.terminal.terminate-all");
       const result: TerminalKilledMany = { sessions: [], errors: [] };
       for (let start = 0; start < names.length; start += TERMINAL_BROKER_LIMITS.kills) {
         if (start > 0) await new Promise(resolve => win.setTimeout(resolve, batchGap));

@@ -32,6 +32,7 @@ import { SendRequests } from "./send-requests.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
 import { TimelineStore } from "./timeline.ts";
+import { UiUsageStore } from "./ui-usage.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
 import { ChannelService } from "./services/channels.ts";
@@ -96,6 +97,7 @@ type ServiceRegistry = Core & {
   tasks: TaskStore;
   archives: ChannelArchiveStore;
   timeline: TimelineStore;
+  uiUsage: UiUsageStore;
 };
 
 /** The home's instance lock, for a standalone upgrade; refused while a (necessarily older) server serves the home. */
@@ -167,6 +169,8 @@ export class Hive {
   readonly timeline!: TimelineStore;
   /** How many launcher commands `settleLostLaunches` settled. */
   readonly settledLaunches: number = 0;
+  /** The local UI usage counter (docs/ui-usage.md). */
+  readonly uiUsage!: UiUsageStore;
 
   /**
    * `standalone` is for a command that opens the hive outside the server (`hivemind gc`). It applies
@@ -237,6 +241,7 @@ export class Hive {
       this.needsYou = services.needsYou = new NeedsYouService(services);
       this.supervision = services.supervision = new SupervisionStatistics(services);
       if (options.settleLostLaunches) this.settledLaunches = this.launcherQueue.settleLost();
+      this.uiUsage = services.uiUsage = new UiUsageStore(services);
     } catch (error) {
       try { this.db.close(); } catch { /* preserve the initialization failure */ }
       throw error;
