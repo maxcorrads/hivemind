@@ -3,6 +3,7 @@ import {
   DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouBlocked, type NeedsYouDisconnected, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
 } from "../src/shared/needs-you.ts";
+import type { WakeUpOutcome } from "../src/shared/supervision.ts";
 import type { Agent, Message, Project } from "../src/shared/types.ts";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
 import { api } from "./api.ts";
@@ -29,6 +30,8 @@ type Props = {
   /** Opens Launch agent to resume `agent` on `host` (null for this Mac), where its stopped session ran. */
   onResume: (agent: Agent, host: string | null) => void;
   onOpenAgent: (agent: Agent) => void;
+  /** Opens the supervision statistics (docs/supervision.md). */
+  onSupervision: () => void;
 };
 
 /** Groups that have something to show, the sidebar's project first; quiet projects are only named. */
@@ -53,7 +56,7 @@ export function runningLine(group: NeedsYouProject): string {
  * agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
  * this view only shows it.
  */
-export function NeedsYou({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent }: Props) {
+export function NeedsYou({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onSupervision }: Props) {
   const [view, setView] = useState<NeedsYouView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -82,7 +85,11 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
         <h1>Needs you</h1>
         <p>{view ? view.count === 0 ? "Nothing waits for you." : `${plural(view.count, "item")} wait for you.` : "What waits for you, per project."}</p>
       </div>
-      <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
+      <div className="needs-you-tools">
+        <button type="button" className="btn" title="Supervision statistics: is supervision getting lighter?" onClick={onSupervision}>
+          Statistics</button>
+        <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
+      </div>
     </header>
     <div className="stream needs-you-stream">
       {error && <p className="err" role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
@@ -385,6 +392,8 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
   const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
   const openBlocker = namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
     : sessionBlocker(item, terminals, target, "Open terminal");
+  /** Supervision statistics count each click and what it came to (docs/supervision.md); best effort, the wake stands. */
+  const record = (outcome: WakeUpOutcome) => { api.recordWakeUp(item.id, outcome).catch(() => undefined); };
   const wake = async () => {
     actions.setMessage(null);
     const hub = actions.current();
@@ -397,6 +406,7 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     try {
       const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
         { project: agent.project, agent: agent.name }, line);
+      record(outcome);
       setPaused(true);
       actions.setMessage(outcome === "sent"
         ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
@@ -408,6 +418,8 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
             "was typed or sent. Open its terminal to check.");
     } catch (failure) {
       const error = failure as TerminalRequestError;
+      // No answer in time: the line may have been typed. Any other failure typed nothing.
+      record(error.code === "no-answer" ? "unknown" : "refused");
       if (error.code === "no-answer") {
         setPaused(true);
         actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +

@@ -10,6 +10,7 @@ import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
 import { NeedsYou } from "./NeedsYou.tsx";
+import { Supervision } from "./Supervision.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
@@ -207,8 +208,8 @@ export function App() {
   useEffect(() => {
     if (!knownProject) return;
     saveSelectedProject(selectedProject);
-    // All tasks and Needs you span every project: neither is a project's last view.
-    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
+    // All tasks, Needs you and Supervision span every project: none is a project's last view.
+    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you' && sel.kind !== 'supervision')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
   }, [knownProject, selectedProject, sel]);
   const attention = snap ? attentionTotal(snap) : 0;
@@ -297,7 +298,10 @@ export function App() {
           <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents} projects={projects}
             onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
             onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
-            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
+            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)}
+            onSupervision={() => navigate({ kind: "supervision", project: null })} />
+        ) : sel.kind === "supervision" && !search.searching ? (
+          <Supervision onOpenTemplates={setTemplatesProject} onNeedsYou={() => navigate({ kind: "needs-you", project: null })} />
         ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
@@ -350,7 +354,7 @@ export function App() {
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
-        ) : sel.kind === "home" || sel.kind === "needs-you" ? null : (
+        ) : sel.kind === "home" || sel.kind === "needs-you" || sel.kind === "supervision" ? null : (
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}

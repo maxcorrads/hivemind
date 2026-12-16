@@ -1,5 +1,6 @@
 /* Needs you (docs/needs-you.md) reuses the Tasks vocabulary: groups per project, hairline cards, chips and buttons. */
 .needs-you-stream { padding: 18px clamp(12px, 3vw, 28px) 28px; }
+.needs-you-tools { display: flex; flex-wrap: wrap; gap: 6px; }
 .needs-you-group { margin-bottom: 24px; }
 .needs-you-group-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-height: 36px;
   margin: 0 0 9px; border-bottom: 1px solid var(--line); }

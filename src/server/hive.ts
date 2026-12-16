@@ -44,6 +44,7 @@ import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
 import { QuestionService } from "./services/questions.ts";
 import { NeedsYouService } from "./services/needs-you.ts";
+import { SupervisionStatistics } from "./services/supervision.ts";
 import { ReadService } from "./services/reads.ts";
 import { Waiters } from "./services/waiters.ts";
 
@@ -70,6 +71,7 @@ type ServiceRegistry = Core & {
   hosts: HostCatalog;
   terminalSessions: TerminalSessionCatalog;
   needsYou: NeedsYouService;
+  supervision: SupervisionStatistics;
   authorization: AuthorizationRuleService;
   workerOrchestration: WorkerOrchestration;
   jobs: JobStore;
@@ -140,6 +142,8 @@ export class Hive {
   readonly questions!: QuestionService;
   /** What waits for Human, per project (docs/needs-you.md). */
   readonly needsYou!: NeedsYouService;
+  /** Whether Human's supervision is getting lighter (docs/supervision.md). */
+  readonly supervision!: SupervisionStatistics;
   /** What each project's agents may do without asking Human (docs/authorization-rules.md). */
   readonly authorization!: AuthorizationRuleService;
 
@@ -227,6 +231,7 @@ export class Hive {
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);
       this.management = services.management = new AgentManagement(services);
       this.needsYou = services.needsYou = new NeedsYouService(services);
+      this.supervision = services.supervision = new SupervisionStatistics(services);
     } catch (error) {
       try { this.db.close(); } catch { /* preserve the initialization failure */ }
       throw error;

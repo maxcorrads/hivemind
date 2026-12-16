@@ -367,8 +367,9 @@ test("notices are bounded, oldest dropped first, cover every open question set, 
   const swapped = f.hive.needsYou.refresh();
   assert.equal(swapped.count, quiet.count);
   assert.notEqual(swapped.revision, quiet.revision);
+  // By task: through its events, or the partial index of block events (migration 58).
   assert.match(queryPlan(f.hive, `SELECT 1 FROM task_events e WHERE e.task_id = ? AND json_extract(e.envelope,'$.action.type')='block'
-    ORDER BY e.rowid DESC LIMIT 1`, ["x"]), /task_event_task/);
+    ORDER BY e.rowid DESC LIMIT 1`, ["x"]), /task_event_task|idx_task_events_block \(task_id=\?\)/);
 });
 
 test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries the count; agents are refused", async t => {

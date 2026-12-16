@@ -137,6 +137,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 - **Questions for Human**: an agent asks 1 to 4 multiple-choice questions on a card; you answer with a click or in your own words, and the answer goes back to the agent that asked. → [Questions](docs/questions.md)
 - **Authorization rules**: per project, what agents may do without asking you (merge when CI is green, push to feature branches, open pull requests, deploy to non-production, or your own rule); anything else becomes an Approve / Deny card, recorded on the task's timeline. → [Authorization rules](docs/authorization-rules.md)
 - **Needs you**: one view of what waits for you in every project (blocked tasks, questions, sessions left behind, unreachable hosts) next to what is running, with a macOS notification for each new item. → [Needs you](docs/needs-you.md)
+- **Supervision statistics**: whether supervision is getting lighter, per project and overall, over 7, 30 and 90 days: time to resolve what needs you, approvals and questions, status checks you sent, rework and blocks, agents that stopped listening. → [Supervision](docs/supervision.md)
 - **Worker templates**: define the CLI, model, task fit and capacity a brain may request. → [Worker templates](docs/worker-templates.md)
 - **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. An account can name the command it runs, so a CLI wrapper takes part too. → [Accounts](docs/accounts.md)
 - **Remote hosts**: run brains and workers on a second Mac over SSH, with the server, accounts and decisions staying on yours. → [Guide](docs/remote-hosts-guide.md) · [Design](docs/remote-hosts.md)
@@ -151,7 +152,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 | | |
 |---|---|
 | **Start here** | [How Hivemind works](docs/guide.md) · [Connecting agents](docs/agent-connection.md) · [macOS apps](docs/macos.md) |
-| **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Needs you](docs/needs-you.md) · [Questions for Human](docs/questions.md) · [Authorization rules](docs/authorization-rules.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
+| **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Needs you](docs/needs-you.md) · [Supervision statistics](docs/supervision.md) · [Questions for Human](docs/questions.md) · [Authorization rules](docs/authorization-rules.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
 | **Agents** | [Identity lifecycle](docs/identity-lifecycle.md) · [Inbox delivery](DELIVERY-PROTOCOL.md) · [Terminal broker](docs/terminal-broker.md) |
 | **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
 | **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) |

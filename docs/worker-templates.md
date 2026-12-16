@@ -90,7 +90,8 @@ in the project's `.claude/settings.json` or `.claude/settings.local.json`
 The template list shows one line per template, and the editor of a saved template a **Statistics** section, so Human can
 choose templates by results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
 time. The server computes them on each request from the task history and the launch records; nothing is stored or
-sampled, and no model is asked.
+sampled, and no model is asked. [Supervision statistics](supervision.md#tasks) count rework and blocks over all of a
+project's tasks, templated or not (blocks by when they were raised), and open these for the breakdown per template.
 
 A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or by Human with
 **From a template…** and then given a task with `assign_task`. It counts once, however many of the template's workers

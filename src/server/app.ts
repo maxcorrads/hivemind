@@ -244,6 +244,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
   ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
     await requestJson(c.req.raw)) }));
+  // Supervision statistics (docs/supervision.md): what one click of Wake up came to, and the statistics themselves.
+  ui.post('/needs-you/wake-ups', async c => c.json(hive.needsYou.recordWakeUp(hive.identity.getAgent('human'),
+    await requestJson(c.req.raw)), 201));
+  ui.get('/supervision', c => c.json(hive.supervision.view(hive.identity.getAgent('human'))));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
   // Per-project authorization rules (docs/authorization-rules.md): the whole list, fenced by its revision.

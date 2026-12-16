@@ -14,7 +14,8 @@ sidebar, and there before the first project too: the view spans all projects (`#
 need you in a hive with no project yet. The count updates live.
 
 The view has a group per project, the project in the sidebar first, then the others that have something to show.
-Projects with nothing running and nothing waiting are only named at the end.
+Projects with nothing running and nothing waiting are only named at the end. **Statistics**, at the top, opens the
+[supervision statistics](supervision.md): how long these items took to be resolved over the last 7, 30 and 90 days.
 
 Each group starts with **what is running**: the active tasks (paused ones are counted apart), the brains and workers
 online, and the newest checkpoint saved by a worker of an open task, with its next action. The checkpoint names the
@@ -277,9 +278,12 @@ and on its 15-second sweep, which first sweeps the agents' activity and catches 
 ## Storage
 
 The thresholds are the one row of `needs_you_policy` (migration 55; `stalled_after_ms` from migration 57, null until
-set); without a row, or with a null, the default applies. Everything else is computed: items are not stored, the
-sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity.
-See [Storage, backup and restore](storage-and-backup.md).
+set); without a row, or with a null, the default applies. Everything else is computed: the view is not stored, the
+sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity. For the
+[supervision statistics](supervision.md#what-is-recorded), the items that have no other history (not listening,
+disconnected, host) are recorded as episodes when they are listed and when they leave (`needs_you_episodes`, migration
+58), and each click of Wake up with its outcome (`needs_you_wake_ups`): Hivemind.app sends it once the broker answered
+(`POST /api/ui/needs-you/wake-ups`). See [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 
@@ -294,6 +298,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
+- `src/server/supervision.test.ts`: the episodes Needs you records (listed, left, interrupted by a restart, waiting for
+  Server.app's evidence) and the wake-ups (docs/supervision.md).
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection.
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
@@ -304,8 +310,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
-  looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
-  a snapshot fetch, and live updates.
+  looked up in Launch agent, Open terminal, and why each is off without a session, each click recorded with its outcome),
+  Statistics, both thresholds, an empty hive with a host problem, an event during a snapshot fetch, and live updates.
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there), its live count, both
   thresholds, a hive with no project, and accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns

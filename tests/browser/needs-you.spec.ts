@@ -2,6 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixtures.ts";
 
 import type { NeedsYouView } from "../../src/shared/needs-you.ts";
+import { SUPERVISION_KINDS, type SupervisionMetrics, type SupervisionView } from "../../src/shared/supervision.ts";
 import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
 import type { Snapshot } from "../../web/api.ts";
 
@@ -128,4 +129,41 @@ test("Needs you is reachable with no project, for a host problem", async ({ page
   await expect(page.getByRole("article", { name: "Host Build Mac" })).toContainText("cannot be reached");
   await expect(page.getByRole("button", { name: /Needs you/ })).toContainText("1");
   await expectNoAxeViolations(page, "needs you without projects");
+});
+
+/** Supervision statistics (#470) with a few counts: one answered question, one block, one status check. */
+const metrics = (): SupervisionMetrics => ({
+  resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, kind === "question"
+    ? { appeared: 2, resolved: 1, waiting: 1, medianMs: 3_600_000, p90Ms: 3_600_000 }
+    : { appeared: 0, resolved: 0, waiting: 0, medianMs: null, p90Ms: null }])) as SupervisionMetrics["resolution"],
+  authorizations: { asked: 1, approved: 1, denied: 0, inWords: 0, waiting: 0, closed: 0 },
+  questions: { asked: 2, answered: 1, waiting: 1, closed: 0 },
+  statusChecks: { messages: 4, statusChecks: 1, share: 0.25 },
+  tasks: { tasks: 3, reviewed: 2, reworked: 1, reworkShare: 1 / 3,
+    blocks: { total: 1, estimated: 0, byReason: { authorization: 0, permission: 1, environment: 0, decision: 0, other: 0 } } },
+  notListening: { episodes: 1, wokenEpisodes: 1, endedAfterWakeUp: 1, wakeUps: { total: 1, sent: 1, "not-sent": 0, unknown: 0, refused: 0 } },
+});
+const stats = () => ({ "7d": metrics(), "30d": metrics(), "90d": metrics() });
+const supervision: SupervisionView = { computedAt: now, overall: stats(), episodesSince: now - 86_400_000,
+  projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, stats: stats() }],
+  unavailable: { allowedByRule: "Not recorded: an agent that a rule allows goes ahead without asking.",
+    approvedByBrain: "Not available: only Human decides authorization requests in this version." } };
+
+test("Statistics opens supervision statistics, over all projects or one, and they pass accessibility checks", async ({ page }) => {
+  await install(page);
+  await page.route("**/api/ui/supervision", route => json(route, supervision));
+  await page.goto("/#/needs-you");
+  await page.getByRole("button", { name: "Statistics" }).click();
+  await expect(page).toHaveURL(/#\/supervision$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Supervision" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Questions" })).toContainText("Answered by you");
+  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).toContainText("1 h · p90 1 h");
+  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).toContainText("Host problems");
+  await expect(page.getByRole("region", { name: "Authorization requests" })).toContainText("Not recorded");
+  await expectNoAxeViolations(page, "supervision");
+  await page.getByRole("combobox", { name: /Projects/ }).selectOption({ label: "Alpha" });
+  await expect(page.getByRole("region", { name: "From Needs you to resolved" })).not.toContainText("Host problems");
+  await expect(page.getByRole("button", { name: "Statistics per worker template in Alpha" })).toBeVisible();
+  await page.getByRole("button", { name: "Needs you", exact: true }).first().click();
+  await expect(page).toHaveURL(/#\/needs-you$/);
 });

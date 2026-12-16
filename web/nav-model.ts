@@ -36,7 +36,7 @@ export function projectLanding(slug: string, snap: Pick<Snapshot, "channels">): 
   const saved = loadViews()[slug];
   const view = typeof saved === "string" ? parseHash(saved) : null;
   if (view?.kind === "channel" && snap.channels.some(channel => channel.id === view.id && channel.project === slug)) return view;
-  if (view && view.kind !== "channel" && view.kind !== "needs-you") return { ...view, project: slug };
+  if (view && view.kind !== "channel" && view.kind !== "needs-you" && view.kind !== "supervision") return { ...view, project: slug };
   return { kind: "inbox", project: slug };
 }
 

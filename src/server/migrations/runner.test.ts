@@ -135,10 +135,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
-  // needs_you_stalled's column) and authorization_rules (#425) a fourth.
+  // needs_you_stalled's column), authorization_rules (#425) a fourth and supervision_statistics (#470) two more.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules"];
+    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "needs_you_episodes", "needs_you_wake_ups"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -161,6 +161,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
   assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
   assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
+  assert.deepEqual([after.rows.needs_you_episodes, after.rows.needs_you_wake_ups], [[], []], "no episode is recorded before Needs you lists one");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -187,7 +188,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     .map(row => [`${row.agent_id}:${row.seq}`, row.acknowledged_at])), receipts, "receipts are backfilled from the delivery ledger");
   const performance = ["idx_threads_channel", "idx_attachments_sha256",
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
-    "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee"];
+    "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee", "idx_messages_human_chat",
+    "idx_task_events_review", "idx_task_events_block"];
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
     && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !row.name.startsWith("inbox_receipts_"));
   assert.deepEqual(objects(after.schema), objects(before.schema));
@@ -618,6 +620,27 @@ test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected 
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 600_000 }, "unset is the default");
   hive.needsYou.setSettings(hive.identity.getAgent("human"), { stalledAfterMs: 300_000 });
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
+});
+
+test("supervision_statistics adds the episode tables and the statistics' indexes, and writes no row", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "supervision_statistics")!.version;
+  assert.equal(version, 58);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["supervision_statistics"]);
+    assert.deepEqual(rowsOf(db), { ...before, needs_you_episodes: [], needs_you_wake_ups: [] }, "it changes no row of any table");
+    assert.throws(() => db.exec("INSERT INTO needs_you_episodes(id, kind, since, listed_at) VALUES ('q', 'question', 1, 1)"),
+      /CHECK constraint failed/, "questions and blocks have their own history");
+    assert.throws(() => db.exec("INSERT INTO needs_you_wake_ups(episode_id, at, outcome) VALUES ('missing', 1, 'sent')"),
+      /FOREIGN KEY constraint failed/);
+    rerunMigration(db, "supervision_statistics");
+    assert.deepEqual(rowsOf(db), { ...before, needs_you_episodes: [], needs_you_wake_ups: [] }, "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

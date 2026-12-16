@@ -121,6 +121,12 @@
  },
  {
   "type": "index",
+  "name": "idx_messages_human_chat",
+  "tbl": "messages",
+  "sql": "CREATE INDEX idx_messages_human_chat ON messages(created_at) WHERE author_id = 'human' AND kind = 'chat'"
+ },
+ {
+  "type": "index",
   "name": "idx_messages_thread",
   "tbl": "messages",
   "sql": "CREATE INDEX idx_messages_thread ON messages(thread_id)"
@@ -139,9 +145,33 @@
  },
  {
   "type": "index",
+  "name": "idx_needs_you_episodes_listed",
+  "tbl": "needs_you_episodes",
+  "sql": "CREATE INDEX idx_needs_you_episodes_listed ON needs_you_episodes(listed_at)"
+ },
+ {
+  "type": "index",
+  "name": "idx_needs_you_episodes_open",
+  "tbl": "needs_you_episodes",
+  "sql": "CREATE INDEX idx_needs_you_episodes_open ON needs_you_episodes(kind) WHERE resolved_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_needs_you_wake_ups_episode",
+  "tbl": "needs_you_wake_ups",
+  "sql": "CREATE INDEX idx_needs_you_wake_ups_episode ON needs_you_wake_ups(episode_id)"
+ },
+ {
+  "type": "index",
   "name": "idx_question_sets_answer",
   "tbl": "question_sets",
   "sql": "CREATE UNIQUE INDEX idx_question_sets_answer ON question_sets(answer_message_id) WHERE answer_message_id IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_question_sets_created",
+  "tbl": "question_sets",
+  "sql": "CREATE INDEX idx_question_sets_created ON question_sets(created_at)"
  },
  {
   "type": "index",
@@ -154,6 +184,18 @@
   "name": "idx_task_events_assignee",
   "tbl": "task_events",
   "sql": "CREATE INDEX idx_task_events_assignee ON task_events(json_extract(envelope,'$.workerId')) WHERE json_extract(envelope,'$.action.type') IN ('assign','revise')"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_events_block",
+  "tbl": "task_events",
+  "sql": "CREATE INDEX idx_task_events_block ON task_events(task_id) WHERE json_extract(envelope,'$.action.type') = 'block'"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_events_review",
+  "tbl": "task_events",
+  "sql": "CREATE INDEX idx_task_events_review ON task_events(task_id, json_extract(envelope,'$.action.decision')) WHERE json_extract(envelope,'$.action.type') = 'review'"
  },
  {
   "type": "index",
@@ -397,9 +439,21 @@
  },
  {
   "type": "table",
+  "name": "needs_you_episodes",
+  "tbl": "needs_you_episodes",
+  "sql": "CREATE TABLE needs_you_episodes ( id TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('stalled', 'disconnected', 'host')), project_id TEXT REFERENCES projects(id) ON DELETE CASCADE, since INTEGER NOT NULL, listed_at INTEGER NOT NULL, resolved_at INTEGER, interrupted INTEGER NOT NULL DEFAULT 0 CHECK (interrupted IN (0, 1)) )"
+ },
+ {
+  "type": "table",
   "name": "needs_you_policy",
   "tbl": "needs_you_policy",
   "sql": "CREATE TABLE needs_you_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), disconnected_after_ms INTEGER NOT NULL CHECK (disconnected_after_ms > 0) , stalled_after_ms INTEGER CHECK (stalled_after_ms > 0))"
+ },
+ {
+  "type": "table",
+  "name": "needs_you_wake_ups",
+  "tbl": "needs_you_wake_ups",
+  "sql": "CREATE TABLE needs_you_wake_ups ( seq INTEGER PRIMARY KEY AUTOINCREMENT, episode_id TEXT NOT NULL REFERENCES needs_you_episodes(id) ON DELETE CASCADE, at INTEGER NOT NULL, outcome TEXT NOT NULL CHECK (outcome IN ('sent', 'not-sent', 'unknown', 'refused')) )"
  },
  {
   "type": "table",

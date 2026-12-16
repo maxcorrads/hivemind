@@ -44,6 +44,14 @@ The schema has a single source: the ordered, versioned migrations in `src/server
 - Migration 55 (`needs_you_policy`) adds the one-row `needs_you_policy` table for [Needs you](needs-you.md): how long an agent must have been disconnected before its still-open session is listed. It adds no row (the default, 6 hours, applies until Human picks another) and changes no existing table.
 - Migration 56 (`authorization_rules`) adds the `authorization_rules` table for [authorization rules](authorization-rules.md): one row per project with its whole list and a revision, deleted with its project. It adds no row, so no project has rules and nothing is allowed until Human saves some. It also adds the nullable `question_sets.authorization` column, which marks a question set that asks Human to authorize one action; existing sets stay ordinary question sets.
 - Migration 57 (`needs_you_stalled`) adds the nullable `needs_you_policy.stalled_after_ms` column for [Needs you](needs-you.md): how long an agent must have been not listening (mail queued, no wait in flight) before it is listed. It writes no value, so the default (10 minutes) applies until Human picks another, and a disconnected threshold already saved keeps its value.
+- Migration 58 (`supervision_statistics`) adds two tables for [supervision statistics](supervision.md#what-is-recorded):
+  `needs_you_episodes` (each not-listening, disconnected or host item Needs you listed, with when it was listed and when
+  it left; deleted with its project) and `needs_you_wake_ups` (each click of Wake up and its outcome, deleted with its
+  episode). It also adds the indexes the statistics read: `idx_question_sets_created` on `question_sets(created_at)`,
+  and three partial ones, `idx_messages_human_chat` on Human's chat messages by time, `idx_task_events_review` on review
+  events (with each decision) and `idx_task_events_block` on block events. It writes no row and changes no existing
+  one. Building the index on messages reads the whole `messages` table once, so the upgrade of a large hive takes a few
+  seconds more.
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
@@ -70,7 +78,8 @@ The server no longer reads `bot-definitions.json`, `project-bots.json` or the `p
 2. **Collects abandoned uploads**, as `hivemind gc` does. It removes uploads never attached to a message after 24 hours, then blobs no attachment references.
 3. **Runs `PRAGMA optimize`** so SQLite refreshes the planner statistics it considers stale.
 
-**Retention never deletes messages, threads, tasks or their events, nor question sets and their answers.** Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
+**Retention never deletes messages, threads, tasks or their events, nor question sets and their answers, nor the
+Needs you episodes and wake-ups that supervision statistics read** (they are small, and go with their project). Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
 
 The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS` in the environment of `hivemind serve`:
 

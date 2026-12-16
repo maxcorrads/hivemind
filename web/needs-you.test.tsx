@@ -11,7 +11,7 @@ import { wakeUpLine, type NeedsYouProject, type NeedsYouView } from "../src/shar
 import type { TaskSnapshot } from "../src/shared/tasks.ts";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
-import { markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
+import { listRows, markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
 import { App } from "./App.tsx";
 import { appLinks, TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
 import { needsYouGroups, runningLine, WAKE_PAUSE_MS } from "./NeedsYou.tsx";
@@ -462,6 +462,10 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[2]!.id, session: "hm-acme-atlas", outcome: "sent" });
   await ui.until(() => /Typed the wake-up line into hm-acme-atlas and pressed Return/.test(card().textContent!), "the card says it was sent");
   assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
+  // Each click and what it came to, for supervision statistics: two refused with nothing typed, then one sent.
+  await ui.until(() => listRows(f.hive, "needs_you_wake_ups").length === 3, "the wake-ups are recorded");
+  assert.deepEqual(listRows(f.hive, "needs_you_wake_ups", { orderBy: "seq" }).map(row => row.outcome), ["refused", "refused", "sent"]);
+  assert.ok(listRows(f.hive, "needs_you_wake_ups").every(row => String(row.episode_id).startsWith(`stalled:${f.atlas.id}:`)));
 
   // Listening again, the agent leaves the view.
   f.hive.activity.waitStarted(f.atlas.id, "session-1");
@@ -469,6 +473,15 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.deliver();
   await ui.until(() => !card(), "the agent that listens again leaves Needs you");
   assert.match(ui.host.querySelector("main.desk h1 + p")!.textContent!, /Nothing waits for you/);
+
+  // Statistics opens the supervision view: the episode ended within minutes of the line that was sent.
+  await ui.click("Statistics");
+  const row = (label: string) => Array.from(ui.host.querySelectorAll('main.desk section[aria-label="Not listening"] tbody tr'))
+    .find(entry => entry.querySelector("th")?.textContent === label);
+  await ui.until(() => Boolean(row("Ended after a wake-up")), "the supervision view loads");
+  assert.equal(location.hash, "#/supervision");
+  assert.equal(row("Ended after a wake-up")!.querySelector("td")!.textContent, "1 (100%)");
+  assert.equal(row("Wake-ups")!.querySelector("td")!.textContent, "3");
 });
 
 test("mounted app: Resume stops a stalled agent's session before Launch agent, and Open terminal shows that session", async t => {
