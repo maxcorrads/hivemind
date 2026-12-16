@@ -647,6 +647,49 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
     ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!), "and the sheet says what it found");
 });
 
+test("mounted app: Resume waits for the broker's list, and never opens Launch agent beside a stalled agent's session it cannot stop", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  const launch = () => ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]');
+  const resume = () => ui.button("Resume…", card())!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  // Connected, but the broker has not listed its sessions yet: whether the session runs is unknown.
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  assert.equal(resume().disabled, true);
+  assert.match(resume().title, /Hivemind Server has not reported its terminal sessions yet/);
+  // The list leaves the session out: the agent still runs somewhere, so Launch agent beside it would start it twice.
+  await ui.fromApp({ type: "sessions", items: [] });
+  assert.equal(resume().disabled, true);
+  assert.match(resume().title, /the broker does not list hm-acme-atlas running/);
+  await act(async () => resume().click());
+  await ui.settle();
+  assert.equal(launch(), null, "nothing opens");
+  // Listed as its own, Resume asks to stop it first.
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0,
+    createdAt: 0 }] });
+  await ui.click("Resume…", card());
+  assert.ok(card().querySelector('[aria-label="Confirm resume"]'), "it asks first");
+  assert.equal(launch(), null);
+});
+
+test("mounted app: a disconnected agent's Resume waits for the broker's list, and opens Launch agent at once once its session ended", async t => {
+  const f = seed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Disconnected"]')!;
+  const launch = () => ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]');
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  assert.equal(ui.button("Resume…", card())!.disabled, true, "the list is not known yet");
+  await act(async () => ui.button("Resume…", card())!.click());
+  await ui.settle();
+  assert.equal(launch(), null);
+  await ui.fromApp({ type: "sessions", items: [] });
+  await ui.click("Resume…", card());
+  await ui.until(() => Boolean(launch()), "the session ended: Launch agent opens without a stop");
+  assert.deepEqual(killOf(ui.posted), []);
+});
+
 test("mounted app: with no session known, a stalled agent's actions say why they are off, and its threshold is set in the view", async t => {
   const f = stalledSeed(false);
   const ui = await mount(t, f.hive, "#/needs-you", f.dir);

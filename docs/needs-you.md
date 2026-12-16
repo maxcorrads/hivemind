@@ -97,9 +97,10 @@ terminal session known for the agent, the broker not listing the session running
 the agent still running (Resume), a task-bound worker (its session ends when the worker is removed, from its agent
 panel: Stop session, and Resume while its session runs), and a removed or archived agent.
 
-- **Resume** needs Hivemind.app's broker. While the broker lists the agent's session running, Resume stops it first,
-  after the confirmation below, as Stop session would, and needs what Stop session needs; another session of the same
-  name holds it back. An agent online with no session Hivemind knows runs somewhere else, so Resume is off rather
+- **Resume** needs Hivemind.app's broker, and its list of sessions: until the broker has reported it, whether the
+  session still runs is unknown, so Resume is off. While the broker lists the agent's session running, Resume stops it
+  first, after the confirmation below, as Stop session would, and needs what Stop session needs; another session of the
+  same name holds it back. An agent online with no session Hivemind knows runs somewhere else, so Resume is off rather
   than start it twice. Otherwise it opens Launch agent at once, where the agent last ran.
 
 Stop session and Resume ask first, the same way everywhere: **Stop hm-alpha-quill? The broker ends the session and
@@ -146,7 +147,8 @@ at once, as **Find last conversations** does; nothing launches until you choose 
   that session so: a session replaced under the same name never receives what you type for the old one.
 - **Resume** of an agent that is not listening needs its session to be stopped first, since the agent still runs
   there: it is the Disconnected card's Resume (the same confirmation and checks), and needs the broker to list the
-  session as the agent's. Without a session Hivemind knows of (an agent started outside Hivemind's terminals), the card
+  session as the agent's: a session the broker does not list keeps Resume off, and never opens Launch agent beside the
+  agent still running. Without a session Hivemind knows of (an agent started outside Hivemind's terminals), the card
   only shows what waits: Wake up, Resume and Open terminal say why they are off.
 - **Launch agent after a Resume** (from either card) starts on the host the session ran on, and looks up the agent's
   last conversation and the account whose folder holds it at once, as its **Find last conversations** does; its card

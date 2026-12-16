@@ -138,7 +138,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     host: live?.host ? { id: live.host, label: sessionHost ?? 'a remote host' } : null, createdAt: live?.createdAt ?? null } : null;
   // Resume on the host of the session it stops; with none running, Launch agent resumes it where it last ran.
   const actions = useSessionActions(agent ?? NO_AGENT, agents, actionSession, panelPresence,
-    (target, host) => onResume(target, live ? host : undefined), () => void load());
+    (target, host) => onResume(target, live ? host : undefined), { onStopped: () => void load() });
   const [terminalSession, setTerminalSession] = useTerminalFor(actions);
   /** The verified session the removal may stop: the one the broker lists for the agent, exactly. */
   const removable: ExpectedSession | null = stopSession && live && live.name === stopSession

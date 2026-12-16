@@ -871,7 +871,7 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  */
 function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouStalled } & CardProps) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
-  const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume);
+  const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume, { running: true });
   const { busy, where } = actions;
   const [terminal, setTerminal] = useTerminalFor(actions);
   // One line per click, and a pause after any that may have typed: the agent needs a moment to take the turn and call

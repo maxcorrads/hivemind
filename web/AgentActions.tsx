@@ -38,6 +38,7 @@ export const SESSION_REASONS = {
   noSession: (agent: string) => `Hivemind knows no terminal session of ${agent}: it may run outside Hivemind's terminals, ` +
     "or Hivemind Server has not reported its sessions yet",
   notListed: (session: string) => `the broker does not list ${session} running`,
+  unlisted: "Hivemind Server has not reported its terminal sessions yet",
   notOwned: (agent: string) => `the broker does not list this exact session as ${agent}'s`,
   namesake: (session: string) => `another session named ${session} is listed too: open it from Terminals instead`,
   running: (agent: string) => `a session of ${agent} is running: stop it first`,

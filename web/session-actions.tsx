@@ -65,7 +65,15 @@ export const sessionKey = (agent: Pick<Agent, "id">, session: ActionSession | nu
  * agent uses where the agent last ran.
  */
 export function useSessionActions(agent: Agent, agents: Agent[], session: ActionSession | null, presence: Presence,
-  onResume: (agent: Agent, host: string | null | undefined) => void, onStopped?: (message: string) => void) {
+  onResume: (agent: Agent, host: string | null | undefined) => void,
+  { onStopped, running = false }: {
+    onStopped?: (message: string) => void;
+    /**
+     * The agent still runs in `session` (it is online, not listening): Resume always stops that exact session first,
+     * so it needs the broker to list it as the agent's, as Stop session does; it never opens Launch agent beside it.
+     */
+    running?: boolean;
+  } = {}) {
   const terminals = useTerminalState();
   const expected: ExpectedSession | null = session && session.createdAt !== null
     ? { name: session.name, host: session.host?.id ?? null, createdAt: session.createdAt } : null;
@@ -103,13 +111,15 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
   /** Why it cannot be stopped from here: a task-bound worker's session ends with the worker, never alone; else `blocker`. */
   const stopBlocker = ended ?? (isTaskBound(agent) ? SESSION_REASONS.taskBound : blocker);
   /**
-   * Why Resume cannot run. It needs the app's broker; a running session must be stopped first (Resume does, after its
-   * confirmation, as Stop session would). An agent online with no session Hivemind knows runs elsewhere: resuming it
-   * would start it twice. Otherwise Launch agent opens at once.
+   * Why Resume cannot run. It needs the app's broker, and its list of sessions to tell whether the session still runs;
+   * a running session must be stopped first (Resume does, after its confirmation, as Stop session would). An agent that
+   * still runs (`running`) is resumed only by stopping its session; one online with no session Hivemind knows runs
+   * elsewhere: resuming it would start it twice. Otherwise (the session ended) Launch agent opens at once.
    */
   const resumeBlocker = ended ?? brokerReason(terminals)
-    ?? (listedExact ? stopBlocker : listedRunning ? SESSION_REASONS.running(agent.name)
-      : !session && agent.online ? SESSION_REASONS.noSession(agent.name) : null);
+    ?? (session && terminals.sessions === null ? SESSION_REASONS.unlisted
+      : listedExact ? stopBlocker : listedRunning ? SESSION_REASONS.running(agent.name)
+        : running ? stopBlocker : !session && agent.online ? SESSION_REASONS.noSession(agent.name) : null);
   /** Resume stops the session first. */
   const resumeStops = listedExact;
 
