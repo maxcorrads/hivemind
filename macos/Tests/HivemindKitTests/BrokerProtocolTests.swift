@@ -172,6 +172,12 @@ struct BrokerRequestTests {
        "launches[1].account.homePath: a path cannot end with /"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"~/.claude"}}"#,
        "launches[1].account.shadowPath: a shadow is its own directory, not the shared tree"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"claude --yolo"}}"#,
+       "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"$(id)"}}"#,
+       "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":7}}"#,
+       "launches[1].account: must be an object"),
     ]
     for (item, reason) in bad {
       let error = refusal(#"{"type":"launch","launches":[\#(good),\#(item)]}"#)
@@ -200,6 +206,17 @@ struct BrokerRequestTests {
     }
     #expect(throws: BrokerProtocolError.invalid("launch.account.shadowPath", "a path starts with / or ~/")) {
       try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "codex"))
+    }
+    // The command an account names (docs/accounts.md, "Command") travels with it; the driver's own is not on the wire.
+    let wrapped = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude-work", command: "claude-work")
+    let named = try BrokerRequestFrame(id: "l", .launch([try launch(command: "claude-work", account: wrapped)])).line()
+    let sent = (try JSONSerialization.jsonObject(with: named) as? [String: Any])?["launches"] as? [[String: Any]]
+    #expect(sent?[0]["account"] as? [String: String]
+      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "", "shadowPath": "~/.claude-work", "command": "claude-work"])
+    guard case .launch(let back) = try BrokerRequestFrame.decode(named.dropLast()).request else { Issue.record("not a launch"); return }
+    #expect(back.map(\.account) == [wrapped])
+    #expect(throws: BrokerProtocolError.invalid("launch.account.command", "a command is one name or path (letters, digits, . _ + - /)")) {
+      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "", command: "codex work"))
     }
   }
 

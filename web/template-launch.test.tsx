@@ -9,7 +9,7 @@ import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
 import type { NativeMessage } from "./native-bridge.ts";
 import type { WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
-import type { AccountSpec } from "../src/shared/accounts.ts";
+import { autoCommandNote, type AccountSpec } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
@@ -140,6 +140,55 @@ test("Start under the template's pinned account attaches it, and the notice says
   assert.match(f.host.textContent!, /Account: Work · usage unknown/);
 });
 
+test("a pinned account's command shows in the preview and is what Start runs, with the template's flags", async t => {
+  const f = await fixture(t, { accounts: [account({ command: "codex-work" })], pin: true,
+    patch: { software: "codex", model: "gpt-6-sol", effort: "high", environment: {}, secretNames: [] } });
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  const preview = f.host.querySelector(".launch-pre")!.textContent!;
+  assert.match(preview, /^cd -- '\/Users\/me\/acme' && HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high --auto '/);
+  assert.doesNotMatch(f.host.textContent!, /The account chosen at launch decides the command/, "a pin leaves nothing to choose");
+  await f.type("Task", "api");
+  await f.click("Start in background");
+  const launch = f.posted.find(message => message.type === "terminal-launch");
+  assert.ok(launch && "launches" in launch);
+  const item = launch.launches[0]!;
+  assert.match(item.command, /^HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high --auto '/);
+  assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
+  assert.deepEqual(item.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" });
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id: launch.id,
+    names: ["hm-acme-api"], created: ["hm-acme-api"], errors: [] } })); });
+  await f.settle();
+  assert.match(f.host.textContent!, /Account: Work · runs codex-work · usage unknown/);
+});
+
+test("without a pin the policy's account decides the command at Start, and the preview says which accounts would", async t => {
+  const f = await fixture(t, { accounts: [account({ label: "Plain", homePath: "~/.codex-plain" }), account({ command: "/opt/tools/codex-work" })],
+    patch: { software: "codex", environment: {}, secretNames: [] } });
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /HIVEMIND_ROLE='worker' codex --auto '/, "Software's own until the pick is known");
+  assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs \/opt\/tools\/codex-work\./);
+  // Sequential takes the first account, which names no command: the launch is Software's, as before the field.
+  await f.type("Task", "api");
+  await f.click("Start in background");
+  const first = f.posted.find(message => message.type === "terminal-launch");
+  assert.ok(first && "launches" in first);
+  assert.match(first.launches[0]!.command, /^HIVEMIND_ROLE='worker' codex --auto '/);
+  assert.deepEqual(first.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Plain", homePath: "~/.codex-plain", shadowPath: "" });
+});
+
+test("a template whose Software is an alias takes no account and runs the alias itself", async t => {
+  const f = await fixture(t, { accounts: [account({ command: "codex-work" })] });
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  assert.doesNotMatch(f.host.textContent!, /The account chosen at launch decides the command/);
+  await f.type("Task", "api");
+  await f.click("Start in background");
+  const launch = f.posted.find(message => message.type === "terminal-launch");
+  assert.ok(launch && "launches" in launch);
+  assert.match(launch.launches[0]!.command, /^HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.equal("account" in launch.launches[0]!, false);
+  assert.deepEqual(f.resolves(), []);
+});
+
 test("an exhausted account reserves no worker and says when the first one resets", async t => {
   const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] },
     resolution: { kind: "exhausted", earliestReset: Date.now() + 2 * 3_600_000 + 60_000 } });
@@ -168,6 +217,15 @@ test("each resolved account reads as the launch's line or as the reason it canno
   const warning = "Work is used up until 2026-01-01T10:00:00.000Z";
   assert.deepEqual(accountOutcome({ kind: "account", account: work, reason: "pin", stale: false, warning }, "codex", now),
     { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "", shadowPath: "" }, text: `Account: Work · ${warning}` });
+  // An account that names its command carries it and says so; the driver's own is not carried.
+  const wrapped = { ...work, command: "codex-work" };
+  assert.deepEqual(accountOutcome({ kind: "account", account: wrapped, reason: "sequential", stale: true, warning: null }, "codex", now),
+    { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" },
+      text: "Account: Work · runs codex-work · usage unknown" });
+  assert.equal(autoCommandNote([work], "codex"), null);
+  assert.equal(autoCommandNote([wrapped, { ...work, id: "acct_2", label: "Plain" }, { ...wrapped, id: "acct_3", label: "Other", command: "codex2" }], "codex"),
+    "The account chosen at launch decides the command: Work runs codex-work, Other runs codex2.");
+  assert.equal(autoCommandNote([wrapped], "claude"), null, "another driver's accounts do not count");
   assert.deepEqual(accountOutcome({ kind: "exhausted", earliestReset: null }, "claude", now),
     { ok: false, text: "Every Claude account is used up." });
   assert.deepEqual(accountOutcome({ kind: "unknown-pin", pin: "gone" }, "codex", now),

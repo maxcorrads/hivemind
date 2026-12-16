@@ -22,7 +22,7 @@ when the preview builds and the environment variables are valid; the server's re
 | `slug` | 1–32 lowercase letters, digits and `-`, starting with a letter or digit; unique in the project |
 | `label` | 1–80 characters, shown to Human and brains |
 | `description` | 1–500 characters: when a brain should use this worker |
-| `software` | The agent command, as in the Launch sheet (`codex`, `codex2`, `claude`…): one command, no shell metacharacters. OpenCode is refused: it is no longer supported |
+| `software` | The agent command, as in the Launch sheet (`codex`, `codex2`, `claude`…): one command, no shell metacharacters. OpenCode is refused: it is no longer supported. To run a wrapper or an alias under an [account](accounts.md#command), keep Software `codex` or `claude` and name the wrapper in the account's Command |
 | `model`, `effort` | As in the Launch sheet; empty for the CLI's default. `effort` is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` (`ultra` and `persistent` only for Codex, on the models that take them) |
 | `extraFlags` | CLI flags, at most 1,000 characters, no shell metacharacters |
 | `environment` | Non-secret environment variables, with the [launch environment](terminal-broker.md#launch-environment) rules |
@@ -59,6 +59,14 @@ account is used up: the worker starts and, on the Mac, the sheet shows the accou
 chooses its account the same way; if none can take it,
 the request stays queued and is tried again on each poll, so it starts once the first reset has passed. See
 [Choosing an account](accounts.md#choosing-an-account).
+
+The account also decides the command the worker runs. An account that names its [command](accounts.md#command), for
+example a wrapper script `claude-work`, runs it in place of the template's Software, with Software's flags and the
+template's variables as they are; this holds for **Start**, a brain's request and a resume alike. The editor's and the
+sheet's command preview show the pinned account's command; without a pin they show Software's own and name the
+accounts that would run another. A template whose Software is itself an alias (`claude-work`) keeps launching, without
+an account, and its editor says how to move the alias into an account
+([Moving an alias into an account](accounts.md#moving-an-alias-into-an-account)).
 
 A template with a **Host** (`hostId`, shown only once Hivemind Server has a host) starts every worker on that host:
 **From a template…** sends the launch there with the host's MCP, and refuses while the host is offline. A brain's

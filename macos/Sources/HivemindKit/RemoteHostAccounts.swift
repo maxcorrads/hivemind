@@ -69,22 +69,28 @@ public struct AccountLogin: Equatable, Sendable {
 
 extension LaunchAccount {
   /// The command that logs the account in, its paths as stored (src/shared/accounts.ts, accountLoginCommand): the shell
-  /// expands a leading `~/` with the home of the Mac it runs on.
+  /// expands a leading `~/` with the home of the Mac it runs on. It runs the account's own command when it names one
+  /// (a plain word once validated, shown as written), else the driver's.
   public var loginCommand: String {
     func word(_ path: String) -> String { path.hasPrefix("~/") ? "~/" + shellWord(String(path.dropFirst(2))) : shellWord(path) }
+    let cli = loginExecutable
     switch driver {
     case .codex:
       guard shadowPath.isEmpty else {
         let dir = word(shadowPath), home = word(homePath.isEmpty ? driver.defaultHome : homePath)
-        return "mkdir -p \(dir) && CODEX_HOME=\(dir) CODEX_SQLITE_HOME=\(home) codex -c cli_auth_credentials_store=file login"
+        return "mkdir -p \(dir) && CODEX_HOME=\(dir) CODEX_SQLITE_HOME=\(home) \(cli) -c cli_auth_credentials_store=file login"
       }
-      return homePath.isEmpty ? "codex login" : "CODEX_HOME=\(word(homePath)) codex login"
+      return homePath.isEmpty ? "\(cli) login" : "CODEX_HOME=\(word(homePath)) \(cli) login"
     case .claude:
       let directory = shadowPath.isEmpty ? homePath : shadowPath
-      guard !directory.isEmpty else { return "claude auth login" }
-      return "mkdir -p \(word(directory)) && CLAUDE_CONFIG_DIR=\(word(directory)) claude auth login"
+      guard !directory.isEmpty else { return "\(cli) auth login" }
+      return "mkdir -p \(word(directory)) && CLAUDE_CONFIG_DIR=\(word(directory)) \(cli) auth login"
     }
   }
+
+  /// The word a login hint shows for the account's CLI: its own command when that is one plain word, else the
+  /// driver's. A hint is text Human pastes into a shell, so a command that is not a plain word never reaches it.
+  var loginExecutable: String { Self.commandProblem(command) == nil ? executable : driver.rawValue }
 
   /// The directory the account logs in to, as stored, for messages: its shadow, else its home, else the default.
   var storedDirectory: String { shadowPath.isEmpty ? (homePath.isEmpty ? driver.defaultHome : homePath) : shadowPath }
@@ -116,7 +122,7 @@ public struct LocalAccountIdentity: AccountIdentityReading {
     case .codex:
       let variables = account.environment(home: home)
       let unset = account.controlledNames.filter { name in !variables.contains { $0.name == name } }
-      let lines = await codex.probe(set: variables, unset: unset)
+      let lines = await codex.probe(command: account.command, set: variables, unset: unset)
       guard let identity = CodexUsage.parseAccountIdentity(lines: lines) else {
         return .failure(.init("codex app-server did not say which account is logged in"))
       }
@@ -510,9 +516,11 @@ public enum RemoteAccountScripts {
   // MARK: identity
 
   /// Runs `codex app-server` on the host with `set` exported and `unset` removed, as a session there would, asks it
-  /// `account/read` and prints the identity's digest: the email is hashed on the host and never leaves it.
-  public static func codexIdentity(_ codex: RemoteCodexLookup, set: [(name: String, value: String)], unset: [String]) -> String {
-    let command = codex.shell + [CodexAppServerScript.script(codex: codex.codex, set: set, unset: unset)]
+  /// `account/read` and prints the identity's digest: the email is hashed on the host and never leaves it. `account`
+  /// is the account's own command (LaunchAccount.command), which runs in codex's place there as it does here; "" is codex.
+  public static func codexIdentity(_ codex: RemoteCodexLookup, account: String = "", set: [(name: String, value: String)],
+                                   unset: [String]) -> String {
+    let command = codex.shell + [CodexAppServerScript.script(codex: codex.codex, command: account, set: set, unset: unset)]
     let requests = CodexUsage.identityRequests.joined(separator: "\n") + "\n"
     return "PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; export PATH\n"
       + "exec /usr/bin/perl -e \(q(identityProgram)) \(codexAnswerTimeout) \(q(requests)) \(command.map(q).joined(separator: " "))\n"

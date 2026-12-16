@@ -273,11 +273,13 @@ const seat = (id: string, name: string, role: "brain" | "worker"): Agent => ({ i
   focus: role === "brain" ? "coord" : "frontend", online: false, lastSeenAt: 0, createdAt: 0, projectId: "p1", project: "acme" });
 
 async function mountLaunchSheet(agents: Agent[] = []) {
-  const original = api.launchContext;
+  const original = { launchContext: api.launchContext, accounts: api.accounts };
   api.launchContext = async () => launchContext;
+  // A loaded catalog with no account: a launch of codex or claude waits for the catalog, then runs as before accounts.
+  api.accounts = async () => ({ accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] });
   const view = await mount(() => createElement(LaunchSheet, { projects: [project], agents, defaultProject: "acme", onClose() {} }));
   await act(async () => {});
-  unmounts.push(() => { api.launchContext = original; });
+  unmounts.push(() => { Object.assign(api, original); });
   const buttons = () => Array.from(view.host.querySelectorAll(".launch-footer button")) as unknown as HTMLButtonElement[];
   const button = (label: RegExp) => buttons().find(b => label.test(b.textContent ?? ""));
   const blocks = () => Array.from(view.host.querySelectorAll(".launch-pre")).map(pre => pre.textContent ?? "");
@@ -569,7 +571,10 @@ test("a launch's account is checked as the app checks it and goes beside the com
   const launch: TerminalSessionLaunch = { project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "~/acme", command: "claude" };
   const account: LaunchAccount = { id: "a1", driver: "claude", label: "Claude work", homePath: "", shadowPath: "~/.claude-work" };
   const accounts: LaunchAccount[] = [account, { ...account, driver: "codex", homePath: "/Volumes/x/.codex", shadowPath: "" },
-    { ...account, label: "é".repeat(ACCOUNT_LIMITS.label), shadowPath: "" }, { ...account, id: "i".repeat(64) }];
+    { ...account, label: "é".repeat(ACCOUNT_LIMITS.label), shadowPath: "" }, { ...account, id: "i".repeat(64) },
+    // The command the account names (docs/accounts.md#command): one plain word, or an absolute path; "" is the driver's own.
+    { ...account, command: "claude-work" }, { ...account, command: "/opt/tools/claude-work" }, { ...account, command: "" },
+    { ...account, command: "c".repeat(ACCOUNT_LIMITS.command) }];
   for (const item of accounts) assert.equal(terminalSessionLaunchProblem([launch, { ...launch, account: item }]), null, JSON.stringify(item));
 
   const refused: [unknown, RegExp][] = [
@@ -587,6 +592,15 @@ test("a launch's account is checked as the app checks it and goes beside the com
     [{ ...account, shadowPath: "~/a/../b" }, /a \. or \.\. segment/],
     [{ ...account, shadowPath: "~/.claude" }, /^The account Claude work: a shadow is its own directory, not the shared tree$/],
     [{ ...account, driver: "codex", homePath: "/x/.codex", shadowPath: "/x/.codex" }, /a shadow is its own directory/],
+    [{ ...account, command: 7 }, /Not a Codex or Claude account/],
+    [{ ...account, command: null }, /Not a Codex or Claude account/],
+    [{ ...account, command: "claude work" }, /^The account Claude work: a command is one name or path \(letters, digits, \. _ \+ - \/\)$/],
+    [{ ...account, command: "claude; rm -rf ~" }, /a command is one name or path/],
+    [{ ...account, command: "~/bin/claude" }, /a command is one name or path/],
+    [{ ...account, command: " claude-work" }, /a command is one name or path/],
+    [{ ...account, command: "c".repeat(ACCOUNT_LIMITS.command + 1) }, /^The account Claude work: a command is at most 200 characters$/],
+    [{ ...account, command: "opencode" }, /^The account Claude work: OpenCode is no longer supported$/],
+    [{ ...account, command: "tools/claude-work" }, /^The account Claude work: a command is a name or an absolute path, not a relative path$/],
   ];
   for (const [item, problem] of refused) {
     assert.match(terminalSessionLaunchProblem([launch, { ...launch, account: item as LaunchAccount }]) ?? "", problem, JSON.stringify(item));
@@ -597,6 +611,8 @@ test("a launch's account is checked as the app checks it and goes beside the com
   assert.ok(!("account" in plain!));
   assert.deepEqual(withAccount, { ...launch, account });
   assert.deepEqual(JSON.parse(JSON.stringify(withAccount)).account, account);
+  const wrapped = { ...account, command: "claude-work" };
+  assert.deepEqual(JSON.parse(JSON.stringify(terminalLaunchItems([{ ...launch, account: wrapped }])[0])).account, wrapped, "its command goes with it");
 });
 
 test("Prepare sends the account as the app checks it, and the answer says ok exactly when it carries no error", async () => {
@@ -606,7 +622,7 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   const account: LaunchAccount = { id: "a1", driver: "codex", label: "Codex work", homePath: "", shadowPath: "~/.codex_work" };
   const prepares = () => posted.filter((m): m is Extract<NativeMessage, { type: "account-prepare" }> => m.type === "account-prepare");
 
-  // Only the five fields go, paths as stored: the app expands their "~/".
+  // Only the five fields go, paths as stored: the app expands their "~/". The driver's own command is not a sixth.
   const ready = hub.prepareAccount({ ...account, command: "codex", order: 0 } as LaunchAccount);
   const [first] = prepares();
   assert.deepEqual(first, { type: "account-prepare", id: first!.id, account });
@@ -628,7 +644,12 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   await assert.rejects(hub.prepareAccount({ ...account, shadowPath: "~/.codex" }),
     { code: "bad-message", message: "The account Codex work: a shadow is its own directory, not the shared tree" });
   await assert.rejects(hub.prepareAccount({ ...account, driver: "cursor" } as unknown as LaunchAccount), { code: "bad-message" });
+  await assert.rejects(hub.prepareAccount({ ...account, command: "codex --yolo" }),
+    { code: "bad-message", message: "The account Codex work: a command is one name or path (letters, digits, . _ + - /)" });
   assert.equal(prepares().length, 4);
+  // A command the account names goes with it: the app's login hints and its same-account check on a host run it.
+  void hub.prepareAccount({ ...account, command: "codex-work" }).catch(() => undefined);
+  assert.deepEqual(prepares()[4]!.account, { ...account, command: "codex-work" });
 
   assert.deepEqual(parseTerminalEvent({ type: "account-prepared", id: null, ok: true, loggedIn: true, error: null }),
     { type: "account-prepared", id: null, ok: true, loggedIn: true });

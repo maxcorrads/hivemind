@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
 import { buildLaunchCommand } from "../src/shared/launch-prompt.ts";
 import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { accountDriverForSoftware, softwareAliasWarning, type AccountDriver } from "../src/shared/accounts.ts";
+import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api, type AccountsView } from "./api.ts";
@@ -33,14 +33,17 @@ export function secretNamesFrom(text: string): string[] {
   return text.split("\n").map(line => line.trim()).filter(Boolean);
 }
 
-/** What the template will run (without the prompt Hivemind adds at launch), or why it cannot. */
-export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<Project, "slug" | "worktree">):
-  { ok: true; text: string } | { ok: false; error: string } {
+/**
+ * What the template will run (without the prompt Hivemind adds at launch), or why it cannot. `account` is the
+ * template's pinned account: its command, when it names one, runs in place of Software's (docs/accounts.md#command).
+ */
+export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<Project, "slug" | "worktree">,
+  account: Pick<AgentAccount, "driver" | "command"> | null = null): { ok: true; text: string } | { ok: false; error: string } {
   try {
     const { command } = buildLaunchCommand({ software: spec.software, model: spec.model, effort: spec.effort,
       extraFlags: spec.extraFlags, workspacePath: project.worktree, cdWorktree: Boolean(project.worktree),
       projectSlug: project.slug, passProject: true, role: "worker", seniority: spec.seniority, focus: spec.focus || null,
-      adoptUntrusted: true });
+      adoptUntrusted: true, account });
     const prefix = launchEnvironmentPrefix(spec.environment);
     return { ok: true, text: prefix ? `${prefix} ${command}` : command };
   } catch (error) {
@@ -286,11 +289,14 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const parsedEnv = useMemo(() => parseLaunchEnvironment(envText), [envText]);
   const draft: WorkerTemplateSpec = { ...spec, environment: parsedEnv.environment, secretNames: secretNamesFrom(secretsText) };
-  const preview = templateCommandPreview(draft, project);
   const set = (patch: Partial<WorkerTemplateSpec>) => setSpec(old => ({ ...old, ...patch }));
   const driver = accountDriverForSoftware(spec.software);
   // A driver without accounts shows no select: its launches run as they did before accounts.
   const driverAccounts = driver ? accounts?.accounts.filter(account => account.driver === driver) ?? [] : [];
+  // The pinned account decides the command the preview shows; without a pin the policy picks when a worker starts.
+  const pinnedAccount = driverAccounts.find(account => account.id === spec.accountId) ?? null;
+  const preview = templateCommandPreview(draft, project, pinnedAccount);
+  const commandNote = driver && !pinnedAccount ? autoCommandNote(driverAccounts, driver) : null;
   // A hint only: an alias such as codex2 still saves and launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(spec.software, new Set<AccountDriver>(accounts?.accounts.map(account => account.driver) ?? []));
   useEffect(() => {
@@ -357,7 +363,11 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
           Account
           <select value={spec.accountId ?? ""} onChange={event => set({ accountId: event.target.value || null })}>
             <option value="">Follow the {accounts.policies[driver] === "balanced" ? "Balanced" : "Sequential"} policy</option>
-            {driverAccounts.map(account => <option key={account.id} value={account.id}>{account.label}</option>)}
+            {driverAccounts.map(account => (
+              <option key={account.id} value={account.id}>
+                {account.command === driver ? account.label : `${account.label} (${account.command})`}
+              </option>
+            ))}
           </select>
         </label>
       )}
@@ -423,6 +433,7 @@ function TemplateEditor({ project, editing, busy, onBusy, onCancel, onSaved }: {
       <section className="launch-preview" aria-label="Command preview">
         <header><span>Command preview</span></header>
         {preview.ok ? <pre className="launch-pre">{preview.text}</pre> : <p className="err">{preview.error}</p>}
+        {commandNote && <p className="help-p">{commandNote}</p>}
         <p className="help-p">Hivemind adds the prompt that joins the worker to its task when a brain launches it.</p>
       </section>
       {error && <p className="err" role="alert">{error}</p>}

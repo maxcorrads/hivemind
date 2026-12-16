@@ -396,6 +396,44 @@ test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the
   assert.equal(hive.jobs.get(human, "held").state, "active");
 });
 
+test("agent_account_command upgrades a hive with accounts: each keeps its paths and order and runs its driver's own command", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "agent_account_command")!.version;
+  assert.equal(version, 51);
+  inspect(file, db => {
+    // The hive one release before: the catalog without the column, with two accounts, a policy and a pinning template.
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agent_accounts (id, driver, label, position, home_path, shadow_path, revision, last_selected_at, created_at, updated_at) VALUES
+        ('a1', 'codex', 'Codex work', 0, '~/.codex-work', '', 3, 77, 1, 2),
+        ('a2', 'codex', 'Codex personal', 1, '', '~/.codex_personal', 1, NULL, 1, 1),
+        ('a3', 'claude', 'Claude work', 0, '', '', 2, NULL, 1, 1);
+      INSERT INTO agent_account_policies (driver, policy, revision, updated_at) VALUES ('codex', 'balanced', 2, 5);`);
+    assert.equal(db.prepare("SELECT 1 FROM pragma_table_info('agent_accounts') WHERE name = 'command'").get(), undefined);
+  });
+  const before = inspect(file, db => rowsOf(db));
+
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  const human = hive.identity.getAgent("human");
+  const listed = hive.accounts.list();
+  assert.deepEqual(listed.accounts.map(account => [account.id, account.command, account.order, account.revision, account.homePath, account.shadowPath]), [
+    ["a3", "claude", 0, 2, "", ""], ["a1", "codex", 0, 3, "~/.codex-work", ""], ["a2", "codex", 1, 1, "", "~/.codex_personal"]]);
+  assert.deepEqual(listed.policies, { codex: "balanced", claude: "sequential" });
+  assert.equal(hive.accounts.get("a1").lastSelectedAt, 77);
+  // The upgraded catalog takes the new field: an account named after a wrapper, the others untouched.
+  assert.equal(hive.accounts.update(human, "a3", { expectedRevision: 2, command: "claude-work" }).command, "claude-work");
+  hive.db.close();
+  const after = inspect(file, db => rowsOf(db));
+  assert.deepEqual(after.agent_accounts!.map(row => (row as { command: string }).command), ["", "", "claude-work"]);
+  const { agent_accounts: _accounts, ...rest } = after, { agent_accounts: _before, ...restBefore } = before;
+  // The human row is seeded and the launcher key and escrow rows may appear at first open; nothing else changes.
+  for (const table of ["agent_account_policies", "agent_account_usage", "projects", "worker_templates"]) {
+    assert.deepEqual(rest[table], restBefore[table], table);
+  }
+});
+
 test("a newer user_version refuses to start and leaves the file untouched", t => {
   const file = temp(t);
   open(t, file).db.close();

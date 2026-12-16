@@ -57,6 +57,12 @@ export type LaunchInput = {
   /** The reserved worker's name, for the prompt and Codex's /rename. */
   claimName?: string;
   adoptUntrusted: boolean;
+  /**
+   * The account the launch runs under (docs/accounts.md#command). When it names a command, that command runs in place
+   * of Software's own; Software still decides the flags and the prompt form. Its driver must be Software itself: only a
+   * Software that is exactly `codex` or `claude` takes an account.
+   */
+  account?: { driver: string; command?: string | null } | null;
 };
 
 const CLAIM_TICKET = /^hmc_[0-9a-f]{48}$/;
@@ -77,24 +83,48 @@ export function effectiveSoftware(raw: string): string {
   return raw.trim() || "codex";
 }
 
+/**
+ * Why `command` cannot be the one word a launch runs, or null: names of letters, digits and `. _ + -` joined by `/`,
+ * never starting with `-` and with no `.` or `..` part, so the shell reads it as written. With `account`, the rule of
+ * an account's command (docs/accounts.md#command): one name, which the login shell looks up on its `PATH`, or an
+ * absolute path. A relative path is "relative": it would name another program in each folder it runs from (the
+ * project's worktree for a launch, the home folder for the usage probe), so a project's own script could run with the
+ * account's login. OpenCode was a supported CLI with its own flags and prompt form; as any other command it would start
+ * without joining, so a command named for it is refused, unless it is a Claude or Codex alias: the rule its flags
+ * followed.
+ */
+export function commandWordProblem(command: string, account = false): "shape" | "relative" | "opencode" | null {
+  if (command.startsWith("-")) return "shape";
+  const names = account && command.startsWith("/") ? command.slice(1) : command;
+  if (!/^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/.test(names)) return "shape";
+  if (names.split("/").some((part) => part === "." || part === "..")) return "shape";
+  if (account && names === command && command.includes("/")) return "relative";
+  if (/opencode/i.test(command) && !/claude|codex/i.test(command)) return "opencode";
+  return null;
+}
+
 export function sanitizeSoftware(raw: string): string {
   const software = effectiveSoftware(raw);
-  if (software.startsWith("-")) {
-    throw new Error("Software must be one command (letters, digits, . _ + - /)");
-  }
-  if (!/^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/.test(software)) {
-    throw new Error("Software must be one command (letters, digits, . _ + - /)");
-  }
-  if (software.split("/").some((part) => part === "." || part === "..")) {
-    throw new Error("Software must be one command (letters, digits, . _ + - /)");
-  }
-  // OpenCode was a supported CLI with its own flags and prompt form. As any other command it would start without
-  // joining, so a launch saved for it (a worker template, the sheet's last Software) is refused and says why. The
-  // rule is the one its flags followed: a command named for OpenCode, unless it is a Claude or Codex alias.
-  if (/opencode/i.test(software) && !/claude|codex/i.test(software)) {
-    throw new Error("OpenCode is no longer supported: choose another Software");
-  }
+  const problem = commandWordProblem(software);
+  if (problem === "shape") throw new Error("Software must be one command (letters, digits, . _ + - /)");
+  // A launch saved for OpenCode (a worker template, the sheet's last Software) is refused and says why.
+  if (problem === "opencode") throw new Error("OpenCode is no longer supported: choose another Software");
   return software;
+}
+
+/**
+ * The word a launch runs: Software, or the command its account names (docs/accounts.md#command). The command is
+ * checked again here, since it goes into shell text: what the catalog stored is not trusted to be a plain word.
+ */
+function launchExecutable(software: string, account: LaunchInput["account"]): string {
+  if (!account) return software;
+  if (account.driver !== software) throw new Error(`A ${account.driver} account runs only when Software is exactly ${account.driver}`);
+  const command = account.command ?? "";
+  if (!command) return software;
+  const problem = commandWordProblem(command, true);
+  if (problem === "relative") throw new Error("The account's command must be a name or an absolute path, not a relative path");
+  if (problem) throw new Error("The account's command must be one command (letters, digits, . _ + - /)");
+  return command;
 }
 
 /** A CLI session or chat ID as a launch passes it: letters, digits and dashes, or "" for a new conversation. */
@@ -315,17 +345,25 @@ export function buildLaunchPrompt(input: LaunchInput): string {
  */
 export const CLAUDE_SETTINGS_FLAG = '${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${HIVEMIND_CLAUDE_SETTINGS:+"$HIVEMIND_CLAUDE_SETTINGS"}';
 
+/** A launch as its two parts: the folder to start in (null for the login shell's own) and the command run there. */
+export type LaunchCommand = { cwd: string | null; command: string };
+
 /**
  * The launch as its two parts: the folder to start in (null when the cd
  * toggle is off or there is no path) and the command run there. The apps'
- * launches and the sheet's command preview are both built from this.
+ * launches and the sheet's command preview are both built from this, and so
+ * are the launch queue's: every launch's command comes from here, so this is
+ * where an account's own command takes the place of Software's.
  */
-export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; command: string } {
+export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   if (input.role !== "brain" && input.role !== "worker") throw new Error("Launch role must be brain or worker");
   const software = sanitizeSoftware(input.software);
+  // Software decides every flag below; only the word that runs is the account's.
+  const executable = launchExecutable(software, input.account);
   const conversation = sanitizeConversation(input.conversation);
   const flags = [
-    // Accounts apply only to exactly `claude` (accountDriverForSoftware), so an alias never gets the tap.
+    // Accounts apply only to exactly `claude` (accountDriverForSoftware), so a Software alias never gets the tap. An
+    // account's own command does: it runs for Software `claude` and passes the flag on.
     software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
     buildModelFlags(software, input.model, input.effort),
     sanitizeExtraFlags(input.extraFlags ?? ""),
@@ -353,7 +391,7 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
   const promptArg = softwareFamily(software) === "claude" && input.hivemindMcp ? `-- ${quoted}` : quoted;
   // This is fixed from the authenticated launch role, never from a template or user environment.
   // Codex passes it to the MCP subprocess through env_vars; Claude receives it in its per-launch binding above.
-  const invoke = `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [software, flags, promptArg].filter(Boolean).join(" ");
+  const invoke = `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [executable, flags, promptArg].filter(Boolean).join(" ");
   const tree = sanitizeWorkspacePath(input.workspacePath);
   return { cwd: input.cdWorktree && tree ? tree : null, command: invoke };
 }
@@ -363,7 +401,7 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
  * sheet's Environment variables) prefixes the command as `NAME='value' …`, to show what the session runs with; the
  * apps pass them beside the command, never in it.
  */
-export function launchBlockText(launch: { cwd: string | null; command: string }, environment?: Record<string, string> | null): string {
+export function launchBlockText(launch: LaunchCommand, environment?: Record<string, string> | null): string {
   const run = launchEnvironmentPrefix(environment) + launch.command;
   const command = launch.cwd ? `cd -- ${shSingleQuote(launch.cwd)} && ${run}` : run;
   return command.endsWith("\n") ? command : `${command}\n`;

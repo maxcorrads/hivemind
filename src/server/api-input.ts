@@ -32,7 +32,7 @@ const workerTemplateEnvelope = z.object({ slug: z.unknown().optional(), expected
 // Only the envelopes here: AccountStore validates each field and reports its reason. On an edit `driver` is accepted
 // only so that changing it is refused.
 const accountEnvelope = z.object({ driver: z.unknown().optional(), label: z.unknown().optional(),
-  homePath: z.unknown().optional(), shadowPath: z.unknown().optional() }).strict();
+  homePath: z.unknown().optional(), shadowPath: z.unknown().optional(), command: z.unknown().optional() }).strict();
 const accountEditEnvelope = accountEnvelope.extend({ expectedRevision: z.unknown().optional() });
 const accountOrder = z.object({ driver: z.enum(ACCOUNT_DRIVERS), ids: z.array(z.string().min(1).max(64)).max(ACCOUNT_LIMITS.perDriver) }).strict();
 const accountPolicy = z.object({ driver: z.enum(ACCOUNT_DRIVERS), policy: z.enum(ACCOUNT_POLICIES) }).strict();

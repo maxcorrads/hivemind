@@ -121,7 +121,7 @@ export const api = {
     req<{ ok: true }>(`/api/ui/worker-templates/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   accounts: () => req<AccountsWithUsage>("/api/ui/accounts"),
   createAccount: (body: AccountSpec) => req<AgentAccount>("/api/ui/accounts", { method: "POST", body: JSON.stringify(body) }),
-  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; shadowPath?: string }) =>
+  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; shadowPath?: string; command?: string }) =>
     req<AgentAccount>(`/api/ui/accounts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteAccount: (id: string, revision: number) =>
     req<{ ok: true }>(`/api/ui/accounts/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),

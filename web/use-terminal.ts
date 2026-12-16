@@ -434,16 +434,18 @@ export function createTerminalHub(win: Win,
     },
     /**
      * The Accounts sheet's Prepare: Hivemind Server.app builds the account's shadow before its login (a primary is only
-     * checked). The account is checked here as the app checks it and sent with its five fields only. An older app
-     * answers unknown-type.
+     * checked). The account is checked here as the app checks it and sent with its five fields only, and its command
+     * when it names one (the app's login hints and same-account check run it). An older app answers unknown-type.
      */
     prepareAccount(account: LaunchAccount, host?: string): Promise<AccountPreparation> {
       const problem = launchAccountProblem(account);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
-      const { driver, label, homePath, shadowPath } = account;
+      const { driver, label, homePath, shadowPath, command } = account;
       // On a host (docs/remote-hosts.md#accounts) Prepare copies this Mac's configuration over SSH: it may take minutes.
       return request<AccountPreparation>("account",
-        { type: "account-prepare", id: newId(), account: { id: account.id, driver, label, homePath, shadowPath }, ...(host ? { host } : {}) },
+        { type: "account-prepare", id: newId(),
+          account: { id: account.id, driver, label, homePath, shadowPath, ...(command && command !== driver ? { command } : {}) },
+          ...(host ? { host } : {}) },
         host ? HOST_PREPARE_TIMEOUT : requestTimeout);
     },
     /**

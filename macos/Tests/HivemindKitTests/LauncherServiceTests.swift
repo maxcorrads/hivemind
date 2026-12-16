@@ -163,6 +163,38 @@ private actor HTTPFake: LauncherHTTP {
     #expect(fresh.launches.isEmpty, "the saved result replays, never a second launch")
   }
 
+  @Test func anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne() async throws {
+    // An account that runs its driver's own command, however it was written, is the account from before the field:
+    // the same wire and the same digest, so a journal entry written then still matches.
+    let plain = launchCommand(account: codexWork)
+    let sameAsPlain = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
+                                    shadowPath: codexWork.shadowPath, command: "codex")
+    #expect(launchCommand(account: sameAsPlain).digest == plain.digest)
+    #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("\"command\":\"codex\""))
+
+    let wrapped = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
+                                shadowPath: codexWork.shadowPath, command: "codex-work")
+    let command = launchCommand(account: wrapped)
+    #expect(command.digest != plain.digest)
+    #expect(try JSONDecoder().decode(LauncherCommand.self, from: JSONEncoder().encode(command)) == command)
+    let broker = BrokerFake(), journal = JournalFake()
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(broker.launches.map(\.account?.command) == ["codex-work"])
+    // As the server sends it.
+    let wire = #"{"account":{"command":"codex-work","driver":"codex","homePath":"\#(codexWork.homePath)","id":"\#(codexWork.id)","label":"\#(codexWork.label)","#
+      + #""shadowPath":"\#(codexWork.shadowPath)"},"agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","environment":{"MODE":"test"},"#
+      + #""id":"\#(commandID)","kind":"launch","project":"acme","requestId":"\#(requestID)","session":"hm-acme-forge-task","#
+      + #""templateId":"\#(templateID)","title":"Forge task"}"#
+    #expect(try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8)) == command)
+
+    // A command that is not one plain word launches nothing.
+    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", shadowPath: "", command: "codex; rm -rf ~")
+    let refused = BrokerFake(), untouched = JournalFake()
+    #expect(try await service(refused, untouched).execute(launchCommand(account: bad)) == .failed("invalid launcher launch fields"))
+    #expect(refused.launches.isEmpty)
+    #expect(untouched.writes.isEmpty)
+  }
+
   @Test func theHostGoesToTheBrokerAndIntoTheDigestOnlyWhenSet() async throws {
     let host = "20000000-0000-4000-8000-000000000001"
     let base = launchCommand()

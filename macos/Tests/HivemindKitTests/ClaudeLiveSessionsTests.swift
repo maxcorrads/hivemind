@@ -141,6 +141,28 @@ struct ClaudeLiveSessionsTests {
       in: "HIVEMIND_ROLE='worker' claude --model opus -c --mcp-config '{\"a\":\"b c\"}' -- 'You are -c --resume x'") == .latest)
   }
 
+  @Test func theCommandAClaudeAccountNamesRunsClaudeSoItsResumeIsChecked() {
+    // docs/accounts.md, "Command": the launch runs the account's command in Claude's place, with Claude's options.
+    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", shadowPath: "", command: "claude-work")
+    let byPath = LaunchAccount(id: "a2", driver: .claude, label: "Path", homePath: "", shadowPath: "", command: "/opt/tools/claude-work")
+    let launch = "HIVEMIND_ROLE='worker' claude-work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} --model opus --resume \(session) --mcp-config '{}' -- 'prompt -c'"
+    #expect(ClaudeLiveSessions.resumed(in: launch, account: work) == .session(session))
+    #expect(ClaudeLiveSessions.resumed(in: "claude-work -c", account: work) == .latest)
+    #expect(ClaudeLiveSessions.resumed(in: "cd '/x y' && /opt/tools/claude-work -r \(session)", account: byPath) == .session(session))
+    #expect(ClaudeLiveSessions.resumed(in: "claude --resume \(session)", account: work) == .session(session), "claude itself still counts")
+    // Without the account, or with another account's command, the word is not Claude.
+    #expect(ClaudeLiveSessions.resumed(in: launch) == nil)
+    #expect(ClaudeLiveSessions.resumed(in: launch, account: byPath) == nil)
+    #expect(ClaudeLiveSessions.resumed(in: launch, account: LaunchAccount(id: "a3", driver: .claude, label: "Plain", homePath: "", shadowPath: "")) == nil)
+    // A Codex account's command is not Claude, whatever its options look like.
+    let codex = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: "", shadowPath: "", command: "claude-work")
+    #expect(ClaudeLiveSessions.resumed(in: launch, account: codex) == nil)
+    // New sessions and forks stay unchecked under the account's command too.
+    #expect(ClaudeLiveSessions.resumed(in: "claude-work --model opus", account: work) == nil)
+    #expect(ClaudeLiveSessions.resumed(in: "claude-work --resume \(session) --fork-session", account: work) == nil)
+    #expect(ClaudeLiveSessions.resumed(in: "claude-work -- '--resume \(session)'", account: work) == nil)
+  }
+
   @Test func newSessionsPickersForksAndOtherCommandsAreNotChecked() {
     for command in [
       "claude", "claude --model opus", "claude --resume", "claude --resume --model opus", "claude -r",
@@ -224,6 +246,27 @@ struct ClaudeLiveSessionsBrokerTests {
     await h.send(connection, .launch([resume, brokerLaunch(nil)]))
     #expect(transport.events().first == .launched(names: [nil, second], created: [second], errors: [refusal("Claude personal")]))
     #expect(h.tmux.calls("new-session").count == 1)
+  }
+
+  @Test func resumingALiveSessionThroughTheAccountsOwnCommandFailsItsItemToo() async throws {
+    let (h, root) = try harness()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try writeRecord(in: root.path + "/.claude")
+    await h.start()
+    let (transport, connection) = await h.client()
+    let wrapped = LaunchAccount(id: "a2", driver: .claude, label: "Claude", homePath: "", shadowPath: "", command: "claude-work")
+    let resume = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
+                                  command: "HIVEMIND_ROLE='worker' claude-work --resume \(session) -- 'prompt'", account: wrapped)
+    await h.send(connection, .launch([resume, brokerLaunch(nil)]))
+    #expect(transport.events().first == .launched(names: [nil, second], created: [second], errors: [refusal("Claude")]))
+    #expect(h.tmux.calls("new-session").count == 1)
+    // A new session under the same command starts, and runs the command as the launch built it.
+    let fresh = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
+                                 command: "HIVEMIND_ROLE='worker' claude-work -- 'prompt'", account: wrapped)
+    await h.send(connection, .launch([fresh]))
+    let atlas = SessionName("hm-acme-atlas")!
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
+    #expect(h.tmux.calls("new-session").last?.contains { $0.contains("HIVEMIND_ROLE='worker' claude-work -- 'prompt'") } == true)
   }
 
   @Test func aShadowTheCatalogNamesIsSeenWithoutALaunchOrAPrepare() async throws {

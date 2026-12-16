@@ -42,13 +42,18 @@ public struct ClaudeLiveSessions {
     self.processStart = processStart
   }
 
-  /// What a launch command resumes, or nil for a new session. The command must run Claude (a word `claude` or
-  /// `…/claude`). Its options are read up to `--` or the end of that command (`;`, `&`, `|`), in words as the shell
-  /// splits them, so a quoted prompt that mentions `-c` is one word. `--resume` with no id opens Claude's picker, and
-  /// `--fork-session` starts a new session: neither is checked.
-  public static func resumed(in command: String) -> Resume? {
+  /// What a launch command resumes, or nil for a new session. The command must run Claude: a word `claude` or
+  /// `…/claude`, or the command its Claude `account` names (docs/accounts.md, "Command"), which runs in Claude's place
+  /// with Claude's options. Its options are read up to `--` or the end of that command (`;`, `&`, `|`), in words as the
+  /// shell splits them, so a quoted prompt that mentions `-c` is one word. `--resume` with no id opens Claude's picker,
+  /// and `--fork-session` starts a new session: neither is checked.
+  public static func resumed(in command: String, account: LaunchAccount? = nil) -> Resume? {
     let words = shellWords(command)
-    guard let start = words.firstIndex(where: { $0 == "claude" || $0?.hasSuffix("/claude") == true }) else { return nil }
+    let named = account.flatMap { $0.driver == .claude && !$0.command.isEmpty ? $0.command : nil }
+    guard let start = words.firstIndex(where: { word in
+      guard let word else { return false }
+      return word == "claude" || word.hasSuffix("/claude") || word == named
+    }) else { return nil }
     let options = words[(start + 1)...].prefix { $0 != nil && $0 != "--" }.compactMap { $0 }
     var resume: Resume?
     for (index, option) in options.enumerated() {

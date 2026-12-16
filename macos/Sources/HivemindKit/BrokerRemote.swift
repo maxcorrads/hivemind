@@ -197,13 +197,13 @@ extension TerminalBroker {
 
     // The facts every check below reads, after the folder is cloned there if it is missing.
     var request = RemoteFactsRequest(cwd: launch.cwd)
-    let thread = launch.account != nil ? CodexThreadLock.resumedThread(in: launch.command) : nil
+    let thread = launch.account != nil ? CodexThreadLock.resumedThread(in: launch.command, account: launch.account) : nil
     if let thread {
       request.codexLock = .init(directory: CodexThreadLock(home: CodexThreadLock.sharedHome(for: launch.account, home: home)).directory,
                                 thread: thread)
     }
     if let account = launch.account { noteClaudeAccount(account) }
-    let resume = launch.account != nil ? ClaudeLiveSessions.resumed(in: launch.command) : nil
+    let resume = launch.account != nil ? ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) : nil
     let directories = resume != nil ? ClaudeLiveSessions.directories(for: launch.account, known: claudeAccounts, home: home) : []
     if resume != nil { request.claude = .init(directories: directories.map(\.path)) }
     if launch.account?.driver == .claude { request.projectSettings = BrokerConnection.projectSettingsFiles(cwd: launch.cwd) }

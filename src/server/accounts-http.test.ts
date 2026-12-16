@@ -128,6 +128,45 @@ test("409, 400 and the pinned refusal come through with the field or code, never
   assert.equal(events.length, 3, "only the three committed changes publish an event");
 });
 
+test("an account's command is added, edited and listed over HTTP, and a bad one names the field, never the value", async t => {
+  const { call, events } = fixture(t);
+  const url = "/api/ui/accounts";
+  const wrapped = await call("POST", url, spec({ command: "codex-work" }));
+  assert.equal(wrapped.status, 201);
+  assert.equal(wrapped.json.command, "codex-work");
+  const plain = await call("POST", url, spec({ driver: "claude", label: "Claude", homePath: "" }));
+  assert.equal(plain.json.command, "claude");
+  assert.deepEqual((await call("GET", url)).json.accounts.map((account: AgentAccount) => [account.label, account.command]),
+    [["Claude", "claude"], ["Codex work", "codex-work"]]);
+
+  const edited = await call("PUT", `${url}/${plain.json.id}`, { expectedRevision: 1, command: "/opt/tools/claude-work" });
+  assert.equal(edited.status, 200);
+  assert.deepEqual([edited.json.command, edited.json.revision, edited.json.label], ["/opt/tools/claude-work", 2, "Claude"]);
+  const cleared = await call("PUT", `${url}/${plain.json.id}`, { expectedRevision: 2, command: "" });
+  assert.deepEqual([cleared.status, cleared.json.command], [200, "claude"]);
+  // A launch resolves to the account with the command it runs.
+  const resolved = await call("POST", `${url}/resolve`, { driver: "codex" });
+  assert.equal(resolved.json.selection.account.command, "codex-work");
+
+  for (const command of ["codex; echo never-echo-this", "codex $(never-echo-this)", "never echo this"]) {
+    const bad = await call("POST", url, spec({ label: "Bad", homePath: "~/.codex-bad", command }));
+    assert.equal(bad.status, 400, command);
+    assert.match(bad.json.error, /command: a command is one name or path \(letters, digits, \. _ \+ - \/\)/);
+    assert.doesNotMatch(bad.json.error, /never.echo.this/);
+    const badEdit = await call("PUT", `${url}/${wrapped.json.id}`, { expectedRevision: 1, command });
+    assert.equal(badEdit.status, 400, command);
+    assert.doesNotMatch(badEdit.json.error, /never.echo.this/);
+  }
+  // A relative path would run another program from each folder: the project's for a launch, the home for the probe.
+  const relative = await call("POST", url, spec({ label: "Relative", homePath: "~/.codex-relative", command: "never-echo/codex-work" }));
+  assert.equal(relative.status, 400);
+  assert.match(relative.json.error, /command: a command is a name or an absolute path, not a relative path/);
+  assert.doesNotMatch(relative.json.error, /never-echo/);
+  assert.equal((await call("POST", url, spec({ label: "Typed", homePath: "~/.codex-typed", command: 7 as unknown as string }))).status, 400);
+  assert.equal((await call("GET", url)).json.accounts.length, 2);
+  assert.equal(events.length, 4, "two adds and two edits; a refused command publishes nothing");
+});
+
 test("the ninth account in one driver is refused with 429", async t => {
   const { call } = fixture(t);
   for (let i = 0; i < ACCOUNT_LIMITS.perDriver; i++) {

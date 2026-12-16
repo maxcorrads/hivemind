@@ -40,8 +40,9 @@ private struct Trees {
     try? FileManager.default.destinationOfSymbolicLink(atPath: path)
   }
 
-  func materialize(layout: ShadowLayout = .codex, createShadow: Bool = false, requireLogin: Bool = false) throws {
-    try ShadowHome().materialize(home: home, shadow: shadow, layout: layout, createShadow: createShadow, requireLogin: requireLogin)
+  func materialize(layout: ShadowLayout = .codex, createShadow: Bool = false, requireLogin: Bool = false, command: String? = nil) throws {
+    try ShadowHome().materialize(home: home, shadow: shadow, layout: layout, createShadow: createShadow, requireLogin: requireLogin,
+                                 command: command)
   }
 }
 
@@ -242,7 +243,7 @@ struct ShadowHomeTests {
       try t.file(t.inHome("mystery.txt"))
       try t.file(t.inShadow("mystery.txt"))
       let layout = ShadowLayout(shared: [], sharedPatterns: [], privateNames: [], homeOnlyPatterns: [], ignoredPatterns: [],
-                                ensureInHome: [], unknownNames: .keepPrivate, isLoggedIn: { _ in true }, loginCommand: { _, _ in "" })
+                                ensureInHome: [], unknownNames: .keepPrivate, isLoggedIn: { _ in true }, loginCommand: { _, _, _ in "" })
 
       try ShadowHome().materialize(home: t.home, shadow: t.shadow, layout: layout, createShadow: false, requireLogin: false)
       #expect(t.destination(t.inShadow("mystery.txt")) == nil)
@@ -421,6 +422,41 @@ struct ShadowHomeTests {
       try t.file(t.inShadow(".credentials.json"), "login")
       #expect(ShadowLayout.claude.isLoggedIn(shadow))
     }
+  }
+
+  @Test func theLoginHintsRunTheAccountsOwnCommand() throws {
+    // docs/accounts.md, "Command": the login an account needs is its own command's, with the same variables.
+    #expect(ShadowLayout.codex.loginCommand("/Users/me/.codex-work", "/Users/me/.codex", command: "codex-work")
+      == "mkdir -p /Users/me/.codex-work && CODEX_HOME=/Users/me/.codex-work CODEX_SQLITE_HOME=/Users/me/.codex codex-work -c cli_auth_credentials_store=file login")
+    #expect(ShadowLayout.claude.loginCommand("/Users/me/Claude Work", "/Users/me/.claude", command: "/opt/tools/claude-work")
+      == "mkdir -p '/Users/me/Claude Work' && CLAUDE_CONFIG_DIR='/Users/me/Claude Work' /opt/tools/claude-work auth login")
+    #expect(ShadowLayout.codex.loginCommand("/a", "/b", command: nil) == ShadowLayout.codex.loginCommand("/a", "/b"))
+    try withTrees { t in
+      try t.folder(t.home)
+      let missing = ShadowLayout.codex.loginCommand(t.shadow, t.home, command: "codex-work")
+      #expect(throws: ShadowHomeError(path: t.shadow, message: "`\(t.shadow)` does not exist yet. Prepare the account in the Accounts sheet, "
+                                        + "then log in with `\(missing)`.")) {
+        try t.materialize(command: "codex-work")
+      }
+      try t.folder(t.shadow)
+      #expect(throws: ShadowHomeError(path: t.shadow, message: "`\(t.shadow)` has no login yet. Run `\(missing)` to log in.")) {
+        try t.materialize(requireLogin: true, command: "codex-work")
+      }
+    }
+    // FileShadowHomes passes the account's command, and the driver's own when the command is not one plain word.
+    let root = try temporaryHome().resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(atPath: root.path + "/.codex", withIntermediateDirectories: true)
+    func refusal(_ command: String) -> String? {
+      let account = LaunchAccount(id: "a1", driver: .codex, label: "Work", homePath: "", shadowPath: "~/.codex_work", command: command)
+      do { try FileShadowHomes().prepare(account, home: root.path); return nil } catch { return (error as? BrokerProtocolError)?.message }
+    }
+    let shadow = root.path + "/.codex_work", home = root.path + "/.codex"
+    #expect(refusal("codex-work") == "`\(shadow)` does not exist yet. Prepare the account in the Accounts sheet, then log in with "
+      + "`\(ShadowLayout.codex.loginCommand(shadow, home, command: "codex-work"))`.")
+    #expect(refusal("") == "`\(shadow)` does not exist yet. Prepare the account in the Accounts sheet, then log in with "
+      + "`\(ShadowLayout.codex.loginCommand(shadow, home))`.")
+    #expect(refusal("codex; rm -rf ~")?.contains("rm -rf") == false, "a command that is not one plain word never reaches a hint")
   }
 
   @Test func aClaudeShadowWithoutALoginGetsTheClaudeLoginCommand() throws {

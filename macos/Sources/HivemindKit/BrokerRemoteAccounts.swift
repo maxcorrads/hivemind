@@ -115,7 +115,7 @@ extension TerminalBroker {
     let notLoggedIn = "\(place) has no login of \(account.label) yet. Run `\(account.loginCommand)` in a terminal on \(host.label), "
       + "then Prepare the account in the Accounts sheet."
     guard let login, login.loggedIn else { return notLoggedIn }
-    let key = [host.id, account.id, account.homePath, account.shadowPath].joined(separator: "\u{0}")
+    let key = [host.id, account.id, account.homePath, account.shadowPath, account.command].joined(separator: "\u{0}")
     let stamps = login.stamp + "|" + LocalAccountIdentity.stamp(AccountLogin(account, home: deps.home).loginFile)
     if account.driver == .codex, !fresh, matchedCodexLogins[key] == stamps { return nil }
     matchedCodexLogins[key] = nil
@@ -136,8 +136,9 @@ extension TerminalBroker {
       guard let remoteHosts = deps.remoteHosts else { return notLoggedIn }
       let variables = account.environment(home: home)
       let unset = account.controlledNames.filter { name in !variables.contains { $0.name == name } }
-      let ran = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.codexIdentity(deps.remoteCodex, set: variables, unset: unset),
-                                      stdin: Data(), timeout: RemoteAccountScripts.identityTimeout)
+      let ran = await remoteHosts.run(
+        onHost: host.id, script: RemoteAccountScripts.codexIdentity(deps.remoteCodex, account: account.command, set: variables, unset: unset),
+        stdin: Data(), timeout: RemoteAccountScripts.identityTimeout)
       guard ran.succeeded else { return "Cannot tell which account \(place) is logged in to: \(ran.reason ?? "ssh failed")" }
       switch RemoteAccountScripts.parseIdentity(ran.stdout) {
       case .failure(let error): return "Cannot tell which account \(place) is logged in to: \(error.message)"

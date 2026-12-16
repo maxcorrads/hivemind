@@ -34,6 +34,19 @@ test("the command preview uses the launch builder and reports what it refuses", 
   assert.equal(refused.ok, false);
 });
 
+test("the command preview runs the pinned account's command with Software's flags", () => {
+  const project = { slug: "acme", worktree: "/work/acme" };
+  const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const };
+  const plain = templateCommandPreview(spec, project);
+  const pinned = templateCommandPreview(spec, project, { driver: "claude", command: "claude-work" });
+  assert.ok(plain.ok && pinned.ok);
+  assert.match(plain.text, /^HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS:\+--settings\} .* --model opus --effort high /);
+  assert.equal(pinned.text, plain.text.replace("HIVEMIND_ROLE='worker' claude ", "HIVEMIND_ROLE='worker' claude-work "));
+  // An account on its driver's own command changes nothing.
+  assert.deepEqual(templateCommandPreview(spec, project, { driver: "claude", command: "claude" }), plain);
+  assert.deepEqual(templateCommandPreview(spec, project, null), plain);
+});
+
 async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) => void) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "worker-templates-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
@@ -228,7 +241,8 @@ test("an alias of a driver with accounts shows a hint that never blocks Save", a
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
   f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
-  const hint = "codex2 launches without a Codex account: accounts apply only when Software is exactly codex.";
+  const hint = "codex2 launches without a Codex account: accounts apply only when Software is exactly codex. " +
+    "To run codex2 under an account, set Software to codex and put codex2 in an account's Command (Settings → Accounts).";
   const until = async (check: () => boolean) => {
     for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     assert.ok(check());
@@ -268,7 +282,43 @@ test("an alias hint names its own driver, and an alias of a driver without accou
   await f.type("Software", "codex2");
   assert.equal(f.host.textContent!.includes("launches without"), false, "Codex has no accounts");
   await f.type("Software", "claude-work");
-  assert.match(f.host.textContent!, /claude-work launches without a Claude account: accounts apply only when Software is exactly claude\./);
+  assert.match(f.host.textContent!, /claude-work launches without a Claude account: accounts apply only when Software is exactly claude\. To run claude-work under an account, set Software to claude and put claude-work in an account's Command \(Settings → Accounts\)\./);
+});
+
+test("a template pinned to an account that names its command previews that command; without a pin it says which accounts would run theirs", async t => {
+  const f = await fixture(t);
+  const human = f.hive.identity.getAgent("human");
+  const wrapped = f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "claude-work" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude plain", homePath: "", shadowPath: "" });
+  const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.ok(check());
+  };
+  const preview = () => f.host.querySelector('[aria-label="Command preview"] pre')!.textContent!;
+  const note = "The account chosen at launch decides the command: Claude work runs claude-work.";
+
+  await f.click("New template");
+  await f.type("Software", "claude");
+  await until(() => accountSelect() !== null);
+  assert.deepEqual(Array.from(accountSelect()!.options).map(option => option.textContent),
+    ["Follow the Sequential policy", "Claude work (claude-work)", "Claude plain"]);
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS/);
+  assert.ok(f.host.textContent!.includes(note), "the policy picks at launch");
+
+  await act(async () => {
+    accountSelect()!.value = wrapped.id;
+    accountSelect()!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude-work \$\{HIVEMIND_CLAUDE_SETTINGS/, "Software stays claude: the tap flag is still there");
+  assert.equal(f.host.textContent!.includes(note), false, "a pin leaves nothing to choose");
+  await f.type("Name", "Claude pinned");
+  await f.type("Slug", "claude-pinned");
+  await f.type("When to use it", "Pinned to the work wrapper.");
+  await f.submit();
+  const [saved] = f.hive.workerTemplates.list(f.project.id);
+  assert.deepEqual([saved!.spec.software, saved!.spec.accountId], ["claude", wrapped.id], "the template keeps Software claude; the account names the command");
 });
 
 test("the Host select shows only with hosts, saves the host, and This Mac leaves a new template without the field", async t => {

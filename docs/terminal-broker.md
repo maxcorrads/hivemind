@@ -92,7 +92,7 @@ The contract lives in `macos/Sources/HivemindKit`:
 | `BrokerPaths.swift` | The socket, token and config paths, and `BrokerToken` |
 | `LaunchSecrets.swift` | The private file that hands a launch's environment variables and template secrets to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch file](#launch-file) |
 | `LaunchEnvironment.swift` | A launch's environment variables (`LaunchEnvironment`: the rules, the denylist and the limits); see [Launch environment](#launch-environment) |
-| `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
+| `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path and command rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
 | `ShadowHome.swift`, `ShadowHomePreparing.swift`, `ClaudeLiveSessions.swift` | Building and checking a Codex or Claude shadow (`ShadowHome`, `ShadowLayout`, `FileShadowHomes`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
 | `ClaudeStatusTap.swift`, `ClaudeUsage.swift`, `CodexUsage.swift`, `UsageProbeService.swift` | Usage: the Claude status-line tap, the parsers of each source, and the probe that posts every account's snapshot ([Usage](accounts.md#usage)) |
 | `Bridge.swift` | The page ↔ app terminal messages (`BridgeMessage`, `BridgeTerminalEvent`) |
@@ -333,7 +333,7 @@ A launch is:
 | `command` | not blank, at most 8 KiB (8192 bytes), no NUL |
 | `session` | optional session name: the session this agent last reported (`agent.terminalSession`). When it is running and was launched for the same project and for no agent or this one, the launch reuses it, so an agent first launched as `hm-<project>-new-<n>` keeps that session on resume. Otherwise it is ignored: the broker never creates a session under a name the client picked. |
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
-| `account` | optional object `{id, driver, label, homePath, shadowPath}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
+| `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
 
 ### Broker → client
@@ -745,7 +745,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `terminal-kill` (batch) | `id`?, `sessions`: 1–24 names | **Terminate all**, after its confirm modal. Instead of `session`, never with it; every name must be a Hivemind session name or the message is dropped, and repeats are dropped. The app sends the broker one `kill` after another (a failure does not stop the rest) and answers once. The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). |
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
-| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
+| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
 | `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
@@ -968,8 +968,11 @@ names no one), or whoami's or wait's (`"you":{"name":"<name>"…}`). A name mere
 mentioned, `resume=Atlas` in a message about these docs, names no one. A later
 name is one the agent talked about. The card also takes the command of the
 conversation's home, `claude2` for `~/.claude2` or `codex-tw` for `~/.codex-tw`,
-because only that home can continue it. Nothing else of a transcript is read or
-returned, but the file's size ([Conversation size](#conversation-size)).
+because only that home can continue it. When a Codex or Claude
+[account](accounts.md#resuming-a-conversation) keeps that home, the card runs
+`codex` or `claude` itself under that account instead, so the account's variables
+and command apply. Nothing else of a transcript is read or returned, but the
+file's size ([Conversation size](#conversation-size)).
 
 ## Conversation size
 

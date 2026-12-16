@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { HiveError, type Agent, type Project } from "../shared/types.ts";
-import { buildLaunchCommand, projectLaunchTools } from "../shared/launch-prompt.ts";
+import { buildLaunchCommand, projectLaunchTools, type LaunchInput } from "../shared/launch-prompt.ts";
 import { terminalSessionName } from "../shared/terminal-session.ts";
 import type { WorkerTemplate } from "../shared/worker-templates.ts";
 import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
@@ -379,15 +379,18 @@ export class LauncherQueue {
     if (!resuming && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
       throw new HiveError(500, "Launch ticket integrity failed");
     const context = launchContext(this.deps.home, serverUrl, project, row.host_id);
-    const built = buildLaunchCommand({ software: template.spec.software, model: template.spec.model,
+    const input: LaunchInput = { software: template.spec.software, model: template.spec.model,
       effort: template.spec.effort, extraFlags: template.spec.extraFlags,
       ...projectLaunchTools(context, project), workspacePath: project.worktree,
       cdWorktree: Boolean(project.worktree), projectSlug: project.slug, hiveName: project.name,
       passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
       adoptUntrusted: true, claim: ticket, claimName: agent.name,
-      resume: resuming, resumeName: resuming ? agent.name : undefined });
-    if (!built.cwd) throw new HiveError(409, "Project needs a worktree before a worker can launch");
+      resume: resuming, resumeName: resuming ? agent.name : undefined };
+    // Checked before an account is chosen, so a launch that cannot start counts as no pick of the policy.
+    if (!buildLaunchCommand(input).cwd) throw new HiveError(409, "Project needs a worktree before a worker can launch");
     const account = this.launchAccount(template);
+    // The account decides the command the worker runs (docs/accounts.md#command); Software stays the template's.
+    const built = buildLaunchCommand({ ...input, account });
     const session = workerSession(project.slug, agent.name);
     this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ? WHERE id = ?").run(session, row.id);
     this.changed(row.id);

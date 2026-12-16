@@ -197,9 +197,11 @@ test('a session on a remote host shows its host, and Stop ends it through the sa
 });
 
 test('targeted fixed resume selects exactly one agent and requires an explicit software choice', async () => {
-  const originalContext = api.launchContext;
+  const originalContext = api.launchContext, originalAccounts = api.accounts;
   api.launchContext = async () => ({ project: { id: 'p1', slug: 'acme' },
     hivemindMcp: { command: 'hivemind', args: ['mcp'], env: {} } });
+  // A loaded catalog without accounts: a launch of codex waits for the catalog, then runs as before accounts.
+  api.accounts = async () => ({ accounts: [], policies: { codex: 'sequential', claude: 'sequential' }, usage: [] });
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host as unknown as Element);
   // Launching is the apps': the sheet's form exists only there.
@@ -226,7 +228,7 @@ test('targeted fixed resume selects exactly one agent and requires an explicit s
     assert.equal(start.disabled, false);
     assert.match(host.querySelector('.launch-pre')?.textContent ?? '', /codex [^]*resume=Atlas/);
   } finally {
-    await act(async () => root.unmount()); host.remove(); api.launchContext = originalContext;
+    await act(async () => root.unmount()); host.remove(); api.launchContext = originalContext; api.accounts = originalAccounts;
     delete (window as typeof window & { webkit?: unknown }).webkit; resetTerminalHub();
   }
 });

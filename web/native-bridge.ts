@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
-import { accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
+import { accountCommandProblem, accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import type { CliConversation, ConversationHome } from "../src/shared/cli-conversations.ts";
@@ -188,7 +188,8 @@ export type TerminalSessionLaunch = {
   template?: string;
   /**
    * The account the server resolved for this launch (docs/accounts.md), paths as stored: the broker expands their
-   * `~/`. Ignored when the launch reuses a running session, which keeps its account. Absent: no account.
+   * `~/`. Its `command`, when it names one, is the word `command` above runs (docs/accounts.md#command). Ignored when
+   * the launch reuses a running session, which keeps its account. Absent: no account.
    */
   account?: LaunchAccount;
   /**
@@ -470,15 +471,17 @@ const ACCOUNT_ID_MAX_BYTES = 64;
 /** Why the app would refuse a launch's or a Prepare's account (HivemindKit LaunchAccount.validate), or null. */
 export function launchAccountProblem(value: unknown): string | null {
   if (!isRecord(value)) return "Not a Codex or Claude account";
-  const { id, driver, label, homePath, shadowPath } = value;
+  const { id, driver, label, homePath, shadowPath, command } = value;
   if (typeof id !== "string" || !id || utf8Length(id) > ACCOUNT_ID_MAX_BYTES || typeof driver !== "string" ||
       !(ACCOUNT_DRIVERS as readonly string[]).includes(driver) || typeof label !== "string" ||
-      typeof homePath !== "string" || typeof shadowPath !== "string") return "Not a Codex or Claude account";
+      typeof homePath !== "string" || typeof shadowPath !== "string" ||
+      (command !== undefined && typeof command !== "string")) return "Not a Codex or Claude account";
   // UTF-16 code units, as the app counts them.
   if (!label.trim() || label.length > ACCOUNT_LIMITS.label) return `An account's label is 1–${ACCOUNT_LIMITS.label} characters`;
-  // The paths, then the catalog's own rule left: a shadow is not the shared tree.
+  // The paths, then the catalog's own rule left: a shadow is not the shared tree. Then the command, when it names one.
   const problem = accountPathProblem(homePath) ?? accountPathProblem(shadowPath) ??
-    accountSpecSchema.safeParse({ driver, label, homePath, shadowPath }).error?.issues[0]?.message;
+    accountSpecSchema.safeParse({ driver, label, homePath, shadowPath }).error?.issues[0]?.message ??
+    accountCommandProblem(command ?? "");
   return problem ? `The account ${label}: ${problem}` : null;
 }
 
