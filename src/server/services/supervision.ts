@@ -17,13 +17,13 @@ export type SupervisionDeps = Core & { readonly projects: Pick<ProjectDirectory,
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LONGEST_DAYS = Math.max(...Object.values(SUPERVISION_WINDOW_DAYS));
 /**
- * Task events that change nothing for a blocked or a paused task, as SQL: another block, a checkpoint, the steps of a hard
- * pause and the advisory claims of old history. The walk from a block (`blocks`) reads the others.
+ * Task events that change nothing for a blocked task (or one paused before #474), as SQL: another block, a checkpoint, and
+ * the steps of a hard pause and the advisory claims of old history. The walk from a block (`blocks`) reads the others.
  */
 const UNCHANGED = ["block", "checkpoint", "hard_stop_requested", "hard_stopped", ...LEGACY_CLAIM_ACTIONS].map(type => `'${type}'`).join(", ");
 /** The walk from a block reads a task's events this many at a time: most waits end within the first. */
 const WALK_PAGE = 16;
-/** The task events by which Human, not an agent, takes a task out of blocked: its task controls. */
+/** The task events by which Human, not an agent, takes a task out of blocked: its task controls (a pause in history from before #474). */
 const HUMAN_CONTROLS = new Set(["pause", "cancel"]);
 /** Channels whose untargeted mail reaches their members (notificationRoute): there it is to agents if an agent is there. */
 const MEMBER_MAIL = new Set(["dm", "private", "brains"]);
@@ -189,11 +189,14 @@ export class SupervisionStatistics {
   /**
    * The blocks workers raised since `start`, by reason (estimated from the text when the worker gave none), and how long
    * each blocked task waited in Needs you: from the block that made it blocked to the event that took it out of Needs you
-   * for good. A block while already blocked starts nothing. A pause takes the task out, but a resume that puts it back to
-   * blocked (at once when the pause was soft, once the worker relaunched when it was hard) continues the same wait, as
-   * Needs you lists it again under the same block. The wait is Human's own resolution when Human's task control ended it
-   * (pause, cancel), otherwise the worker's or the brain's (accept, result, revise). A task no longer blocked without such
-   * an event (old history) has no duration.
+   * for good. A block while already blocked starts nothing, and neither does a relaunch of its worker (a `launch` event,
+   * a wider profile or another model): the task stays blocked. The wait is Human's own resolution when Human's task
+   * control ended it (a cancel), otherwise the worker's or the brain's (accept, result, revise). A task no longer blocked
+   * without such an event (old history) has no duration.
+   *
+   * History from before #474 may hold Human's pauses: a pause took the task out, but a resume that put it back to blocked
+   * (at once when the pause was soft, once the worker relaunched when it was hard) continued the same wait, as Needs you
+   * listed it again under the same block; a pause that stayed ended it as Human's.
    *
    * Only the events between a block and its end are read: each block's task events are found through
    * `idx_task_events_block`, and the walk from it by its task (`task_event_task`), a page at a time.
