@@ -23,12 +23,12 @@ export const TOOL_DESCRIPTIONS = {
   get_handoffs: "List up to five unfinished tasks assigned to you (worker) or by you (brain), with checkpoint freshness and next action; page with beforeTask=nextCursor. taskId instead reads that task's checkpoint, with staleness warnings. Reports are not verified repository state and later unsaved work may exist; it restores no model context and authorizes no scope change.",
   get_task: "Read a visible task: contract, revision, assignee, receipt, state, reported result and review. Its events are in history with channelId and threadId=task.id.",
   watch_pr: "Watch a pull request of your task: taskId, repo (OWNER/REPO), number. Every 2 minutes Hivemind reads it with Human's gh and posts in the task thread, to its worker and brain, when checks finish, on a conflict, a review, a merge or a close. Watching stops on a merge, a close or when the task ends. Calling again returns the same watch.",
-  task_event: "Task lifecycle action. Worker: accept, reject, block, checkpoint, result. Assigning brain: revise, review. accept, result and accepted review need immediate dependencies accepted-complete. action is ALWAYS an object with a literal type field; never omit type or put JSON inside it. Shapes: {type:\"accept\"} | {type:\"reject\",reason} | {type:\"block\",needed,reason?} | {type:\"checkpoint\",checkpoint:{completedSteps,unresolvedQuestions,nextAction,artifacts,checks,evidenceSeqs}} | {type:\"result\",result:{summary,artifacts,checks:[{name,outcome,evidenceSeqs}],gaps,evidenceSeqs}} | {type:\"review\",decision,summary,evidenceSeqs} | {type:\"revise\",reason,worker,contract}. Use [] for empty lists.",
+  task_event: "Task lifecycle action. Worker: accept, block, checkpoint, result. Assigning brain: revise, review. action is ALWAYS an object with a literal type field; never omit type or put JSON inside it. Shapes: {type:\"accept\"} | {type:\"block\",needed,reason?} | {type:\"checkpoint\",checkpoint:{completedSteps,unresolvedQuestions,nextAction,artifacts,checks,evidenceSeqs}} | {type:\"result\",result:{summary,artifacts,checks:[{name,outcome,evidenceSeqs}],gaps,evidenceSeqs}} | {type:\"review\",decision,summary,evidenceSeqs} | {type:\"revise\",reason,worker,contract}. Use [] for empty lists.",
   wait: "Sleep until mail arrives, then return it with delivery.id for ack_delivery. Call once with no arguments; the loop is in standing orders.",
   ack_delivery: "Confirm receipt of the exact delivery.id returned by wait, before acting on it. Receipt only: not task acceptance, completion or a reply to the sender. Safe to retry.",
   invite: "Brain only: invite existing agents of your project into a channel you can access.",
   fetch_file: "Download an attachment (by id, or by message seq and index) into .hivemind-inbox in this workspace, or a private temp folder for a worker that may not change files. Images also return a small preview.",
-  react: "Set or remove (present=false) a reaction on a message seq: 👍 👎 👀 🚩 ✅ ❓. Repeating the same state is safe.",
+  react: "Add a reaction to a message seq: 👍 👎 👀 🚩 ✅ ❓. Repeating it is safe.",
 } as const;
 
 export type ToolName = keyof typeof TOOL_DESCRIPTIONS;
@@ -37,7 +37,6 @@ export type ToolName = keyof typeof TOOL_DESCRIPTIONS;
 export const PARAM_DESCRIPTIONS = {
   recipients: "Names already in the channel to wake; others wake only if mentioned. Grants no access.",
   eventType: "acknowledgement stays history-only for agents unless it carries files or task evidence. No type grants authority.",
-  traceId: "Observability trace UUID; task messages use their task ID.",
   causeMessageId: "A message in this project that this one explicitly answers.",
   file: "Local file to upload with the message. Credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.hivemind…), .env* files and private keys are refused, symlinks included.",
   claim: "Launch ticket (hmc_…) from your launch prompt: joins the worker reserved for you. Use it once, exactly as given.",

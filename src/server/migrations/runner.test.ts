@@ -157,7 +157,14 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
       claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
       identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null, resumed_launch: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
-  assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
+  // drop_task_pause_and_dependencies drops the removed dependencies from each task's contract; its events keep them.
+  const withoutDependencies = (snapshot: unknown) => {
+    const task = JSON.parse(String(snapshot)) as { contract: Record<string, unknown> };
+    delete task.contract.dependencies;
+    return JSON.stringify(task);
+  };
+  assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row =>
+    ({ ...(row as object), job_id: null, snapshot: withoutDependencies((row as { snapshot: unknown }).snapshot) })));
   assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
     "every project is kept, with the narrowest permission maximum");
   assert.deepEqual(after.rows.attachments, before.rows.attachments!.map(row => ({ ...(row as object),
@@ -411,21 +418,23 @@ test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the
     rerunMigration(db, "drop_unused_coordination");
     assert.deepEqual(f.snapshots(), expected, "running it again changes nothing");
   });
-  // In the upgraded hive neither task is open work: a result is refused at the revision the worker last saw and at
-  // the current one, and only Human puts the paused task back where it was.
+  // In the upgraded hive neither task is open work: a result is refused at the revision the worker last saw and at the
+  // current one. Task pause is gone since, and drop_task_pause_and_dependencies keeps the stop that was only requested
+  // by cancelling the task, so no work reopens without its brain's revise; its job ends with it.
   const hive = open(t, file);
   const human = hive.identity.getAgent("human"), worker = hive.identity.getAgent("w");
   const result = (taskId: string, expectedRevision: number) => () => hive.tasks.event(worker, taskId, { requestId: `late-${taskId}-${expectedRevision}`,
     expectedRevision, action: { type: "result", result: { summary: "Late", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } } });
-  for (const taskId of ["stopped", "requested"]) {
-    assert.throws(result(taskId, 2), /Task changed/);
-    assert.throws(result(taskId, 3), /Accept the current contract before submitting work/);
-  }
+  assert.throws(result("stopped", 2), /Task changed/);
+  assert.throws(result("stopped", 3), /Accept the current contract before submitting work/);
+  for (const revision of [2, 3]) assert.throws(result("requested", revision), /Task changed/);
+  assert.throws(result("requested", 4), /Accept the current contract before submitting work/);
   assert.deepEqual(hive.tasks.get(human, "stopped").cancellation, { reason: "Stopped in its room before rooms were removed", at });
-  assert.equal(hive.tasks.isOpenFor("stopped", "w"), false);
-  const resumed = hive.tasks.control(human, "requested", { requestId: crypto.randomUUID(), expectedRevision: 3, action: { type: "resume" } }).task;
-  assert.deepEqual([resumed.state, resumed.pause, resumed.revision], ["result_submitted", undefined, 4]);
-  assert.equal(hive.jobs.get(human, "held").state, "active");
+  const requested = hive.tasks.get(human, "requested");
+  assert.deepEqual([requested.state, Object.hasOwn(requested, "pause"), requested.revision, requested.cancellation],
+    ["cancelled", false, 4, { reason: "Stop requested in its room before rooms were removed", at }]);
+  for (const taskId of ["stopped", "requested"]) assert.equal(hive.tasks.isOpenFor(taskId, "w"), false);
+  assert.equal(hive.jobs.get(human, "held").state, "cancelled");
 });
 
 test("agent_account_command upgrades a hive with accounts: each keeps its paths and order and runs its driver's own command", t => {

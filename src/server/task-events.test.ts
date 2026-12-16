@@ -7,28 +7,22 @@ import { randomUUID } from 'node:crypto';
 import { Hive } from './hive.ts';
 import { startServer } from './serve.ts';
 import type { Agent } from '../shared/types.ts';
-import { DEPENDENCY_GRAPH_LIMIT, taskEventSchema, type TaskAction, type TaskContract, type TaskSnapshot } from '../shared/tasks.ts';
-import { countRows, insertRow, storedSnapshot } from './test-fixtures.ts';
+import { taskEventSchema, type TaskAction, type TaskContract, type TaskSnapshot } from '../shared/tasks.ts';
+import { countRows, insertRow } from './test-fixtures.ts';
 import { childEnv, stopChild } from '../test-support/child-process.ts';
 
 function fixture(t: TestContext) {
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-dependencies-')), file = path.join(dir, 'hive.db');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-task-events-')), file = path.join(dir, 'hive.db');
   let hive = new Hive(file), n = 0;
   t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
-  const brain = hive.identity.join({ role: 'brain' }), other = hive.identity.join({ role: 'brain' });
-  const worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
-  const channel = hive.channels.createChannel(brain.agent, { name: 'dependencies', type: 'private', memberNames: [other.agent.name, worker.agent.name] });
-  const contract: TaskContract = { objective: 'A synthetic dependent task', scope: [], nonGoals: ['No execution'], acceptanceCriteria: ['Reviewed'], dependencies: [], evidenceSeqs: [] };
-  const assign = (dependencies: string[] = [], extra = {}) => hive.tasks.assign(brain.agent,
-    { requestId: `a-${++n}`, worker: worker.agent.name, channel: channel.id, contract: { ...contract, dependencies }, ...extra }).task;
+  const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
+  const channel = hive.channels.createChannel(brain.agent, { name: 'task-events', type: 'private', memberNames: [worker.agent.name] });
+  const contract: TaskContract = { objective: 'A synthetic task', scope: [], nonGoals: ['No execution'], acceptanceCriteria: ['Reviewed'], evidenceSeqs: [] };
+  const assign = () => hive.tasks.assign(brain.agent,
+    { requestId: `a-${++n}`, worker: worker.agent.name, channel: channel.id, contract }).task;
   const event = (task: TaskSnapshot, actor: Agent, action: TaskAction) => hive.tasks.event(actor, task.id,
     { requestId: `e-${++n}`, expectedRevision: hive.tasks.get(actor, task.id).revision, action });
-  const complete = (task: TaskSnapshot) => {
-    event(task, worker.agent, { type: 'accept' });
-    event(task, worker.agent, { type: 'result', result: { summary: 'Reported', artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
-    return event(task, brain.agent, { type: 'review', decision: 'accepted', summary: 'Explicitly reviewed', evidenceSeqs: [] }).task;
-  };
-  return { get hive() { return hive; }, brain, other, worker, channel, contract, assign, event, complete,
+  return { get hive() { return hive; }, brain, worker, channel, contract, assign, event,
     reopen() { hive.db.close(); hive = new Hive(file); } };
 }
 test('two real HTTP task events on one revision have one winner, stable retries, and no duplicate notification', { timeout: 15000 }, async t => {
@@ -57,62 +51,7 @@ test('two real HTTP task events on one revision have one winner, stable retries,
     assert.equal(saved.revision, 2);
     assert.equal(saved.assignerId, f.brain.agent.id); assert.equal(saved.workerId, f.worker.agent.id);
     assert.equal(saved.state, winner === 0 ? 'sent' : 'accepted'); assert.equal(saved.contractVersion, winner === 0 ? 2 : 1);
-    assert.ok(!storedSnapshot(f.hive, 'task_records', task.id).coordination);
   } finally { await server.shutdown(); }
-});
-
-test('dependency cycles reject atomically and only accepted review satisfies a prerequisite', t => {
-  const f = fixture(t), parent = f.assign(), dependent = f.assign([parent.id]);
-  assert.deepEqual(dependent.coordination!.dependencies, [{ taskId: parent.id, status: 'not_complete' }]);
-  assert.throws(() => f.event(dependent, f.worker.agent, { type: 'accept' }), /prerequisite/);
-  const before = f.hive.tasks.get(f.brain.agent, parent.id);
-  assert.throws(() => f.event(parent, f.brain.agent, { type: 'revise', reason: 'cycle', worker: f.worker.agent.name,
-    contract: { ...f.contract, dependencies: [dependent.id] } }), /dependency cycle/);
-  assert.deepEqual(f.hive.tasks.get(f.brain.agent, parent.id), before);
-  f.event(parent, f.worker.agent, { type: 'accept' });
-  f.event(parent, f.worker.agent, { type: 'result', result: { summary: 'Not reviewed', artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
-  assert.throws(() => f.event(dependent, f.worker.agent, { type: 'accept' }), /prerequisite/);
-  assert.deepEqual(f.hive.tasks.get(f.brain.agent, dependent.id).coordination, { dependencies: [{ taskId: parent.id, status: 'not_complete' }] });
-  f.event(parent, f.brain.agent, { type: 'review', decision: 'accepted', summary: 'Inspected', evidenceSeqs: [] });
-  assert.deepEqual(f.hive.tasks.get(f.brain.agent, dependent.id).coordination, { dependencies: [{ taskId: parent.id, status: 'accepted_complete' }] });
-  f.event(dependent, f.worker.agent, { type: 'accept' });
-  f.event(parent, f.brain.agent, { type: 'revise', reason: 'New contract', worker: f.worker.agent.name, contract: f.contract });
-  assert.throws(() => f.event(dependent, f.worker.agent, { type: 'result', result: { summary: 'Old dependency', artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } }), /prerequisite/);
-  f.event(dependent, f.worker.agent, { type: 'block', needed: 'Prerequisite reopened' });
-});
-
-test('a dependent task is workable once all of its prerequisites are accepted', t => {
-  const f = fixture(t), first = f.assign(), second = f.assign();
-  const dependent = f.assign([first.id, second.id]);
-  assert.throws(() => f.event(dependent, f.worker.agent, { type: 'accept' }), /prerequisite/);
-  f.complete(first); f.complete(second);
-  assert.deepEqual(f.hive.tasks.get(f.worker.agent, dependent.id).coordination!.dependencies.map(item => item.status),
-    ['accepted_complete', 'accepted_complete']);
-  assert.equal(f.complete(dependent).state, 'accepted_complete');
-});
-
-test('dependency views mask inaccessible prerequisite state and bound legacy graph traversal', t => {
-  const f = fixture(t), privateTask = f.assign([], { channel: f.hive.channels.openDm(f.brain.agent, f.worker.agent.name).id });
-  const dependent = f.assign([privateTask.id]);
-  const otherView = f.hive.tasks.get(f.other.agent, dependent.id);
-  assert.deepEqual(otherView.coordination!.dependencies, [{ taskId: privateTask.id, status: 'unavailable' }]);
-  // Seed a legacy-only deep graph without recursively exercising assignment.
-  let previous: string | undefined;
-  for (let i = 0; i <= DEPENDENCY_GRAPH_LIMIT; i++) {
-    const id = randomUUID(), snapshot = { ...dependent, id, contract: { ...f.contract, dependencies: previous ? [previous] : [] } };
-    insertRow(f.hive, 'task_records', { id, channel_id: f.channel.id, worker_id: f.worker.agent.id, dispatch_seq: 0,
-      received_at: null, snapshot: JSON.stringify(snapshot) });
-    previous = id;
-  }
-  assert.throws(() => f.assign([previous!]), /256-task validation budget/);
-});
-
-test('a newly introduced transitive cycle is rejected before the task or messages change', t => {
-  const f = fixture(t), first = f.assign(), second = f.assign([first.id]), third = f.assign([second.id]);
-  const before = f.hive.tasks.get(f.brain.agent, first.id);
-  assert.throws(() => f.event(first, f.brain.agent, { type: 'revise', reason: 'Would close the cycle', worker: f.worker.agent.name,
-    contract: { ...f.contract, dependencies: [third.id] } }), /dependency cycle/);
-  assert.deepEqual(f.hive.tasks.get(f.brain.agent, first.id), before);
 });
 
 test('claim actions are no longer accepted, and a claim event already in a thread stays readable', t => {
@@ -139,6 +78,35 @@ test('claim actions are no longer accepted, and a claim event already in a threa
   // The task itself goes on: the old event neither blocks nor changes it.
   assert.equal(f.event(task, f.worker.agent, { type: 'accept' }).task.state, 'accepted');
   assert.equal(countRows(f.hive, 'task_events'), before + 1);
+});
+
+test('reject is no task action any more (#474), and reject, pause and resume events already in a thread stay readable', t => {
+  const f = fixture(t), task = f.assign();
+  assert.equal(taskEventSchema.safeParse({ requestId: 'r', expectedRevision: 1, action: { type: 'reject', reason: 'Not mine' } }).success, false);
+  assert.throws(() => f.event(task, f.worker.agent, { type: 'reject', reason: 'Not mine' } as never), /Invalid task event/);
+  // A thread written before the removal: a worker's reject, then Human's hard pause, its stop and a resume.
+  const old = [
+    { actorId: f.worker.agent.id, actorRole: 'worker', action: { type: 'reject', reason: 'Not mine' } },
+    { actorId: 'human', actorRole: 'human', action: { type: 'pause', mode: 'hard', reason: 'Hold on' } },
+    { actorId: 'human', actorRole: 'human', action: { type: 'hard_stop_requested' } },
+    { actorId: 'human', actorRole: 'human', action: { type: 'hard_stopped' } },
+    { actorId: 'human', actorRole: 'human', action: { type: 'resume' } },
+  ].map((event, index) => {
+    const messageId = randomUUID(), envelope = { taskId: task.id, channelId: task.channelId, revision: index + 2, contractVersion: 1,
+      actorId: event.actorId, actorRole: event.actorRole, assignerId: f.brain.agent.id, workerId: f.worker.agent.id, action: event.action };
+    insertRow(f.hive, 'messages', { id: messageId, channel_id: task.channelId, thread_id: task.id, author_id: event.actorId,
+      body: `Task ${event.action.type} · ${task.id} · revision ${index + 2} / contract 1`, kind: 'chat', event_type: 'progress',
+      mentions: '[]', recipients: '[]', created_at: Date.now() + index + 1 });
+    insertRow(f.hive, 'task_events', { message_id: messageId, task_id: task.id, actor_id: event.actorId, request_id: `old-${index}`,
+      request_hash: 'h', envelope: JSON.stringify(envelope) });
+    return { messageId, envelope };
+  });
+  f.reopen();
+  const thread = f.hive.messageQueries.listMessages(f.brain.agent, task.channelId, { threadId: task.id, limit: 20 }).messages;
+  for (const { messageId, envelope } of old) assert.deepEqual(thread.find(message => message.id === messageId)!.taskEvent, envelope);
+  const timeline = f.hive.timeline.traceForTask(f.brain.agent, task.id).events.flatMap(event => event.kind === 'message' ? [event.taskAction] : []);
+  assert.deepEqual(timeline, ['assign', 'reject', 'pause', 'hard_stop_requested', 'hard_stopped', 'resume']);
+  assert.equal(f.event(task, f.worker.agent, { type: 'accept' }).task.state, 'accepted', 'the old events neither block nor change the task');
 });
 
 test('separate SQLite processes serialize two task events on one revision with one explicit conflict', { timeout: 30000 }, async t => {

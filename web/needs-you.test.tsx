@@ -34,18 +34,18 @@ const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 const group = (slug: string, patch: Partial<NeedsYouProject> = {}): NeedsYouProject => ({
   project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0, jobs: [],
   rules: { revision: 0, count: 0 },
-  running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
+  running: { tasks: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
 
 test("projects with something waiting get a group, the sidebar's first; those with only running work are named; quiet ones are left out", () => {
-  const view = { projects: [group("quiet"), group("busy", { running: { tasks: 2, paused: 1, brains: 1, workers: 0, checkpoint: null } }),
-    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, paused: 0, brains: 0, workers: 1, checkpoint: null } }),
+  const view = { projects: [group("quiet"), group("busy", { running: { tasks: 2, brains: 1, workers: 0, checkpoint: null } }),
+    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, brains: 0, workers: 1, checkpoint: null } }),
     group("later", { moreQuestions: 1 })] } as NeedsYouView;
   const { shown, runningOnly } = needsYouGroups(view, "current");
   assert.deepEqual(shown.map(entry => entry.project.slug), ["waiting", "later"]);
   assert.deepEqual(runningOnly.map(entry => entry.project.slug), ["current", "busy"]);
-  assert.equal(runningLine(runningOnly[1]!), "2 active tasks · 1 paused · 0 workers and 1 brain online");
+  assert.equal(runningLine(runningOnly[1]!), "2 active tasks · 0 workers and 1 brain online");
   assert.equal(runningLine(runningOnly[0]!), "1 active task · 1 worker and 0 brains online");
-  assert.equal(runningBrief(runningOnly[1]!), "2 active tasks, 1 paused, 1 agent online");
+  assert.equal(runningBrief(runningOnly[1]!), "2 active tasks, 1 agent online");
   assert.deepEqual(needsYouGroups(view, "later").shown.map(entry => entry.project.slug), ["later", "waiting"]);
 });
 
@@ -205,7 +205,7 @@ function seed() {
   const worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const idle = hive.identity.join({ role: "worker", seniority: "mid", terminalSession: "hm-acme-idle" }).agent;
   const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: { objective: "Ship the settings page",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const event = (action: unknown) => hive.tasks.event(worker, task.id, { requestId: randomUUID(),
     expectedRevision: hive.tasks.get(human, task.id).revision, action });
   event({ type: "accept" });
@@ -531,7 +531,7 @@ test("mounted app: a needs-you event that arrives while a snapshot is on its way
   // The first snapshot was computed with 4 items; while it is held, a task blocks and the event says 5.
   await ui.until(() => release !== null && SocketFixture.instances.length > 0, "the first snapshot is on its way");
   const extra = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.worker.name, contract: { objective: "Write the docs",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const step = (action: unknown) => f.hive.tasks.event(f.worker, extra.id, { requestId: randomUUID(),
     expectedRevision: f.hive.tasks.get(f.human, extra.id).revision, action });
   step({ type: "accept" });
@@ -560,7 +560,7 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
   const brain = hive.identity.join({ role: "brain" }).agent, worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: { objective: "Ship the importer",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const asked = hive.questions.ask(worker, { authorization: { action: "push_branch", request: "Push the importer branch" },
     channel: task.channelId, threadId: task.id });
   markInboxRead(hive);

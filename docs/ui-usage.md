@@ -21,10 +21,10 @@ The web UI (in a browser and in Hivemind.app) reports named events of two kinds:
 - **Actions**: `action.…`, counted each time Human starts one. Sending, replying, attaching a file, copying a message
   link, marking unread, answering a question, the For you filters, picking in the quick switcher, opening a search
   result, jumping to unread, opening, closing and reopening DMs, inviting to, archiving and unarchiving channels,
-  pausing, resuming and cancelling tasks, exporting a timeline, launching agents (and whether on a remote host or in
-  Terminal.app), Wake up, editing and removing agents, the Terminals sheet's actions, retrying a host, showing the
-  Hosts log, starting the server, the changes to projects, worker templates, accounts, authorization rules and Needs
-  you settings, and the theme, layout, notification and auto-archive settings.
+  cancelling tasks, exporting a timeline, launching agents (and whether on a remote host or in Terminal.app), Wake up,
+  editing and removing agents, the Terminals sheet's actions, retrying a host, showing the Hosts log, starting the
+  server, the changes to projects, worker templates, accounts, authorization rules and Needs you settings, and the
+  theme, layout, notification and auto-archive settings.
 
 An event is its name and nothing else: no message text, channel, agent, project, task, id or search query. The server
 keeps one count per event name per day (the Mac's local calendar day) and stores only names from the catalog in

@@ -57,7 +57,7 @@ const view = (revision: string, withQuestion = true, withFinished = true): Needs
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0, moreAuthorizations: 0, jobs: [job],
     rules: { revision: 1, count: 2 },
-    running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
+    running: { tasks: 1, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
       objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true,
       task: "Ship the settings page" } },
     items: [

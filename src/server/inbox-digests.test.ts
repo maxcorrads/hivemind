@@ -194,7 +194,7 @@ test("a digest's saved history finds its task thread after a worker replacement 
     extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
   f.hive.projects.updateProject(human, f.brain.agent.project!, { worktree: f.dir });
   f.hive.workerTemplates.create(human, f.brain.agent.projectId!, { slug: "codex", spec });
-  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], dependencies: [], evidenceSeqs: [] };
+  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], evidenceSeqs: [] };
   // A third member of the room does not follow the task to its new channel.
   const bystander = f.hive.identity.join({ role: "worker", seniority: "mid" });
   f.hive.channels.invite(f.brain.agent, f.room.id, [bystander.agent.name]);

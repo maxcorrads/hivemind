@@ -19,7 +19,7 @@ const message = (seq: number, author: Agent, body: string, createdAt: number, pa
   body, kind: "chat", control: null, mentions: [], createdAt, ...patch });
 const envelope: TaskEnvelope = { taskId: "m5", channelId: room.id, revision: 1, contractVersion: 1, actorId: "atlas",
   actorRole: "brain", assignerId: "atlas", workerId: "forge", action: { type: "assign", contract: { objective: "Ship the message stream",
-    scope: ["web"], nonGoals: [], acceptanceCriteria: ["Tests pass"], dependencies: [], evidenceSeqs: [] } } };
+    scope: ["web"], nonGoals: [], acceptanceCriteria: ["Tests pass"], evidenceSeqs: [] } } };
 const messages = [
   message(1, human, "Atlas created #design", at(24 * 60 + 5), { kind: "system" }),
   message(2, atlas, "Yesterday's plan:\n- **grouping**\n- markdown", at(24 * 60)),

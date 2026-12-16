@@ -17,7 +17,7 @@ import { markInboxRead, readValue, updateRows } from "./test-fixtures.ts";
  */
 
 const contract: TaskContract = { objective: "Ship the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Tests pass"],
-  dependencies: [], evidenceSeqs: [] };
+  evidenceSeqs: [] };
 const RULES: AuthorizationRule[] = [
   { action: "merge_pull_request", decision: "ask" },
   { action: "push_branch", decision: "brain" },

@@ -33,11 +33,10 @@ export class JobStore {
       throw new HiveError(403, 'Job belongs to another project');
     const states = this.db.prepare("SELECT json_extract(snapshot,'$.state') AS state FROM task_records WHERE job_id=?")
       .all(id) as { state: string }[];
-    const counts = { total: states.length, completed: 0, cancelled: 0, paused: 0, active: 0 };
+    const counts = { total: states.length, completed: 0, cancelled: 0, active: 0 };
     for (const { state } of states) {
       if (state === 'accepted_complete') counts.completed++;
       else if (state === 'cancelled' || state === 'rejected') counts.cancelled++;
-      else if (state === 'paused') counts.paused++;
       else counts.active++;
     }
     return { id, projectId: row.project_id, brainId: row.brain_id, originMessageId: row.origin_message_id,
@@ -106,7 +105,7 @@ export class JobStore {
     const job = this.get(this.deps.identity.getAgent('human'), record.job_id);
     if (job.closedAt !== null) return;
     const { counts } = job;
-    const state: JobView['state'] = counts.active ? 'active' : counts.paused ? 'paused' :
+    const state: JobView['state'] = counts.active ? 'active' :
       counts.total ? counts.cancelled === counts.total ? 'cancelled' : 'done' : 'active';
     // The job finishes when it becomes done or cancelled: Needs you lists that finish until Human closes the job or
     // sees it (docs/needs-you.md#finished-jobs). A later write while it stays as it was (a launch outcome on a finished
@@ -142,7 +141,7 @@ export class JobStore {
     return this.deps.storage.transaction(() => {
       const job = this.get(actor, id);
       if (job.revision !== expectedRevision) throw new HiveError(409, 'Job changed; refresh its revision');
-      if (job.counts.active || job.counts.paused) throw new HiveError(409, 'Finish or cancel every task before closing the job');
+      if (job.counts.active) throw new HiveError(409, 'Finish or cancel every task before closing the job');
       if (job.closedAt === null) {
         this.db.prepare("UPDATE jobs SET state=?,closed_at=?,updated_at=?,revision=revision+1 WHERE id=?")
           .run(job.counts.cancelled === job.counts.total && job.counts.total > 0 ? 'cancelled' : 'done', Date.now(), Date.now(), id);

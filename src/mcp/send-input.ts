@@ -23,7 +23,6 @@ export const sendToolSchema = z.looseObject({
   attachmentIds: attachmentIdsSchema.optional(),
   recipients: memberNamesSchema.min(1).optional().describe(PARAM_DESCRIPTIONS.recipients),
   eventType: z.enum(MESSAGE_EVENT_TYPES).optional().describe(PARAM_DESCRIPTIONS.eventType),
-  traceId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.traceId),
   causeMessageId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.causeMessageId),
 }).superRefine((input, ctx) => {
   if (Object.hasOwn(input, "path"))

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
 import {
   existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
@@ -7,13 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
-import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { FOLDER_MARKER, MANIFEST, backupsFolder, canBackUp, runBackup } from "./backup.ts";
 import { Hive } from "./hive.ts";
 import { InstanceLockError, acquireInstanceLock } from "./instance-lock.ts";
 import { LATEST_VERSION } from "./migrations/index.ts";
 import { moveAll, restoreCommand, runRestore } from "./restore.ts";
-import { countRows, findRow, listRows } from "./test-fixtures.ts";
+import { countRows } from "./test-fixtures.ts";
 
 // `hivemind restore` (docs/storage-and-backup.md#restoring-an-automatic-backup), each test in a temporary home.
 const skip = canBackUp ? false : "this Node.js has no node:sqlite backup()";
@@ -139,92 +137,4 @@ test("a restore refuses a running server, an incomplete backup and a newer schem
   assert.equal(existsSync(path.join(backupsFolder(f.home), FOLDER_MARKER)) ? readdirSync(backupsFolder(f.home))
     .filter(name => name.startsWith("before-restore-")).length : 0, 0);
   assert.throws(() => restoreCommand([], { home: f.home, out: () => {} }), /Usage: hivemind restore/);
-});
-
-const spec: WorkerTemplateSpec = { label: "Worker", description: "Task worker", software: "codex2", model: "", effort: "",
-  extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 3, enabled: true };
-const contract = { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] };
-const URL = "http://127.0.0.1:7480";
-/** Queued or dispatched launcher commands; `sealed: false`, those with no payload. */
-const pendingCommands = (hive: Hive, sealed = true) => listRows(hive, "launcher_commands")
-  .filter(row => (row.state === "queued" || row.state === "dispatched") && (row.payload !== "") === sealed).length;
-
-test("into an empty data folder, the launches and closes waiting at backup time are settled and the hive works on", { skip }, async t => {
-  const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "hive-restore-launches-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const home = path.join(root, "old", ".hivemind");
-  const hive = new Hive(path.join(home, "hive.db"), { routineBatchMs: 0 });
-  const human = hive.identity.getAgent("human");
-  const project = hive.projects.createProject(human, { name: "Project", slug: "project", worktree: root });
-  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
-  hive.workerTemplates.create(human, project.id, { slug: "worker", spec });
-  const launched = () => {
-    const requested = hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: "worker", contract });
-    const launch = hive.launcherQueue.next(URL);
-    assert.ok(launch && launch.kind === "launch");
-    hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
-    const worker = hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] });
-    return { task: requested.task.id, worker };
-  };
-  const control = (task: string, action: unknown) => hive.tasks.control(human, task,
-    { requestId: randomUUID(), expectedRevision: hive.tasks.get(human, task).revision, action });
-  const hardPause = (task: string) => {
-    const paused = control(task, { type: "pause", mode: "hard" });
-    hive.tasks.sweepHardPauses(paused.task.pause!.graceUntil!);
-  };
-  const a = launched();
-  const b = launched();
-  // A: hard-paused, closed, its resume handed to Server.app (dispatched) when the backup is taken.
-  hardPause(a.task);
-  const close = hive.launcherQueue.next(URL);
-  assert.ok(close && close.kind === "kill");
-  hive.launcherQueue.result(close.id, { status: "killed" });
-  const resume = control(a.task, { type: "resume" }).task.pause!.resumeRequestId!;
-  const resuming = hive.launcherQueue.next(URL);
-  assert.ok(resuming && resuming.kind === "launch" && resuming.requestId === resume);
-  // B: hard-paused, its session close queued. C: a new worker's launch queued.
-  hardPause(b.task);
-  const c = hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: "worker", contract });
-  assert.equal(pendingCommands(hive), 3);
-  const bSession = findRow(hive, "launch_requests", { agent_id: b.worker.agent.id })!.session as string;
-  const backup = await runBackup({ home, pauseMs: 0 });
-  assert.equal(backup.status, "ok");
-  if (backup.status !== "ok") return;
-  hive.close();
-
-  // Another Mac: an empty data folder, with no launcher-queue.key.
-  const restoredHome = path.join(root, "new", ".hivemind");
-  const out: string[] = [];
-  assert.equal(restoreCommand([backup.folder], { home: restoredHome, out: line => out.push(line) }), 0);
-  assert.match(out.join("\n"), /3 launch or close commands waiting at backup time/);
-  assert.ok(existsSync(path.join(restoredHome, "launcher-queue.key")), "a new key");
-  // The server starts on it.
-  const restored = new Hive(path.join(restoredHome, "hive.db"), { routineBatchMs: 0 });
-  t.after(() => restored.close());
-  const rhuman = restored.identity.getAgent("human");
-  // C failed where its brain sees it, and its reserved worker is gone.
-  assert.equal(findRow(restored, "launch_requests", { task_id: c.task.id })?.state, "failed");
-  assert.notEqual(restored.identity.getAgent(c.worker.id).archivedAt, undefined);
-  // A's resume failed, and the session it may have started gets a close, as a failed launch's does.
-  assert.equal(restored.launcherQueue.get(resume).state, "failed");
-  const task = restored.tasks.get(rhuman, a.task);
-  assert.equal(task.state, "paused");
-  assert.equal(task.pause?.resumeRequestId, undefined);
-  // That close and B's are queued under the new key, and go out to Hivemind Server.app as before.
-  const kills: string[] = [];
-  for (let command = restored.launcherQueue.next(URL); command?.kind === "kill"; command = restored.launcherQueue.next(URL)) {
-    kills.push(command.session);
-    restored.launcherQueue.result(command.id, { status: "killed" });
-  }
-  assert.deepEqual(kills.sort(), [resuming.session, bSession].sort());
-  assert.ok(restored.tasks.get(rhuman, b.task).pause?.closedAt, "B's hard pause completed");
-  // A can be resumed again; the new resume goes out sealed with the new key.
-  const again = restored.tasks.control(rhuman, a.task,
-    { requestId: randomUUID(), expectedRevision: restored.tasks.get(rhuman, a.task).revision, action: { type: "resume" } });
-  assert.ok(again.task.pause?.resumeRequestId);
-  const relaunch = restored.launcherQueue.next(URL);
-  assert.ok(relaunch && relaunch.kind === "launch" && relaunch.requestId === again.task.pause!.resumeRequestId);
-  assert.equal(pendingCommands(restored, false), 0);
-  const channel = restored.channels.listChannels(rhuman)[0]!;
-  assert.ok(restored.messages.postMessage(rhuman, { channel: channel.id, body: "after the restore" }).seq > 0);
 });

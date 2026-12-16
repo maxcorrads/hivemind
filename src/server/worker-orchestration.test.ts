@@ -12,7 +12,7 @@ const spec = (cap = 1): WorkerTemplateSpec => ({ label: "Codex", description: "I
   model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation",
   maxConcurrent: cap, enabled: true });
 const contract = (objective = "Build a settings view") => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["View works"],
-  dependencies: [], evidenceSeqs: [] });
+  evidenceSeqs: [] });
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
 
 function fixture(t: TestContext, cap = 1) {

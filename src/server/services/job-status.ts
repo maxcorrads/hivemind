@@ -107,7 +107,7 @@ export class JobStatusService {
 
   private openTask(row: TaskRow, lookup: AgentLookup, name: (id: string, fallback: string) => string): JobTaskStatus | null {
     const task = JSON.parse(row.snapshot) as TaskSnapshot;
-    const phase = jobTaskPhase(task.state, Boolean(lookup(task.workerId)?.pending), Boolean(task.pause?.resumeRequestId));
+    const phase = jobTaskPhase(task.state, Boolean(lookup(task.workerId)?.pending));
     if (!phase) return null;
     const checkpoint = task.checkpoint, worker = { id: task.workerId, name: name(task.workerId, task.workerName) };
     return { id: task.id, channelId: row.channel_id, objective: task.contract.objective, worker, phase,
@@ -134,7 +134,7 @@ export class JobStatusService {
     const task = JSON.parse(row.snapshot) as TaskSnapshot;
     // Whether the worker still waits for its launch matters only to a task sent to it.
     const pending = (task.state === "sent" || task.state === "delivered") && Boolean(this.deps.identity.findAgent(task.workerId)?.pending);
-    const open = jobTaskPhase(task.state, pending, Boolean(task.pause?.resumeRequestId));
+    const open = jobTaskPhase(task.state, pending);
     const phase: Phase | null = jobTaskOutcome(task.state) ?? open;
     if (!phase) return;
     const shown = JSON.stringify(open === null ? [phase] : [phase, task.workerId, task.contractVersion, task.checkpoint?.version ?? 0,
@@ -158,44 +158,37 @@ export class JobStatusService {
   /**
    * When an open task entered `phase`, from its history, for a task the status has not followed yet (opened before
    * migration 64, or linked to its job later): its events other than checkpoints replayed, keeping the first of those
-   * that leave the phase as it was (another block, a retried stop, a relaunch). A pause with no event (migrated from a
-   * room) counts from its own time; a task sent to a worker that joined later, from that join.
+   * that leave the phase as it was (another block, a relaunch); a task sent to a worker that joined later, from that
+   * join.
    */
   private enteredAt(task: TaskSnapshot, phase: JobTaskPhase): number {
     const events = this.db.prepare(`SELECT e.request_id, json_extract(e.envelope,'$.action') AS action, m.created_at AS at
       FROM task_events e JOIN messages m ON m.id = e.message_id
       WHERE e.task_id = ? AND ${NOT_CHECKPOINT} ORDER BY e.rowid`).all(task.id) as Array<{ request_id: string; action: string; at: number }>;
-    let state: TaskState | null = null, previous: TaskState | null = null, soft = false, resuming = false;
+    let state: TaskState | null = null;
     let current: Phase | null = null, since: number | null = null;
     for (const event of events) {
       const action = JSON.parse(event.action) as { type: string; decision?: string; mode?: string; state?: string };
       switch (action.type) {
-        case "assign": case "revise": state = "sent"; resuming = false; break;
+        case "assign": case "revise": state = "sent"; break;
         case "accept": state = "accepted"; break;
         case "reject": state = "rejected"; break;
         case "block": state = "blocked"; break;
         case "result": state = "result_submitted"; break;
         case "review": state = action.decision === "accepted" ? "accepted_complete" : "changes_requested"; break;
-        case "cancel": state = "cancelled"; resuming = false; break;
-        case "pause":
-          // A retried stop of a hard pause writes another pause: the task stays paused since the first.
-          if (state !== "paused") { previous = state; state = "paused"; soft = action.mode === "soft"; resuming = false; }
-          break;
-        case "resume":
-          if (state === "paused") { if (soft) state = previous; else resuming = true; }
-          break;
+        case "cancel": state = "cancelled"; break;
+        // A pause or resume from before #474, and a hard pause's resume launch, change no phase now.
         case "launch":
-          if (event.request_id.endsWith(".resume.launched")) { if (state === "paused") state = previous; resuming = false; }
-          else if (/\.resume\.(?:failed|expired)$/.test(event.request_id)) resuming = false;
-          else if (!event.request_id.includes(".relaunch.") && action.state !== "launched" && state && !jobTaskOutcome(state)) state = "cancelled";
+          if (!event.request_id.includes(".relaunch.") && !event.request_id.includes(".resume.") && action.state !== "launched" && state &&
+            !jobTaskOutcome(state)) state = "cancelled";
           break;
       }
-      const next = state && (jobTaskOutcome(state) ?? jobTaskPhase(state, false, resuming));
+      const next = state && (jobTaskOutcome(state) ?? jobTaskPhase(state, false));
       if (next !== current) { current = next; since = event.at; }
     }
     // Whether the worker had joined is not in the events: a task sent to it replays as not accepted yet.
-    const replayed = phase === "launching" && task.state !== "paused" ? "assigned" : phase;
-    if (since === null || current !== replayed) return phase === "paused" && task.pause ? task.pause.requestedAt : task.updatedAt;
+    const replayed = phase === "launching" ? "assigned" : phase;
+    if (since === null || current !== replayed) return task.updatedAt;
     if (phase !== "assigned") return since;
     const joined = this.db.prepare("SELECT MAX(at) AS at FROM agent_lifecycle_events WHERE agent_id = ? AND kind = 'joined'")
       .get(task.workerId) as { at: number | null };

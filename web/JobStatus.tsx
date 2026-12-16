@@ -8,10 +8,10 @@ import { api } from "./api.ts";
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const PHASE_TONE: Record<JobTaskPhase, string> = {
-  launching: "muted", assigned: "muted", working: "accent", blocked: "warn", review: "ok", paused: "warn",
+  launching: "muted", assigned: "muted", working: "accent", blocked: "warn", review: "ok",
 };
 /** The phases a one-line summary counts, the ones that need Human's eye first. */
-const LINE_ORDER: JobTaskPhase[] = ["blocked", "review", "working", "launching", "assigned", "paused"];
+const LINE_ORDER: JobTaskPhase[] = ["blocked", "review", "working", "launching", "assigned"];
 
 /** How long a task has been in its phase: "under a minute", "12m", "3h", "2d". */
 export function phaseAge(since: number, now = Date.now()): string {

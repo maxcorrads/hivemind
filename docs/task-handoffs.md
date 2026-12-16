@@ -28,8 +28,6 @@ Use an actual task UUID. Only its current worker can checkpoint, after accepting
 its contract. The event increments task revision and checkpoint version, but not
 contract version, receipt or task lifecycle state. Its objective, worktree, branch,
 worker, saved task state and message/sequence references are stamped by the server.
-Checkpoints are also permitted while a task is paused: saving a handoff
-is not permission to continue implementation, and is not confirmation of stopping.
 
 The latest checkpoint is pinned in `get_task` and the Human thread card. Earlier
 ones remain readable task messages with their checkpoint version; the pinned
