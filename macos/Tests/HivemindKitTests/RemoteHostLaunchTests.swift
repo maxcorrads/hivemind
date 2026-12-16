@@ -911,7 +911,7 @@ struct RemoteHostLaunchTests {
     try #require(fd >= 0)
     defer { close(fd) }
     try #require(flock(fd, LOCK_EX) == 0)
-    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "")
     try r.logInCodex(".codex")
     await r.h.start()
     let (transport, connection) = await r.h.client()
@@ -941,7 +941,7 @@ struct RemoteHostLaunchTests {
     try #require(fd >= 0)
     defer { close(fd) }
     try #require(flock(fd, LOCK_EX) == 0)
-    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "", shadowPath: "", command: wrapper)
+    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "", command: wrapper)
     try r.logInCodex(".codex")
     await r.h.start()
     let (transport, connection) = await r.h.client()
@@ -968,7 +968,7 @@ struct RemoteHostLaunchTests {
     let started = try #require(ClaudeLiveSessions.systemProcessStart(getpid()))
     let record: [String: Any] = ["pid": Int(getpid()), "sessionId": session, "procStart": started, "pidDomain": "darwin", "cwd": r.project]
     try JSONSerialization.data(withJSONObject: record).write(to: URL(fileURLWithPath: sessions + "/\(getpid()).json"))
-    let account = LaunchAccount(id: "claude-main", driver: .claude, label: "Claude", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "claude-main", driver: .claude, label: "Claude", homePath: "")
     await r.h.start()
     let (transport, connection) = await r.h.client()
     await r.h.send(connection, .launch([try r.launch(command: "claude --resume \(session)", account: account)]))
@@ -983,37 +983,56 @@ struct RemoteHostLaunchTests {
       message: "launches[0].account: `\(r.project)/.claude/settings.local.json` sets `anthropic_api_key`, which overrides the account `Claude`. Remove it from that file.")]))
   }
 
-  @Test func aShadowAccountIsLinkedOnTheHostByTheSameSteps() async throws {
+  @Test func aSessionLiveOnTheHostUnderAFolderSharingTheTranscriptsIsHeld() async throws {
+    // A former shadow account there (#475): its folder's `projects` still links to its tree's.
     let r = try RemoteFixture()
     defer { r.remove() }
-    let shared = r.home + "/.codex", shadow = r.home + "/.codex-work"
-    for folder in [shared + "/sessions", shadow] { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
-    try Data("model = \"gpt\"\n".utf8).write(to: URL(fileURLWithPath: shared + "/config.toml"))
-    r.h.shadowHomes = FileShadowHomes()
-    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "", shadowPath: "~/.codex-work")
+    let session = "11111111-2222-4333-8444-555555555555"
+    let tree = r.home + "/.claude", former = r.home + "/.claude-work"
+    try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: former, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: former + "/projects", withDestinationPath: tree + "/projects")
+    let started = try #require(ClaudeLiveSessions.systemProcessStart(getpid()))
+    let record: [String: Any] = ["pid": Int(getpid()), "sessionId": session, "procStart": started, "pidDomain": "darwin", "cwd": r.project]
+    func live(in folder: String) throws {
+      try FileManager.default.createDirectory(atPath: folder + "/sessions", withIntermediateDirectories: true)
+      try JSONSerialization.data(withJSONObject: record).write(to: URL(fileURLWithPath: folder + "/sessions/\(getpid()).json"))
+    }
+    let primary = LaunchAccount(id: "claude-main", driver: .claude, label: "Claude", homePath: "")
+    let work = LaunchAccount(id: "claude-work", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    try live(in: former)
+    await r.h.send(connection, .launch([try r.launch(command: "claude --resume \(session)", account: primary)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
+      message: "launches[0].command: Claude session `\(session)` is already open in another process on Build Mac (account `\(former)`).")]))
+    try FileManager.default.removeItem(atPath: former + "/sessions")
+    try live(in: tree)
+    await r.h.send(connection, .launch([try r.launch(command: "claude --resume \(session)", account: work)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
+      message: "launches[0].command: Claude session `\(session)` is already open in another process on Build Mac (account `\(tree)`).")]))
+  }
+
+  @Test func aCodexAccountOnAHostRunsUnderItsOwnHomeThere() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    let home = r.home + "/.codex-work"
+    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "~/.codex-work")
+    try r.logInCodex(".codex-work")
     await r.h.start()
     let (transport, connection) = await r.h.client()
     await r.h.send(connection, .launch([try r.launch(account: account)]))
-    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
-      message: "launches[0].account: `\(shadow)` has no login yet. Run `mkdir -p '\(shadow)' && CODEX_HOME='\(shadow)' CODEX_SQLITE_HOME='\(shared)' codex -c cli_auth_credentials_store=file login` to log in.")]))
-    #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: shadow + "/sessions")) == nil, "a refused shadow is not linked")
-
-    try r.logInCodex(".codex-work")
-    await r.h.send(connection, .launch([try r.launch(account: account)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
-    for name in ["sessions", "config.toml", "thread-writer-locks"] {
-      #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: shadow + "/" + name)) == shared + "/" + name, "\(name)")
-    }
-    #expect(mode(shared + "/thread-writer-locks") == 0o700, "made in the home first, as here")
+    #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: home + "/sessions")) == nil, "nothing is linked")
     let file = try #require(r.launchFiles().first)
-    #expect(r.read(file) == "CODEX_HOME=\(shadow)\nCODEX_SQLITE_HOME=\(shared)\n", "the account's paths are the host's")
+    #expect(r.read(file) == "CODEX_HOME=\(home)\n", "the account's path is the host's")
   }
 
   @Test func aClaudeLaunchOnAHostGetsTheStatusLineTapThere() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
     r.h.claudeTap = ClaudeStatusTap(folder: r.ssh.root.appendingPathComponent("this mac accounts"))
-    let account = LaunchAccount(id: "claude-work", driver: .claude, label: "Claude work", homePath: "~/.claude-work", shadowPath: "")
+    let account = LaunchAccount(id: "claude-work", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
     try r.logInClaude(".claude-work/.claude.json")
     await r.h.start()
     let (transport, connection) = await r.h.client()

@@ -10,6 +10,7 @@ import { createRealtimeStream } from "../shared/realtime-client.ts";
 import { Hive } from "./hive.ts";
 import type { HiveEvents } from "./hive-events.ts";
 import { createApps } from "./app.ts";
+import { forOpenPagesTask } from "./open-pages.ts";
 import { LocalHumanAuth, isAgentListenerPath } from "./local-auth.ts";
 import { acquireInstanceLock } from "./instance-lock.ts";
 import { hiveHome } from "./paths.ts";
@@ -169,7 +170,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   };
   const forwarders = FORWARDED_EVENTS.map(type => [type, (payload: unknown) => {
     const outgoing = type === "agent" ? { ...(payload as import("../shared/types.ts").Agent),
-      activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) } : payload;
+      activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) }
+      : type === "task" ? forOpenPagesTask(payload as import("../shared/tasks.ts").TaskSnapshot) : payload;
     emit(type, outgoing);
     if (type === "task" || type === "channel-archive" || type === "project")
       hive.bus.emit("agent-work", { agentWork: hive.tasks.workStatus() });
@@ -195,7 +197,6 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   const sweep = setInterval(() => {
     runWork("presence sweep", () => hive.identity.sweepPresence());
     runWork("launch queue sweep", () => hive.launcherQueue.sweepExpired());
-    runWork("hard pause sweep", () => hive.tasks.sweepHardPauses());
     runWork("activity sweep", () => hive.activity.sweep());
     escalateRequests();
     refreshNeedsYou();

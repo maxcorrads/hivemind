@@ -196,7 +196,7 @@ test("a grouped follow-up has no header; the Thread line appears only when there
 test("task messages render as compact cards with the raw text behind Contract details", () => {
   const envelope: TaskEnvelope = { taskId: "3f2a9c1e-0000-4000-8000-000000000000", channelId: "c1", revision: 1, contractVersion: 1,
     actorId: "b", actorRole: "brain", assignerId: "b", workerId: "w", action: { type: "assign", contract: {
-      objective: "Ship the <b>stream</b>", scope: ["web"], nonGoals: [], acceptanceCriteria: ["Tests pass"], dependencies: [], evidenceSeqs: [],
+      objective: "Ship the <b>stream</b>", scope: ["web"], nonGoals: [], acceptanceCriteria: ["Tests pass"], evidenceSeqs: [],
     } } };
   const task = renderToStaticMarkup(<Msg m={message({ taskEvent: envelope, body: taskBody(envelope) })} replies={0}
     taskRoute="Atlas → Forge" onThread={() => undefined} />);
@@ -257,7 +257,7 @@ test("the hover toolbar replies in thread, copies a thread link and marks unread
 });
 
 test("reactions show read-only, with their counts; a message without actions has no toolbar (#476)", () => {
-  const m = message({ reactions: [{ emoji: "👍", count: 2 }, { emoji: "🎉", count: 1, mine: true }, { emoji: "👀", count: 0 }] });
+  const m = message({ reactions: [{ emoji: "👍", count: 2 }, { emoji: "🎉", count: 1 }, { emoji: "👀", count: 0 }] });
   const html = renderToStaticMarkup(<Msg m={m} replies={0} actions />);
   assert.match(html, /<div class="reacts"><span class="react">👍<em>2<\/em><\/span><span class="react">🎉<em>1<\/em><\/span><\/div>/);
   assert.doesNotMatch(html, /aria-pressed|class="react mine"/);

@@ -62,7 +62,6 @@ export type PostMessageInput = {
   threadId?: string | null;
   kind?: Message["kind"];
   eventType?: Message["eventType"];
-  traceId?: string;
   causeMessageId?: string;
   attachmentIds?: string[];
   recipients?: string[];
@@ -103,8 +102,8 @@ type CoordinationWriter<K extends "insertCoordinationMessage"> = { readonly mess
 export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
   Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage"> & {
     readonly messages: Pick<MessageService, "moveTaskThread">;
-    readonly launcherQueue: Pick<LauncherQueue, "createResume" | "boundTaskId">;
-    readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask" | "stopForHardPause" | "retryHardStop">;
+    readonly launcherQueue: Pick<LauncherQueue, "boundTaskId">;
+    readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask">;
     readonly jobs?: { syncForTask(taskId: string): void };
     readonly channels: { openDm(actor: Agent, otherName: string): Channel };
     readonly messageQueries: Pick<MessageQueries, "hasNewerInThread">;

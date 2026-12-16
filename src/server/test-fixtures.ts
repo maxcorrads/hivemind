@@ -130,7 +130,7 @@ export function searchIndexSeqs(owner: DbOwner, match: string): number[] {
     .map(row => Number(row.rowid));
 }
 
-/** Empties the search index and marks every message as waiting for the backfill, as migration 58 leaves an upgraded hive. */
+/** Empties the search index and marks every message as waiting for the backfill, as migration 68 leaves an upgraded hive. */
 export function resetSearchIndex(owner: DbOwner): void {
   const db = dbOf(owner);
   db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('delete-all'); DELETE FROM message_search_backfill");
@@ -314,12 +314,15 @@ export function seedAgedInboxReceipts(owner: DbOwner, agentId: string, sessionId
  * Marks the database as a pre-migration (legacy) hive, so the next Hive reruns the
  * whole idempotent baseline. Use it after reshaping a schema into a legacy layout.
  * Every legacy hive also has the thread statuses that drop_thread_status and the Telegram
- * tables that drop_telegram remove later: a current hive gets them back, empty, in the
- * shape the project-storage schema left them.
+ * tables that drop_telegram remove later, and the channel read cursors (`reads`) that
+ * drop_unused_configuration removes: a current hive gets them back, empty, in the shape
+ * the project-storage schema left them.
  */
 export function markLegacyStorage(owner: DbOwner, version = LEGACY_PROJECT_STORAGE_VERSION): void {
   dbOf(owner).exec(`
     CREATE TABLE IF NOT EXISTS threads (id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, status TEXT);
+    CREATE TABLE IF NOT EXISTS reads (agent_id TEXT NOT NULL, channel_id TEXT NOT NULL, last_read_seq INTEGER NOT NULL,
+      PRIMARY KEY (agent_id, channel_id));
     CREATE TABLE IF NOT EXISTS telegram_topics (channel_id TEXT PRIMARY KEY, telegram_thread_id INTEGER NOT NULL, telegram_chat_id INTEGER);
     CREATE TABLE IF NOT EXISTS telegram_out (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, seq INTEGER NOT NULL,
       channel_id TEXT NOT NULL, thread_id TEXT, PRIMARY KEY (telegram_chat_id, telegram_message_id));

@@ -3,12 +3,12 @@ import type { DatabaseSync } from "node:sqlite";
 /**
  * Indexes for the statements the server runs most (#478), measured on a copy of a real hive.
  *
- * - `task_open`: the few unfinished tasks, newest first, for the agents' work status, Needs you, the hard-pause sweep
+ * - `task_open`: the few unfinished tasks, newest first, for the agents' work status, Needs you
  *   and every open-task check. Its WHERE is `OPEN_TASK_SQL` (services/rows.ts): SQLite uses a partial index only in a
  *   query that contains its WHERE term, so the two must stay identical.
  * - `idx_task_updated_page` gains `channel_id`: the Tasks page walks it newest first and stops at its limit (task-views),
  *   so a project with few tasks is told from the index alone, without reading each task's row.
- * - `idx_launcher_commands_request`: a launch request's newest kill command (task views, agent management), which
+ * - `idx_launcher_commands_request`: a launch request's newest kill command (agent management), which
  *   otherwise scans the command log.
  * - `idx_agents_token`, `idx_agents_live`: the live agents only, for each authenticated request and the roster, which
  *   no longer read every archived worker. `idx_agents_lname`: a name looked up without case.

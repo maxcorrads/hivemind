@@ -20,6 +20,7 @@ import { lastConversations } from "./cli-conversations.ts";
 import { sendAgentMessage } from './agent-send.ts';
 import { parseByteRange } from "./byte-range.ts";
 import { workLabel, type DiagnosticsSnapshot } from "./diagnostics.ts";
+import { forOpenPagesNeedsYou, forOpenPagesTask } from "./open-pages.ts";
 
 export type AppHooks = {
   /** Trusted listener origin for launched agents' MCP clients, never proxy/request headers. */
@@ -141,7 +142,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       .map(agent => ({ id: agent.id, name: agent.name,
         worktree: agent.projectId ? hive.projects.getProject(agent.projectId).worktree ?? null : null }));
     // Each conversation names the accounts whose folder holds it (docs/accounts.md#resuming-a-conversation).
-    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath, shadowPath }) => ({ id, driver, homePath, shadowPath }));
+    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath }) => ({ id, driver, homePath }));
     // `since` (Unix ms) looks further back than the last week: restart recovery, for sessions that ran long.
     const since = Number(c.req.query("since"));
     return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
@@ -173,8 +174,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ ok: true, name: agent.name });
   });
   ui.get('/agents/:id/overview', c => c.json(hive.management.overview(hive.identity.getAgent('human'), c.req.param('id'))));
-  ui.patch('/agents/:id/identity', async c => c.json(hive.management.editIdentity(hive.identity.getAgent('human'),
-    c.req.param('id'), await requestJson(c.req.raw))));
   ui.get('/agents/:id/remove-impact', c => c.json(hive.management.removeImpact(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/agents/:id/remove', async c => c.json({ agent: hive.management.remove(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw)) }));
@@ -200,10 +199,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/jobs/seen', async c => {
     hive.needsYou.markJobsSeen(hive.identity.getAgent('human'), await requestJson(c.req.raw));
     return c.json({ ok: true });
-  });
-  ui.post('/jobs/:id/close', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ job: hive.jobs.close(hive.identity.getAgent('human'), c.req.param('id'), body.expectedRevision) });
   });
   // Human saw a finished job: its finish leaves Needs you (docs/needs-you.md#finished-jobs).
   ui.post('/jobs/:id/seen', async c => {
@@ -270,7 +265,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       cursors: listed.cursors, replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
       firstUnreadSeq: threadId ? undefined : hive.reads.firstUnreadSeq(human, ch.id),
       settledThreadIds: threadId ? undefined : hive.reads.settledThreads(roots),
-      task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });
+      task: threadId && hive.tasks.has(threadId) ? forOpenPagesTask(hive.tasks.view(human, threadId)) : undefined });
   });
   ui.get('/channels/:id/tasks', c => c.json(hive.tasks.listForChannel(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
@@ -279,7 +274,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), false)));
   // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
-  ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
+  ui.get('/needs-you', c => c.json(forOpenPagesNeedsYou(hive.needsYou.view(hive.identity.getAgent('human')))));
   ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
     await requestJson(c.req.raw)) }));
   // Supervision statistics (docs/supervision.md): what one click of Wake up came to, and the statistics themselves.
@@ -358,7 +353,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw), channel = hive.channels.getChannel(c.req.param('id'));
     const originalBody = String(body.body ?? ''), threadId = body.threadId ?? null;
     const messageInput = { channel: channel.id, body: originalBody, requestId: body.requestId, threadId,
-      eventType: body.eventType, traceId: body.traceId, causeMessageId: body.causeMessageId, recipients: body.recipients,
+      eventType: body.eventType, causeMessageId: body.causeMessageId, recipients: body.recipients,
       attachmentIds: Array.isArray(body.attachmentIds) ? body.attachmentIds.map(String) : undefined };
     return c.json({ message: hive.messages.postMessage(human, messageInput) });
   });
@@ -385,7 +380,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       return c.json(hive.questions.answer(human, id, body));
     } catch (error) {
       // Answered elsewhere, or closed: the refusal carries the set as it stands now, so the card shows it at once.
-      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id], human.id)[0] : undefined;
+      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id])[0] : undefined;
       if (message?.questionSet) return c.json({ error: (error as HiveError).message, message }, 409);
       throw error;
     }
@@ -397,14 +392,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/read', async c => {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw);
-    if (body.messageSeqs !== undefined) hive.reads.markMessagesRead(human, String(body.channelId), body.messageSeqs, body.threadId ?? null);
-    else {
-      const seq = Number(body.seq);
-      if (!Number.isSafeInteger(seq) || seq < 1) throw new HiveError(400, 'Invalid read-through sequence');
-      const channel = hive.channels.getChannel(String(body.channelId));
-      if (seq > hive.messageQueries.latestSeq(channel.id)) throw new HiveError(400, 'Read-through sequence is beyond the channel history');
-      hive.reads.markRead(human, channel.id, seq);
-    }
+    hive.reads.markMessagesRead(human, String(body.channelId), body.messageSeqs, body.threadId ?? null);
     return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
   });
   ui.post('/unread', async c => {
@@ -588,7 +576,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.needsYou.refresh();
     return c.json({ ok: true });
   });
-  agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
   app.route('/api/ui', ui); app.route('/api/agent', agent);
   // What a remote host reaches: the agent API (join and claim included) and the health check `hivemind doctor` reads.

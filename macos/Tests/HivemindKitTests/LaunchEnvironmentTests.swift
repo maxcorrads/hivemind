@@ -180,10 +180,9 @@ struct LaunchEnvironmentWireTests {
 struct LaunchEnvironmentFileTests {
   let tmux = TmuxCommand(executable: "/opt/homebrew/bin/tmux", configPath: "/Users/me/Library/Application Support/Hivemind/tmux.conf")
 
-  @Test func theFileHoldsOneLinePerVariableEnvironmentFirst() throws {
-    let bytes = LaunchSecretStore.contents(environment: environment(["B": awkward, "A": "", "C": "  x  "]),
-                                           templateSecrets: ["TOOL_TOKEN": "sk-test"])
-    #expect(String(decoding: bytes, as: UTF8.self) == "A=\nB=\(awkward)\nC=  x  \nTOOL_TOKEN=sk-test\n")
+  @Test func theFileHoldsOneLinePerVariableSortedByName() throws {
+    let bytes = LaunchSecretStore.contents(environment: environment(["B": awkward, "A": "", "C": "  x  "]))
+    #expect(String(decoding: bytes, as: UTF8.self) == "A=\nB=\(awkward)\nC=  x  \n")
     #expect(LaunchSecretStore.contents(environment: nil).isEmpty)
   }
 

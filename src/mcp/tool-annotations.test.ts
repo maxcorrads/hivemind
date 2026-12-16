@@ -32,7 +32,7 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const brain = hive.identity.join({ role: 'brain', project: 'acme' });
   const worker = hive.identity.join({ role: 'worker', seniority: 'mid', project: 'acme' });
   const task = hive.tasks.assign(brain.agent, { requestId: 'read-only-fixture', worker: worker.agent.name,
-    contract: { objective: 'Read the fixture', scope: [], nonGoals: [], acceptanceCriteria: ['Read'], dependencies: [], evidenceSeqs: [] } }).task;
+    contract: { objective: 'Read the fixture', scope: [], nonGoals: [], acceptanceCriteria: ['Read'], evidenceSeqs: [] } }).task;
   const message = hive.messages.postMessage(brain.agent, { channel: task.channelId, body: 'Something to read' });
   // Rules at revision 1, which the worker has read in its orders: a row a read by another agent must leave alone.
   hive.authorization.update(hive.identity.getAgent('human'), brain.agent.projectId!, { expectedRevision: 0,

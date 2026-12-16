@@ -16,7 +16,7 @@ function fixture(t: TestContext) {
   t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const contract = { objective: 'Finish the parser', scope: ['parser'], nonGoals: ['No deployment'],
-    acceptanceCriteria: ['A regression reproduces the bug'], dependencies: [], evidenceSeqs: [],
+    acceptanceCriteria: ['A regression reproduces the bug'], evidenceSeqs: [],
     worktree: 'worktrees/parser', branch: 'fix/parser' };
   const assign = (channel?: string) => hive.tasks.assign(brain.agent,
     { requestId: `assign-${++sequence}`, worker: worker.agent.name, contract, ...(channel ? { channel } : {}) });

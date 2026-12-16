@@ -34,18 +34,18 @@ const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 const group = (slug: string, patch: Partial<NeedsYouProject> = {}): NeedsYouProject => ({
   project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0, jobs: [],
   rules: { revision: 0, count: 0 },
-  running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
+  running: { tasks: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
 
 test("projects with something waiting get a group, the sidebar's first; those with only running work are named; quiet ones are left out", () => {
-  const view = { projects: [group("quiet"), group("busy", { running: { tasks: 2, paused: 1, brains: 1, workers: 0, checkpoint: null } }),
-    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, paused: 0, brains: 0, workers: 1, checkpoint: null } }),
+  const view = { projects: [group("quiet"), group("busy", { running: { tasks: 2, brains: 1, workers: 0, checkpoint: null } }),
+    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, brains: 0, workers: 1, checkpoint: null } }),
     group("later", { moreQuestions: 1 })] } as NeedsYouView;
   const { shown, runningOnly } = needsYouGroups(view, "current");
   assert.deepEqual(shown.map(entry => entry.project.slug), ["waiting", "later"]);
   assert.deepEqual(runningOnly.map(entry => entry.project.slug), ["current", "busy"]);
-  assert.equal(runningLine(runningOnly[1]!), "2 active tasks · 1 paused · 0 workers and 1 brain online");
+  assert.equal(runningLine(runningOnly[1]!), "2 active tasks · 0 workers and 1 brain online");
   assert.equal(runningLine(runningOnly[0]!), "1 active task · 1 worker and 0 brains online");
-  assert.equal(runningBrief(runningOnly[1]!), "2 active tasks, 1 paused, 1 agent online");
+  assert.equal(runningBrief(runningOnly[1]!), "2 active tasks, 1 agent online");
   assert.deepEqual(needsYouGroups(view, "later").shown.map(entry => entry.project.slug), ["later", "waiting"]);
 });
 
@@ -205,7 +205,7 @@ function seed() {
   const worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const idle = hive.identity.join({ role: "worker", seniority: "mid", terminalSession: "hm-acme-idle" }).agent;
   const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: { objective: "Ship the settings page",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const event = (action: unknown) => hive.tasks.event(worker, task.id, { requestId: randomUUID(),
     expectedRevision: hive.tasks.get(human, task.id).revision, action });
   event({ type: "accept" });
@@ -333,10 +333,6 @@ test("mounted app: a finished job is listed under Finished, not counted; Close j
   const result = ui.button("Write the changelog", card("Release 2.0")!)!;
   assert.equal(result.getAttribute("title"), "Result: Changelog merged", "the link goes to the task's thread, where its result is");
 
-  // Close job closes it at the card's revision, and it leaves.
-  await ui.click("Close job", card("Refresh the docs")!);
-  await ui.until(() => !card("Refresh the docs"), "the closed job leaves the view");
-  assert.ok(f.hive.jobs.get(f.human, docs.id).closedAt);
 
   // Open thread opens the thread of the Human request the job was opened for. Nothing is marked on the way: only once
   // the thread is shown is the finish seen.
@@ -355,7 +351,6 @@ test("mounted app: a finished job is listed under Finished, not counted; Close j
   await ui.until(() => seen().length === 2, "marked again");
   assert.deepEqual(seen(), [`POST /api/ui/jobs/${release.id}/seen`, `POST /api/ui/jobs/${release.id}/seen`]);
   assert.deepEqual(listed(), []);
-  assert.equal(f.hive.jobs.get(f.human, release.id).closedAt, null, "seen, not closed");
 
   // A finish that comes while its thread is open waits for the next time Human opens it: the app may stay on a thread
   // nobody is looking at. Opened by its address while the job still runs, then finished:
@@ -531,7 +526,7 @@ test("mounted app: a needs-you event that arrives while a snapshot is on its way
   // The first snapshot was computed with 4 items; while it is held, a task blocks and the event says 5.
   await ui.until(() => release !== null && SocketFixture.instances.length > 0, "the first snapshot is on its way");
   const extra = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.worker.name, contract: { objective: "Write the docs",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const step = (action: unknown) => f.hive.tasks.event(f.worker, extra.id, { requestId: randomUUID(),
     expectedRevision: f.hive.tasks.get(f.human, extra.id).revision, action });
   step({ type: "accept" });
@@ -560,7 +555,7 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
   const brain = hive.identity.join({ role: "brain" }).agent, worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: { objective: "Ship the importer",
-    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } }).task as TaskSnapshot;
   const asked = hive.questions.ask(worker, { authorization: { action: "push_branch", request: "Push the importer branch" },
     channel: task.channelId, threadId: task.id });
   markInboxRead(hive);
@@ -1139,8 +1134,7 @@ test("mounted app: a blocked card says why, with the matching fix, a reply to it
   });
   await ui.click("Send", card("Write the docs"));
   await ui.until(() => /Sent to .* in the task thread/.test(card("Write the docs").textContent!), "the reply is sent");
-  const sent = f.hive.messageQueries.loadMessagesByIds([String(findRow(f.hive, "messages", { body: "Use npm ci instead, it is allowed" }, "id")!.id)],
-    f.human.id)[0]!;
+  const sent = f.hive.messageQueries.loadMessagesByIds([String(findRow(f.hive, "messages", { body: "Use npm ci instead, it is allowed" }, "id")!.id)])[0]!;
   assert.deepEqual([sent.channelId, sent.threadId, sent.recipientIds], [f.docs.channelId, f.docs.id, [f.quill.id]]);
   assert.equal(f.hive.delivery.isFor(f.quill, sent), true, "it wakes the worker");
 });
@@ -1385,7 +1379,7 @@ test("mounted app: an answer sent from Needs you carries Human's files, in order
   const set = f.hive.messageQueries.getMessageById(f.asked.id).questionSet!;
   assert.deepEqual(set.answerAttachments!.map(file => file.name), ["plan.txt", "screen.png"]);
   // The reply the brain receives carries them, in the order Human attached them.
-  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.brain.id)[0]!;
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!])[0]!;
   assert.deepEqual(answer.attachments!.map(file => file.name), ["plan.txt", "screen.png"]);
   assert.deepEqual(answer.attachments!.map(file => file.id), set.answerAttachments!.map(file => file.id));
 });
@@ -1405,7 +1399,7 @@ test("mounted app: a card or Approve all loaded before its thread moved decides 
   const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const moved = f.hive.channels.createChannel(f.brain, { name: "replacement", type: "private", memberNames: [replacement.name] });
   f.hive.messages.moveTaskThread(f.importer.id, f.importer.channelId, moved.id);
-  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id], f.human.id)[0]!.questionSet!.status, "open");
+  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id])[0]!.questionSet!.status, "open");
   const decisions = () => listRows(f.hive, "messages", { where: { event_type: "decision" } }).length;
 
   await ui.click("Approve", card(pushes[0]!.id));

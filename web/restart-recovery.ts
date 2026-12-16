@@ -60,7 +60,7 @@ export function recoveredAgents(items: readonly RecoveredSession[] | null | unde
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 /** A task's state where it says more than "in progress". */
 const STATE_NOTE: Partial<Record<TaskState, string>> = { result_submitted: "in review", changes_requested: "changes requested",
-  paused: "paused", sent: "not started", delivered: "not started" };
+  sent: "not started", delivered: "not started" };
 
 /**
  * One lost session as the offer shows it: the same name comes back for another session (named sessions reuse their
@@ -318,7 +318,7 @@ export async function resumeRecovered(input: {
     const problem = resolvedAccountProblem(seat.tune, outcome.account);
     if (problem) { failed[seat.agent.id] = `${problem} ${chooseInSheet}`; continue; }
     if (!outcome.account) continue;
-    const conflict = accountEnvironmentConflict(seat.launch.environment ?? {}, [], outcome.account);
+    const conflict = accountEnvironmentConflict(seat.launch.environment ?? {}, outcome.account);
     if (conflict) { failed[seat.agent.id] = conflict; continue; }
     // The account's own command runs in Software's place (docs/accounts.md#command).
     seat.launch = { ...seat.launch, ...seat.build(outcome.account, seat.profile), account: outcome.account };

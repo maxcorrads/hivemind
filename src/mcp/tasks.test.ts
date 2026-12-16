@@ -33,7 +33,7 @@ test('real MCP clients receive/accept/result/review an assignment and HTTP reads
     const assigner = await connect(brain.token), assignee = await connect(worker.token);
     // The assignment request_worker makes (agents no longer assign directly, #473).
     const assigned = hive.tasks.assign(brain.agent, { requestId: 'mcp-assignment', worker: worker.agent.name,
-      contract: { objective: 'Check parser fixture', scope: ['Parser'], nonGoals: ['No deployment'], acceptanceCriteria: ['Tests pass'], dependencies: [], evidenceSeqs: [] } });
+      contract: { objective: 'Check parser fixture', scope: ['Parser'], nonGoals: ['No deployment'], acceptanceCriteria: ['Tests pass'], evidenceSeqs: [] } });
     const taskId = assigned.task.id;
     const mail = await call(assignee, 'wait', {});
     assert.equal(mail.mail[0].taskEvent.taskId, taskId);

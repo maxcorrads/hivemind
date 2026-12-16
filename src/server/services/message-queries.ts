@@ -49,7 +49,7 @@ export class MessageQueries implements MessageReader {
     const msg = this.getMessageBySeq(seq);
     const ch = this.deps.channels.getChannel(msg.channelId);
     if (!this.deps.channels.canSeeChannel(actor, ch)) throw new HiveError(403, "Cannot read this message");
-    return this.decorate([msg], actor.id)[0]!;
+    return this.decorate([msg])[0]!;
   }
 
   getMessageBySeq(seq: number): Message {
@@ -103,8 +103,8 @@ export class MessageQueries implements MessageReader {
     return this.mapMessages([row])[0]!;
   }
 
-  /** Hydrates messages in the order of `ids`, decorated for `actorId`. */
-  loadMessagesByIds(ids: string[], actorId: string): Message[] {
+  /** Hydrates messages in the order of `ids`, with their attachments and reaction counts. */
+  loadMessagesByIds(ids: string[]): Message[] {
     const byId = new Map<string, MessageRow>();
     for (const batch of batches([...new Set(ids)])) {
       const rows = this.db.prepare(
@@ -114,14 +114,14 @@ export class MessageQueries implements MessageReader {
     }
     return this.decorate(this.mapMessages(
       ids.map((id) => byId.get(id)).filter((row): row is MessageRow => Boolean(row)),
-    ), actorId);
+    ));
   }
 
-  /** Adds attachments and reaction counts (`mine` from `actorId`'s point of view). */
-  decorate(messages: Message[], actorId?: string): Message[] {
+  /** Adds attachments and reaction counts. */
+  decorate(messages: Message[]): Message[] {
     if (messages.length === 0) return messages;
     const atts: Array<{ id: string; message_id: string; name: string; mime: string; bytes: number }> = [];
-    const reacts: Array<{ message_id: string; emoji: string; agent_id: string }> = [];
+    const reacts: Array<{ message_id: string; emoji: string }> = [];
     for (const ids of batches([...new Set(messages.map((m) => m.id))])) {
       const placeholders = ids.map(() => "?").join(",");
       atts.push(...this.db.prepare(
@@ -129,7 +129,7 @@ export class MessageQueries implements MessageReader {
         `SELECT id, message_id, name, mime, bytes FROM attachments WHERE message_id IN (${placeholders}) ORDER BY position, id`,
       ).all(...ids) as typeof atts);
       reacts.push(...this.db.prepare(
-        `SELECT message_id, emoji, agent_id FROM reactions WHERE message_id IN (${placeholders})`,
+        `SELECT message_id, emoji FROM reactions WHERE message_id IN (${placeholders})`,
       ).all(...ids) as typeof reacts);
     }
     const attMap = new Map<string, AttachmentMeta[]>();
@@ -142,12 +142,8 @@ export class MessageQueries implements MessageReader {
     for (const r of reacts) {
       const list = reactMap.get(r.message_id) ?? [];
       const found = list.find((x) => x.emoji === r.emoji);
-      if (found) {
-        found.count += 1;
-        if (actorId && r.agent_id === actorId) found.mine = true;
-      } else {
-        list.push({ emoji: r.emoji, count: 1, mine: Boolean(actorId && r.agent_id === actorId) });
-      }
+      if (found) found.count += 1;
+      else list.push({ emoji: r.emoji, count: 1 });
       reactMap.set(r.message_id, list);
     }
     return messages.map((m) => ({
@@ -213,7 +209,7 @@ export class MessageQueries implements MessageReader {
     }
 
     if (!ascending) rows.reverse();
-    const messages = this.decorate(this.mapMessages(rows), actor.id);
+    const messages = this.decorate(this.mapMessages(rows));
     const existsBeyond = (operator: "<" | ">", seq: number): boolean => {
       if (opts.threadId) {
         return Boolean(this.db.prepare(
@@ -272,10 +268,7 @@ export class MessageQueries implements MessageReader {
       { indexed: this.searchIndexed });
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
-    const messages = this.loadMessagesByIds(
-      page.map((row) => row.id),
-      actor.id,
-    );
+    const messages = this.loadMessagesByIds(page.map((row) => row.id));
     const bySeq = new Map(page.map((row) => [row.seq, row]));
     return {
       hasMore,

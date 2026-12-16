@@ -251,7 +251,7 @@ test('typing re-renders only the composer; a live update re-renders only the cha
   assert.equal(f.textarea().value, 'Hello');
   assert.equal(rendered, 0, 'no message re-rendered while typing');
   await act(async () => update(pane => pane && ({ ...pane,
-    messages: pane.messages.map(m => m.id === 'm-7' ? { ...m, reactions: [{ emoji: '👍', count: 1, mine: true }] } : m) })));
+    messages: pane.messages.map(m => m.id === 'm-7' ? { ...m, reactions: [{ emoji: '👍', count: 1 }] } : m) })));
   assert.equal(rendered, perRender, 'only the reacted message re-rendered');
 });
 

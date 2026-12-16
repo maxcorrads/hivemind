@@ -19,7 +19,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 const SECRET = Buffer.alloc(32, 0x62);
-const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
+const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] });
 const checkpoint = (nextAction: string) => ({ completedSteps: ["Read the code"], unresolvedQuestions: [], nextAction, artifacts: [],
   checks: [], evidenceSeqs: [] });
 const question = { question: "Which database should the service use?", header: "Database", options: [
@@ -58,7 +58,7 @@ test("Needs you lists each project's blocked tasks with the reason and its open 
   assert.equal(empty.count, 0);
   assert.deepEqual(empty.projects.filter(entry => entry.project.slug !== "acme").map(entry => [entry.project.slug, entry.items.length]),
     [["alpha", 0], ["beta", 0]], "every project, in order");
-  assert.deepEqual(f.group(empty, "alpha").running, { tasks: 0, paused: 0, brains: 1, workers: 1, checkpoint: null });
+  assert.deepEqual(f.group(empty, "alpha").running, { tasks: 0, brains: 1, workers: 1, checkpoint: null });
 
   const blocked = f.assign(f.brainA, f.workerA, "Ship the settings page");
   f.event(f.workerA, blocked, { type: "accept" });
@@ -97,10 +97,10 @@ test("Needs you lists each project's blocked tasks with the reason and its open 
   // Answered, the question set leaves Needs you.
   f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }, { selected: ["PostgreSQL"] }] });
   assert.deepEqual(f.group(f.view(), "beta").items, []);
-  // A paused task counts apart from the running ones.
+  // A cancelled task no longer runs.
   f.hive.tasks.control(f.human, running.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, running.id).revision,
-    action: { type: "pause", mode: "soft" } });
-  assert.deepEqual([f.group(f.view(), "beta").running.tasks, f.group(f.view(), "beta").running.paused], [0, 1]);
+    action: { type: "cancel", reason: "Not needed" } });
+  assert.equal(f.group(f.view(), "beta").running.tasks, 0);
 
   assert.throws(() => f.hive.needsYou.view(f.brainA), status(403));
   assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { disconnectedAfterMs: HOUR }), status(403));
@@ -422,6 +422,12 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   const got = await request("GET", "/api/ui/needs-you");
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
+  // For one release after #474 each project also says no task is paused: a page opened before the upgrade adds it up to
+  // decide whether a project shows (src/server/open-pages.ts).
+  const shown = (got.data as NeedsYouView).projects.map(group => group.running as NeedsYouView["projects"][number]["running"] & { paused: number });
+  assert.ok(shown.length > 0 && shown.every(running => running.paused === 0));
+  assert.ok(shown.some(running => running.tasks + running.paused + running.workers > 0), "the busy project is still shown");
+  assert.equal(Object.hasOwn(f.hive.needsYou.view(f.hive.identity.getAgent("human")).projects[0]!.running, "paused"), false);
   const snapshot = await request("GET", "/api/ui/snapshot");
   assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, projects: { [f.alpha.id]: 1 }, finishedThreads: [] });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
@@ -555,10 +561,8 @@ test("a finished job is listed apart and not counted until Human sees it; a late
   assert.deepEqual([again[0]!.accepted.map(task => task.objective), again[0]!.cancelled], [["Build the form", "Write the help page"], 0]);
   assert.equal(doneOutcome(again[0]!), "2 of 2 tasks accepted: Build the form; Write the help page.");
 
-  // Closed by Human, it leaves for good.
-  f.hive.jobs.close(f.human, job.id, current().revision);
-  assert.deepEqual(f.view().finished, []);
-  assert.match(queryPlan(f.hive, `SELECT j.id FROM jobs j WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL
+  // Closing a job went in #475.
+  assert.match(queryPlan(f.hive, `SELECT j.id FROM jobs j WHERE j.finished_revision IS NOT NULL
     AND j.seen_revision IS NOT j.finished_revision AND j.state IN ('done','cancelled') ORDER BY j.finished_at, j.id`), /idx_jobs_finished/);
 });
 
@@ -571,10 +575,9 @@ test("a cancelled job says none of its tasks was accepted, and without a Human r
     [job.id, "cancelled", [], 1, 1, { channelId: only!.channelId, threadId: only!.id }]);
   assert.equal(f.hive.needsYou.notices().notices.find(notice => notice.id === item!.id)?.body, "Cancelled: its task was not accepted.");
   assert.equal(doneOutcome({ accepted: [], cancelled: 3, total: 3 }), "Cancelled: none of its 3 tasks was accepted.");
-  // A job a brain closes no task of, or one Human already closed, is never listed.
+  // A job with no task yet is never listed (closing a job went in #475).
   const empty = jobOf(f, "Nothing yet", []);
   assert.equal(empty.current().state, "active");
-  f.hive.jobs.close(f.human, empty.job.id, empty.current().revision);
   assert.deepEqual(f.view().finished.map(entry => entry.job.id), [job.id]);
 });
 

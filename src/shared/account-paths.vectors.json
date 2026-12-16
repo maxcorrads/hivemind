@@ -87,19 +87,15 @@
     { "command": "/usr/local/bin/opencode-work", "problem": "OpenCode is no longer supported" }
   ],
   "environments": [
-    { "account": { "driver": "codex", "homePath": "", "shadowPath": "" }, "environment": [] },
-    { "account": { "driver": "codex", "homePath": "~/.codex-work", "shadowPath": "" },
+    { "account": { "driver": "codex", "homePath": "" }, "environment": [] },
+    { "account": { "driver": "codex", "homePath": "~/.codex-work" },
       "environment": [{ "name": "CODEX_HOME", "value": "~/.codex-work" }] },
-    { "account": { "driver": "codex", "homePath": "", "shadowPath": "~/.codex_personal" },
-      "environment": [{ "name": "CODEX_HOME", "value": "~/.codex_personal" }, { "name": "CODEX_SQLITE_HOME", "value": "~/.codex" }] },
-    { "account": { "driver": "codex", "homePath": "/Users/test/shared codex", "shadowPath": "~/codex work" },
-      "environment": [{ "name": "CODEX_HOME", "value": "~/codex work" }, { "name": "CODEX_SQLITE_HOME", "value": "/Users/test/shared codex" }] },
-    { "account": { "driver": "claude", "homePath": "", "shadowPath": "" }, "environment": [] },
-    { "account": { "driver": "claude", "homePath": "~/.claude-work", "shadowPath": "" },
+    { "account": { "driver": "codex", "homePath": "/Users/test/codex work" },
+      "environment": [{ "name": "CODEX_HOME", "value": "/Users/test/codex work" }] },
+    { "account": { "driver": "claude", "homePath": "" }, "environment": [] },
+    { "account": { "driver": "claude", "homePath": "~/.claude-work" },
       "environment": [{ "name": "CLAUDE_CONFIG_DIR", "value": "~/.claude-work" }] },
-    { "account": { "driver": "claude", "homePath": "", "shadowPath": "~/.claude-personal" },
-      "environment": [{ "name": "CLAUDE_CONFIG_DIR", "value": "~/.claude-personal" }] },
-    { "account": { "driver": "claude", "homePath": "~/.claude-shared", "shadowPath": "/Users/test/claude work" },
+    { "account": { "driver": "claude", "homePath": "/Users/test/claude work" },
       "environment": [{ "name": "CLAUDE_CONFIG_DIR", "value": "/Users/test/claude work" }] }
   ]
 }

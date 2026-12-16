@@ -7,7 +7,7 @@ import type { TaskStore } from '../tasks.ts';
 import type { JobStatusService } from './job-status.ts';
 
 type Row = { id: string; project_id: string; brain_id: string; origin_message_id: string | null;
-  title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number; closed_at: number | null;
+  title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number;
   /** The revision and time at which the job last became done or cancelled; null while it is active or paused. */
   finished_revision: number | null; finished_at: number | null;
   /** The finish Human saw (docs/needs-you.md#finished-jobs). */
@@ -33,16 +33,15 @@ export class JobStore {
       throw new HiveError(403, 'Job belongs to another project');
     const states = this.db.prepare("SELECT json_extract(snapshot,'$.state') AS state FROM task_records WHERE job_id=?")
       .all(id) as { state: string }[];
-    const counts = { total: states.length, completed: 0, cancelled: 0, paused: 0, active: 0 };
+    const counts = { total: states.length, completed: 0, cancelled: 0, active: 0 };
     for (const { state } of states) {
       if (state === 'accepted_complete') counts.completed++;
       else if (state === 'cancelled' || state === 'rejected') counts.cancelled++;
-      else if (state === 'paused') counts.paused++;
       else counts.active++;
     }
     return { id, projectId: row.project_id, brainId: row.brain_id, originMessageId: row.origin_message_id,
       title: row.title, state: row.state, revision: row.revision, createdAt: row.created_at,
-      updatedAt: row.updated_at, closedAt: row.closed_at, counts };
+      updatedAt: row.updated_at, counts };
   }
   list(actor: Agent, projectId?: string): JobView[] {
     if (actor.role !== 'human' && actor.role !== 'brain') throw new HiveError(403, 'Only Human and brains list jobs');
@@ -58,7 +57,6 @@ export class JobStore {
     if ('id' in input) {
       const job = this.get(brain, input.id);
       if (job.brainId !== brain.id) throw new HiveError(403, 'Job belongs to another brain');
-      if (job.closedAt !== null) throw new HiveError(409, 'Job was closed by Human');
       return job;
     }
     const hash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -90,7 +88,6 @@ export class JobStore {
       const job = this.get(brain, jobId), task = this.deps.tasks.get(brain, taskId);
       if (brain.role !== 'brain' || task.assignerId !== brain.id || job.brainId !== brain.id)
         throw new HiveError(403, 'Only the assigning brain links its task to its job');
-      if (job.closedAt !== null) throw new HiveError(409, 'Job was closed by Human');
       const existing = this.db.prepare('SELECT job_id FROM task_records WHERE id=?').get(taskId) as { job_id: string | null };
       if (existing.job_id && existing.job_id !== jobId) throw new HiveError(409, 'Task already belongs to another job');
       this.db.prepare("UPDATE task_records SET job_id=?,snapshot=json_set(snapshot,'$.jobId',?) WHERE id=?").run(jobId, jobId, taskId);
@@ -104,9 +101,8 @@ export class JobStore {
     const record = this.db.prepare('SELECT job_id FROM task_records WHERE id=?').get(taskId) as { job_id: string | null } | undefined;
     if (!record?.job_id) return;
     const job = this.get(this.deps.identity.getAgent('human'), record.job_id);
-    if (job.closedAt !== null) return;
     const { counts } = job;
-    const state: JobView['state'] = counts.active ? 'active' : counts.paused ? 'paused' :
+    const state: JobView['state'] = counts.active ? 'active' :
       counts.total ? counts.cancelled === counts.total ? 'cancelled' : 'done' : 'active';
     // The job finishes when it becomes done or cancelled: Needs you lists that finish until Human closes the job or
     // sees it (docs/needs-you.md#finished-jobs). A later write while it stays as it was (a launch outcome on a finished
@@ -132,20 +128,6 @@ export class JobStore {
       if (row.finished_revision !== finishedRevision) throw new HiveError(409, 'Job changed; refresh Needs you');
       if (row.seen_revision !== finishedRevision) {
         this.db.prepare('UPDATE jobs SET seen_revision=? WHERE id=?').run(finishedRevision, id);
-        this.changed(id);
-      }
-      return this.get(actor, id);
-    });
-  }
-  close(actor: Agent, id: string, expectedRevision: number): JobView {
-    if (actor.role !== 'human') throw new HiveError(403, 'Only Human closes jobs');
-    return this.deps.storage.transaction(() => {
-      const job = this.get(actor, id);
-      if (job.revision !== expectedRevision) throw new HiveError(409, 'Job changed; refresh its revision');
-      if (job.counts.active || job.counts.paused) throw new HiveError(409, 'Finish or cancel every task before closing the job');
-      if (job.closedAt === null) {
-        this.db.prepare("UPDATE jobs SET state=?,closed_at=?,updated_at=?,revision=revision+1 WHERE id=?")
-          .run(job.counts.cancelled === job.counts.total && job.counts.total > 0 ? 'cancelled' : 'done', Date.now(), Date.now(), id);
         this.changed(id);
       }
       return this.get(actor, id);

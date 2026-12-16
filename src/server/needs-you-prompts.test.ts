@@ -286,7 +286,7 @@ test("launcher channel: the checks and the results go over the signed channel on
 test("a launch that claimed its reserved worker, or a resume, is read for a prompt though the agent did nothing else", async t => {
   const f = fixture(t);
   const spec: WorkerTemplateSpec = { label: "Codex mid", description: "Backend work.", software: "codex", model: "", effort: "",
-    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "backend", maxConcurrent: 2, enabled: true };
+    extraFlags: "", seniority: "mid", focus: "backend", maxConcurrent: 2, enabled: true };
   const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: "codex-mid", spec });
   const reservedAt = Date.now();
   const { agent, ticket } = f.hive.identity.reserve(f.human, template, null);

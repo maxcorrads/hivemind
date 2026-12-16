@@ -9,7 +9,7 @@ import type { Agent } from '../shared/types.ts';
 import type { AgentWork, TaskAction } from '../shared/tasks.ts';
 
 const contract = (objective: string) => ({ objective, scope: ['focused change'], nonGoals: [],
-  acceptanceCriteria: ['Tests pass'], dependencies: [], evidenceSeqs: [] });
+  acceptanceCriteria: ['Tests pass'], evidenceSeqs: [] });
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-nav-status-'));

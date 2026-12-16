@@ -24,7 +24,7 @@ after(() => window.happyDOM.close());
 
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   label: "Frontend worker", description: "Frontend tasks.", software: "codex-hm", model: "", effort: "", extraFlags: "--auto",
-  environment: { TOOL_DISABLE_CACHE: "1" }, secretNames: ["GITHUB_TOKEN"], seniority: "mid", focus: "frontend",
+  seniority: "mid", focus: "frontend",
   maxConcurrent: 2, enabled: true, ...patch,
 });
 
@@ -33,7 +33,7 @@ const DEVELOPMENT = permissionProfileFlags("codex", "development").replace(/[.*+
 /** The notify every Codex launch carries after its model flags, with the launch's own CLI (#463). */
 const NOTIFY = String.raw`-c 'notify=\["\/bin\/sh", "-c", ".* codex-notify \\"\$@\\"", "hivemind"\]'`;
 
-const account = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", shadowPath: "", ...patch });
+const account = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", ...patch });
 
 type Options = {
   patch?: Partial<WorkerTemplateSpec>;
@@ -123,7 +123,7 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
 test("the preview stands in for the name and the ticket, and only launching is offered", async t => {
   const f = await fixture(t);
   const preview = f.host.querySelector(".launch-pre")!.textContent!;
-  assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} ${NOTIFY} --auto '`));
+  assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} ${NOTIFY} --auto '`));
   assert.match(preview, /claim=hmc_0{48}/, "the preview stands in for the ticket");
   assert.match(f.host.textContent!, /running\. Development permissions\./, "the template's profile is named");
   assert.deepEqual(Array.from(f.host.querySelectorAll(".launch-footer button")).map(button => button.textContent?.trim()),
@@ -131,7 +131,7 @@ test("the preview stands in for the name and the ticket, and only launching is o
   assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "nothing is reserved until Start");
 });
 
-test("Start launches the reserved worker, named after the task, in tmux with its template, so the broker adds the secrets", async t => {
+test("Start launches the reserved worker, named after the task, in tmux with its template's command and nothing else", async t => {
   const f = await fixture(t);
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   await f.type("Task (optional)", "Settings page");
@@ -143,8 +143,8 @@ test("Start launches the reserved worker, named after the task, in tmux with its
   assert.match(worker.name, /-settings-page$/);
   const item = launch.launches[0]!;
   assert.equal(item.agent, worker!.name);
-  assert.equal(item.template, f.template.id);
-  assert.deepEqual(item.environment, { TOOL_DISABLE_CACHE: "1" });
+  assert.equal("template" in item, false, "the broker needs no template: it has no secrets to add");
+  assert.equal("environment" in item, false);
   assert.equal(item.cwd, "/Users/me/acme");
   assert.match(item.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} ${NOTIFY} --auto '`), "the template's permission profile");
   assert.match(item.command, new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
@@ -208,13 +208,13 @@ test("a profile the template's CLI does not get is named as not applied", async 
 });
 
 test("Start under the template's pinned account attaches it, and the notice says which", async t => {
-  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] } });
+  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex" } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   await f.type("Task (optional)", "api");
   await f.click("Start in background");
   const launch = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(launch && "launches" in launch);
-  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "" });
+  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "" });
   assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: f.accounts[0]!.id, record: true }]);
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id: launch.id,
     names: ["hm-acme-api"], created: ["hm-acme-api"], errors: [] } })); });
@@ -224,7 +224,7 @@ test("Start under the template's pinned account attaches it, and the notice says
 
 test("a pinned account's command shows in the preview and is what Start runs, with the template's flags", async t => {
   const f = await fixture(t, { accounts: [account({ command: "codex-work" })], pin: true,
-    patch: { software: "codex", model: "gpt-6-sol", effort: "high", environment: {}, secretNames: [] } });
+    patch: { software: "codex", model: "gpt-6-sol", effort: "high" } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   const preview = f.host.querySelector(".launch-pre")!.textContent!;
   assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && HIVEMIND_ROLE='worker' codex-work ${DEVELOPMENT} -m gpt-6-sol -c model_reasoning_effort=high ${NOTIFY} --auto '`));
@@ -236,7 +236,7 @@ test("a pinned account's command shows in the preview and is what Start runs, wi
   const item = launch.launches[0]!;
   assert.match(item.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-work ${DEVELOPMENT} -m gpt-6-sol -c model_reasoning_effort=high ${NOTIFY} --auto '`));
   assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
-  assert.deepEqual(item.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" });
+  assert.deepEqual(item.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", command: "codex-work" });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id: launch.id,
     names: ["hm-acme-api"], created: ["hm-acme-api"], errors: [] } })); });
   await f.settle();
@@ -245,7 +245,7 @@ test("a pinned account's command shows in the preview and is what Start runs, wi
 
 test("without a pin the policy's account decides the command at Start, and the preview says which accounts would", async t => {
   const f = await fixture(t, { accounts: [account({ label: "Plain", homePath: "~/.codex-plain" }), account({ command: "/opt/tools/codex-work" })],
-    patch: { software: "codex", environment: {}, secretNames: [] } });
+    patch: { software: "codex" } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   assert.match(f.host.querySelector(".launch-pre")!.textContent!, new RegExp(`HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} ${NOTIFY} --auto '`), "Software's own until the pick is known");
   assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs \/opt\/tools\/codex-work\./);
@@ -255,7 +255,7 @@ test("without a pin the policy's account decides the command at Start, and the p
   const first = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(first && "launches" in first);
   assert.match(first.launches[0]!.command, new RegExp(`^HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} ${NOTIFY} --auto '`));
-  assert.deepEqual(first.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Plain", homePath: "~/.codex-plain", shadowPath: "" });
+  assert.deepEqual(first.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Plain", homePath: "~/.codex-plain" });
 });
 
 test("a template whose Software is an alias takes no account and runs the alias itself", async t => {
@@ -272,7 +272,7 @@ test("a template whose Software is an alias takes no account and runs the alias 
 });
 
 test("an exhausted account reserves no worker and says when the first one resets", async t => {
-  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] },
+  const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex" },
     resolution: { kind: "exhausted", earliestReset: Date.now() + 2 * 3_600_000 + 60_000 } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   await f.type("Task (optional)", "api");
@@ -302,26 +302,18 @@ test("a template edited after the sheet loaded it reserves nothing; the sheet re
   assert.equal(workers().length, 1);
 });
 
-test("a variable the account controls disables Start and names the account", async t => {
-  const f = await fixture(t, { accounts: [account()], patch: { software: "codex", environment: { CODEX_HOME: "/tmp/elsewhere" }, secretNames: [] } });
-  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
-  assert.match(f.host.textContent!, /CODEX_HOME is managed by the account Work; remove it\./);
-  assert.equal(f.button("Start in background")!.disabled, true);
-  assert.equal(f.button("Open in Terminal")!.disabled, true);
-});
-
 test("each resolved account reads as the launch's line or as the reason it cannot start", () => {
   const now = Date.UTC(2026, 0, 1, 9);
-  const work = { id: "acct_1", driver: "codex" as const, label: "Work", homePath: "", shadowPath: "", command: "codex" as const,
+  const work = { id: "acct_1", driver: "codex" as const, label: "Work", homePath: "", command: "codex" as const,
     order: 0, revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 };
   assert.deepEqual(accountOutcome({ kind: "none" }, "codex", now), { ok: true, account: null, text: null });
   const warning = "Work is used up until 2026-01-01T10:00:00.000Z";
   assert.deepEqual(accountOutcome({ kind: "account", account: work, reason: "pin", stale: false, warning }, "codex", now),
-    { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "", shadowPath: "" }, text: `Account: Work · ${warning}` });
+    { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "" }, text: `Account: Work · ${warning}` });
   // An account that names its command carries it and says so; the driver's own is not carried.
   const wrapped = { ...work, command: "codex-work" };
   assert.deepEqual(accountOutcome({ kind: "account", account: wrapped, reason: "sequential", stale: true, warning: null }, "codex", now),
-    { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" },
+    { ok: true, account: { id: "acct_1", driver: "codex", label: "Work", homePath: "", command: "codex-work" },
       text: "Account: Work · runs codex-work · usage unknown" });
   assert.equal(autoCommandNote([work], "codex"), null);
   assert.equal(autoCommandNote([wrapped, { ...work, id: "acct_2", label: "Plain" }, { ...wrapped, id: "acct_3", label: "Other", command: "codex2" }], "codex"),
@@ -338,7 +330,7 @@ test("a project folder missing on the template's host: the reservation is given 
   const event = (detail: Record<string, unknown>) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
   const offer = (index: number) => ({ index, code: "clone-required", message: "missing", clone: { host: buildMac.id, cwd: "/Users/me/acme", bytes: 1000 } });
   for (const answer of ["Clone and launch", "Don't clone"] as const) {
-    const f = await fixture(t, { hosts: [buildMac], patch: { hostId: buildMac.id, secretNames: [] } });
+    const f = await fixture(t, { hosts: [buildMac], patch: { hostId: buildMac.id } });
     await event({ type: "terminal-status", tmux: "available", broker: "connected" });
     await f.settle();
     await f.click("Start in background");

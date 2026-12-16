@@ -19,16 +19,18 @@ the general conversation/reaction snapshot-reconciliation work remains #52/#11.
   a thread acknowledges only its displayed page. Later replies and unrequested
   pages remain unread. "Load more replies" traverses the forward cursors added
   by #77, preserving the root and already loaded replies.
-- The old explicit `{channelId, seq}` read-through command remains supported;
-  it is never sent automatically by the new UI.
+- The old explicit `{channelId, seq}` read-through command was removed (#475):
+  `POST /api/ui/read` needs `messageSeqs`.
 
 ## Persistence and queries
 
-`message_reads` supplements the existing `reads` table. Legacy read-through
-semantics are preserved, including replies read before this upgrade; there is
-no destructive reinterpretation or historical-thread resurrection. Exact
-receipts survive restart and cascade on message/agent deletion, including
-project deletion. This targets upgrades from main, not deployment of unmerged
+`message_reads` holds every read. The per-channel read-through cursor table
+`reads` it once supplemented was dropped by migration 73
+(`drop_unused_configuration`, #475): a cursor became one receipt for each
+message it covered (the channel's messages up to its sequence, replies
+included, except the reader's own), so nothing read before the upgrade reads
+as unread after it. Exact receipts survive restart and cascade on
+message/agent deletion, including project deletion. This targets upgrades from main, not deployment of unmerged
 experimental schemas.
 
 Inbox queries apply visibility, project, exact mention identity, unread state

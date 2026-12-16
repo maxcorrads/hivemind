@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { hasTable } from "./schema.ts";
+import { hasColumn, hasTable } from "./schema.ts";
 
 type RoomStop = { id: string; snapshot: string; job_id: string | null; status: "stopped" | "stop_requested" };
 const FINISHED = ["accepted_complete", "rejected", "cancelled"];
@@ -60,9 +60,11 @@ function keepRoomStops(db: DatabaseSync): void {
     save.run(JSON.stringify(task), row.id);
     if (row.job_id) jobs.add(row.job_id);
   }
-  // JobStore.syncForTask, for the jobs of the tasks that changed.
+  // JobStore.syncForTask, for the jobs of the tasks that changed. A legacy rerun on jobs that drop_unused_configuration
+  // already reshaped has no closed job to skip.
   const states = db.prepare("SELECT json_extract(snapshot,'$.state') AS state FROM task_records WHERE job_id = ?");
-  const sync = db.prepare("UPDATE jobs SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND closed_at IS NULL");
+  const sync = db.prepare(`UPDATE jobs SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ?${
+    hasColumn(db, "jobs", "closed_at") ? " AND closed_at IS NULL" : ""}`);
   for (const id of jobs) {
     const all = (states.all(id) as { state: string }[]).map(row => row.state);
     sync.run(all.some(state => state !== "paused" && !FINISHED.includes(state)) ? "active" : all.includes("paused") ? "paused"

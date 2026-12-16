@@ -322,7 +322,7 @@ export async function startMcp() {
   server.registerTool(
     "send",
     { ...declared("send"), inputSchema: sendToolSchema },
-    async ({ body, file, mime, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+    async ({ body, file, mime, channel, to, threadId, attachmentIds, eventType, recipients, causeMessageId, requestId }) => {
       // Refuses credential stores, dotenv files and private keys, following symlinks (#218), before contacting the hive;
       // then the server's data folder and its backups, wherever the server keeps them.
       const upload = file === undefined ? undefined : { name: path.basename(path.resolve(file)), path: await attachableForServer(file,
@@ -333,7 +333,7 @@ export async function startMcp() {
         channelId = dm.channel.id;
       }
       if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, attachmentIds, eventType, recipients, traceId,
+      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, attachmentIds, eventType, recipients,
         causeMessageId, ...(upload ? { file: { ...upload, mime: mime ?? guessMime(upload.name) } } : {}) }, token(), requestId));
     },
   );
@@ -501,11 +501,13 @@ export async function startMcp() {
     },
   );
 
+  // Strict: a client from before #474 may still pass present=false to remove a reaction, which a plain shape would
+  // drop, adding the reaction instead. It is refused, and the HTTP API still removes one.
   server.registerTool(
     "react",
-    { ...declared("react"), inputSchema: { seq: sequenceSchema, emoji: z.string().trim().min(1).max(64), present: z.boolean().optional() } },
-    async ({ seq, emoji, present }) => {
-      return text(await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: present ?? true }, token()));
+    { ...declared("react"), inputSchema: z.object({ seq: sequenceSchema, emoji: z.string().trim().min(1).max(64) }).strict() },
+    async ({ seq, emoji }) => {
+      return text(await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: true }, token()));
     },
   );
 

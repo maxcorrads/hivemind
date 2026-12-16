@@ -20,7 +20,7 @@ const message = (id: string, seq: number, channelId: string, body: string, patch
   control: null, mentions: [], createdAt: 1_780_000_000_000 + seq, ...patch,
 });
 const messages: Record<string, Message[]> = {
-  general: [message("m1", 1, "general", "Plan is ready", { reactions: [{ emoji: "👍", count: 1, mine: true }] }),
+  general: [message("m1", 1, "general", "Plan is ready", { reactions: [{ emoji: "👍", count: 1 }] }),
     message("m2", 2, "general", "Starting the worker")],
   "dm-atlas": [message("d1", 3, "dm-atlas", "Hi")],
   quiet: [],
@@ -209,7 +209,7 @@ test("a dropped connection shows a Reconnecting banner until the socket is back"
 
 const template: WorkerTemplate = { id: "tpl-codex", projectId: alpha.id, slug: "codex", revision: 2, createdAt: 1, updatedAt: 1,
   spec: { label: "Codex", description: "Backend tasks.", software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "",
-    environment: {}, secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
+    seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
 /** A second template, so the list compares them; it has no tasks yet, and a profile. */
 const other: WorkerTemplate = { ...template, id: "tpl-claude", slug: "claude", spec: { ...template.spec, label: "Claude",
   description: "Reviews.", software: "claude", model: "", effort: "", permissionProfile: "development" } };

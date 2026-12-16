@@ -20,9 +20,6 @@ export type AgentRow = {
   template_id: string | null;
   archived_at: number | null;
   reserved_by_brain_id: string | null;
-  identity_revision: number;
-  seniority_overridden: number;
-  focus_overridden: number;
 };
 
 /** SQL for an author's display name (`alias` is the joined agents row): removed agents read "Name (removed)". */
@@ -33,7 +30,7 @@ export function agentLabelSql(alias: string): string {
 
 /**
  * The WHERE term of a task record that is not finished (accepted-complete, rejected or cancelled), on `task_records`
- * (`snapshot` resolves to it in every query that uses the term). The partial index `task_open` (migration 72) has this
+ * (`snapshot` resolves to it in every query that uses the term). The partial index `task_open` (migration 74) has this
  * same WHERE, and SQLite uses a partial index only in a query that contains its WHERE term: keep the two identical.
  */
 export const OPEN_TASK_SQL = "json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')";

@@ -4,7 +4,7 @@ import type { Agent, Project } from "../src/shared/types.ts";
 import { buildLaunchCommand, codexSessionTitle, effectiveSoftware, launchBlockText, projectLaunchTools, softwareFamily,
   type LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { WorkerTemplate } from "../src/shared/worker-templates.ts";
-import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
+import { accountDriverForSoftware, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -168,17 +168,13 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     if (!template || !project) return null;
     try {
       return { ok: true as const, text: launchBlockText(templateLaunch(template, project, context, workspacePath,
-        { ticket: PREVIEW_TICKET, name: "<assigned name>" }, pinned ? toLaunchAccount(pinned) : null), template.spec.environment) };
+        { ticket: PREVIEW_TICKET, name: "<assigned name>" }, pinned ? toLaunchAccount(pinned) : null)) };
     } catch (failure) {
       return { ok: false as const, error: String((failure as Error).message || failure) };
     }
   }, [template, project, context, workspacePath, pinned]);
   const commandNote = templateDriver && !pinned ? autoCommandNote(driverAccounts, templateDriver) : null;
   const blocker = terminalBlocker(terminals);
-  // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
-  const accountForConflict = pinned ?? driverAccounts[0];
-  const accountConflict = template && accountForConflict
-    ? accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(accountForConflict)) : null;
   // The first reason Start is off, in the order Human would fix them, and the only one shown: a host that is gone is
   // said once, not again as the connection that could not be read for it. The terminal's own notice keeps its button.
   const startProblem: string | null = !project ? "Add a project first."
@@ -188,7 +184,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     : template.projectId !== project.id ? "Loading the project's templates…"
     : hostProblem ?? (full ? `${running} of at most ${template.spec.maxConcurrent} running: wait for one to finish, or raise the limit in the template.` : null)
       ?? (contextError ? `The Hivemind connection for this launch could not be read: ${contextError}` : null)
-      ?? (preview && !preview.ok ? preview.error : null) ?? accountConflict;
+      ?? (preview && !preview.ok ? preview.error : null);
   const canStart = Boolean(template && project && template.projectId === project.id && preview?.ok && !busy && !startProblem && !blocker);
 
   /**
@@ -221,7 +217,6 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
         clone: (host, cwd, progress) => hub.clone(host, cwd, progress),
         launch: (launches, inTerminal) => { lastLaunch.current = Date.now(); return hub.launch(launches, inTerminal); },
       };
-      const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
       const reserve = async () => {
         const wait = lastLaunch.current + RELAUNCH_GAP_MS - Date.now();
         if (lastLaunch.current && wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
@@ -230,8 +225,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
         held.worker = agent;
         const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
         const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
-          ...(environment ? { environment } : {}), template: template.id, ...(account.account ? { account: account.account } : {}),
-          ...(hostId ? { host: hostId } : {}) };
+          ...(account.account ? { account: account.account } : {}), ...(hostId ? { host: hostId } : {}) };
         const problem = terminalSessionLaunchProblem([item]);
         if (problem) {
           await giveBack();

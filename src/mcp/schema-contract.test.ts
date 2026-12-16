@@ -72,10 +72,10 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       channels: [[], { unread: "boolean" }],
       search: [["q"], { q: "string", channel: "string", limit: "integer", before: "integer" }],
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
-      send: [[], { requestId: "string", body: "string", file: "string", mime: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
+      send: [[], { requestId: "string", body: "string", file: "string", mime: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", causeMessageId: "string" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
       fetch_file: [[], { id: "string", seq: "integer", index: "integer" }],
-      react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
+      react: [["seq", "emoji"], { seq: "integer", emoji: "string" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
       ask_human: [[], { questions: "array-object", authorization: "object", channel: "string", threadId: "string", requestId: "string" }],
       decide_authorization: [["questionId", "decision"], { questionId: "string", decision: "string", reason: "string" }],
@@ -183,7 +183,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       requestId: "00000000-0000-4000-8000-000000000001", template: "example",
       taskId: "00000000-0000-4000-8000-000000000002",
       contract: { objective: "Do the task", scope: [], nonGoals: [], acceptanceCriteria: ["Done"],
-        dependencies: [], evidenceSeqs: [] },
+        evidenceSeqs: [] },
     });
     assert.equal(result.isError, true);
     assert.match(JSON.stringify(result.content), /taskId and expectedRevision must be supplied together/);
@@ -226,7 +226,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["task_event", { taskId: "00000000-0000-4000-8000-000000000001", requestId: "r", expectedRevision: 0, action: { type: "accept" } }],
     ["send", { channel: "general", body: "x", recipients: [] }],
     ["send", { channel: "general", body: "x", eventType: "admin" }],
-    ["send", { channel: "general", body: "x", traceId: "invalid" }],
     ["send", { channel: "general", body: "x", causeMessageId: "invalid" }],
     ["ask_human", {}], ["ask_human", { questions: [] }], ["ask_human", { questions: "Which one?" }],
     ["ask_human", { questions: [askable], channel: "general", threadId: "invalid" }],

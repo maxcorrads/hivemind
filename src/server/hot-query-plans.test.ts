@@ -59,13 +59,12 @@ function coveringExpressionIndex(hive: Hive, index: string): string {
   return `USING ${major! > 3 || minor! >= 48 ? "COVERING " : "(?:COVERING )?"}INDEX ${index}`;
 }
 
-test("open-task reads walk the task_open index: work status, the hard-pause sweep and Needs you", t => {
+test("open-task reads walk the task_open index: work status and Needs you", t => {
   const { hive } = setup(t);
-  const calls = statements(t, hive, () => { hive.tasks.workStatus(); hive.tasks.sweepHardPauses(); hive.needsYou.refresh(); });
+  const calls = statements(t, hive, () => { hive.tasks.workStatus(); hive.needsYou.refresh(); });
   const work = planOf(hive, calls, "AS block_reason");
   assert.match(work, /^SCAN t USING INDEX task_open$/m);
   assert.doesNotMatch(work, /TEMP B-TREE/, "the index gives the newest first");
-  assert.match(planOf(hive, calls, "$.pause.graceUntil"), /^SCAN task_records USING INDEX task_open$/m);
   assert.match(planOf(hive, calls, "json_object('at', m.created_at"), /^SCAN t USING INDEX task_open$/m);
 });
 
@@ -76,8 +75,6 @@ test("the Tasks page walks idx_task_updated_page newest first, with or without a
     const page = planOf(hive, calls, "CROSS JOIN channels c");
     assert.match(page, new RegExp(`^SCAN t ${coveringExpressionIndex(hive, "idx_task_updated_page")}$`, "m"));
     assert.doesNotMatch(page, /TEMP B-TREE/);
-    // Each task's newest kill command (its close state) is found by its launch request.
-    assert.match(planOf(hive, calls, "k.kind='kill'"), /SEARCH k USING (?:COVERING )?INDEX idx_launcher_commands_request \(request_id=\? AND kind=\?\)/);
   }
 });
 

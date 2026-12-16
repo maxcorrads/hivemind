@@ -8,27 +8,26 @@ import type { TaskState } from "./tasks.ts";
  */
 
 /** What an open task of a job is doing, as the status names it. */
-export const JOB_TASK_PHASES = ["launching", "assigned", "working", "blocked", "review", "paused"] as const;
+export const JOB_TASK_PHASES = ["launching", "assigned", "working", "blocked", "review"] as const;
 export type JobTaskPhase = (typeof JOB_TASK_PHASES)[number];
 export const JOB_TASK_PHASE_LABELS: Record<JobTaskPhase, string> = {
   launching: "waiting for launch", assigned: "not accepted yet", working: "working", blocked: "blocked",
-  review: "in review", paused: "paused",
+  review: "in review",
 };
 /** How a finished task of a job ended: accepted, or cancelled (rejected ones count as cancelled). */
 export type JobTaskOutcome = "accepted" | "cancelled";
 
 /**
  * The phase of an open task, null for a finished one. A task sent to a reserved worker whose launch has not joined
- * yet, or hard-paused with its resume launch under way, waits for a launch; one sent to a joined worker that has not
- * accepted it is not accepted yet; a submitted result waits for the brain's review.
+ * yet waits for a launch; one sent to a joined worker that has not accepted it is not accepted yet; a submitted result
+ * waits for the brain's review. (Task pause went in #474.)
  */
-export function jobTaskPhase(state: TaskState, workerPending: boolean, resumePending: boolean): JobTaskPhase | null {
+export function jobTaskPhase(state: TaskState, workerPending: boolean): JobTaskPhase | null {
   switch (state) {
     case "sent": case "delivered": return workerPending ? "launching" : "assigned";
     case "accepted": case "changes_requested": return "working";
     case "blocked": return "blocked";
     case "result_submitted": return "review";
-    case "paused": return resumePending ? "launching" : "paused";
     default: return null;
   }
 }

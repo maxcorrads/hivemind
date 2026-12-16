@@ -3,15 +3,16 @@ import { test, type TestContext } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { Hive } from './hive.ts';
 import { createApp } from './app.ts';
 import { waitWireBytes } from './wait-format.ts';
 import { WAIT_MAX_BYTES, type Agent } from '../shared/types.ts';
 import type { TaskAction, TaskSnapshot } from '../shared/tasks.ts';
-import { countRows, countTables, failWrites, findRow, inboxCursor, listRows, markInboxRead, removeChannelMember, seedAgedInboxReceipts, updateRows, type FailureOptions } from './test-fixtures.ts';
+import { countRows, countTables, failWrites, findRow, inboxCursor, listRows, markInboxRead, readValue, removeChannelMember, seedAgedInboxReceipts, updateRows, type FailureOptions } from './test-fixtures.ts';
 
 const contract = () => ({ objective: 'Add a parser for the fixture format', scope: ['parser and focused tests'],
-  nonGoals: ['No deployment'], acceptanceCriteria: ['Existing inputs still parse'], dependencies: [],
+  nonGoals: ['No deployment'], acceptanceCriteria: ['Existing inputs still parse'],
   worktree: 'worktrees/parser', branch: 'feature/parser', evidenceSeqs: [] });
 const result = () => ({ summary: 'Parser implemented', artifacts: ['src/parser.ts'], checks: [
   { name: 'parser tests', outcome: 'passed' as const, evidenceSeqs: [] }], gaps: ['No production evaluation'], evidenceSeqs: [] });
@@ -133,11 +134,31 @@ test('project/access boundaries and evidence are checked before creating a task'
   const room = f.hive.channels.createChannel(f.brain.agent, { name: 'brain-notes', type: 'private' });
   const evidence = f.hive.messages.postMessage(f.brain.agent, { channel: room.id, body: 'Evidence not shared with the worker' });
   assert.throws(() => f.assign({ contract: { ...contract(), evidenceSeqs: [evidence.seq] } }), /Cannot read/);
-  assert.throws(() => f.assign({ contract: { ...contract(), dependencies: [crypto.randomUUID()] } }), /Task not found/);
   for (const worktree of ['/absolute/path', '../outside', 'C:\\outside', '~/private'])
     assert.throws(() => f.assign({ contract: { ...contract(), worktree } }), /Invalid task assignment/);
   removeChannelMember(f.hive, task.channelId, f.worker.agent.id);
   assert.throws(() => f.hive.tasks.get(f.worker.agent, task.id), /Cannot read/);
+});
+
+test('a contract from a client older than #474 may still carry dependencies: they are dropped, and a retry is the same request', t => {
+  const f = fixture(t);
+  const sent = f.assign({ requestId: 'legacy', contract: { ...contract(), dependencies: [crypto.randomUUID()] } });
+  assert.deepEqual(sent.task.contract, contract(), 'nothing checks the task IDs or keeps them');
+  assert.equal(JSON.parse(String(readValue(f.hive, 'task_records', 'snapshot', { id: sent.task.id }))).contract.dependencies, undefined);
+  // Hashed as the release before hashed it with no dependencies; requests stored by that release, with or without a
+  // list, are retried in drop-task-pause-and-dependencies.test.ts against the hashes it really stored.
+  const old = { assign: { requestId: 'legacy', worker: f.worker.agent.name, contract: { objective: contract().objective,
+    scope: contract().scope, nonGoals: contract().nonGoals, acceptanceCriteria: contract().acceptanceCriteria, dependencies: [],
+    worktree: contract().worktree, branch: contract().branch, evidenceSeqs: [] } } };
+  assert.equal(readValue(f.hive, 'task_events', 'request_hash', { request_id: 'legacy' }),
+    createHash('sha256').update(JSON.stringify(old)).digest('hex'));
+  for (const retry of [{ ...contract(), dependencies: [] }, contract()])
+    assert.equal(f.assign({ requestId: 'legacy', contract: retry }).duplicate, true);
+  // A revise is hashed the same way.
+  const revise = (extra: object) => f.hive.tasks.event(f.brain.agent, sent.task.id, { requestId: 'legacy-revise', expectedRevision: 1,
+    action: { type: 'revise', reason: 'Narrower', worker: f.worker.agent.name, contract: { ...contract(), ...extra } } });
+  assert.equal(revise({ dependencies: [] }).duplicate, false);
+  assert.equal(revise({}).duplicate, true);
 });
 
 for (const source of ['private', 'brains'] as const) {

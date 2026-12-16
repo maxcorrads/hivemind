@@ -13,12 +13,6 @@
  },
  {
   "type": "index",
-  "name": "agent_accounts_shadow",
-  "tbl": "agent_accounts",
-  "sql": "CREATE UNIQUE INDEX agent_accounts_shadow ON agent_accounts(shadow_path) WHERE shadow_path <> ''"
- },
- {
-  "type": "index",
   "name": "idx_agent_lifecycle_agent",
   "tbl": "agent_lifecycle_events",
   "sql": "CREATE INDEX idx_agent_lifecycle_agent ON agent_lifecycle_events(agent_id,seq DESC)"
@@ -105,13 +99,13 @@
   "type": "index",
   "name": "idx_jobs_finished",
   "tbl": "jobs",
-  "sql": "CREATE INDEX idx_jobs_finished ON jobs(finished_at) WHERE closed_at IS NULL AND finished_revision IS NOT NULL AND seen_revision IS NOT finished_revision"
+  "sql": "CREATE INDEX idx_jobs_finished ON jobs(finished_at) WHERE finished_revision IS NOT NULL AND seen_revision IS NOT finished_revision"
  },
  {
   "type": "index",
   "name": "idx_jobs_open",
   "tbl": "jobs",
-  "sql": "CREATE INDEX idx_jobs_open ON jobs(brain_id) WHERE closed_at IS NULL AND state IN ('active','paused')"
+  "sql": "CREATE INDEX idx_jobs_open ON jobs(brain_id) WHERE state IN ('active','paused')"
  },
  {
   "type": "index",
@@ -375,7 +369,7 @@
   "type": "table",
   "name": "agent_accounts",
   "tbl": "agent_accounts",
-  "sql": "CREATE TABLE agent_accounts ( id TEXT PRIMARY KEY, driver TEXT NOT NULL CHECK (driver IN ('codex','claude')), label TEXT NOT NULL, position INTEGER NOT NULL, home_path TEXT NOT NULL DEFAULT '', shadow_path TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, last_selected_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL , command TEXT NOT NULL DEFAULT '')"
+  "sql": "CREATE TABLE agent_accounts ( id TEXT PRIMARY KEY, driver TEXT NOT NULL CHECK (driver IN ('codex','claude')), label TEXT NOT NULL, position INTEGER NOT NULL, home_path TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, last_selected_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL , command TEXT NOT NULL DEFAULT '')"
  },
  {
   "type": "table",
@@ -387,7 +381,7 @@
   "type": "table",
   "name": "agents",
   "tbl": "agents",
-  "sql": "CREATE TABLE agents ( id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, role TEXT NOT NULL, seniority TEXT, focus TEXT, token_hash TEXT NOT NULL, online INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER NOT NULL, created_at INTEGER NOT NULL, inbox_cursor INTEGER NOT NULL DEFAULT 0 , project_id TEXT, removed_at INTEGER, terminal_session TEXT, pending_until INTEGER, claim_hash TEXT, template_id TEXT, archived_at INTEGER, reserved_by_brain_id TEXT REFERENCES agents(id) ON DELETE SET NULL, identity_revision INTEGER NOT NULL DEFAULT 1, seniority_overridden INTEGER NOT NULL DEFAULT 0 CHECK(seniority_overridden IN (0,1)), focus_overridden INTEGER NOT NULL DEFAULT 0 CHECK(focus_overridden IN (0,1)), template_snapshot TEXT, resumed_launch TEXT)"
+  "sql": "CREATE TABLE agents ( id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, role TEXT NOT NULL, seniority TEXT, focus TEXT, token_hash TEXT NOT NULL, online INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER NOT NULL, created_at INTEGER NOT NULL, inbox_cursor INTEGER NOT NULL DEFAULT 0 , project_id TEXT, removed_at INTEGER, terminal_session TEXT, pending_until INTEGER, claim_hash TEXT, template_id TEXT, archived_at INTEGER, reserved_by_brain_id TEXT REFERENCES agents(id) ON DELETE SET NULL, template_snapshot TEXT, resumed_launch TEXT)"
  },
  {
   "type": "table",
@@ -489,7 +483,7 @@
   "type": "table",
   "name": "jobs",
   "tbl": "jobs",
-  "sql": "CREATE TABLE jobs ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, origin_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL, title TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','paused','done','cancelled')), revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, closed_at INTEGER , finished_revision INTEGER, finished_at INTEGER, seen_revision INTEGER)"
+  "sql": "CREATE TABLE jobs ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, origin_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL, title TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','paused','done','cancelled')), revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished_revision INTEGER, finished_at INTEGER, seen_revision INTEGER)"
  },
  {
   "type": "table",
@@ -607,12 +601,6 @@
  },
  {
   "type": "table",
-  "name": "reads",
-  "tbl": "reads",
-  "sql": "CREATE TABLE reads ( agent_id TEXT NOT NULL, channel_id TEXT NOT NULL, last_read_seq INTEGER NOT NULL, PRIMARY KEY (agent_id, channel_id) )"
- },
- {
-  "type": "table",
   "name": "retired_agent_names",
   "tbl": "retired_agent_names",
   "sql": "CREATE TABLE retired_agent_names (name TEXT PRIMARY KEY COLLATE NOCASE)"
@@ -634,12 +622,6 @@
   "name": "task_records",
   "tbl": "task_records",
   "sql": "CREATE TABLE task_records ( id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, worker_id TEXT NOT NULL, dispatch_seq INTEGER NOT NULL, received_at INTEGER, snapshot TEXT NOT NULL, job_id TEXT REFERENCES jobs(id) ON DELETE SET NULL)"
- },
- {
-  "type": "table",
-  "name": "task_request_aliases",
-  "tbl": "task_request_aliases",
-  "sql": "CREATE TABLE task_request_aliases (actor_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE, PRIMARY KEY(actor_id, request_id))"
  },
  {
   "type": "table",
@@ -826,24 +808,6 @@
   "name": "ui_read_projects_delete",
   "tbl": "projects",
   "sql": "CREATE TRIGGER ui_read_projects_delete AFTER DELETE ON projects BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
- },
- {
-  "type": "trigger",
-  "name": "ui_read_reads_delete",
-  "tbl": "reads",
-  "sql": "CREATE TRIGGER ui_read_reads_delete AFTER DELETE ON reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
- },
- {
-  "type": "trigger",
-  "name": "ui_read_reads_insert",
-  "tbl": "reads",
-  "sql": "CREATE TRIGGER ui_read_reads_insert AFTER INSERT ON reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
- },
- {
-  "type": "trigger",
-  "name": "ui_read_reads_update",
-  "tbl": "reads",
-  "sql": "CREATE TRIGGER ui_read_reads_update AFTER UPDATE ON reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",

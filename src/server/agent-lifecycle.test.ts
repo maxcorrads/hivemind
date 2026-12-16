@@ -11,7 +11,7 @@ import { HiveError } from '../shared/types.ts';
 
 // #215: removing an agent leaves a tombstone. History stays readable and attributed; the agent can no longer act, be
 // addressed or receive mail, and its open work is closed in the same transaction.
-const contract = { objective: 'Ship the parser.', scope: [], nonGoals: [], acceptanceCriteria: ['Tests pass.'], dependencies: [], evidenceSeqs: [] };
+const contract = { objective: 'Ship the parser.', scope: [], nonGoals: [], acceptanceCriteria: ['Tests pass.'], evidenceSeqs: [] };
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
 
 function fixture(t: TestContext) {
@@ -115,7 +115,7 @@ test('removed names stay reserved and removal is a single transaction', async t 
   const f = fixture(t);
   const { hive, brain, worker, room } = f;
   const task = hive.tasks.assign(brain.agent, { requestId: 'task', worker: worker.agent.name, channel: room.id, contract }).task;
-  const tables = ['agents', 'channel_members', 'task_records', 'messages', 'reads'];
+  const tables = ['agents', 'channel_members', 'task_records', 'messages'];
   const before = snapshotTables(hive, tables);
   const restore = failWrites(hive, 'agents', { on: 'update', message: 'injected tombstone failure' });
   const failed = await f.remove(worker.agent.name);

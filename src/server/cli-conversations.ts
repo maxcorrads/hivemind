@@ -90,9 +90,9 @@ function shown(home: string, dir: string): string {
   return relative && !relative.startsWith("..") && !path.isAbsolute(relative) ? `~/${relative}` : dir;
 }
 
-/** The folder a driver's CLI reads with `account` (CLAUDE_CONFIG_DIR, CODEX_HOME): its shadow, else its home, else the default. */
+/** The folder a driver's CLI reads with `account` (CLAUDE_CONFIG_DIR, CODEX_HOME): its home, else the default. */
 function configDir(home: string, account: ConversationAccount): string {
-  return expand(home, account.shadowPath || account.homePath || (account.driver === "codex" ? "~/.codex" : "~/.claude"));
+  return expand(home, account.homePath || (account.driver === "codex" ? "~/.codex" : "~/.claude"));
 }
 
 /** Where a driver keeps its transcripts under a config folder. */
@@ -102,8 +102,8 @@ const TRANSCRIPTS: Record<AccountDriver, string> = { claude: "projects", codex: 
  * Each CLI home of `driver` to scan: the default (`~/.claude`, `~/.codex`) first, the other `~/.claude*` / `~/.codex*`
  * in name order, each with the command named after it, then each account's config folder found nowhere else, reached
  * only with that account and so with the driver's own command, then the account homes given for the driver
- * (`extra`, an account's `homePath` or `shadowPath` as the catalog stores it) found nowhere else, with the driver's own
- * command too. A transcript reached from two homes (a shadow shares its tree's) counts once, under the first.
+ * (`extra`, an account's `homePath` as the catalog stores it) found nowhere else, with the driver's own command too. A
+ * transcript reached from two homes (one links to the other's) counts once, under the first.
  */
 async function homes(home: string, driver: AccountDriver, accounts: readonly ConversationAccount[],
   extra: readonly ConversationHome[] = []): Promise<Home[]> {
@@ -124,7 +124,7 @@ async function homes(home: string, driver: AccountDriver, accounts: readonly Con
   return out;
 }
 
-/** The real folder of each account's transcripts, by account id (a shadow's links lead to its shared tree's). */
+/** The real folder of each account's transcripts, by account id (links followed). */
 async function transcriptRoots(home: string, accounts: readonly ConversationAccount[]): Promise<Map<string, { driver: AccountDriver; root: string }>> {
   const roots = new Map<string, { driver: AccountDriver; root: string }>();
   for (const account of accounts) {
@@ -136,7 +136,7 @@ async function transcriptRoots(home: string, accounts: readonly ConversationAcco
 
 async function claude(homes: readonly Home[], since: number): Promise<Found[]> {
   const found: Found[] = [];
-  // A shadow's `projects` links to its shared tree's: each transcript counts once, under the first home that has it.
+  // Homes may share one `projects` folder through a link: each transcript counts once, under the first home that has it.
   const seen = new Set<string>();
   for (const { dir, software, folder } of homes) {
     const projects = path.join(dir, "projects");
@@ -275,7 +275,6 @@ export const conversationAccountSchema = z.object({
   id: z.string().min(1).max(64),
   driver: z.enum(ACCOUNT_DRIVERS),
   homePath: z.string().refine((value) => accountPathProblem(value) === null),
-  shadowPath: z.string().refine((value) => accountPathProblem(value) === null),
 }).strict();
 
 /**
@@ -306,7 +305,7 @@ export async function conversationsAnswer(input: string, home: string, now = Dat
   try { parsed = JSON.parse(input || "{}"); } catch { throw new Error("conversations: stdin is not JSON"); }
   const request = conversationsInputSchema.safeParse(parsed);
   if (!request.success) {
-    throw new Error("conversations: stdin must be {agents: [{id, name, worktree}], accounts?: [{id, driver, homePath, shadowPath}], since?: ms, homes?: [{driver, path}]}");
+    throw new Error("conversations: stdin must be {agents: [{id, name, worktree}], accounts?: [{id, driver, homePath}], since?: ms, homes?: [{driver, path}]}");
   }
   return { conversations: await lastConversations(home, request.data.agents, now, request.data.accounts ?? [], request.data.since,
     request.data.homes ?? []) };

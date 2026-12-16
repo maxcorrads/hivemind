@@ -95,7 +95,7 @@ export class MessageService implements MessagePoster {
     if (actor.role === "worker" && mentions.some((id) => id === HUMAN_ID)) {
       throw new HiveError(403, "Workers cannot mention @Human. Ask a brain.");
     }
-    const trace = this.deps.timeline.prepare(actor, ch, { traceId: input.traceId, causeMessageId: input.causeMessageId }, input.threadId ?? null);
+    const trace = this.deps.timeline.prepare(actor, ch, { causeMessageId: input.causeMessageId }, input.threadId ?? null);
     const id = crypto.randomUUID();
     const t = now();
     const kind = input.kind ?? "chat";
@@ -118,7 +118,7 @@ export class MessageService implements MessagePoster {
         // Before replies' ids stood for their root, the reply's id was hashed, and was the default trace: a retry of a
         // request sent then, within its 24 hours, still finds the message it posted.
         named !== (input.threadId ?? null)
-          ? requestPayload(named, this.deps.timeline.prepare(actor, ch, { traceId: input.traceId, causeMessageId: input.causeMessageId }, named))
+          ? requestPayload(named, this.deps.timeline.prepare(actor, ch, { causeMessageId: input.causeMessageId }, named))
           : undefined);
       if (attachmentIds.length) this.deps.files.validateAttachments(actor, attachmentIds);
       if (actor.role === "human" && !ch.memberIds.includes(actor.id)) {
@@ -216,10 +216,10 @@ export class MessageService implements MessagePoster {
       if (had !== wanted) {
         if (wanted) this.db.prepare('INSERT INTO reactions(message_id,agent_id,emoji,created_at) VALUES(?,?,?,?)').run(msg.id, actor.id, emoji, now());
         else this.db.prepare('DELETE FROM reactions WHERE message_id=? AND agent_id=? AND emoji=?').run(msg.id, actor.id, emoji);
-        const forUi = this.deps.messageQueries.decorate([msg], HUMAN_ID)[0]!;
-        this.deps.storage.afterCommit(() => this.deps.bus.emit("reaction", { seq: msg.seq, message: forUi }));
       }
-      return { message: this.deps.messageQueries.decorate([msg], actor.id)[0]!, added: wanted };
+      const message = this.deps.messageQueries.decorate([msg])[0]!;
+      if (had !== wanted) this.deps.storage.afterCommit(() => this.deps.bus.emit("reaction", { seq: msg.seq, message }));
+      return { message, added: wanted };
     });
   }
 }

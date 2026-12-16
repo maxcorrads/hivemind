@@ -338,7 +338,7 @@ export class NeedsYouService {
       const rules = this.deps.authorization.counts();
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
-        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null },
+        running: { tasks: 0, brains: 0, workers: 0, checkpoint: null },
         rules: rules.get(project.id) ?? { revision: 0, count: 0 }, jobs: [], items: [], moreQuestions: 0, moreAuthorizations: 0,
       }]));
       const byWorker = this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
@@ -402,7 +402,7 @@ export class NeedsYouService {
         delegated.push({ ...entry, as: "assigner" });
         byWorker.set(task.assignerId, delegated);
       }
-      if (task.state === "paused") running.paused++; else running.tasks++;
+      running.tasks++;
       const checkpoint = task.checkpoint;
       if (checkpoint && (!running.checkpoint || checkpoint.savedAt > running.checkpoint.savedAt)) {
         const workerName = checkpoint.workerId === task.workerId ? task.workerName : names.get(checkpoint.workerId) ?? "a former worker";
@@ -632,7 +632,7 @@ export class NeedsYouService {
     const jobs = this.db.prepare(`SELECT j.id, j.project_id, j.brain_id, a.name AS brain_name, j.title, j.state, j.revision,
         j.finished_revision, j.finished_at, m.channel_id AS origin_channel, COALESCE(m.thread_id, m.id) AS origin_thread
       FROM jobs j LEFT JOIN agents a ON a.id = j.brain_id LEFT JOIN messages m ON m.id = j.origin_message_id
-      WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL AND j.seen_revision IS NOT j.finished_revision
+      WHERE j.finished_revision IS NOT NULL AND j.seen_revision IS NOT j.finished_revision
         AND j.state IN ('done','cancelled')
       ORDER BY j.finished_at, j.id`).all() as FinishedJobRow[];
     if (!jobs.length) return [];

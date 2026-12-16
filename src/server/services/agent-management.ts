@@ -9,7 +9,7 @@ import type { Core } from './ports.ts';
 import { OPEN_TASK_SQL } from './rows.ts';
 
 type Deps = Core & {
-  readonly identity: { getAgent(id: string): Agent; editIdentity(actor: Agent, id: string, input: unknown): Agent };
+  readonly identity: { getAgent(id: string): Agent };
   readonly lifecycle: { removeAgent(actor: Agent, name: string): Agent };
   readonly lifecycleLog: { list(agentId: string, before?: number, limit?: number): {
     items: AgentOverview['lifecycle']; hasMore: boolean; nextBefore: number | null };
@@ -27,7 +27,7 @@ type Deps = Core & {
 
 type ImpactRow = { id: string; revision: number };
 
-/** Human agent detail, identity actions and a removal preview backed by the same task predicates as removal. */
+/** Human agent detail and a removal preview backed by the same task predicates as removal. */
 export class AgentManagement {
   constructor(private readonly deps: Deps) {}
   private get db() { return this.deps.storage.db; }
@@ -63,15 +63,9 @@ export class AgentManagement {
       const traffic = this.deps.traffic.snapshot([id])[id] ?? null;
       return { agent: agent.removedAt === undefined && agent.archivedAt === undefined
         ? { ...agent, activity: this.deps.activity.forAgent(agent) } : agent,
-        identityRevision: agent.identityRevision ?? 1, profile: this.profile(agent), work, currentTask,
+        profile: this.profile(agent), work, currentTask,
         inbox, traffic, lifecycle: this.deps.lifecycleLog.list(id, undefined, 20).items };
     }, { immediate: false });
-  }
-
-  editIdentity(actor: Agent, id: string, input: unknown): { agent: Agent; identityRevision: number } {
-    this.target(actor, id);
-    const agent = this.deps.identity.editIdentity(actor, id, input);
-    return { agent, identityRevision: agent.identityRevision! };
   }
 
   private impact(actor: Agent, id: string): AgentRemoveImpact {
@@ -91,8 +85,8 @@ export class AgentManagement {
       closeState: close?.state ?? null } : null;
     const pendingLaunch = Boolean(launch && ['approved', 'launching'].includes(launch.state));
     const pendingNativeCleanup = Boolean(launch?.session && launch.closeState !== 'done');
-    const impactToken = createHash('sha256').update(JSON.stringify({ id, identityRevision: agent.identityRevision,
-      terminalSession, launch, cancelled, unreviewed })).digest('hex');
+    const impactToken = createHash('sha256').update(JSON.stringify({ id, terminalSession, launch, cancelled, unreviewed }))
+      .digest('hex');
     return { agentId: id, name: agent.name, cancelled: { count: cancelled.length, taskIds: cancelled.slice(0, 100).map(row => row.id) },
       unreviewed: { count: unreviewed.length, taskIds: unreviewed.slice(0, 100).map(row => row.id) },
       terminalSession, launch, pendingLaunch, pendingNativeCleanup, impactToken };

@@ -78,7 +78,7 @@ test("a settled task root leaves the New messages divider and the channel's bold
   const f = fixture(t);
   const task = f.assign();
   f.readAllBut(task.id, [{ id: task.id }]);
-  assert.equal(f.hive.reads.firstUnreadSeq(f.human, f.channel.id), f.hive.messageQueries.loadMessagesByIds([task.id], f.human.id)[0]!.seq);
+  assert.equal(f.hive.reads.firstUnreadSeq(f.human, f.channel.id), f.hive.messageQueries.loadMessagesByIds([task.id])[0]!.seq);
   f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
     action: { type: "cancel", reason: "Not needed" } });
   assert.equal(f.hive.tasks.get(f.human, task.id).state, "cancelled");
@@ -243,7 +243,9 @@ test("mark unread answers where the divider now starts, passing over settled roo
   f.finish(task.id);
   const root = f.hive.messages.postMessage(f.brain, { channel: f.channel.id, body: "an ordinary root" });
   const taskSeq = readValue(f.hive, "messages", "seq", { id: task.id }) as number;
-  f.hive.reads.markRead(f.human, f.channel.id, root.seq);
+  // Read cursors went in #475: the receipts of every message up to the root.
+  f.hive.reads.markMessagesRead(f.human, f.channel.id, (listRows(f.hive, "messages", { where: { channel_id: f.channel.id }, columns: ["seq"] })
+    .map(row => Number(row.seq)).filter(seq => seq <= root.seq)));
   const post = (path: string, body: unknown) => app.request(`/api/ui/${path}`, { method: "POST",
     headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const unread = await (await post("unread", { channelId: f.channel.id, fromSeq: taskSeq })).json() as { firstUnreadSeq: number | null };

@@ -128,7 +128,7 @@ test('structured tasks notify their participants, not unrelated channel peers', 
   const f = fixture(t);
   const peerSession = f.hive.delivery.openInboxSession(f.peer.agent, crypto.randomUUID());
   const assigned = f.hive.tasks.assign(f.brain.agent, { requestId: 'assignment', channel: f.room.id, worker: f.worker.agent.name,
-    contract: { objective: 'Fixture task', scope: ['Parser'], nonGoals: [], acceptanceCriteria: ['Checked'], dependencies: [], evidenceSeqs: [] } });
+    contract: { objective: 'Fixture task', scope: ['Parser'], nonGoals: [], acceptanceCriteria: ['Checked'], evidenceSeqs: [] } });
   assert.equal(f.hive.delivery.isFor(f.worker.agent, assigned.message), true);
   assert.equal(f.hive.delivery.isFor(f.peer.agent, assigned.message), false);
   assert.equal((await f.hive.delivery.wait(f.peer.agent, 1, undefined, { sessionId: peerSession })).idle, true);
@@ -267,7 +267,7 @@ test('explicit Human recipients populate For you on live ingress, snapshot and r
   f.reopen(); app = createApp(f.hive);
   const restored = await (await app.request('/api/ui/mentions')).json() as { messages: Message[] };
   assert.deepEqual(restored.messages.map(m => m.id), expected);
-  f.hive.reads.markRead(human, general.id, sent.seq);
+  f.hive.reads.markMessagesRead(human, general.id, [sent.seq]);
   assert.deepEqual(f.hive.reads.mentionInbox(human).messages.map(m => m.id), [other.id, alsoMentioned.id]);
   await app.request('/api/ui/mentions/seen', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ project: f.room.project }) });
@@ -314,7 +314,7 @@ test('controlled task replay measures model-returning waits, not idle HTTP polls
     let httpCalls = 0, modelReturningWaits = 0, addressedWakeSignals = 0;
     f.hive.bus.on('message', (m: Message) => { if (f.hive.delivery.isFor(f.brain.agent, m)) addressedWakeSignals++; });
     const assigned = f.hive.tasks.assign(f.brain.agent, { requestId: 'measured-assignment', channel: f.room.id, worker: f.worker.agent.name,
-      contract: { objective: 'Verify fixture', scope: ['Parser'], nonGoals: [], acceptanceCriteria: ['Checked'], dependencies: [], evidenceSeqs: [] } });
+      contract: { objective: 'Verify fixture', scope: ['Parser'], nonGoals: [], acceptanceCriteria: ['Checked'], evidenceSeqs: [] } });
     const taskId = assigned.task.id;
     const consumer = (async () => {
       for (;;) {

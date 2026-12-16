@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { HiveError, type Agent } from "../../shared/types.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../../shared/worker-orchestration.ts";
+import { hashedContract } from "../../shared/tasks.ts";
 import { effectiveSoftware, softwareFamily } from "../../shared/launch-prompt.ts";
 import { accountDriverForSoftware } from "../../shared/accounts.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, permissionProfileApplication, permissionProfileApplied,
@@ -168,12 +169,16 @@ export class WorkerOrchestration {
     if (!parsed.success) throw new HiveError(400, `Invalid request_worker: ${parsed.error.message}`);
     const input = parsed.data;
     const projectId = brain.projectId;
-    const hash = createHash("sha256").update(JSON.stringify(input)).digest("hex");
+    // A request from before #474 was hashed with the dependencies its contract listed; its assignment still holds them.
+    const hashed = (dependencies?: unknown[]) =>
+      createHash("sha256").update(JSON.stringify({ ...input, contract: hashedContract(input.contract, dependencies) })).digest("hex");
+    const hash = hashed();
     return this.deps.storage.transaction(() => {
       const previous = this.db.prepare("SELECT brain_id, task_id, agent_id, request_hash FROM launch_requests WHERE id=?")
         .get(input.requestId) as { brain_id: string; task_id: string | null; agent_id: string; request_hash: string | null } | undefined;
       if (previous) {
-        if (previous.brain_id !== brain.id || previous.request_hash !== hash || !previous.task_id)
+        if (previous.brain_id !== brain.id || !previous.task_id || (previous.request_hash !== hash && previous.request_hash !==
+          hashed(this.deps.tasks.requestedDependencies(brain.id, [input.requestId, `${input.requestId}.task`]))))
           throw new HiveError(409, "requestId was already used for a different worker request");
         return { task: this.deps.tasks.view(brain, previous.task_id), request: this.deps.launcherQueue.get(input.requestId),
           worker: this.deps.identity.getAgent(previous.agent_id) };
@@ -284,7 +289,7 @@ export class WorkerOrchestration {
     if (this.deps.launcherQueue.blockAnswered(worker.id, block.messageId, worker.lastSeenAt))
       throw new HiveError(409, "A relaunch already answers this block: the worker blocks again if it still lacks something");
     const template = this.deps.workerTemplates.get(worker.templateId);
-    // The conversation, the account and the secrets belong where the worker last ran (docs/remote-hosts.md#launch).
+    // The conversation and the account belong where the worker last ran (docs/remote-hosts.md#launch).
     if ((template.spec.hostId ?? null) !== row.host_id)
       throw new HiveError(409, `${worker.name}'s template now runs on another host: a relaunch would move it there. Ask Human.`);
     // What the session it blocked in runs with; Human may have edited the template since it started.
@@ -326,7 +331,7 @@ export class WorkerOrchestration {
     const selection = driver ? this.deps.accounts.resolve(this.deps.identity.getAgent("human"),
       { driver, accountId: template.spec.accountId ?? null, record: false }, Date.now()) : null;
     if (selection?.kind === "account") {
-      const directory = selection.account.shadowPath || selection.account.homePath || `~/.${driver}`;
+      const directory = selection.account.homePath || `~/.${driver}`;
       const expanded = directory.startsWith("~/") ? path.join(home, directory.slice(2)) : directory;
       return expanded === at ? { id: found.id, software, accountId: selection.account.id } : null;
     }
@@ -410,24 +415,5 @@ export class WorkerOrchestration {
         .all() as Array<{ id: string; task_id: string }>;
       return { enabled, archived: launches.filter(row => this.archiveTaskChannel(row.task_id, row.id)).length };
     });
-  }
-
-  /** Grace expiry closes the native session but keeps the identity and task for explicit resume. */
-  stopForHardPause(taskId: string, workerId: string): void {
-    const row = this.db.prepare(`SELECT id FROM launch_requests WHERE task_id=? AND agent_id=?
-      ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(taskId, workerId) as { id: string } | undefined;
-    if (!row) throw new HiveError(409, "Hard pause requires a launched task-bound worker");
-    this.deps.launcherQueue.closeWorker(workerId);
-  }
-
-  /** Human may retry a failed native close; a queued or dispatched close is never duplicated. */
-  retryHardStop(taskId: string, workerId: string): void {
-    const row = this.db.prepare(`SELECT id FROM launch_requests WHERE task_id=? AND agent_id=?
-      ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(taskId, workerId) as { id: string } | undefined;
-    if (!row) throw new HiveError(409, "Hard pause has no worker session to close");
-    // Any session of the worker whose close failed: a relaunch's predecessor too.
-    const failed = this.deps.launcherQueue.failedCloses(workerId);
-    if (!failed.length) throw new HiveError(409, "Worker close is not failed; wait for its outcome");
-    for (const id of failed) this.deps.launcherQueue.kill(id);
   }
 }

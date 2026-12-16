@@ -7,13 +7,13 @@ Existing `send`, replies and attachments continue to work.
 ## Contract and identity
 
 A brain calls `request_worker` with a worker template and a compact contract:
-objective, scope, non-goals, acceptance criteria, dependency task IDs, optional
-**relative** worktree/branch references, and evidence sequence numbers. Empty lists are
-explicit; at least one acceptance criterion is required. No repository contents are
-copied. Hivemind reserves a task-bound worker from the template, opens a private task
-channel for the brain and that worker, and assigns the task there as the channel's root
-message ([worker templates](docs/worker-templates.md)). A later `revise` can hand the task
-to another worker who already has access to that channel, without moving a thread or
+objective, scope, non-goals, acceptance criteria, optional **relative** worktree/branch
+references, and evidence sequence numbers. Empty lists are explicit; at least one
+acceptance criterion is required. No repository contents are copied. Hivemind reserves
+a task-bound worker from the template, opens a private task channel for the brain and
+that worker, and assigns the task there as the channel's root message
+([worker templates](docs/worker-templates.md)). A later `revise` can hand the task to
+another worker who already has access to that channel, without moving a thread or
 silently inviting anyone.
 
 The `assign_task` tool, which assigned a task to a worker already in the project, was
@@ -23,7 +23,8 @@ with it keep their threads, state and history.
 The root message UUID is the canonical task ID. Assignment, actor, role, worker IDs,
 revision and contract version are produced by the authenticated server, not parsed
 from prose. Only the assigning brain can revise/review; only the current worker can
-accept/reject/block/submit a result.
+accept/block/submit a result. A worker that cannot take the work blocks with what it
+needs; the assigning brain revises or reassigns it.
 Evidence messages must be visible to their sender; assignment evidence must also
 be visible to the worker, and result evidence to the assigning brain. A review
 requesting changes also requires its evidence to be readable by the **current**
@@ -33,10 +34,7 @@ in a channel both participants can already read; review never invites a worker,
 copies private evidence or grants access. Accepted reviews keep the existing
 reviewer-only visibility requirement: their references may still be private to the
 brain and do not grant the worker access. Later permission changes do not rewrite
-past reviews, and retries of committed events remain idempotent. Dependencies
-are visible task references for the assigning brain, not automatic scheduling or
-authority to access another worker's private thread. Cycles are not a scheduler:
-this feature does not execute or automatically unblock dependencies.
+past reviews, and retries of committed events remain idempotent.
 
 ## Lifecycle
 
@@ -47,7 +45,9 @@ this feature does not execute or automatically unblock dependencies.
 - `delivered`: the assigned worker explicitly ACKed the batch containing the current
   assignment/revision. No task acceptance is inferred from presence, reading history,
   posting unrelated chat, or another member's ACK.
-- `accepted` / `rejected`: explicit worker decision. Rejection records its reason.
+- `accepted`: explicit worker decision.
+- `rejected`: only on tasks from before the `reject` action was removed (#474): the
+  worker declined the contract. It is finished; a `revise` reopens it.
 - `blocked`: an accepted task needs specified input or a decision; it may resume with
   `accept` or submit a result when the issue is resolved.
 - `result_submitted`: worker summary, artifact references, checks actually run
@@ -55,8 +55,9 @@ this feature does not execute or automatically unblock dependencies.
   means none reported, not a passing build. These remain claims, not verification.
 - `changes_requested` / `accepted_complete`: an explicit assigning-brain review of
   a submitted result. A worker cannot accept its own result as complete.
-- `cancelled`: Human removed the assigned worker from the hive; `cancellation` holds the
-  reason. The assigning brain can `revise` it to another worker. When the assigning brain
+- `cancelled`: Human cancelled the task, its worker's launch failed, or Human removed the
+  assigned worker from the hive; `cancellation` holds the reason. The assigning brain can
+  `revise` it to another worker. When the assigning brain
   is removed instead, its tasks stay open: the worker can still checkpoint and submit, but
   no brain reviews the result.
 
@@ -128,7 +129,6 @@ Assignment, through `request_worker` (`requestId` is a UUID, `template` a templa
     "scope": ["Parser and regression test"],
     "nonGoals": ["No deployment"],
     "acceptanceCriteria": ["Empty input returns an empty result; current tests pass"],
-    "dependencies": [],
     "worktree": "worktrees/parser",
     "branch": "fix/empty-input",
     "evidenceSeqs": []
@@ -160,7 +160,7 @@ The assigning brain replaces the worker or contract with `revise`:
     "reason": "Also cover whitespace-only input",
     "worker": "WorkerName",
     "contract": { "objective": "Handle empty and whitespace-only input", "scope": ["Parser and regression test"],
-      "nonGoals": [], "acceptanceCriteria": ["Both inputs return an empty result"], "dependencies": [], "evidenceSeqs": [] }
+      "nonGoals": [], "acceptanceCriteria": ["Both inputs return an empty result"], "evidenceSeqs": [] }
   }
 }
 ```
@@ -179,6 +179,14 @@ no task state: see [Pull request watches](docs/pull-requests.md).
 No schema lists `executionId` (#218), and no response carries `jevAdvice`: the Jev
 advice was removed. The server silently drops an `executionId` sent by an older client.
 
+Task dependencies were removed too (#474): no schema lists a contract's
+`dependencies`, and nothing waits on another task. An older client still sends the
+field, which was required (as `[]` nearly always): the server takes it and drops it, in
+a `revise` and `request_worker`, and hashes the request as before so a retry across the
+upgrade still matches. Contracts stored before keep it in their task events, where
+nothing reads it; migration 72 removes it from each task's current contract. The
+`reject` action is gone as well: a worker blocks instead.
+
 ## Evaluation: do not mistake protocol tests for productivity measurements
 
 The automated tests exercise real MCP/HTTP flows, lost-response retries, stale
@@ -194,30 +202,17 @@ Use the versioned thread history as evidence; manually annotate free-form baseli
 messages rather than guessing intent from keywords. No such live-agent productivity
 measurement has been performed here, and no improvement is claimed from fixtures.
 
-## Dependencies and their gate
-
-A contract's `dependencies` lists the task IDs it waits for. Assignment and revision
-validate up to 256 referenced ancestors in the same project and reject self and
-transitive cycles before anything changes. Direct references require channel
-visibility. Hidden transitive ancestors are used only for a generic bounded graph
-check; their metadata is not exposed. A large or broken legacy graph fails visibly;
-removing bad edges through a revision is the repair path.
-
-The gate: `accept`, `result` and an accepted `review` require every **immediate**
-prerequisite to be `accepted_complete`, not merely delivered or result-submitted.
-The server rechecks this during each mutation. Reopening a direct prerequisite
-blocks these operations again; `block`, `reject` and `checkpoint` stay possible.
-There is no cascading cancellation or automatic invalidation of already completed
-downstream reviews: brains explicitly review or revise affected downstream contracts
-when semantics change.
-
-`task.coordination.dependencies` says `accepted_complete`, `not_complete` or
-`unavailable` for each prerequisite without revealing private state, and the Human
-task card displays these statuses. This is a view at the last fetch or render, not a
-live subscription to every prerequisite. Re-read `get_task` before acting; the
-mutation guards remain authoritative even when a UI snapshot is stale.
+## Removed actions
 
 Advisory task claims (`claim`, `renew_claim`, `release_claim`, `reconcile_claim` and
 `preview_task_claim`) were removed. Claim events already in a task thread stay
 readable as history; the server no longer accepts new ones, and migration 48 drops
 the lease a task snapshot carried.
+
+The worker's `reject` and Human's `pause`, `resume` and the hard stop that followed a
+hard pause (`hard_stop_requested`, `hard_stopped`) were removed (#474). Their events
+stay readable in a task's thread; the server accepts none of them any more, and
+migration 72 puts a task Human had paused back in the state its pause held, or cancels it
+where the pause held a stop. An unread pause, resume or hard-stop event arrives as history,
+pointing to `get_task`. Human's one task control is `cancel`
+([Jobs and task control](docs/task-orchestration.md)).

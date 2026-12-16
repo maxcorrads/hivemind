@@ -77,8 +77,7 @@ commands from Human-defined templates and reserved identities; a brain
 selects a template and task without providing a command. Existing local
 process impersonation remains outside the identity boundary: in a brain's
 Auto mode it can request enabled template workers within that template's
-cap. Per-template Keychain secrets remain confined to the native broker and
-its private launch file, never the Node database or HTTP responses.
+cap.
 
 The same app reads the [pull requests that tasks watch](pull-requests.md) with
 Human's own `gh` login: a task's worker or brain names a repository and a

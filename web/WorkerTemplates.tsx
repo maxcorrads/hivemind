@@ -1,12 +1,11 @@
 import { ChevronRight, Copy, Pencil, Plus, Trash2, TriangleAlert, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
 import { buildLaunchCommand, buildLaunchPrompt, effectiveSoftware, shSingleQuote, softwareFamily, type LaunchInput }
   from "../src/shared/launch-prompt.ts";
-import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, softwareAliasWarning, toLaunchAccount, type AccountDriver,
+import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver,
   type AgentAccount } from "../src/shared/accounts.ts";
-import { workerTemplateSlugSchema, workerTemplateSpecSchema, type WorkerTemplate, type WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
+import { workerTemplateSlugSchema, type WorkerTemplate, type WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView,
   type TemplateStatsWindow } from "../src/shared/template-stats.ts";
@@ -16,31 +15,13 @@ import { DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_P
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
-import { templateSecretValueProblem } from "./native-bridge.ts";
-import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
 import { seniorityLabel } from "./labels.ts";
 import { blockSummary, FEW_TASKS, formatDuration, formatRate, formatRework, MIXED_REVISIONS_LABEL, revisionLabel, statsFigures,
   statsSummary, templateComparison, type ComparedMetric, type ComparisonRow } from "./template-stats.ts";
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
-  return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
-    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
-}
-
-/**
- * The Environment variables field's text for saved variables, one NAME=value per line. The field strips one pair of
- * matching outer quotes, so a value that has them is wrapped in the other kind to come back unchanged.
- */
-export function environmentText(environment: Record<string, string>): string {
-  return Object.entries(environment).map(([name, value]) => {
-    const quoted = value.length >= 2 && value[0] === value.at(-1) && (value[0] === '"' || value[0] === "'");
-    return `${name}=${quoted ? (value[0] === '"' ? `'${value}'` : `"${value}"`) : value}`;
-  }).join("\n");
-}
-
-/** Secret names from the field's text: one per line, blank lines ignored. */
-export function secretNamesFrom(text: string): string[] {
-  return text.split("\n").map(line => line.trim()).filter(Boolean);
+  return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "",
+    seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
 }
 
 /**
@@ -61,9 +42,7 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
     const prompt = buildLaunchPrompt(input);
     const quoted = ` ${shSingleQuote(prompt)}`;
     const split = command.endsWith(quoted);
-    // `NAME='value' ` each, trailing space included, as the Launch sheet's preview shows them.
-    const environment = launchEnvironmentPrefix(spec.environment);
-    return { ok: true, text: environment + (split ? command.slice(0, -quoted.length) : command), prompt: split ? prompt : null };
+    return { ok: true, text: split ? command.slice(0, -quoted.length) : command, prompt: split ? prompt : null };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
@@ -144,7 +123,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
 
   /**
    * Runs one change to a template from the list, then shows the list as it is now. Its error (a revision conflict, a
-   * template with workers, secret values left in the Keychain) stays shown over that reload.
+   * template with workers) stays shown over that reload.
    */
   const change = async (work: () => Promise<unknown>) => {
     setBusy(true);
@@ -159,17 +138,8 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       setBusy(false);
     }
   };
-  /** `keychain`: Hivemind Server keeps secret values for it (or may), so it is asked to remove them all. */
-  const remove = (template: WorkerTemplate, keychain: boolean) => change(async () => {
-    await api.deleteWorkerTemplate(template.id, template.revision);
-    const hub = terminalHub();
-    if (hub && keychain) {
-      await hub.deleteTemplateSecrets(template.id, null).catch(failure => {
-        throw new Error(`The template is deleted, but its secret values are still in the Keychain: ${secretsErrorText(failure)}`);
-      });
-    }
-  });
-  // Brains stop using it; its statistics and secrets stay. Its launches still waiting to start are cancelled.
+  const remove = (template: WorkerTemplate) => change(() => api.deleteWorkerTemplate(template.id, template.revision));
+  // Brains stop using it; its statistics stay. Its launches still waiting to start are cancelled.
   const disable = (template: WorkerTemplate) => change(() =>
     api.updateWorkerTemplate(template.id, { expectedRevision: template.revision, slug: template.slug, spec: { ...template.spec, enabled: false } }));
 
@@ -238,9 +208,6 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                 <p className="help-p">{template.spec.description}</p>
                 <TemplateFigures stats={statsOf(template)} window={statsWindow} />
                 <LaunchProblem spec={template.spec} project={project} />
-                {template.spec.secretNames.length > 0 && (
-                  <p className="help-p">Secrets: {template.spec.secretNames.join(", ")}</p>
-                )}
               </section>
             ))}
           </div>
@@ -257,7 +224,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       </div>
       {deleting && (
         <DeleteTemplate template={deleting} project={project} busy={busy} onCancel={() => setDeleting(null)}
-          onDisable={() => void disable(deleting)} onDelete={keychain => void remove(deleting, keychain)} />
+          onDisable={() => void disable(deleting)} onDelete={() => void remove(deleting)} />
       )}
     </Modal>
   );
@@ -321,26 +288,16 @@ function TemplateComparison({ rows }: { rows: ComparisonRow[] }) {
   );
 }
 
-/** What Hivemind Server keeps for a template in its Keychain: the names that have a value, or why they cannot be read. */
-type StoredSecrets = { names: string[] } | { unavailable: string };
-
 /**
- * The cost of deleting a template, said before it happens: the statistics of its tasks (all time) and the secret values
- * Hivemind Server keeps for it (asked of it, declared or not), or a warning that they stay in the Keychain when it
- * cannot be asked. Delete waits until both are counted, or could not be. Disable instead keeps both and stops brains
- * from using it; its launches still waiting to start are cancelled.
+ * The cost of deleting a template, said before it happens: the statistics of its tasks (all time). Delete waits until
+ * they are counted, or could not be. Disable instead keeps them and stops brains from using it; its launches still
+ * waiting to start are cancelled. (Template secrets went in #475.)
  */
 function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete }: {
-  template: WorkerTemplate; project: Project; busy: boolean; onCancel: () => void; onDisable: () => void;
-  /** `keychain`: whether Hivemind Server is asked to remove the template's secret values with it. */
-  onDelete: (keychain: boolean) => void;
+  template: WorkerTemplate; project: Project; busy: boolean; onCancel: () => void; onDisable: () => void; onDelete: () => void;
 }) {
-  const terminals = useTerminalState();
-  const connected = terminals.native && terminals.broker === "connected";
   // null while counting; undefined when the statistics could not be read.
   const [tasks, setTasks] = useState<number | null | undefined>(null);
-  // null while Hivemind Server is asked.
-  const [stored, setStored] = useState<StoredSecrets | null>(null);
   useEffect(() => {
     let active = true;
     api.workerTemplateStats(project.id, "all")
@@ -348,37 +305,10 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
       .catch(() => { if (active) setTasks(undefined); });
     return () => { active = false; };
   }, [project.id, template.id]);
-  useEffect(() => {
-    const hub = terminalHub();
-    if (!terminals.native || !hub) { setStored({ unavailable: "browser" }); return; }
-    if (!connected) { setStored({ unavailable: "Hivemind Server is not connected" }); return; }
-    let active = true;
-    setStored(null);
-    hub.templateSecrets(template.id)
-      .then(names => { if (active) setStored({ names }); })
-      .catch(failure => { if (active) setStored({ unavailable: secretsErrorText(failure) }); });
-    return () => { active = false; };
-  }, [terminals.native, connected, template.id]);
-
-  const declared = template.spec.secretNames;
-  const values = stored && "names" in stored ? stored.names.length : null;
   const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
-  // What is known so far goes first; the rest is still being counted.
-  const parts = [tasks === undefined ? "Its statistics" : tasks ? plural(tasks, "task of statistics", "tasks of statistics") : null,
-    values ? plural(values, "secret value", "secret values") : null].filter((part): part is string => Boolean(part));
-  const counting = tasks === null || stored === null;
-  const single = parts.length === 1 && parts[0]!.startsWith("1 ");
-  const goes = [parts.length ? `${parts.join(" and ")} ${single ? "goes" : "go"} with it.`
-    : counting ? "" : values === null ? "It has no statistics yet." : "It has no statistics or secret values yet.",
-  counting ? "Counting what goes with it…" : ""].filter(Boolean).join(" ");
-  // Values Hivemind Server could not be asked about stay in its Keychain unless it removes them.
-  const left = stored && "unavailable" in stored && declared.length > 0
-    ? stored.unavailable === "browser"
-      ? `Any values saved for its secrets (${declared.join(", ")}) stay in Hivemind Server's Keychain: delete it in Hivemind.app to remove them too.`
-      : `Any values saved for its secrets (${declared.join(", ")}) may stay in Hivemind Server's Keychain: ${stored.unavailable}.`
-    : null;
-  // Known: only when it keeps some. Not known: tried for the declared names (a browser has no Hivemind Server to ask).
-  const keychain = values !== null ? values > 0 : declared.length > 0;
+  const counting = tasks === null;
+  const goes = counting ? "Counting what goes with it…" : tasks === undefined ? "Its statistics go with it."
+    : tasks ? `${plural(tasks, "task of statistics", "tasks of statistics")} ${tasks === 1 ? "goes" : "go"} with it.` : "It has no statistics yet.";
   return (
     <Modal usage="screen.worker-templates.delete" onClose={() => { if (!busy) onCancel(); }}>
       <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Delete ${template.spec.label}`}
@@ -386,16 +316,15 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
         <h2>Delete {template.spec.label}?</h2>
         <div id="template-delete-what" className="template-delete-what">
           <p className="help-p">Brains can no longer launch this worker. <span role="status">{goes}</span></p>
-          {left && <p className="warn-note"><TriangleAlert size={14} aria-hidden="true" /><span>{left}</span></p>}
           {template.spec.enabled && (
-            <p className="help-p">Disable instead keeps it, with its statistics and secret values: brains stop using it until you turn it
-              on again. Its launches still waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too.</p>
+            <p className="help-p">Disable instead keeps it, with its statistics: brains stop using it until you turn it on again. Its
+              launches still waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too.</p>
           )}
         </div>
         <div className="row sheet-foot">
           <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
           {template.spec.enabled && <button type="button" disabled={busy} onClick={onDisable}>Disable instead</button>}
-          <button type="button" className="danger" disabled={busy || counting} onClick={() => onDelete(keychain)}>
+          <button type="button" className="danger" disabled={busy || counting} onClick={onDelete}>
             {busy ? "Deleting…" : "Delete"}
           </button>
         </div>
@@ -499,126 +428,17 @@ function LaunchProblem({ spec, project }: { spec: WorkerTemplateSpec; project: P
   return launch.ok ? null : <p className="err">{launch.error}. Brains cannot use this template until it is edited.</p>;
 }
 
-/** What the page says when the app cannot keep template secrets, from the hub's error. */
-export function secretsErrorText(error: unknown): string {
-  if (error instanceof TerminalRequestError && error.code === "unknown-type") return "Update Hivemind Server to keep template secrets.";
-  return String((error as Error)?.message || error);
-}
-
-/**
- * The saved template's secret values, kept by Hivemind Server.app in the macOS Keychain: whether each declared name has
- * one, and a write-only field to set or replace it. Values never come back to the page.
- */
-function SecretValues({ template }: { template: WorkerTemplate }) {
-  const terminals = useTerminalState();
-  const hub = terminalHub();
-  const declared = template.spec.secretNames;
-  const [stored, setStored] = useState<string[] | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const connected = terminals.native && terminals.broker === "connected";
-  useEffect(() => {
-    if (!hub || !connected) return;
-    let active = true;
-    hub.templateSecrets(template.id)
-      .then(names => { if (active) setStored(names); })
-      .catch(failure => { if (active) setError(secretsErrorText(failure)); });
-    return () => { active = false; };
-  }, [hub, connected, template.id]);
-
-  if (declared.length === 0) return null;
-  if (!terminals.native) {
-    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac, and kept in Hivemind
-      Server's Keychain. Hivemind never stores them.</p>;
-  }
-  const run = async (work: () => Promise<string[]>) => {
-    setBusy(true);
-    setError("");
-    try { setStored(await work()); } catch (failure) { setError(secretsErrorText(failure)); } finally { setBusy(false); }
-  };
-  const unused = (stored ?? []).filter(name => !declared.includes(name));
-  return (
-    <fieldset className="template-secrets">
-      <legend>Secret values</legend>
-      <p className="help-p">Kept by Hivemind Server in the macOS Keychain and handed only to the workers it launches. They are never
-        shown again.</p>
-      {!connected && <p className="help-p" role="status">Connecting to Hivemind Server…</p>}
-      {error && <p className="err" role="alert">{error}</p>}
-      {declared.map(name => {
-        const saved = stored?.includes(name) ?? false;
-        const draft = drafts[name] ?? "";
-        const problem = draft ? templateSecretValueProblem(draft) : null;
-        return (
-          <div key={name} className="template-secret">
-            <label>
-              {name} <small>{stored === null ? "" : saved ? "saved" : "not set"}</small>
-              <input className="mono" type="password" value={draft} autoComplete="off" autoCapitalize="off" autoCorrect="off"
-                spellCheck={false} data-1p-ignore="true" data-lpignore="true" aria-label={`Value of ${name}`}
-                aria-invalid={problem ? true : undefined}
-                placeholder={saved ? "enter a new value to replace it" : "value"}
-                onChange={event => setDrafts(old => ({ ...old, [name]: event.target.value }))} />
-            </label>
-            {problem && <p className="err">{problem}</p>}
-            <button type="button" className="btn" disabled={busy || !connected || !draft || Boolean(problem)} aria-label={`Save ${name}`}
-              onClick={() => void run(async () => {
-                const names = await hub!.setTemplateSecret(template.id, name, draft);
-                setDrafts(old => ({ ...old, [name]: "" }));
-                return names;
-              })}>Save</button>
-            {saved && (
-              <button type="button" className="btn btn-danger" disabled={busy || !connected} aria-label={`Remove ${name}`}
-                onClick={() => void run(() => hub!.deleteTemplateSecrets(template.id, name))}>Remove</button>
-            )}
-          </div>
-        );
-      })}
-      {unused.length > 0 && (
-        <p className="help-p">
-          Also kept for names this template no longer declares: {unused.join(", ")}.{" "}
-          <button type="button" className="text-btn" disabled={busy || !connected}
-            onClick={() => void run(async () => {
-              let names = stored ?? [];
-              for (const name of unused) names = await hub!.deleteTemplateSecrets(template.id, name);
-              return names;
-            })}>Remove them</button>
-        </p>
-      )}
-    </fieldset>
-  );
-}
-
 /** Whether a template holds anything but the defaults in the editor's Advanced section (its slug counts once it is its own). */
 function advancedCustomized(spec: WorkerTemplateSpec, slug: string | null): boolean {
   const defaults = emptyTemplateSpec();
   return spec.seniority !== defaults.seniority || spec.focus.trim() !== "" || spec.maxConcurrent !== defaults.maxConcurrent ||
-    spec.extraFlags.trim() !== "" || Object.keys(spec.environment).length > 0 || spec.secretNames.length > 0 ||
-    (slug !== null && slug !== slugFromName(spec.label));
+    spec.extraFlags.trim() !== "" || (slug !== null && slug !== slugFromName(spec.label));
 }
 
 /** The Advanced section's summary while closed: what it holds that is not the default. */
 function advancedSummary(spec: WorkerTemplateSpec, slug: string): string {
-  const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
-  const variables = Object.keys(spec.environment).length;
-  return [slug, seniorityLabel(spec.seniority), spec.focus.trim(), `up to ${spec.maxConcurrent} at once`, spec.extraFlags.trim() ? "CLI flags" : "",
-    variables ? plural(variables, "variable") : "", spec.secretNames.length ? plural(spec.secretNames.length, "secret") : ""]
+  return [slug, seniorityLabel(spec.seniority), spec.focus.trim(), `up to ${spec.maxConcurrent} at once`, spec.extraFlags.trim() ? "CLI flags" : ""]
     .filter(Boolean).join(" · ");
-}
-
-/**
- * Why the secret names and variables in Advanced cannot be saved, checked by the shared schema the server checks with
- * (a name twice, a name a launch may not set, a secret that is also a variable, too many) and against the pinned
- * account. A variable line the field refused is said by the field itself.
- */
-export function advancedProblems(draft: WorkerTemplateSpec, environmentParsed: boolean, account: AgentAccount | null): string[] {
-  const checked = workerTemplateSpecSchema.safeParse(draft);
-  const problems = checked.success ? [] : checked.error.issues
-    .filter(issue => issue.path[0] === "secretNames" || (environmentParsed && issue.path[0] === "environment"))
-    // A name's own problem already starts with the name.
-    .map(issue => issue.message.replace(/^(\w+): \1: /, "$1: "))
-    .map(message => `${message[0]!.toUpperCase()}${message.slice(1)}${/[.!?]$/.test(message) ? "" : "."}`);
-  const conflict = account ? accountEnvironmentConflict(draft.environment, draft.secretNames, toLaunchAccount(account)) : null;
-  return [...new Set([...problems, ...(conflict ? [conflict] : [])])];
 }
 
 /** The Advanced control a server refusal names (its field, or the slug), to open Advanced at; null for another field. */
@@ -630,7 +450,7 @@ export function advancedFieldOf(message: string): string | null {
 
 /** The id of each Advanced field's control, by the spec's field name. */
 const ADVANCED_CONTROLS: Record<string, string> = { slug: "template-slug", maxConcurrent: "template-max", focus: "template-focus",
-  extraFlags: "template-flags", environment: "template-env", secretNames: "template-secrets" };
+  extraFlags: "template-flags" };
 
 /**
  * Edit or create a template (docs/worker-templates.md#the-editor): the essentials first, in a two-column grid under
@@ -654,14 +474,11 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, sheetError, sta
   // A saved template keeps its slug: brains and launch records name it. A new one's follows the name until edited.
   const [slugText, setSlugText] = useState<string | null>(editing.template ? editing.slug : null);
   const [spec, setSpec] = useState(editing.spec);
-  const [envText, setEnvText] = useState(() => environmentText(editing.spec.environment));
-  const [secretsText, setSecretsText] = useState(() => editing.spec.secretNames.join("\n"));
   const [error, setError] = useState("");
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const [advancedOpen, setAdvancedOpen] = useState(() => advancedCustomized(editing.spec, editing.template ? editing.slug : null));
-  const parsedEnv = useMemo(() => parseLaunchEnvironment(envText), [envText]);
-  const draft: WorkerTemplateSpec = { ...spec, environment: parsedEnv.environment, secretNames: secretNamesFrom(secretsText) };
+  const draft: WorkerTemplateSpec = spec;
   const set = (patch: Partial<WorkerTemplateSpec>) => setSpec(old => ({ ...old, ...patch }));
   const slug = slugText === null ? slugFromName(spec.label, taken) : slugText.trim();
   const slugProblem = !slug
@@ -673,12 +490,11 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, sheetError, sta
   const driverAccounts = driver ? accounts?.accounts.filter(account => account.driver === driver) ?? [] : [];
   // The pinned account decides the command the preview shows; without a pin the policy picks when a worker starts.
   const pinnedAccount = driverAccounts.find(account => account.id === spec.accountId) ?? null;
-  const preview = templateCommandPreview(draft, project, pinnedAccount);
+  const preview = templateCommandPreview(spec, project, pinnedAccount);
   const commandNote = driver && !pinnedAccount ? autoCommandNote(driverAccounts, driver) : null;
   // A hint only: an alias such as codex2 still saves and launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(spec.software, new Set<AccountDriver>(accounts?.accounts.map(account => account.driver) ?? []));
-  const secretProblems = advancedProblems(draft, parsedEnv.errors.length === 0, pinnedAccount);
-  const advancedProblem = parsedEnv.errors.length > 0 || Boolean(slugProblem) || !preview.ok || secretProblems.length > 0;
+  const advancedProblem = Boolean(slugProblem) || !preview.ok;
   // An error in what Advanced holds opens it, so the reason Save is off is in view.
   useEffect(() => { if (advancedProblem) setAdvancedOpen(true); }, [advancedProblem]);
   // The Advanced control a refused save named: Advanced opens and it takes the focus.
@@ -708,8 +524,7 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, sheetError, sta
     const moved = pinned !== undefined && accountDriverForSoftware(software) !== pinned.driver;
     return { ...old, software, ...(moved ? { accountId: null } : {}) };
   });
-  const canSave = !busy && slug && !slugProblem && spec.label.trim() && spec.description.trim() && parsedEnv.errors.length === 0 && preview.ok &&
-    secretProblems.length === 0;
+  const canSave = !busy && slug && !slugProblem && spec.label.trim() && spec.description.trim() && preview.ok;
   // A template saved before profiles reads as Unmanaged, which stays on offer; a new one starts with Development.
   const profile = templatePermissionProfile(spec);
   const family = softwareFamily(spec.software);
@@ -874,29 +689,6 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, sheetError, sta
             <input id="template-flags" className="mono" value={spec.extraFlags} onChange={event => set({ extraFlags: event.target.value })}
               placeholder="optional, e.g. --auto" autoComplete="off" spellCheck={false} />
           </label>
-          <label className="launch-env">
-            Environment variables
-            <textarea id="template-env" className="mono" rows={3} value={envText} onChange={event => setEnvText(event.target.value)}
-              placeholder={"optional — one NAME=value per line"} autoComplete="off" spellCheck={false}
-              aria-invalid={parsedEnv.errors.length ? true : undefined} />
-          </label>
-          <label>
-            Secret names
-            <textarea id="template-secrets" className="mono" rows={3} value={secretsText} onChange={event => setSecretsText(event.target.value)}
-              placeholder={"optional — one per line, e.g. GITHUB_TOKEN"} autoComplete="off" spellCheck={false}
-              aria-invalid={secretProblems.length ? true : undefined} aria-describedby={secretProblems.length ? "template-secrets-problems" : undefined} />
-          </label>
-          {parsedEnv.errors.length > 0 && (
-            <p className="err" role="alert">{parsedEnv.errors.map((line, i) => <span key={i}>{i > 0 && <br />}{line}</span>)}</p>
-          )}
-          {secretProblems.length > 0 && (
-            <p className="err" id="template-secrets-problems" role="alert">
-              {secretProblems.map((line, i) => <span key={i}>{i > 0 && <br />}{line}</span>)}
-            </p>
-          )}
-          {editing.template
-            ? <SecretValues template={editing.template} />
-            : <p className="help-p">Only the names are saved with the template. Save it, then enter their values here.</p>}
           <section className="launch-preview template-preview" aria-label="Command preview">
             <header><span>Command preview</span></header>
             {/* Focusable, so a long command scrolls from the keyboard too. */}

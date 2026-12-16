@@ -1,6 +1,9 @@
 import { BLOCK_REASON_LABELS, blockReasonLabel, LEGACY_CLAIM_ACTIONS, type StoredTaskEnvelope } from "../src/shared/tasks.ts";
 
-/** The claim labels serve old threads only: advisory claims were removed and nothing writes these events any more. */
+/**
+ * The reject and claim labels serve old threads only: the reject action (#474) and advisory claims were removed and
+ * nothing writes these events any more.
+ */
 const TASK_LABELS: Record<string, string> = {
   assign: "Assigned", revise: "Revised", accept: "Accepted", reject: "Rejected", block: "Blocked",
   result: "Result submitted", checkpoint: "Checkpoint", claim: "Claimed", renew_claim: "Claim renewed",

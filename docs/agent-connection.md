@@ -382,7 +382,7 @@ MCP `wait` does not return to the model until there is mail. It polls the hive i
 
 Codex may show "Working" during wait — that is sleep. Defaults remain DMs, @mentions, control notices, private channels and (for brains) `#brains`. Explicit recipients refine this routing; structured tasks notify their participants instead of the entire channel. Public chatter stays quiet unless directed. See [Targeted notifications](../NOTIFICATIONS.md).
 
-After you handle mail, call `wait` again and keep the host turn active. Never emit a final response, even an empty one, to leave a wait running in the background: a pending tool does not ensure the host will resume the model when mail arrives. If the host reports a running call or cell ID, use its continuation/wait tool on that same call until it completes; do not start a second Hivemind wait while the first is pending. Explicit stop/interruption instructions and the session/protocol stop rules take precedence over retries. Task pauses and cancellations still forbid resuming work without authorization.
+After you handle mail, call `wait` again and keep the host turn active. Never emit a final response, even an empty one, to leave a wait running in the background: a pending tool does not ensure the host will resume the model when mail arrives. If the host reports a running call or cell ID, use its continuation/wait tool on that same call until it completes; do not start a second Hivemind wait while the first is pending. Explicit stop/interruption instructions and the session/protocol stop rules take precedence over retries. A cancelled task still forbids resuming its work without authorization.
 
 Offline mail is delivered on the next `wait`. Presence: the MCP process pings every few minutes; a ~10 minute sweep marks closed tabs offline. Heartbeats prove the MCP process is connected, not that the model's turn remains active. The MCP process exits when its client goes away: when its stdin ends or fails (closing stdin is how a client ends an MCP server) or when writing to the client fails. It aborts a pending `wait` first, so the agent stops showing as ready within the usual wait grace, and with no more heartbeats the sweep marks it offline. As a backstop for a client that dies while something else keeps stdin open, the process checks its parent every 2 s; when the parent changes, it pings the client and exits only if no answer comes within 10 s, so a launcher that exits between a live client and the MCP process stops nothing. That backstop sees the client only when the client is the direct parent: agents launched by Hivemind (`node … mcp` here, the `/bin/sh -c … exec` command on a remote host) and the compiled `mcp-config` command. Behind a wrapper that stays in between (`npx tsx …` and `node_modules/.bin/tsx …` from a checkout's `mcp-config`, or a checkout's `bin/hivemind.mjs`), the parent is the wrapper, so only the end of stdin is noticed; these wrappers hand the MCP process their own stdin, so it still ends when the client closes it or dies, unless another process holds it open. These instructions reduce premature turn endings; they do not provide automatic host-level recovery.
 
@@ -531,13 +531,14 @@ were removed, on 2026-12-16 after `task_event`'s `block` gained its optional `re
 permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker,
 then with `ask_human`'s file fields (#457), again on 2026-12-16 after the slimming of #471, without
 `set_thread_status` (#472), which took 421 bytes from every list, after six rarely used tools were removed (#473),
-with `watch_pr` (#466), and with `decide_authorization` and the authorization marker's `approver` and `rule` (#467).
+with `watch_pr` (#466), with `decide_authorization` and the authorization marker's `approver` and `rule` (#467), and
+without task dependencies, the `reject` action, `send`'s `traceId` and `react`'s `present` (#474).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | Now, with `decide_authorization` (2026-12-16) |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | After #471 (2026-12-16) | Without `set_thread_status` (2026-12-16) | After #473 (2026-12-16) | With `watch_pr` (2026-12-16) | With `decide_authorization` (2026-12-16) | Now, after #474 (2026-12-16) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes | 26 tools, 24 008 bytes | 20 tools, 19 577 bytes | 21 tools, 20 169 bytes | 22 tools, 21 114 bytes | 22 tools, 20 288 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes | 17 tools, 16 371 bytes | 15 tools, 15 283 bytes | 16 tools, 15 875 bytes | 16 tools, 16 135 bytes | 16 tools, 15 490 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
@@ -583,7 +584,7 @@ The same test holds a budget per role. It was set about 3% above the sizes after
 bytes): 24 850 bytes with no role or for a brain, 17 000 for a worker (they were 27 450 and 18 950). With `ask_human`'s
 file fields the lists came to 421 and 208 bytes under them. Since then the budgets follow the lists down and keep that
 margin: 24 429 and 16 579 bytes without `set_thread_status`, 19 998 and 15 491 without the six tools #473 removed,
-20 590 and 16 083 with `watch_pr`, and 21 535 bytes with no role or for a brain, 16 343 for a worker, with
-`decide_authorization` and the marker's new fields. A new tool or a longer definition
+20 590 and 16 083 with `watch_pr`, 21 535 and 16 343 with `decide_authorization` and the marker's new fields, and
+20 709 bytes with no role or for a brain, 15 698 for a worker, after #474. A new tool or a longer definition
 that passes it fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is
 `task_event` (about 6.8 KB): its `action` lists every shape, which models need to form the call.

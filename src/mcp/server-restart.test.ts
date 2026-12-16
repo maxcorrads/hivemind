@@ -41,7 +41,7 @@ async function fixture(t: TestContext) {
   const taskChannel = hive.channels.openDm(brain.agent, worker.name);
   const task = hive.tasks.assign(brain.agent, { requestId: "fixture-task", channel: taskChannel.id, worker: worker.name,
     contract: { objective: "Inspect the fixture only", scope: ["Fixture"], nonGoals: ["External writes"],
-      acceptanceCriteria: ["Report findings"], dependencies: [], evidenceSeqs: [] } });
+      acceptanceCriteria: ["Report findings"], evidenceSeqs: [] } });
   const assignment = await call<WaitResult>("wait"); assert(assignment.delivery);
   await call("ack_delivery", { deliveryId: assignment.delivery.id });
   const observeWait = () => {

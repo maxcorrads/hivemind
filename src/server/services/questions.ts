@@ -456,7 +456,7 @@ export class QuestionService {
       .run(at, JSON.stringify(answers), id, reason ?? null, row.message_id);
     if (actor.role === "human") this.deps.readState.markMessages(actor.id, question.channelId, [question.seq], question.threadId);
     const answer = this.deps.messageQueries.getMessageById(id);
-    const [message] = this.deps.messageQueries.loadMessagesByIds([row.message_id], HUMAN_ID);
+    const [message] = this.deps.messageQueries.loadMessagesByIds([row.message_id]);
     this.deps.storage.afterCommit(() => {
       this.deps.messages.publishTaskMessage(answer);
       this.deps.bus.emit("question", { seq: message!.seq, message: message! });
@@ -483,7 +483,7 @@ export class QuestionService {
       for (const row of rows) mark.run(at, row.reason, row.id);
       // The cards in the thread and Needs you take the new state at once.
       if (rows.length) this.deps.storage.afterCommit(() => {
-        for (const message of this.deps.messageQueries.loadMessagesByIds(rows.map(row => row.id), HUMAN_ID))
+        for (const message of this.deps.messageQueries.loadMessagesByIds(rows.map(row => row.id)))
           this.deps.bus.emit("question", { seq: message.seq, message });
       });
       return rows.length;
@@ -527,7 +527,7 @@ export class QuestionService {
       WHERE q.answered_at IS NULL AND m.seq > ? AND ${FOR_HUMAN} AND ${REACHABLE} AND (? IS NULL OR c.project_id = ?)
       ORDER BY m.seq LIMIT ?`).all(afterSeq, options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
     const page = rows.slice(0, limit), projects = new Map(page.map(row => [row.id, row.project ?? ""]));
-    const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id), actor.id);
+    const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id));
     const tasks = this.tasksOf(messages.map(message => message.threadId).filter((id): id is string => Boolean(id)));
     return { items: messages.map(message => {
       const task = message.threadId ? tasks.get(message.threadId) : undefined;

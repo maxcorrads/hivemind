@@ -16,7 +16,7 @@ import { hasColumn, hasTable } from "./schema.ts";
 const VERSION = MIGRATIONS.find(migration => migration.name === "drop_launch_approval_and_name_aliases")!.version;
 const SERVER = "http://127.0.0.1:7520";
 const spec = (overrides: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Worker", description: "Task work",
-  software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "tasks",
+  software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "tasks",
   maxConcurrent: 4, enabled: true, ...overrides });
 type Extra = Record<string, string | number | null>;
 
@@ -123,7 +123,7 @@ test("the upgrade moves Approval brains to automatic launches, queues waiting re
   assert.ok(second.command.includes(waiting.ticket));
   assert.equal(hive.launcherQueue.get(waiting.id).state, "launching");
   const requested = hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: "t1",
-    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
+    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], evidenceSeqs: [] } });
   assert.equal(requested.request.state, "approved");
 });
 

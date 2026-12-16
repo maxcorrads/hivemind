@@ -53,10 +53,10 @@ async function mountHive(t: TestContext, hash: (fixture: { room: string; task: s
   const room = hive.channels.createChannel(brain, { name: 'engineering', type: 'private', memberNames: [worker.name] });
   const task = hive.tasks.assign(brain, { requestId: 'tab-task', worker: worker.name, channel: room.id,
     contract: { objective: 'Pick the parser boundary', scope: ['src/parser'], nonGoals: [], acceptanceCriteria: ['Decision recorded'],
-      dependencies: [], evidenceSeqs: [] } }).task;
+      evidenceSeqs: [] } }).task;
   // A real assignment with no channel goes to the task DM between the brain and the worker.
   const taskDm = hive.tasks.assign(brain, { requestId: 'other-task', worker: worker.name,
-    contract: { objective: 'Elsewhere in the project', scope: [], nonGoals: [], acceptanceCriteria: ['Done'], dependencies: [], evidenceSeqs: [] } })
+    contract: { objective: 'Elsewhere in the project', scope: [], nonGoals: [], acceptanceCriteria: ['Done'], evidenceSeqs: [] } })
     .task.channelId;
   const dm = hive.channels.openDm(human, brain.name);
   const project = room.project;

@@ -32,7 +32,7 @@ function fixture(t: TestContext) {
   const brain = hive.identity.join({ role: "brain", project: project.slug });
   const account = hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
   const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Codex", description: "Implement a task",
-    software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search", environment: {}, secretNames: [], seniority: "mid",
+    software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search", seniority: "mid",
     focus: "", maxConcurrent: 4, enabled: true, permissionProfile: "read-only", accountId: account.id, ...patch });
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: spec() });
   const edit = (patch: Partial<WorkerTemplateSpec>) => hive.workerTemplates.update(human, template.id,

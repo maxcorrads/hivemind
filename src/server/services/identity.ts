@@ -1,7 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { HiveError, HUMAN_ID, HUMAN_NAME, PRESENCE_IDLE_MS, RESERVATION_MS, type Agent, type ChannelType, type Project, type Seniority } from "../../shared/types.ts";
 import { joinInputSchema, validated } from "../../shared/api-contract.ts";
-import { agentIdentityEditSchema } from '../../shared/agent-management.ts';
 import { canonicalWorktree, resolveJoinProject } from "../../shared/project.ts";
 import { templateLaunchSnapshot } from "../../shared/template-stats.ts";
 import type { TemplatePermissionProfile } from "../../shared/permission-profiles.ts";
@@ -69,13 +68,12 @@ export type IdentityServiceDeps = Core & {
     addMember(channelId: string, agentId: string): void;
     channelsOfProject(projectId: string): Array<{ id: string; type: ChannelType }>;
     generalChannelId(projectId: string): string | null;
-    openDm(actor: Agent, otherName: string): { id: string };
   };
   readonly messages: Pick<MessagePoster, "postMessage" | "postSystem">;
   readonly waiters: WaiterRegistry;
   readonly lifecycle: { removeAgent(actor: Agent, name: string): Agent; expireReservation(agentId: string): void };
   readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
-    kind: 'joined' | 'resumed' | 'identity_edited' | 'archived' | 'session_ended'; summary: string;
+    kind: 'joined' | 'resumed' | 'archived' | 'session_ended'; summary: string;
     source: 'server' }): unknown };
   /** A claimed worker's tasks stop waiting for its launch in each open job's status (docs/needs-you.md#jobs). */
   readonly jobStatus?: { workerJoined(workerId: string): void };
@@ -150,35 +148,6 @@ export class IdentityService implements AgentDirectory {
       UNION SELECT lower(name) AS name FROM retired_agent_names`).all() as { name: string }[]).map(row => row.name));
   }
 
-  /** Human edits one active identity's focus and seniority; stored fields, not stale join arguments, remain authoritative. */
-  editIdentity(actor: Agent, agentId: string, raw: unknown): Agent {
-    if (actor.role !== 'human') throw new HiveError(403, 'Only Human edits agent identities');
-    const parsed = agentIdentityEditSchema.safeParse(raw);
-    if (!parsed.success) throw new HiveError(400, 'Invalid identity edit');
-    const input = parsed.data;
-    return this.deps.storage.transaction(() => {
-      const row = this.db.prepare('SELECT * FROM agents WHERE id=?').get(agentId) as AgentRow | undefined;
-      if (!row || row.removed_at !== null || row.archived_at !== null || !['brain','worker'].includes(row.role))
-        throw new HiveError(404, 'Active agent not found');
-      if (row.identity_revision !== input.expectedRevision) throw new HiveError(409, 'Identity changed; reload before editing');
-      if (input.seniority !== undefined && row.role !== 'worker') throw new HiveError(400, 'Only workers have seniority');
-      this.db.prepare(`UPDATE agents SET focus=?,seniority=?,identity_revision=identity_revision+1,
-        focus_overridden=?,seniority_overridden=? WHERE id=?`).run(
-        input.focus === undefined ? row.focus : input.focus,
-        input.seniority === undefined ? row.seniority : input.seniority,
-        input.focus === undefined ? row.focus_overridden : 1,
-        input.seniority === undefined ? row.seniority_overridden : 1, row.id);
-      const changed = this.getAgent(row.id);
-      const dm = this.deps.channels.openDm(actor, changed.name);
-      this.deps.messages.postMessage(actor, { channel: dm.id, kind: 'control',
-        body: 'CONTROL identity_changed: Human updated your Hivemind identity. Call whoami with orders=true now and use the returned focus and seniority.' });
-      this.deps.lifecycleLog?.record({ agentId: row.id, projectId: row.project_id, actorId: actor.id,
-        kind: 'identity_edited', summary: 'Human updated this agent identity.', source: 'server' });
-      this.deps.storage.afterCommit(() => this.deps.bus.emit('agent', changed));
-      return changed;
-    });
-  }
-
   /** The current session-key hash: it changes when the agent resumes. */
   sessionFingerprint(agentId: string): string | undefined {
     return (this.db.prepare("SELECT token_hash FROM agents WHERE id=?").get(agentId) as { token_hash: string } | undefined)?.token_hash;
@@ -204,7 +173,6 @@ export class IdentityService implements AgentDirectory {
       createdAt: row.created_at,
       projectId: row.project_id,
       project: projectSlug,
-      identityRevision: row.identity_revision,
       ...(row.removed_at != null ? { removedAt: row.removed_at } : {}),
       ...(row.archived_at != null ? { archivedAt: row.archived_at } : {}),
       ...(row.terminal_session ? { terminalSession: row.terminal_session } : {}),
@@ -345,20 +313,6 @@ export class IdentityService implements AgentDirectory {
       }
       const agent = this.mapAgent(row);
       assertResumable(agent);
-      // A confirmed hard stop revokes the old token. Name-based resume must not
-      // bypass Human's explicit resume control while the task remains paused.
-      if (agent.templateId) {
-        const paused = this.db.prepare(`SELECT snapshot FROM task_records WHERE worker_id=?
-          AND json_extract(snapshot,'$.state')='paused'
-          AND json_extract(snapshot,'$.pause.mode')='hard' LIMIT 1`).get(agent.id) as { snapshot: string } | undefined;
-        if (paused) {
-          const task = JSON.parse(paused.snapshot) as { pause?: { resumeRequestId?: string } };
-          const request = task.pause?.resumeRequestId ? this.db.prepare(`SELECT 1 FROM launch_requests
-            WHERE id=? AND agent_id=? AND launch_kind='resume' AND state='launching' LIMIT 1`)
-            .get(task.pause.resumeRequestId, agent.id) : null;
-          if (!request) throw new HiveError(409, `${agent.name} is hard-paused until Human resumes its task`);
-        }
-      }
       return storage.transaction(() => {
         const token = this.replaceAgentSession(agent.id);
         this.touch(agent.id, true);

@@ -40,11 +40,10 @@ export const UI_EVENTS = [
   "action.dm.open", "action.dm.close", "action.dm.reopen", "action.channel.invite", "action.channel.archive",
   "action.channel.unarchive",
   // Tasks.
-  "action.task.pause.soft", "action.task.pause.hard", "action.task.resume", "action.task.cancel", "action.task-timeline.export",
+  "action.task.cancel", "action.task-timeline.export",
   // Agents.
   "action.agent.launch", "action.agent.launch.remote-host", "action.agent.launch.terminal-app", "action.agent.launch.template",
-  "action.agent.wake-up", "action.agent.edit-identity", "action.agent.remove",
-  "action.agent.lifecycle.load-older",
+  "action.agent.wake-up", "action.agent.remove", "action.agent.lifecycle.load-older",
   // Terminals, hosts and the server app.
   "action.terminal.open-in-terminal-app", "action.terminal.copy-attach-command", "action.terminal.terminate",
   "action.terminal.terminate-all", "action.hosts.retry", "action.hosts.show-log", "action.server.start",

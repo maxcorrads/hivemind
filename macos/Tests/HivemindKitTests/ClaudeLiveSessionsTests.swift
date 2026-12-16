@@ -27,7 +27,14 @@ private func writeRecord(in directory: String, name: String? = nil, pid: Int32 =
   try JSONSerialization.data(withJSONObject: object).write(to: URL(fileURLWithPath: folder + "/" + (name ?? "\(pid).json")))
 }
 
-/// Runs `body` with a fresh fake home at its real path, its shared tree `<root>/.claude` and a shadow
+/// `path` with its links resolved, as realpath(3) gives it.
+private func realPath(_ path: String) -> String {
+  guard let resolved = realpath(path, nil) else { return path }
+  defer { free(resolved) }
+  return String(cString: resolved)
+}
+
+/// Runs `body` with a fresh fake home at its real path, `<root>/.claude` and a second config directory
 /// `<root>/.claude-personal` (neither created); the temp folder is removed afterwards.
 private func withTrees(_ body: (String, ClaudeLiveSessions.Directory, ClaudeLiveSessions.Directory) throws -> Void) throws {
   let root = try temporaryHome().resolvingSymlinksInPath()
@@ -37,9 +44,9 @@ private func withTrees(_ body: (String, ClaudeLiveSessions.Directory, ClaudeLive
 
 struct ClaudeLiveSessionsTests {
   @Test func aSessionLiveUnderAnotherAccountIsHeld() throws {
-    try withTrees { _, shared, shadow in
-      try writeRecord(in: shadow.path)
-      let holder = try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, shadow])
+    try withTrees { _, shared, other in
+      try writeRecord(in: other.path)
+      let holder = try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, other])
       #expect(holder == ClaudeLiveSessions.Holder(sessionID: session, label: "Claude personal"))
     }
   }
@@ -70,21 +77,21 @@ struct ClaudeLiveSessionsTests {
   }
 
   @Test func anotherSessionIsNotHeld() throws {
-    try withTrees { _, shared, shadow in
-      try writeRecord(in: shadow.path, sessionId: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0")
-      #expect(try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, shadow]) == nil)
+    try withTrees { _, shared, other in
+      try writeRecord(in: other.path, sessionId: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0")
+      #expect(try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, other]) == nil)
     }
   }
 
   @Test func continueIsHeldByALiveSessionInTheSameFolderByRealpath() throws {
-    try withTrees { root, shared, shadow in
+    try withTrees { root, shared, other in
       let acme = root + "/acme", beta = root + "/beta"
       for folder in [acme, beta] { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
       try FileManager.default.createSymbolicLink(atPath: root + "/link", withDestinationPath: acme)
       try writeRecord(in: shared.path, cwd: root + "/link")
       let check = ClaudeLiveSessions(processStart: reader())
-      #expect(try check.holder(of: .latest, cwd: acme, in: [shadow, shared]) == ClaudeLiveSessions.Holder(sessionID: session, label: "Claude"))
-      #expect(try check.holder(of: .latest, cwd: beta, in: [shadow, shared]) == nil)
+      #expect(try check.holder(of: .latest, cwd: acme, in: [other, shared]) == ClaudeLiveSessions.Holder(sessionID: session, label: "Claude"))
+      #expect(try check.holder(of: .latest, cwd: beta, in: [other, shared]) == nil)
     }
   }
 
@@ -109,22 +116,22 @@ struct ClaudeLiveSessionsTests {
   }
 
   @Test func missingDirectoriesHoldNothing() throws {
-    try withTrees { _, shared, shadow in
+    try withTrees { _, shared, other in
       let check = ClaudeLiveSessions(processStart: reader())
-      #expect(try check.holder(of: .session(session), cwd: "/x", in: [shared, shadow]) == nil)
+      #expect(try check.holder(of: .session(session), cwd: "/x", in: [shared, other]) == nil)
       try FileManager.default.createDirectory(atPath: shared.path, withIntermediateDirectories: true)
-      #expect(try check.holder(of: .latest, cwd: "/Users/me/acme", in: [shared, shadow]) == nil)
+      #expect(try check.holder(of: .latest, cwd: "/Users/me/acme", in: [shared, other]) == nil)
     }
   }
 
   @Test func anUnreadableSessionsFolderRefusesTheLaunch() throws {
-    try withTrees { _, shared, shadow in
-      try writeRecord(in: shadow.path)
-      let folder = shadow.path + "/sessions"
+    try withTrees { _, shared, other in
+      try writeRecord(in: other.path)
+      let folder = other.path + "/sessions"
       try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: folder)
       defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
       #expect(throws: BrokerProtocolError(.internal, "Cannot check `\(folder)`: Permission denied")) {
-        try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, shadow])
+        try ClaudeLiveSessions(processStart: reader()).holder(of: .session(session), cwd: "/x", in: [shared, other])
       }
     }
   }
@@ -143,8 +150,8 @@ struct ClaudeLiveSessionsTests {
 
   @Test func theCommandAClaudeAccountNamesRunsClaudeSoItsResumeIsChecked() {
     // docs/accounts.md, "Command": the launch runs the account's command in Claude's place, with Claude's options.
-    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", shadowPath: "", command: "claude-work")
-    let byPath = LaunchAccount(id: "a2", driver: .claude, label: "Path", homePath: "", shadowPath: "", command: "/opt/tools/claude-work")
+    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", command: "claude-work")
+    let byPath = LaunchAccount(id: "a2", driver: .claude, label: "Path", homePath: "", command: "/opt/tools/claude-work")
     let launch = "HIVEMIND_ROLE='worker' claude-work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} --model opus --resume \(session) --mcp-config '{}' -- 'prompt -c'"
     #expect(ClaudeLiveSessions.resumed(in: launch, account: work) == .session(session))
     #expect(ClaudeLiveSessions.resumed(in: "claude-work -c", account: work) == .latest)
@@ -153,9 +160,9 @@ struct ClaudeLiveSessionsTests {
     // Without the account, or with another account's command, the word is not Claude.
     #expect(ClaudeLiveSessions.resumed(in: launch) == nil)
     #expect(ClaudeLiveSessions.resumed(in: launch, account: byPath) == nil)
-    #expect(ClaudeLiveSessions.resumed(in: launch, account: LaunchAccount(id: "a3", driver: .claude, label: "Plain", homePath: "", shadowPath: "")) == nil)
+    #expect(ClaudeLiveSessions.resumed(in: launch, account: LaunchAccount(id: "a3", driver: .claude, label: "Plain", homePath: "")) == nil)
     // A Codex account's command is not Claude, whatever its options look like.
-    let codex = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: "", shadowPath: "", command: "claude-work")
+    let codex = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: "", command: "claude-work")
     #expect(ClaudeLiveSessions.resumed(in: launch, account: codex) == nil)
     // New sessions and forks stay unchecked under the account's command too.
     #expect(ClaudeLiveSessions.resumed(in: "claude-work --model opus", account: work) == nil)
@@ -178,7 +185,7 @@ struct ClaudeLiveSessionsTests {
     let fresh = local.replacingOccurrences(of: "--resume \(session) ", with: "")
     #expect(ClaudeLiveSessions.resumed(in: fresh) == nil)
     // An account's command after the settings step is found the same way.
-    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", shadowPath: "", command: "claude-work")
+    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", command: "claude-work")
     let wrapped = local.replacingOccurrences(of: "HIVEMIND_ROLE='worker' claude ", with: "HIVEMIND_ROLE='worker' claude-work ")
     #expect(ClaudeLiveSessions.resumed(in: wrapped, account: work) == .session(session))
   }
@@ -195,25 +202,57 @@ struct ClaudeLiveSessionsTests {
     }
   }
 
-  @Test func theDirectoriesAreTheLaunchsSharedTreeAndItsShadows() {
-    func claude(_ label: String, home: String = "", shadow: String = "") -> LaunchAccount {
-      LaunchAccount(id: label, driver: .claude, label: label, homePath: home, shadowPath: shadow)
+  @Test func theDirectoryIsTheLaunchAccountsOwn() {
+    func claude(_ label: String, home: String = "") -> LaunchAccount {
+      LaunchAccount(id: label, driver: .claude, label: label, homePath: home)
     }
-    let primary = claude("Claude"), personal = claude("Personal", shadow: "~/.claude-personal")
-    let work = claude("Work", home: "~/.claude-work"), workShadow = claude("Work 2", home: "/Users/a/.claude-work", shadow: "/Users/a/.claude-w2")
-    let codex = LaunchAccount(id: "c", driver: .codex, label: "Codex", homePath: "", shadowPath: "~/.codex-2")
     typealias Directory = ClaudeLiveSessions.Directory
-    #expect(ClaudeLiveSessions.directories(for: nil, known: [], home: "/Users/a") == [Directory(path: "/Users/a/.claude", label: "/Users/a/.claude")])
-    let known = [personal, work, workShadow, codex, primary]
-    let main = [Directory(path: "/Users/a/.claude", label: "Claude"), Directory(path: "/Users/a/.claude-personal", label: "Personal")]
-    #expect(ClaudeLiveSessions.directories(for: nil, known: known, home: "/Users/a") == main)
-    #expect(ClaudeLiveSessions.directories(for: codex, known: known, home: "/Users/a") == main)
-    #expect(ClaudeLiveSessions.directories(for: personal, known: [], home: "/Users/a/")
-      == [Directory(path: "/Users/a/.claude", label: "/Users/a/.claude"), Directory(path: "/Users/a/.claude-personal", label: "Personal")])
-    #expect(ClaudeLiveSessions.directories(for: claude("Explicit", home: "/Users/a/.claude"), known: known, home: "/Users/a")
-      == [Directory(path: "/Users/a/.claude", label: "Explicit"), Directory(path: "/Users/a/.claude-personal", label: "Personal")])
-    #expect(ClaudeLiveSessions.directories(for: workShadow, known: known, home: "/Users/a")
-      == [Directory(path: "/Users/a/.claude-work", label: "Work"), Directory(path: "/Users/a/.claude-w2", label: "Work 2")])
+    #expect(ClaudeLiveSessions.directories(for: nil, home: "/Users/a") == [Directory(path: "/Users/a/.claude", label: "/Users/a/.claude")])
+    let codex = LaunchAccount(id: "c", driver: .codex, label: "Codex", homePath: "~/.codex-2")
+    #expect(ClaudeLiveSessions.directories(for: codex, home: "/Users/a") == [Directory(path: "/Users/a/.claude", label: "/Users/a/.claude")])
+    #expect(ClaudeLiveSessions.directories(for: claude("Claude"), home: "/Users/a") == [Directory(path: "/Users/a/.claude", label: "Claude")])
+    #expect(ClaudeLiveSessions.directories(for: claude("Personal", home: "~/.claude-personal"), home: "/Users/a/")
+      == [Directory(path: "/Users/a/.claude-personal", label: "Personal")])
+    #expect(ClaudeLiveSessions.directories(for: claude("Work", home: "/Users/a/.claude-work"), home: "/Users/a")
+      == [Directory(path: "/Users/a/.claude-work", label: "Work")])
+  }
+
+  /// A former shadow account (#475): its folder's `projects` links to its tree's, and migration 73 left the link.
+  private func link(_ folder: String, to tree: String) throws {
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: folder + "/projects", withDestinationPath: tree + "/projects")
+  }
+
+  @Test func theFoldersThatShareALaunchsTranscriptsAreReadToo() throws {
+    try withTrees { root, shared, _ in
+      typealias Directory = ClaudeLiveSessions.Directory
+      let outside = root + "/accounts/claude shadow"
+      try FileManager.default.createDirectory(atPath: shared.path + "/projects", withIntermediateDirectories: true)
+      try link(root + "/.claude-work", to: shared.path)
+      try link(root + "/.claude-other", to: shared.path)
+      try link(outside, to: shared.path)
+      try FileManager.default.createDirectory(atPath: root + "/.claude-new", withIntermediateDirectories: true)
+      let tree = root + "/accounts/tree"
+      try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+      try link(root + "/.claude-solo", to: tree)
+      func sharing(_ path: String) -> [String] {
+        ClaudeLiveSessions.sharingTranscripts(with: [Directory(path: path, label: "Launch")], home: root).map(\.path)
+      }
+      // From a former shadow: each ~/.claude* folder on the same transcripts, its tree among them.
+      #expect(sharing(root + "/.claude-work") == [root + "/.claude-work", shared.path, root + "/.claude-other"])
+      #expect(sharing(outside) == [outside, shared.path, root + "/.claude-other", root + "/.claude-work"])
+      // From the tree: each ~/.claude* folder linked to it (a link from elsewhere is not found from here).
+      #expect(sharing(shared.path) == [shared.path, root + "/.claude-other", root + "/.claude-work"])
+      // A tree that is no ~/.claude* folder is found through the link, at its real path.
+      #expect(sharing(root + "/.claude-solo") == [root + "/.claude-solo", realPath(tree)])
+      #expect(sharing(tree) == [tree, root + "/.claude-solo"])
+      // No transcripts: only itself.
+      #expect(sharing(root + "/.claude-new") == [root + "/.claude-new"])
+      #expect(sharing(root + "/.claude-missing") == [root + "/.claude-missing"])
+      let found = ClaudeLiveSessions.sharingTranscripts(with: [Directory(path: root + "/.claude-work", label: "Work")], home: root + "/")
+      #expect(found == [Directory(path: root + "/.claude-work", label: "Work"), Directory(path: shared.path, label: shared.path),
+                        Directory(path: root + "/.claude-other", label: root + "/.claude-other")], "named by their paths")
+    }
   }
 
   @Test func theKernelsStartTimeIsWhatPsPrints() throws {
@@ -240,12 +279,11 @@ struct ClaudeLiveSessionsBrokerTests {
     let h = BrokerHarness()
     h.home = root.path
     h.processStart = reader()
-    h.shadowHomes = FakeShadowHomes()
     return (h, root)
   }
 
-  let personal = LaunchAccount(id: "a1", driver: .claude, label: "Claude personal", homePath: "", shadowPath: "~/.claude-personal")
-  let primary = LaunchAccount(id: "a2", driver: .claude, label: "Claude", homePath: "", shadowPath: "")
+  let personal = LaunchAccount(id: "a1", driver: .claude, label: "Claude personal", homePath: "~/.claude-personal")
+  let primary = LaunchAccount(id: "a2", driver: .claude, label: "Claude", homePath: "")
   let second = SessionName("hm-acme-new-1")!
 
   func refusal(_ label: String) -> BrokerLaunchFailure {
@@ -253,16 +291,14 @@ struct ClaudeLiveSessionsBrokerTests {
                         message: "launches[0].command: Claude session `\(session)` is already open in another process (account `\(label)`).")
   }
 
-  @Test func resumingASessionLiveUnderAPreparedShadowFailsOnlyItsItem() async throws {
+  @Test func resumingASessionLiveUnderItsAccountFailsOnlyItsItem() async throws {
     let (h, root) = try harness()
     defer { try? FileManager.default.removeItem(at: root) }
     try writeRecord(in: root.path + "/.claude-personal")
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .accountPrepare(account: personal), id: "prepare")
-    _ = transport.take()
     let resume = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
-                                  command: "claude --resume \(session)", account: primary)
+                                  command: "claude --resume \(session)", account: personal)
     await h.send(connection, .launch([resume, brokerLaunch(nil)]))
     #expect(transport.events().first == .launched(names: [nil, second], created: [second], errors: [refusal("Claude personal")]))
     #expect(h.tmux.calls("new-session").count == 1)
@@ -274,7 +310,7 @@ struct ClaudeLiveSessionsBrokerTests {
     try writeRecord(in: root.path + "/.claude")
     await h.start()
     let (transport, connection) = await h.client()
-    let wrapped = LaunchAccount(id: "a2", driver: .claude, label: "Claude", homePath: "", shadowPath: "", command: "claude-work")
+    let wrapped = LaunchAccount(id: "a2", driver: .claude, label: "Claude", homePath: "", command: "claude-work")
     let resume = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
                                   command: "HIVEMIND_ROLE='worker' claude-work --resume \(session) -- 'prompt'", account: wrapped)
     await h.send(connection, .launch([resume, brokerLaunch(nil)]))
@@ -289,7 +325,7 @@ struct ClaudeLiveSessionsBrokerTests {
     #expect(h.tmux.calls("new-session").last?.contains { $0.contains("HIVEMIND_ROLE='worker' claude-work -- 'prompt'") } == true)
   }
 
-  @Test func aShadowTheCatalogNamesIsSeenWithoutALaunchOrAPrepare() async throws {
+  @Test func aSessionLiveUnderAnotherAccountsDirectoryIsNotTheLaunchs() async throws {
     let (h, root) = try harness()
     defer { try? FileManager.default.removeItem(at: root) }
     try writeRecord(in: root.path + "/.claude-personal")
@@ -299,12 +335,7 @@ struct ClaudeLiveSessionsBrokerTests {
                                   command: "claude --resume \(session)", account: primary)
     await h.send(connection, .launch([resume]))
     let atlas = SessionName("hm-acme-atlas")!
-    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []), "after a restart the shadow is unknown")
-    // What the usage probe passes at start and on each refresh: the catalog's accounts, a Codex one among them.
-    h.broker.learnClaudeAccounts([LaunchAccount(id: "a3", driver: .codex, label: "Codex", homePath: "", shadowPath: "~/.codex-p"), personal])
-    await h.send(connection, .launch([try BrokerLaunch(project: "acme", agent: "Atlas 2", title: "Acme - Atlas 2", cwd: "/Users/me/acme",
-                                                       command: "claude --resume \(session)", account: primary)]))
-    #expect(transport.events().last == .launched(names: [nil], created: [], errors: [refusal("Claude personal")]))
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []), "each account reads its own directory")
   }
 
   @Test func withoutAnAccountAResumeOfALiveSessionRunsAsBefore() async throws {
@@ -316,21 +347,6 @@ struct ClaudeLiveSessionsBrokerTests {
     await h.send(connection, .launch([brokerLaunch("Atlas", command: "claude --resume \(session)")]))
     let atlas = SessionName("hm-acme-atlas")!
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []), "no account, no check: Claude decides")
-  }
-
-  @Test func aShadowsLaunchSeesTheSharedTreesSessionsAndNothingOfItRuns() async throws {
-    let (h, root) = try harness()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try writeRecord(in: root.path + "/.claude")
-    await h.start()
-    let (transport, connection) = await h.client()
-    await h.send(connection, .accountPrepare(account: primary), id: "prepare")
-    _ = transport.take()
-    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
-                                  command: "claude -r \(session)", account: personal)
-    await h.send(connection, .launch([launch]))
-    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [refusal("Claude")]))
-    #expect(h.tmux.calls("new-session").isEmpty)
   }
 
   // Parallel Claude accounts are allowed (docs/accounts.md, "Parallel accounts"): #319's "one Claude account at a time"
@@ -365,6 +381,38 @@ struct ClaudeLiveSessionsBrokerTests {
                                   command: "claude --continue", account: primary)
     await h.send(connection, .launch([resume, brokerLaunch(nil, command: "claude")]))
     #expect(transport.events().first == .launched(names: [nil, second], created: [second], errors: [refusal("Claude")]))
+  }
+
+  // A former shadow account (#475) is an account in its own folder whose `projects` still links to its tree's: a
+  // session live under either holds the same transcripts.
+  @Test func aSessionLiveUnderAFolderSharingTheTranscriptsIsHeldEitherWay() async throws {
+    let (h, root) = try harness()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tree = root.path + "/.claude", former = root.path + "/.claude-work"
+    try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: former, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: former + "/projects", withDestinationPath: tree + "/projects")
+    let work = LaunchAccount(id: "a3", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
+    await h.start()
+    let (transport, connection) = await h.client()
+    func resume(_ account: LaunchAccount) throws -> BrokerLaunch {
+      try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
+                       command: "claude --resume \(session)", account: account)
+    }
+    try writeRecord(in: tree)
+    await h.send(connection, .launch([try resume(work)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [refusal(tree)]))
+    try FileManager.default.removeItem(atPath: tree + "/sessions")
+    try writeRecord(in: former)
+    await h.send(connection, .launch([try resume(primary)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [refusal(former)]))
+    #expect(h.tmux.calls("new-session").isEmpty)
+    // Once the folder has its own transcripts, it holds nothing of the tree's.
+    try FileManager.default.removeItem(atPath: former + "/projects")
+    try FileManager.default.createDirectory(atPath: former + "/projects", withIntermediateDirectories: true)
+    await h.send(connection, .launch([try resume(primary)]))
+    let atlas = SessionName("hm-acme-atlas")!
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
   }
 
   @Test func resumingASessionWhoseProcessIsGoneStarts() async throws {

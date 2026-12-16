@@ -20,7 +20,7 @@ function message(id: string, seq: number, threadId: string | null, body = id): M
     authorRole: 'human', kind: 'chat', control: null, mentions: [], createdAt: 1_780_000_000_000 + seq, reactions: [] };
 }
 const root = message('root', 1, null, 'Conversation root');
-const thumbs = (count: number): Message['reactions'] => [{ emoji: '👍', count, mine: false }];
+const thumbs = (count: number): Message['reactions'] => [{ emoji: '👍', count }];
 const diagnostics = new WeakMap<Page, { unexpected: string[]; errors: string[] }>();
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });
@@ -66,7 +66,7 @@ async function fixture(page: Page, inThread: boolean) {
         task = { id: root.id, channelId: a.id, assignerId: 'brain', assignerName: 'Brain', workerId: 'worker', workerName: 'Worker',
           revision: 2, contractVersion: 1, state: 'accepted', dispatchSeq: 1, receivedAt: 1, lastEventSeq: 90, updatedAt: 90,
           result: null, review: null, contract: { objective: 'Keep the confirmed reply visible', scope: [], nonGoals: [],
-            acceptanceCriteria: ['Confirmed reply visible'], dependencies: [], evidenceSeqs: [] } };
+            acceptanceCriteria: ['Confirmed reply visible'], evidenceSeqs: [] } };
         h.emit(kind, task);
       } else h.emit(kind, { channelId: a.id });
     },

@@ -286,7 +286,7 @@ test("a task thread moved to another channel takes only the files posted in it, 
   const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private", memberNames: [replacement.name] });
   f.hive.messages.moveTaskThread(root.id, f.room.id, moved.id);
-  const set = f.hive.messageQueries.loadMessagesByIds([asked.id], replacement.id)[0]!;
+  const set = f.hive.messageQueries.loadMessagesByIds([asked.id])[0]!;
   assert.equal(set.channelId, moved.id);
   assert.equal(set.questionSet!.status, "open");
   // Readers of the new channel see neither the left-behind file nor its metadata, and cannot download it.
@@ -492,10 +492,10 @@ test("a set whose agent left is closed: it leaves Human's list and can no longer
 test("a set whose agent can no longer read its thread is closed: a task thread moved to a replacement worker's channel", t => {
   const f = fixture(t);
   const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
-    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
+    extraFlags: "", seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
   f.hive.projects.updateProject(f.human, "acme", { worktree: f.dir });
   f.hive.workerTemplates.create(f.human, f.brain.agent.projectId!, { slug: "codex", spec });
-  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], dependencies: [], evidenceSeqs: [] };
+  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], evidenceSeqs: [] };
   const third = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   f.hive.channels.invite(f.brain.agent, f.room.id, [third.name]);
   const task = f.hive.tasks.assign(f.brain.agent, { requestId: crypto.randomUUID(), worker: f.worker.agent.name, channel: f.room.id, contract }).task;

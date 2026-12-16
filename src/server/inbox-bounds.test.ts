@@ -408,7 +408,7 @@ test("control bodies, UTF-8 and JSON escapes obey byte caps; truncated originals
 
 test("oversize single-message metadata returns an explicit history stub, not a stuck queue", async t => {
   const f = fixture(t, "worker");
-  const contract = { objective: "Check", scope: [], nonGoals: [], acceptanceCriteria: ["Known value"], dependencies: [], evidenceSeqs: [] };
+  const contract = { objective: "Check", scope: [], nonGoals: [], acceptanceCriteria: ["Known value"], evidenceSeqs: [] };
   const { task } = f.hive.tasks.assign(f.writer.agent, { requestId: "oversize", worker: f.reader.agent.name, contract });
   // An envelope another/older writer left beyond the read bound: wait never materializes it.
   updateRows(f.hive, "task_events", { envelope: JSON.stringify({ note: "x".repeat(100_000) }) }, { task_id: task.id });

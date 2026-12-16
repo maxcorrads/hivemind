@@ -22,9 +22,9 @@ export const ACCOUNT_LIMITS = { label: 80, path: 1024, perDriver: 8, command: 20
 export const ACCOUNT_ENV = { codex: "CODEX_HOME", claude: "CLAUDE_CONFIG_DIR" } as const;
 
 /**
- * Every variable that decides which login the CLI uses. With an account none may come from the launch's environment
- * or secrets: the broker sets the account's own and unsets the rest, since a login shell's `.zshrc` could export them
- * and a token variable outranks the directory's login (docs/accounts.md#findings-claude, #findings-codex).
+ * Every variable that decides which login the CLI uses. With an account none may come from the launch's environment:
+ * the broker sets the account's own and unsets the rest, since a login shell's `.zshrc` could export them and a token
+ * variable outranks the directory's login (docs/accounts.md#findings-claude, #findings-codex).
  */
 export const ACCOUNT_CONTROLLED_ENV = {
   codex: ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
@@ -35,7 +35,6 @@ export const ACCOUNT_ERRORS = {
   exhausted: "accounts_exhausted",
   pinned: "account_pinned",
   unknown: "account_unknown",
-  conflict: "account_env_conflict",
   driverMismatch: "account_driver_mismatch",
 } as const;
 
@@ -50,7 +49,7 @@ const SHELL_PLAIN = /^[A-Za-z0-9_./+@,:-]+$/;
 const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 
 /**
- * Why `path` cannot be an account's `homePath` or `shadowPath`, or null. "" means the default. Otherwise it is stored
+ * Why `path` cannot be an account's `homePath`, or null. "" means the default. Otherwise it is stored
  * and exported exactly as written, since Claude keys its keychain login to the exact `CLAUDE_CONFIG_DIR` string:
  * absolute or `~/…` (the broker expands only that), at most 1024 bytes, no control characters, no trailing `/`,
  * no `//` and no `.` or `..` segment.
@@ -94,22 +93,15 @@ const accountCommandField = z.string().trim().superRefine((command, ctx) => {
 });
 
 /**
- * What Human enters for an account. `homePath` is the shared tree ("" = `~/.codex` / `~/.claude`); `shadowPath` is
- * this account's own directory ("" = a primary account, which logs in to the shared tree itself); `command` is what
- * the account runs ("" or left out = the driver's own `codex` / `claude`).
+ * What Human enters for an account. `homePath` is the account's own directory, where its login lives ("" =
+ * `~/.codex` / `~/.claude`); `command` is what the account runs ("" or left out = the driver's own `codex` / `claude`).
  */
 export const accountSpecSchema = z.object({
   driver: z.enum(ACCOUNT_DRIVERS),
   label: z.string().trim().min(1).max(ACCOUNT_LIMITS.label),
   homePath: accountPath,
-  shadowPath: accountPath,
   command: accountCommandField.optional(),
-}).strict().superRefine((spec, ctx) => {
-  // Compared as NFC: APFS ignores normalization, Claude hashes the NFC form, and Swift's == agrees.
-  if (spec.shadowPath && spec.shadowPath.normalize("NFC") === (spec.homePath || DEFAULT_HOME[spec.driver]).normalize("NFC")) {
-    ctx.addIssue({ code: "custom", path: ["shadowPath"], message: "a shadow is its own directory, not the shared tree" });
-  }
-});
+}).strict();
 
 export type AccountSpec = z.infer<typeof accountSpecSchema>;
 
@@ -130,11 +122,11 @@ export type AgentAccount = Omit<AccountSpec, "command"> & {
  * What a launch carries to the broker: the resolved account, never the catalog. `command` is there only when the
  * account names one, so an account that runs its driver's own command travels exactly as it did before the field.
  */
-export type LaunchAccount = { id: string; driver: AccountDriver; label: string; homePath: string; shadowPath: string; command?: string };
+export type LaunchAccount = { id: string; driver: AccountDriver; label: string; homePath: string; command?: string };
 
 export function toLaunchAccount(account: AgentAccount): LaunchAccount {
-  const { id, driver, label, homePath, shadowPath, command } = account;
-  return { id, driver, label, homePath, shadowPath, ...(command && command !== driver ? { command } : {}) };
+  const { id, driver, label, homePath, command } = account;
+  return { id, driver, label, homePath, ...(command && command !== driver ? { command } : {}) };
 }
 
 /** The command an account runs: the one it names, else its driver's own. */
@@ -143,36 +135,24 @@ export function accountCommand(account: { driver: AccountDriver; command?: strin
 }
 
 /**
- * The variables the broker sets for `account`, values as stored (the broker expands a leading `~/`):
- * - Codex shadow: `CODEX_HOME=<shadowPath>` and `CODEX_SQLITE_HOME=<homePath or ~/.codex>`, so every database stays
- *   in the shared home;
- * - Codex primary: `CODEX_HOME=<homePath>` when set;
- * - Claude: `CLAUDE_CONFIG_DIR=<shadowPath or homePath>` when one is set.
- *
- * A primary with an empty `homePath` sets nothing: an explicit `CLAUDE_CONFIG_DIR=~/.claude` would make Claude use
- * another `.claude.json` and keychain item than the default.
+ * The variable the broker sets for `account`, its value as stored (the broker expands a leading `~/`):
+ * `CODEX_HOME=<homePath>` or `CLAUDE_CONFIG_DIR=<homePath>` when `homePath` is set. An empty `homePath` sets nothing:
+ * an explicit `CLAUDE_CONFIG_DIR=~/.claude` would make Claude use another `.claude.json` and keychain item than the
+ * default.
  */
 export function accountEnvironment(account: LaunchAccount): { name: string; value: string }[] {
-  if (account.driver === "codex") {
-    if (account.shadowPath) {
-      return [{ name: ACCOUNT_ENV.codex, value: account.shadowPath }, { name: "CODEX_SQLITE_HOME", value: account.homePath || DEFAULT_HOME.codex }];
-    }
-    return account.homePath ? [{ name: ACCOUNT_ENV.codex, value: account.homePath }] : [];
-  }
-  const directory = account.shadowPath || account.homePath;
-  return directory ? [{ name: ACCOUNT_ENV.claude, value: directory }] : [];
+  return account.homePath ? [{ name: ACCOUNT_ENV[account.driver], value: account.homePath }] : [];
 }
 
 /**
- * Why a launch's variables or secret names cannot go with `account`, or null: any of the driver's
- * ACCOUNT_CONTROLLED_ENV, compared without case, even for an account that sets no variable. Names the variable as it
- * was written, never a value. Without an account nothing is managed.
+ * Why a launch's variables cannot go with `account`, or null: any of the driver's ACCOUNT_CONTROLLED_ENV, compared
+ * without case, even for an account that sets no variable. Names the variable as it was written, never a value.
+ * Without an account nothing is managed.
  */
-export function accountEnvironmentConflict(environment: Record<string, string>, secretNames: readonly string[],
-  account: LaunchAccount | null): string | null {
+export function accountEnvironmentConflict(environment: Record<string, string>, account: LaunchAccount | null): string | null {
   if (!account) return null;
   const controlled = new Set<string>(ACCOUNT_CONTROLLED_ENV[account.driver]);
-  const name = [...Object.keys(environment), ...secretNames].find(candidate => controlled.has(candidate.toUpperCase()));
+  const name = Object.keys(environment).find(candidate => controlled.has(candidate.toUpperCase()));
   return name === undefined ? null : `${name} is managed by the account ${account.label}; remove it.`;
 }
 
@@ -199,13 +179,11 @@ export function softwareAliasWarning(software: string, driversWithAccounts: Read
 
 /**
  * The accounts of `driver` that can continue a conversation kept in the CLI home `home`, written `~/.<name>` as
- * Find last conversations names it (src/server/cli-conversations.ts, here and on a remote host): the account whose
- * own folder it is, and the shadows that share it as their tree. A path stored from `/` is not compared, since the
- * home it would expand from is not known here.
+ * Find last conversations names it (src/server/cli-conversations.ts, here and on a remote host): the accounts whose
+ * own folder it is. A path stored from `/` is not compared, since the home it would expand from is not known here.
  */
 export function accountsForConversationHome(accounts: readonly AgentAccount[], driver: AccountDriver, home: string): AgentAccount[] {
-  return accounts.filter((account) => account.driver === driver &&
-    (account.shadowPath === home || (account.homePath || DEFAULT_HOME[driver]) === home));
+  return accounts.filter((account) => account.driver === driver && (account.homePath || DEFAULT_HOME[driver]) === home);
 }
 
 /**
@@ -228,25 +206,16 @@ function shellPath(path: string): string {
 /**
  * The command Human runs once in a terminal to log an account in, with the account's own command when it names one.
  * The shell expands a leading `~/` with `$HOME`, as the broker later does, so Claude's keychain item matches. Never
- * sets `HOME`. Throws when a path or the command is not valid. A shadow's login runs after Hivemind has prepared the
- * shadow (docs/accounts.md#logging-in).
+ * sets `HOME`. Throws when the path or the command is not valid (docs/accounts.md#logging-in).
  */
-export function accountLoginCommand(spec: Pick<AccountSpec, "driver" | "homePath" | "shadowPath"> & { command?: string | null }): string {
-  if (accountPathProblem(spec.homePath) || accountPathProblem(spec.shadowPath)) throw new Error("Account paths are not valid");
+export function accountLoginCommand(spec: Pick<AccountSpec, "driver" | "homePath"> & { command?: string | null }): string {
+  if (accountPathProblem(spec.homePath)) throw new Error("Account path is not valid");
   if (accountCommandProblem(spec.command ?? "")) throw new Error("Account command is not valid");
   // A plain word (accountCommandProblem), so it needs no quoting.
   const cli = accountCommand(spec);
-  if (spec.driver === "codex") {
-    if (spec.shadowPath) {
-      const dir = shellPath(spec.shadowPath);
-      const home = shellPath(spec.homePath || DEFAULT_HOME.codex);
-      return `mkdir -p ${dir} && CODEX_HOME=${dir} CODEX_SQLITE_HOME=${home} ${cli} -c cli_auth_credentials_store=file login`;
-    }
-    return spec.homePath ? `CODEX_HOME=${shellPath(spec.homePath)} ${cli} login` : `${cli} login`;
-  }
-  const directory = spec.shadowPath || spec.homePath;
-  if (!directory) return `${cli} auth login`;
-  const dir = shellPath(directory);
+  if (spec.driver === "codex") return spec.homePath ? `CODEX_HOME=${shellPath(spec.homePath)} ${cli} login` : `${cli} login`;
+  if (!spec.homePath) return `${cli} auth login`;
+  const dir = shellPath(spec.homePath);
   return `mkdir -p ${dir} && CLAUDE_CONFIG_DIR=${dir} ${cli} auth login`;
 }
 

@@ -211,15 +211,6 @@ public final class TerminalBridgeRouter {
       guard subscribed else { return }
       subscribed = false
       client.setSessionsSubscribed(false)
-    case .templateSecretsList(let id, let template):
-      begin()
-      relay(.secretsList(template: template), id: id)
-    case .templateSecretsSet(let id, let template, let name, let value):
-      begin()
-      relay(.secretsSet(template: template, name: name, value: value), id: id)
-    case .templateSecretsDelete(let id, let template, let name):
-      begin()
-      relay(.secretsDelete(template: template, name: name), id: id)
     case .accountPrepare(let id, let account, let host):
       begin()
       relay(.accountPrepare(account: account, host: host), id: id)
@@ -470,7 +461,7 @@ public final class TerminalBridgeRouter {
     case .cloneProgress(let tag, let text):
       guard let id = clones[tag] else { return }
       return deliver(.cloneProgress(id: id, text: text))
-    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned, .hostRetried,
+    case .welcome, .launched, .attached, .killed, .attachCommand, .accountPrepared, .conversations, .cloned, .hostRetried,
          .woken:
       return
     }

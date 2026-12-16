@@ -20,7 +20,7 @@ after(() => window.happyDOM.close());
 const NOW = Date.parse("2026-10-12T10:00:00Z");
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
 
-const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Codex work", homePath: "", shadowPath: "", ...patch });
+const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Codex work", homePath: "", ...patch });
 const usageSnapshot = (accountId: string, patch: Partial<UsageSnapshot> = {}): UsageSnapshot => ({
   accountId, capturedAt: NOW - 2 * MINUTE, source: "codex", plan: "subscription", windows: [], error: null, limitErrorAt: null, ...patch,
 });
