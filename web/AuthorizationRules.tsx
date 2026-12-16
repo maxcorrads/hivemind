@@ -2,13 +2,18 @@ import { Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   AUTHORIZATION_ACTIONS, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS,
-  type AuthorizationRule, type AuthorizationRuleAction, type AuthorizationRules,
+  type AuthorizationRule, type AuthorizationRuleAction, type AuthorizationRules, type RuleHolder,
 } from "../src/shared/authorization.ts";
 import type { Project } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
+import { RereadPrompt, type RulePrefill } from "./RuleShortcuts.tsx";
 
-type Draft = { key: number; rule: AuthorizationRule };
+/**
+ * A row of the sheet. `cut` marks a custom rule drafted from a request longer than a rule: it holds the whole request,
+ * and the row is saved only once Human checked the shorter words (ticked, or edited them).
+ */
+type Draft = { key: number; rule: AuthorizationRule; cut?: { request: string; checked: boolean } };
 
 /** A rule as the server takes it: only the fields its action and decision use. */
 export function cleanRule(rule: AuthorizationRule): AuthorizationRule {
@@ -25,12 +30,26 @@ export function nextRule(rules: readonly AuthorizationRule[]): AuthorizationRule
 }
 
 /**
+ * The drafts a sheet opens with: the saved rules, plus `prefill` (a card's "Approve and add a rule…") in place of the
+ * rule its catalog action had, or added; a custom rule already saved with the same words is not added twice.
+ */
+export function withPrefill(rules: readonly AuthorizationRule[], prefill: AuthorizationRule | undefined): AuthorizationRule[] {
+  if (!prefill) return [...rules];
+  const same = (rule: AuthorizationRule) => prefill.action === "custom"
+    ? rule.action === "custom" && (rule.text ?? "").trim().toLowerCase() === (prefill.text ?? "").trim().toLowerCase()
+    : rule.action === prefill.action;
+  return rules.some(same) ? rules.map(rule => same(rule) ? { ...rule, ...prefill } : rule) : [...rules, prefill];
+}
+
+/**
  * Project settings → Authorization rules: what the project's agents may do without asking Human. Nothing is allowed
  * by default. The whole list is saved at once, fenced by the revision it was read at. The sheet reads and saves by the
  * project's id, never its slug: a slug can name another project once this one is deleted, and a save meant for this one
- * must not reach it.
+ * must not reach it. A card's "Approve and add a rule…" opens it with that rule drafted (`prefill`), still to be saved;
+ * a rule cut from a longer request shows the whole request, and Save waits until Human checked the cut words.
+ * After a save, the running agents that hold older rules are named, with the offer to ask them to reread their orders.
  */
-export function AuthorizationRulesSheet({ project, onClose }: { project: Project; onClose: () => void }) {
+export function AuthorizationRulesSheet({ project, prefill, onClose }: { project: Project; prefill?: RulePrefill; onClose: () => void }) {
   const [saved, setSaved] = useState<AuthorizationRules | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [error, setError] = useState("");
@@ -38,7 +57,10 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [holders, setHolders] = useState<RuleHolder[]>([]);
   const keys = useRef(0);
+  // The draft is added once, to the rules first read; a reload after a refused save shows the saved rules only.
+  const prefilled = useRef(prefill);
   const rows = (rules: AuthorizationRule[]) => rules.map(rule => ({ key: ++keys.current, rule }));
   useEffect(() => {
     let active = true;
@@ -47,7 +69,16 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
       .then(result => {
         if (!active) return;
         if (result.rules.projectId !== project.id) throw new Error("These rules belong to another project; close this sheet and open it again");
-        setSaved(result.rules); setDrafts(rows(result.rules.rules));
+        const draft = prefilled.current;
+        const drafted = (rule: AuthorizationRule) => draft?.cutFrom !== undefined && rule.action === "custom" &&
+          (rule.text ?? "").trim().toLowerCase() === (draft.rule.text ?? "").trim().toLowerCase();
+        setSaved(result.rules);
+        setDrafts(rows(withPrefill(result.rules.rules, draft?.rule)).map(row => drafted(row.rule)
+          ? { ...row, cut: { request: draft!.cutFrom!, checked: false } } : row));
+        if (draft) setStatus(draft.cutFrom !== undefined
+          ? "The rule from the request is added below, cut to fit a rule. Check that it does not allow more than the request, then save the rules."
+          : "The rule from the request is added below. Check it, then save the rules.");
+        prefilled.current = undefined;
       })
       .catch(failure => { if (active) setError(String(failure.message || failure)); });
     return () => { active = false; };
@@ -56,17 +87,22 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
   const rules = drafts.map(draft => draft.rule);
   const custom = rules.filter(rule => rule.action === "custom").length;
   const full = AUTHORIZATION_ACTIONS.every(action => rules.some(rule => rule.action === action)) && custom >= AUTHORIZATION_LIMITS.customRules;
-  const ready = saved !== null && !busy && rules.every(rule => rule.action !== "custom" || (rule.text ?? "").trim() !== "");
+  const ready = saved !== null && !busy && rules.every(rule => rule.action !== "custom" || (rule.text ?? "").trim() !== "") &&
+    drafts.every(draft => !draft.cut || draft.cut.checked || draft.rule.action !== "custom");
+  // Editing the words of a cut rule is checking them.
   const change = (key: number, patch: Partial<AuthorizationRule>) => {
-    setStatus("");
-    setDrafts(current => current.map(draft => draft.key === key ? { key, rule: { ...draft.rule, ...patch } } : draft));
+    setStatus(""); setHolders([]);
+    setDrafts(current => current.map(draft => draft.key === key ? { ...draft, rule: { ...draft.rule, ...patch },
+      ...(draft.cut && patch.text !== undefined ? { cut: { ...draft.cut, checked: true } } : {}) } : draft));
   };
+  const check = (key: number, checked: boolean) =>
+    setDrafts(current => current.map(draft => draft.key === key && draft.cut ? { ...draft, cut: { ...draft.cut, checked } } : draft));
   const save = async () => {
     if (!ready || !saved) return;
     setBusy(true); setError(""); setStatus(""); setConflict(false);
     try {
       const result = await api.updateAuthorizationRules(project.id, { expectedRevision: saved.revision, rules: rules.map(cleanRule) });
-      setSaved(result.rules); setDrafts(rows(result.rules.rules));
+      setSaved(result.rules); setDrafts(rows(result.rules.rules)); setHolders(result.holders ?? []);
       setStatus("Saved. Running agents read the new rules the next time they read their standing orders; tasks assigned from now on carry them.");
     } catch (failure) {
       setError(String((failure as Error).message || failure));
@@ -100,7 +136,7 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
           )}
           {drafts.map((draft, index) => (
             <RuleRow key={draft.key} index={index} rule={draft.rule} others={rules.filter((_, at) => at !== index)} disabled={busy}
-              onChange={patch => change(draft.key, patch)}
+              cut={draft.cut} onChecked={checked => check(draft.key, checked)} onChange={patch => change(draft.key, patch)}
               onRemove={() => { setStatus(""); setDrafts(current => current.filter(entry => entry.key !== draft.key)); }} />
           ))}
           {saved !== null && (
@@ -115,6 +151,7 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
             when it was sent. Rules are instructions with an audit trail, not a sandbox: what an agent runs in its terminal is limited
             only by its CLI's own permissions.</p>
           {status && <p className="help-p" role="status">{status}</p>}
+          {status && saved && holders.length > 0 && <RereadPrompt key={saved.revision} project={project} revision={saved.revision} holders={holders} />}
           <div className="row">
             <button type="button" disabled={busy} onClick={onClose}>Close</button>
             <button type="submit" className="primary" disabled={!ready}>{busy ? "Saving…" : "Save rules"}</button>
@@ -125,9 +162,12 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
   );
 }
 
-function RuleRow({ index, rule, others, disabled, onChange, onRemove }: {
+function RuleRow({ index, rule, others, disabled, cut, onChecked, onChange, onRemove }: {
   index: number;
   rule: AuthorizationRule;
+  /** A rule cut from a longer request: the whole request, and whether Human checked the cut words. */
+  cut?: Draft["cut"];
+  onChecked: (checked: boolean) => void;
   /** The other rows: a catalog action takes one rule. */
   others: AuthorizationRule[];
   disabled: boolean;
@@ -157,6 +197,16 @@ function RuleRow({ index, rule, others, disabled, onChange, onRemove }: {
             placeholder="e.g. Run the database migrations on the staging database" onChange={event => onChange({ text: event.target.value })} />
         </label>
       )}
+      {rule.action === "custom" && cut && <div className="authorization-cut" role="note">
+        <p>The request is longer than a rule ({AUTHORIZATION_LIMITS.text} characters), so these words are
+          cut from it: what it asked to do may end in the part left out, and the shorter words can allow more. The whole request:</p>
+        {/* The agent's words are isolated, so right-to-left text in them cannot reorder the sheet around them. */}
+        <blockquote><bdi>{cut.request}</bdi></blockquote>
+        <label className="check">
+          <input type="checkbox" checked={cut.checked} disabled={disabled} onChange={event => onChecked(event.target.checked)} />
+          I checked the shorter rule: it allows no more than the request
+        </label>
+      </div>}
       <fieldset className="launch-seg" disabled={disabled}>
         <legend>Decision</legend>
         <div className="seg">

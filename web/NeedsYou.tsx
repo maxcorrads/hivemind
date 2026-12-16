@@ -1,16 +1,22 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
+import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type AuthorizationAction } from "../src/shared/authorization.ts";
 import {
   DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked, type NeedsYouDisconnected,
-  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
+  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouQuestion, type NeedsYouStalled, type NeedsYouView,
 } from "../src/shared/needs-you.ts";
+import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS } from "../src/shared/permission-profiles.ts";
+import type { QuestionChoice, QuestionTask } from "../src/shared/questions.ts";
+import { BLOCK_REASON_LABELS } from "../src/shared/tasks.ts";
 import type { Agent, Message, Project, QueueEstimate } from "../src/shared/types.ts";
 import { useNow } from "./AccountUsage.tsx";
 import { AgentActionBar, type AgentAction } from "./AgentActions.tsx";
 import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { showHostsLog } from "./native-bridge.ts";
-import { QuestionCard } from "./QuestionCard.tsx";
+import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
+import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
   disconnectedPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
   useTerminalFor,
@@ -33,13 +39,61 @@ type Props = {
   /** For the terminal Open terminal shows (the Terminals sheet names each session's project). */
   projects: Project[];
   onOpenThread: (channelId: string, threadId: string | null) => void;
+  /** Opens the brain's DM with a link to the task: "Ask <brain>". */
   onMessageBrain: (item: NeedsYouBlocked) => void;
   /** Opens Launch agent to resume `agent` on `host` (null for this Mac; undefined: where it last ran). */
   onResume: (agent: Agent, host: string | null | undefined) => void;
   onOpenAgent: (agent: Agent) => void;
   /** Opens a project's Tasks view (its running line). */
   onOpenTasks: (project: string) => void;
+  /** Opens the project's authorization rules, with `prefill` drafted. */
+  onRules: (project: RuleProject, prefill?: RulePrefill) => void;
+  /** Opens the project's settings, where its permission maximum is. */
+  onProjectSettings: (project: Project) => void;
 };
+
+/** What Needs you's keyboard queue does to a card: `a` and `d` decide an authorization request, `o` opens the thread. */
+type CardKeys = { approve?: () => void; deny?: () => void; open?: () => void };
+/** Registers a card's keys; the function it returns takes them back, unless another card of that id registered since. */
+type Register = (id: string, keys: CardKeys) => () => void;
+/** The keys of the queue, lowercase and without modifiers. */
+const QUEUE_KEYS = new Set(["j", "k", "a", "d", "o"]);
+const APPROVE: QuestionChoice[] = [{ selected: [APPROVE_LABEL] }];
+
+/** An open authorization request about a catalog action: the requests Approve all groups by action. */
+function batchAction(item: NeedsYouItem): AuthorizationAction | null {
+  if (item.kind !== "question") return null;
+  const set = item.message.questionSet;
+  return set?.status === "open" && set.authorization && isCatalogAction(set.authorization.action) ? set.authorization.action : null;
+}
+
+/**
+ * A project's items in the order they are shown: oldest first, except that two or more open requests about the same
+ * catalog action are listed together, where the first of them was, under one "Approve all" bar. `apart` names the
+ * requests no bar may take (decided, or being decided, on their own card). In the list of every project, `scope` keeps
+ * each project's requests apart: a bar only ever approves requests of one project.
+ */
+export function queueEntries(items: readonly NeedsYouItem[], apart: (item: NeedsYouQuestion) => boolean = () => false,
+  scope: (item: NeedsYouItem) => string = () => ""):
+  Array<{ kind: "item"; item: NeedsYouItem } | { kind: "batch"; action: AuthorizationAction; items: NeedsYouQuestion[] }> {
+  const actionOf = (item: NeedsYouItem) => item.kind === "question" && apart(item) ? null : batchAction(item);
+  const keyOf = (item: NeedsYouItem) => { const action = actionOf(item); return action ? `${scope(item)}\n${action}` : null; };
+  const byAction = new Map<string, NeedsYouQuestion[]>();
+  for (const item of items) {
+    const key = keyOf(item);
+    if (key) byAction.set(key, [...byAction.get(key) ?? [], item as NeedsYouQuestion]);
+  }
+  const entries: ReturnType<typeof queueEntries> = [];
+  for (const item of items) {
+    const action = actionOf(item), key = keyOf(item), batch = key ? byAction.get(key)! : null;
+    if (!batch || batch.length < 2) { entries.push({ kind: "item", item }); continue; }
+    if (batch[0] !== item) continue;
+    entries.push({ kind: "batch", action: action!, items: batch });
+    for (const member of batch) entries.push({ kind: "item", item: member });
+  }
+  return entries;
+}
+
 
 /** How the view lists what waits: a group per project (the sidebar's first), or every item in one list, oldest first. */
 export type NeedsYouOrder = "project" | "oldest";
@@ -60,8 +114,11 @@ export function itemKind(item: NeedsYouItem): NeedsYouKind {
 }
 const questionKind = (message: Message): NeedsYouKind => message.questionSet?.authorization ? "authorization" : "question";
 
-/** The question sets of a project the view has loaded beyond those listed inline (Show more). */
-export type LoadedQuestions = { messages: Message[]; hasMore: boolean };
+/**
+ * The question sets of a project the view has loaded beyond those listed inline (Show more), with the task each was
+ * asked in, by message id.
+ */
+export type LoadedQuestions = { messages: Message[]; tasks?: Readonly<Record<string, QuestionTask>>; hasMore: boolean };
 
 /**
  * A project as the view shows it: its inline items and the question sets loaded on demand, in one list oldest first, and
@@ -74,8 +131,10 @@ export function withLoaded(view: NeedsYouView, loaded: Readonly<Record<string, L
   return view.projects.map(group => {
     const extra = loaded[group.project.id];
     const listed = new Set(group.items.map(item => item.id));
-    const more: NeedsYouItem[] = (extra?.messages ?? []).map(message => ({ kind: "question" as const, id: `question:${message.id}`,
-      since: message.createdAt, message })).filter(item => !listed.has(item.id));
+    const more: NeedsYouItem[] = (extra?.messages ?? []).map((message): NeedsYouQuestion => {
+      const task = extra?.tasks?.[message.id];
+      return { kind: "question", id: `question:${message.id}`, since: message.createdAt, message, ...(task ? { task } : {}) };
+    }).filter(item => !listed.has(item.id));
     const items = [...group.items, ...more].sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
     const authorizations = more.filter(item => itemKind(item) === "authorization").length;
     const moreAuthorizations = Math.min(group.moreAuthorizations ?? 0, group.moreQuestions);
@@ -167,15 +226,21 @@ export function needsYouHeadline(view: NeedsYouView | null, now: number): string
  * this view only shows it, and a new revision announced by the stream reloads it. What a card holds (a draft answer, a
  * request in flight, a confirmation, a pause) is kept by the item's identity, so changing the order or a filter, which
  * mounts the cards again, loses none of it.
+ *
+ * It is a keyboard queue too: `j` and `k` move between cards, `a` and `d` approve or deny the focused authorization
+ * request, `o` opens its thread. When a card is resolved the focus moves on to the next one.
  */
 export function NeedsYou(props: Props) {
   return <StickyScope><NeedsYouPage {...props} /></StickyScope>;
 }
 
-function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onOpenTasks }: Props) {
+function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onOpenTasks, onRules,
+  onProjectSettings }: Props) {
   const [view, setView] = useState<NeedsYouView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [notices, setNotices] = useState<Array<RuleNotice | BatchNotice>>([]);
+  const dismiss = (key: string) => setNotices(list => list.filter(entry => entry.key !== key));
   const generation = useRef(0);
   const load = useCallback(async () => {
     const ticket = ++generation.current;
@@ -212,8 +277,28 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
   useEffect(() => { if (lost) setPicked("all"); }, [lost]);
   const filter = lost ? "all" : picked;
 
+  const queue = useQueue();
+  useLayoutEffect(() => queue.settle());
+  const decisions = useDecisions(notice => { setNotices(list => [notice, ...list]); void load(); });
+  /** Requests no Approve all bar may take: decided, or being decided, on their own card. */
+  const apart = (item: NeedsYouQuestion) => { const state = decisions.state.get(item.message.id); return state === "card" || state === "done"; };
   const groups = needsYouGroups({ projects: all }, current);
-  const cards = { agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent };
+  const cards: Shared = { agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onRules, onProjectSettings,
+    register: queue.register, onResolved: queue.resolved, onRuleChange: notice => setNotices(list => [notice, ...list]), decisions };
+  /** The cards of `rows`, in their order, with an Approve all bar over two or more requests of one project about one action. */
+  const entries = (rows: ReadonlyArray<{ item: NeedsYouItem; group: ShownProject }>, label: boolean) => {
+    const groupOf = new Map(rows.map(row => [row.item.id, row.group]));
+    return queueEntries(rows.map(row => row.item), apart, item => groupOf.get(item.id)!.project.id).map(entry => {
+      if (entry.kind === "item") {
+        const group = groupOf.get(entry.item.id)!;
+        return <ItemCard key={entry.item.id} item={entry.item} group={group} project={label ? group.project.name : undefined} {...cards} />;
+      }
+      const group = groupOf.get(entry.items[0]!.id)!;
+      // A bar is keyed by the exact requests it approves: when they change, it is a new bar that needs a new click.
+      return <ApproveAll key={`batch:${group.project.id}:${entry.action}:${entry.items.map(item => item.id).join(",")}`}
+        project={group.project} label={label ? group.project.name : undefined} action={entry.action} items={entry.items} decisions={decisions} />;
+    });
+  };
   const hosts = view && view.hosts.length > 0 && shows(filter, "host") ? <HostsCard hosts={view.hosts} /> : null;
   const moreLine = (group: ShownProject, project?: string) => leftFor(group, filter) > 0 &&
     <MoreLine key={`more-${group.project.id}`} group={group} filter={filter} project={project} busy={more.busy[group.project.id] ?? false}
@@ -243,10 +328,17 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
         </div>
       </div>}
     </header>
-    <div className="stream needs-you-stream">
+    {/* Focusable by script only: where the focus goes when the field Human typed in leaves the view (no card, so no key acts). */}
+    <div className="stream needs-you-stream" ref={queue.stream} tabIndex={-1} onFocus={queue.focused}>
       {error && <p className="err with-actions" role="alert"><span>{error}</span>
         <button type="button" className="text-btn" disabled={loading} onClick={() => void load()}>Retry</button></p>}
       {!view && loading && <p role="status" className="empty">Loading…</p>}
+      {view && view.count > 0 && <p className="needs-you-keys">Keys: <kbd className="kbd">j</kbd> <kbd className="kbd">k</kbd> move between
+        cards · <kbd className="kbd">a</kbd> approve · <kbd className="kbd">d</kbd> deny · <kbd className="kbd">o</kbd> open its thread</p>}
+      {notices.map(notice => <div className="needs-you-notice" key={notice.key}>
+        {"rule" in notice ? <RuleChangeLine notice={notice} onEditRules={() => onRules(notice.project)} onDismiss={() => dismiss(notice.key)} />
+          : <BatchLine notice={notice} onDismiss={() => dismiss(notice.key)} />}
+      </div>)}
       {view && order === "project" && <>
         {groups.shown.map(group => {
           const items = group.items.filter(item => shows(filter, itemKind(item)));
@@ -254,7 +346,9 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           if (!items.length && !line) return null;
           return <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
             <ProjectHead group={group} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />
-            {items.map(item => <ItemCard key={item.id} item={item} {...cards} />)}
+            {group.rules.count === 0 && <p className="needs-you-rules-hint">{group.project.name} asks you for every merge, push and PR ·{" "}
+              <button type="button" className="needs-you-link" onClick={() => onRules(group.project)}>Set up rules</button></p>}
+            {entries(items.map(item => ({ item, group })), false)}
             {line}
           </section>;
         })}
@@ -263,8 +357,7 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
       </>}
       {view && order === "oldest" && <>
         {view.count > 0 && <section className="needs-you-group" aria-label="Oldest first">
-          {oldestFirst({ projects: all }).filter(({ item }) => shows(filter, itemKind(item))).map(({ item, group }) =>
-            <ItemCard key={item.id} item={item} project={group.project.name} {...cards} />)}
+          {entries(oldestFirst({ projects: all }).filter(({ item }) => shows(filter, itemKind(item))), true)}
           {all.map(group => moreLine(group, group.project.name))}
         </section>}
         {hosts}
@@ -298,8 +391,11 @@ function useLoadedQuestions(view: NeedsYouView | null) {
     setBusy(current => ({ ...current, [id]: true })); setErrors(current => ({ ...current, [id]: null }));
     try {
       const page = await api.openQuestions({ project: group.project.slug, afterSeq: from });
-      if (mine === tickets.current[id])
-        setLoaded(current => ({ ...current, [id]: { messages: [...keep, ...page.items.map(entry => entry.message)], hasMore: page.hasMore } }));
+      if (mine === tickets.current[id]) {
+        const tasks = Object.fromEntries(page.items.flatMap(entry => entry.task ? [[entry.message.id, entry.task]] : []));
+        setLoaded(current => ({ ...current, [id]: { messages: [...keep, ...page.items.map(entry => entry.message)],
+          tasks: { ...(keep.length ? current[id]?.tasks : {}), ...tasks }, hasMore: page.hasMore } }));
+      }
     } catch (failure) {
       if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: String((failure as Error).message || failure) }));
     } finally { if (mine === tickets.current[id]) setBusy(current => ({ ...current, [id]: false })); }
@@ -338,6 +434,182 @@ function MoreLine({ group, filter, project, busy, error, onMore }: { group: Show
   </>;
 }
 
+/** Whether a key press is the user typing, or meant for an open sheet or menu, rather than for the queue. */
+function typing(event: KeyboardEvent): boolean {
+  const target = event.target as Partial<Element> | null;
+  return Boolean(target?.closest?.('input, textarea, select, [contenteditable="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
+    || Boolean(document.querySelector("[data-modal-root]"));
+}
+const FIELDS = 'input, textarea, select, [contenteditable="true"]';
+
+/**
+ * The keyboard queue over the stream's cards (every `[data-card]`, in the order they are shown): `j`/`k` focus the
+ * next or previous card, `a`/`d`/`o` act on the focused one through what it registered (once per press: a key held
+ * down repeats only `j` and `k`). A resolved card hands the focus to the next one while it still has it; a focused
+ * card that leaves the view does too, rather than dropping it on the page, except from a field Human was typing in:
+ * that focus goes to the stream itself, where no key decides anything.
+ */
+function useQueue() {
+  const stream = useRef<HTMLDivElement>(null);
+  const keys = useRef(new Map<string, CardKeys>());
+  const last = useRef<{ id: string; index: number; editing: boolean } | null>(null);
+  const cards = () => Array.from(stream.current?.querySelectorAll<HTMLElement>("[data-card]") ?? []);
+  const focus = (card: HTMLElement | undefined) => {
+    if (!card) return;
+    card.focus();
+    card.scrollIntoView?.({ block: "nearest" });
+  };
+  const register: Register = useCallback((id, entry) => {
+    keys.current.set(id, entry);
+    return () => { if (keys.current.get(id) === entry) keys.current.delete(id); };
+  }, []);
+  /** The card `id` was resolved: the next card takes the focus (the one before it when it was the last), if it had it. */
+  const resolved = useCallback((id: string) => {
+    const list = cards(), index = list.findIndex(card => card.dataset.card === id);
+    if (index < 0 || !focusFollows(list[index]!)) return;
+    focus(list[index + 1] ?? list[index - 1]);
+  }, []);
+  const focused = (event: { target: EventTarget }) => {
+    const target = event.target as Element;
+    const card = target.closest?.("[data-card]") as HTMLElement | null;
+    if (card) last.current = { id: card.dataset.card!, index: cards().indexOf(card), editing: Boolean(target.closest?.(FIELDS)) };
+  };
+  // The focused card left the view (answered elsewhere, resolved by its event): the card now in its place takes the focus.
+  const settle = useCallback(() => {
+    const before = last.current, list = cards();
+    if (!before || list.some(card => card.dataset.card === before.id)) return;
+    if (document.activeElement && document.activeElement !== document.body && document.activeElement.isConnected) return;
+    if (before.editing) { last.current = null; stream.current?.focus(); return; }
+    if (list.length) focus(list[Math.min(before.index, list.length - 1)]);
+  }, []);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || !QUEUE_KEYS.has(event.key)
+        || typing(event)) return;
+      const list = cards();
+      if (!list.length) return;
+      const at = list.findIndex(card => card.contains(document.activeElement));
+      if (event.key === "j" || event.key === "k") {
+        event.preventDefault();
+        focus(list[at < 0 ? (event.key === "j" ? 0 : list.length - 1)
+          : Math.max(0, Math.min(list.length - 1, at + (event.key === "j" ? 1 : -1)))]);
+        return;
+      }
+      // A held key repeats: never a second decision on the card the focus moved on to.
+      if (event.repeat) { event.preventDefault(); return; }
+      const entry = at < 0 ? undefined : keys.current.get(list[at]!.dataset.card!);
+      const act = event.key === "a" ? entry?.approve : event.key === "d" ? entry?.deny : entry?.open;
+      if (!act) return;
+      event.preventDefault();
+      act();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return { stream, register, resolved, focused, settle };
+}
+
+/** What every card of the queue takes: its id for the keys, and focus by script only (Tab still goes through its buttons). */
+const queued = (id: string) => ({ "data-card": id, tabIndex: -1 });
+
+/** What Approve all did, kept at the top of the view after its requests left it. */
+type BatchNotice = { key: string; text: string; failed: string[] };
+let batches = 0;
+
+/** Where a request decided from this view stands: being decided on its card or by Approve all, or decided. */
+type Decision = "card" | "batch" | "done";
+type Decisions = ReturnType<typeof useDecisions>;
+
+/**
+ * The decisions this view sends, shared by the cards (buttons and keys) and Approve all, so that one request never gets
+ * two: a card refuses while Approve all decides its request, Approve all leaves out what a card is deciding or decided,
+ * and a request decided here leaves its bar at once, before the next revision removes it.
+ */
+function useDecisions(onBatchDone: (notice: BatchNotice) => void) {
+  const [state, setState] = useState<ReadonlyMap<string, Decision>>(new Map());
+  const current = useRef(state);
+  const [runs, setRuns] = useState<ReadonlyMap<string, { at: number; of: number }>>(new Map());
+  const running = useRef(new Set<string>());
+  const mark = (ids: readonly string[], value: Decision | null) => {
+    const next = new Map(current.current);
+    for (const id of ids) if (value) next.set(id, value); else next.delete(id);
+    current.current = next;
+    setState(next);
+  };
+  const progress = (key: string, value: { at: number; of: number } | null) => setRuns(list => {
+    const next = new Map(list);
+    if (value) next.set(key, value); else next.delete(key);
+    return next;
+  });
+  /** A card's decision: refused while Approve all decides the request, or once it was decided here. */
+  const submit = useCallback(async (id: string, answers: QuestionChoice[]) => {
+    const now = current.current.get(id);
+    if (now) throw new Error(now === "batch" ? "Approve all is deciding this request" : "This request is already being decided");
+    mark([id], "card");
+    try {
+      const result = await api.answerQuestions(id, answers);
+      mark([id], "done");
+      return result;
+    } catch (failure) { mark([id], null); throw failure; }
+  }, []);
+  /**
+   * Approves each of `items` on its own, in order, so each is its own decision in its thread and on its task's timeline;
+   * a request decided meanwhile is left out, and one refused (closed, or answered elsewhere) is reported.
+   */
+  const approveAll = async (project: { id: string; name: string }, action: AuthorizationAction, items: NeedsYouQuestion[]) => {
+    const key = `${project.id}:${action}`;
+    const chosen = items.filter(item => !current.current.has(item.message.id));
+    if (running.current.has(key) || !chosen.length) return;
+    running.current.add(key);
+    mark(chosen.map(item => item.message.id), "batch");
+    const [singular, many] = AUTHORIZATION_ACTION_NOUNS[action].request;
+    const failed: string[] = [];
+    let done = 0;
+    for (const [index, item] of chosen.entries()) {
+      progress(key, { at: index + 1, of: chosen.length });
+      try {
+        await api.answerQuestions(item.message.id, APPROVE);
+        done++;
+        mark([item.message.id], "done");
+      } catch (failure) {
+        mark([item.message.id], null);
+        failed.push(`#${item.message.seq} from ${item.message.authorName}: ${String((failure as Error).message || failure)}`);
+      }
+    }
+    progress(key, null);
+    running.current.delete(key);
+    onBatchDone({ key: `batch-${++batches}`, failed,
+      text: `Approved ${done} ${done === 1 ? singular : many} in ${project.name}${failed.length ? `; ${failed.length} could not be approved` : ""}.` });
+  };
+  return { state, runs, submit, approveAll };
+}
+
+/**
+ * "3 merge requests · Approve all" above two or more open requests of one project about the same action, not decided
+ * on their own cards. It approves exactly the requests it shows (see useDecisions); while it runs, their cards wait.
+ */
+function ApproveAll({ project, label, action, items, decisions }: { project: { id: string; name: string }; label?: string;
+  action: AuthorizationAction; items: NeedsYouQuestion[]; decisions: Decisions }) {
+  const many = AUTHORIZATION_ACTION_NOUNS[action].request[1];
+  const run = decisions.runs.get(`${project.id}:${action}`);
+  return <div className="needs-you-batch" role="group" aria-label={`${items.length} ${many}${label ? ` in ${label}` : ""}`}>
+    <p><strong>{items.length} {many}</strong>{label && <span className="needs-you-project">{label}</span>}{" · "}
+      <button type="button" className="btn btn-primary" disabled={run !== undefined}
+        onClick={() => void decisions.approveAll(project, action, items)}>
+        {run ? `Approving ${run.at} of ${run.of}…` : "Approve all"}</button>
+    </p>
+  </div>;
+}
+
+function BatchLine({ notice, onDismiss }: { notice: BatchNotice; onDismiss: () => void }) {
+  return <div className="rule-notice" role="status">
+    <p className="rule-notice-text">{notice.text}</p>
+    {notice.failed.map(reason => <p key={reason} className="inline-err">{reason}</p>)}
+    <button type="button" className="icon-btn rule-notice-close" aria-label="Dismiss" title="Dismiss" onClick={onDismiss}>
+      <X size={14} aria-hidden="true" /></button>
+  </div>;
+}
+
 /**
  * A project's header, in one line: what runs there (a link to its Tasks view) and its newest checkpoint, tied to its
  * task. One saved before the task was revised or reassigned says so, since its next action may no longer hold.
@@ -374,8 +646,16 @@ function RunningOnly({ groups, onOpenTasks }: { groups: NeedsYouProject[] } & Pi
   </p>;
 }
 
-type CardProps = { agents: Agent[]; projects: Project[]; project?: string } &
-  Pick<Props, "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent">;
+/** What the cards share: the app's callbacks, the queue's, and the decisions this view sends. */
+type Shared = Pick<Props, "agents" | "projects" | "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent" | "onRules" | "onProjectSettings"> & {
+  register: Register;
+  onResolved: (id: string) => void;
+  onRuleChange: (notice: RuleNotice) => void;
+  decisions: Decisions;
+};
+
+/** A card's props: its project's group and, in the list of every project, the project's name on the card. */
+type CardProps = Shared & { group: NeedsYouProject; project?: string };
 
 /** The top line of a card: its kind, the project (in the list of every project), and how long it has waited. */
 function CardTop({ tone, kind, project, children }: { tone: string; kind: string; project?: string; children?: ReactNode }) {
@@ -386,39 +666,114 @@ function CardTop({ tone, kind, project, children }: { tone: string; kind: string
   </div>;
 }
 
-function QuestionItem({ message: m, since, project, onOpenThread }: { message: Message; since: number; project?: string } &
-  Pick<Props, "onOpenThread">) {
+/** The task a question set was asked in: its objective, which opens the thread, and the brain it is from. */
+function TaskLine({ task, onOpenThread }: { task: QuestionTask } & Pick<Props, "onOpenThread">) {
+  return <p className="needs-you-meta needs-you-task">Task{" "}
+    <button type="button" className="needs-you-link" onClick={() => onOpenThread(task.channelId, task.id)}>{task.objective}</button>
+    {" "}· task from {task.brain.name}</p>;
+}
+
+/** Registers a card's keys with the queue while it is shown. */
+function useCardKeys(id: string, register: Register, keys: CardKeys) {
+  const latest = useRef(keys);
+  latest.current = keys;
+  useEffect(() => register(id, { approve: () => latest.current.approve?.(), deny: () => latest.current.deny?.(),
+    open: () => latest.current.open?.() }), [id, register]);
+}
+
+function QuestionItem({ id, message: m, since, task, group, project, onOpenThread, register, onResolved, onRuleChange, decisions }:
+  { id: string; message: Message; since: number; task?: QuestionTask } & CardProps) {
   const kind = m.questionSet?.authorization ? "Authorization" : "Question";
-  return <article className="needs-you-card" aria-label={`${kind} from ${m.authorName}`}>
+  const decide: MutableRefObject<DecisionKeys | null> = useRef(null);
+  const open = () => onOpenThread(m.channelId, m.threadId ?? m.id);
+  useCardKeys(id, register, { approve: () => decide.current?.approve(), deny: () => decide.current?.deny(), open });
+  return <article className="needs-you-card" aria-label={`${kind} from ${m.authorName}`} {...queued(id)}>
     <CardTop tone="accent" kind={kind} project={project}>{m.authorName} asked <RelativeTime at={since} /></CardTop>
-    <QuestionCard m={m} />
+    {task && <TaskLine task={task} onOpenThread={onOpenThread} />}
+    <QuestionCard m={m} project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={decisions.submit}
+      locked={decisions.state.get(m.id) === "batch"} onResolved={() => onResolved(id)} onRuleChange={onRuleChange} />
     <div className="needs-you-actions">
-      <button type="button" className="btn" onClick={() => onOpenThread(m.channelId, m.threadId ?? m.id)}>Open conversation</button>
+      <button type="button" className="btn" onClick={open}>Open conversation</button>
     </div>
   </article>;
 }
 
-function ItemCard({ item, agents, projects, project, onOpenThread, onMessageBrain, onResume, onOpenAgent }: { item: NeedsYouItem } & CardProps) {
-  if (item.kind === "question") return <QuestionItem message={item.message} since={item.since} project={project} onOpenThread={onOpenThread} />;
-  if (item.kind === "blocked") {
-    const brain = agents.find(agent => agent.id === item.brain.id);
-    const gone = !brain || brain.removedAt !== undefined || brain.archivedAt !== undefined;
-    return <article className="needs-you-card" aria-label={`Blocked task: ${item.task.objective}`}>
-      <CardTop tone="warn" kind="Blocked" project={project}>since <RelativeTime at={item.since} /></CardTop>
-      <h3>{item.task.objective}</h3>
-      <p className="needs-you-needed"><strong>{item.worker.name} needs:</strong> {item.needed || "no reason given"}</p>
-      <p className="needs-you-meta">Assigned by {item.brain.name}</p>
-      <div className="needs-you-actions">
-        <button type="button" className="btn" onClick={() => onOpenThread(item.task.channelId, item.task.id)}>Open thread</button>
-        <button type="button" className="btn" disabled={gone} title={gone ? "This brain is no longer available for direct messages" : undefined}
-          onClick={() => onMessageBrain(item)}>Message brain</button>
-      </div>
-    </article>;
-  }
-  if (item.kind === "stalled") return <StalledCard item={item} agents={agents} projects={projects} project={project}
-    onResume={onResume} onOpenAgent={onOpenAgent} />;
-  return <DisconnectedCard item={item} agents={agents} projects={projects} project={project} onResume={onResume}
-    onOpenAgent={onOpenAgent} onOpenThread={onOpenThread} />;
+function ItemCard({ item, ...props }: { item: NeedsYouItem } & CardProps) {
+  if (item.kind === "question") return <QuestionItem id={item.id} message={item.message} since={item.since} task={item.task} {...props} />;
+  if (item.kind === "blocked") return <BlockedCard item={item} {...props} />;
+  if (item.kind === "stalled") return <StalledCard item={item} {...props} />;
+  return <DisconnectedCard item={item} {...props} />;
+}
+
+/**
+ * A blocked task: why (the block reason as a chip) and what its worker needs, with the fix that matches the reason: the
+ * project's permission maximum for a permission block, its authorization rules for an authorization block. Human can
+ * reply to the worker in the task thread from here, where the brain sees it too, or ask the brain in its DM.
+ */
+function BlockedCard({ item, group, project: label, agents, projects, onOpenThread, onMessageBrain, onRules, onProjectSettings, register }:
+  { item: NeedsYouBlocked } & CardProps) {
+  const brain = agents.find(agent => agent.id === item.brain.id);
+  const gone = !brain || brain.removedAt !== undefined || brain.archivedAt !== undefined;
+  const open = () => onOpenThread(item.task.channelId, item.task.id);
+  useCardKeys(item.id, register, { open });
+  const project = projects.find(entry => entry.id === group.project.id);
+  const maximum = project?.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
+  const rules = group.rules.count === 0 ? "No authorization rules" : plural(group.rules.count, "authorization rule");
+  return <article className="needs-you-card" aria-label={`Blocked task: ${item.task.objective}`} {...queued(item.id)}>
+    <CardTop tone="warn" kind={item.reason ? `Blocked · ${BLOCK_REASON_LABELS[item.reason]}` : "Blocked"} project={label}>
+      since <RelativeTime at={item.since} /></CardTop>
+    <h3>{item.task.objective}</h3>
+    {item.needed ? <p className="needs-you-needed"><strong>{item.worker.name} needs:</strong> {item.needed}</p>
+      : <p className="needs-you-needed">{item.worker.name} blocked without saying why. Open the thread to see what it was doing.</p>}
+    <p className="needs-you-meta">Assigned by {item.brain.name}</p>
+    {item.reason === "permission" && <p className="needs-you-fix">Permission maximum in {group.project.name}:{" "}
+      <strong>{PERMISSION_PROFILE_LABELS[maximum]}</strong>
+      {project && <> · <button type="button" className="needs-you-link" onClick={() => onProjectSettings(project)}>Change…</button></>}</p>}
+    {item.reason === "authorization" && <p className="needs-you-fix">{rules} in {group.project.name} ·{" "}
+      <button type="button" className="needs-you-link" onClick={() => onRules(group.project)}>Authorization rules</button></p>}
+    <ReplyField item={item} />
+    <div className="needs-you-actions">
+      <button type="button" className="btn" onClick={open}>Open thread</button>
+      <button type="button" className="btn" disabled={gone} title={gone ? "This brain is no longer available for direct messages" : undefined}
+        onClick={() => onMessageBrain(item)}>Ask {item.brain.name}</button>
+    </div>
+  </article>;
+}
+
+/**
+ * One line to answer a blocked worker: posted in the task thread and addressed to the worker, so it wakes it and the
+ * brain sees the reply in the same thread. The draft, a send in flight and its request id are kept by the block, so they
+ * hold however the view is ordered or filtered meanwhile.
+ */
+function ReplyField({ item }: { item: NeedsYouBlocked }) {
+  const key = `reply:${item.id}`;
+  const [text, setText] = useStickyState(`${key}:text`, "");
+  const [busy, setBusy] = useStickyState(`${key}:busy`, false);
+  const [status, setStatus] = useStickyState<{ ok: boolean; text: string } | null>(`${key}:status`, null);
+  // One request id per reply until it is known sent: sending the same words again after a lost answer posts them once.
+  const [operation, setOperation] = useStickyState<{ body: string; requestId: string } | null>(`${key}:operation`, null);
+  const send = async (event: FormEvent) => {
+    event.preventDefault();
+    const body = text.trim();
+    if (!body || busy) return;
+    const current = operation?.body === body ? operation : { body, requestId: crypto.randomUUID() };
+    setOperation(current);
+    setBusy(true); setStatus(null);
+    try {
+      await api.send(item.task.channelId, body, item.task.id, undefined, current.requestId, [item.worker.name]);
+      setOperation(null);
+      setText("");
+      setStatus({ ok: true, text: `Sent to ${item.worker.name} in the task thread, where ${item.brain.name} sees it too.` });
+    } catch (failure) {
+      setStatus({ ok: false, text: `Not sent: ${String((failure as Error).message || failure)}` });
+    } finally { setBusy(false); }
+  };
+  return <form className="needs-you-reply" onSubmit={event => void send(event)}>
+    <input type="text" value={text} disabled={busy} placeholder={`Reply to ${item.worker.name}…`} aria-label={`Reply to ${item.worker.name} in the task thread`}
+      onChange={event => setText(event.target.value)} />
+    <button type="submit" className="btn" disabled={busy || !text.trim()}>{busy ? "Sending…" : "Send"}</button>
+    {status && <p className={status.ok ? "needs-you-meta" : "inline-err"} role={status.ok ? "status" : "alert"}>{status.text}</p>}
+  </form>;
 }
 
 /** The mail queued for an agent as the server could count it: exactly, at least so many, or not at all. */
@@ -457,12 +812,12 @@ function LeftBehind({ item, onOpenThread }: { item: NeedsYouDisconnected } & Pic
  * ran on. The card says what the agent leaves behind: its open tasks and its queued mail.
  */
 function DisconnectedCard({ item, agents, projects, project, onResume, onOpenAgent, onOpenThread }: { item: NeedsYouDisconnected } &
-  Omit<CardProps, "onMessageBrain">) {
+  CardProps) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
   const actions = useSessionActions(agent, agents, item.session, disconnectedPresence, onResume);
   const [terminal, setTerminal] = useTerminalFor(actions);
   const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent });
-  return <article className="needs-you-card" aria-label={`Disconnected: ${agent.name}`}>
+  return <article className="needs-you-card" aria-label={`Disconnected: ${agent.name}`} {...queued(item.id)}>
     <CardTop tone="muted" kind="Disconnected" project={project}>last seen <RelativeTime at={item.since} /></CardTop>
     <h3>{agent.name} left Hivemind, but its session is still open</h3>
     <LeftBehind item={item} onOpenThread={onOpenThread} />
@@ -500,8 +855,7 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  * and Stop session after a confirmation. The pause after Wake up is kept by that session, so it holds however the view is
  * ordered or filtered meanwhile.
  */
-function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouStalled; agents: Agent[];
-  projects: Project[]; project?: string } & Pick<Props, "onResume" | "onOpenAgent">) {
+function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouStalled } & CardProps) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
   const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume);
   const { busy, where } = actions;
@@ -554,7 +908,7 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       .map(action => waking && (action.id === "resume" || action.id === "stop") ? { ...action, busy: true } : action),
   ];
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
-  return <article className="needs-you-card" aria-label={`Not listening: ${agent.name}`}>
+  return <article className="needs-you-card" aria-label={`Not listening: ${agent.name}`} {...queued(item.id)}>
     <CardTop tone="warn" kind="Not listening" project={project}>since <RelativeTime at={item.since} /></CardTop>
     <h3>{agent.name} is online but not waiting for mail</h3>
     <p className="needs-you-needed">{mail} queued for {agent.name}, and no wait in flight.</p>
@@ -582,7 +936,7 @@ const RETRY_PAUSE_MS = 15_000;
  */
 function HostsCard({ hosts }: { hosts: NeedsYouHost[] }) {
   const terminals = useTerminalState();
-  return <article className="needs-you-card needs-you-hosts" aria-label="Hosts">
+  return <article className="needs-you-card needs-you-hosts" aria-label="Hosts" {...queued("hosts")}>
     <CardTop tone="bad" kind={hosts.length === 1 ? "Host" : `${hosts.length} hosts`} />
     <ul className="needs-you-host-list">{hosts.map(host => <HostRow key={host.id} item={host} terminals={terminals} />)}</ul>
     <p className="needs-you-meta">Hosts are set up in the Hivemind Server menu, under Hosts; its log has the details.</p>

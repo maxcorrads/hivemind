@@ -36,6 +36,7 @@ import { authorizationRules } from './authorization-rules.ts';
 import { needsYouStalled } from './needs-you-stalled.ts';
 import { attachmentPositions } from './attachment-positions.ts';
 import { meaningfulBadges } from './meaningful-badges.ts';
+import { authorizationRequestContext } from './authorization-request-context.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -127,6 +128,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 57, name: "needs_you_stalled", up: needsYouStalled },
   { version: 58, name: "attachment_positions", up: attachmentPositions },
   { version: 59, name: "meaningful_badges", up: meaningfulBadges },
+  { version: 60, name: "authorization_request_context", up: authorizationRequestContext },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

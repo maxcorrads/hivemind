@@ -1,7 +1,7 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/template-stats.ts";
-import type { AuthorizationRule, AuthorizationRules } from "../src/shared/authorization.ts";
+import type { AuthorizationRule, AuthorizationRules, RereadRequest, RereadResult, RuleHolder } from "../src/shared/authorization.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
@@ -119,13 +119,23 @@ export const api = {
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
-  /** The project's authorization rules (docs/authorization-rules.md): revision 0 and none before the first save. */
+  /**
+   * The project's authorization rules (docs/authorization-rules.md): revision 0 and none before the first save. `holders`
+   * are its running agents whose orders hold older rules.
+   */
   authorizationRules: (project: string) =>
-    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`),
+    req<{ rules: AuthorizationRules; holders?: RuleHolder[] }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`),
   /** Replaces the whole list; 409 when it changed since `expectedRevision`. */
   updateAuthorizationRules: (project: string, body: { expectedRevision: number; rules: AuthorizationRule[] }) =>
-    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`,
+    req<{ rules: AuthorizationRules; holders?: RuleHolder[] }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`,
       { method: "PUT", body: JSON.stringify(body) }),
+  /**
+   * Asks the agents Human was shown, at the revision Human was shown, to reread their orders: in the project's #general,
+   * one message per 32 of them. A retry with the same `requestId` sends nothing again.
+   */
+  askToRereadRules: (project: string, body: RereadRequest) =>
+    req<RereadResult>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules/reread`,
+      { method: "POST", body: JSON.stringify(body) }),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
   /** Statistics per template over a window (docs/worker-templates.md#statistics). */
@@ -239,11 +249,11 @@ export const api = {
     const suffix = q.toString() ? `?${q}` : "";
     return req<ChannelPayload>(`/api/ui/channels/${encodeURIComponent(id)}/messages${suffix}`, { signal });
   },
-  /** Returns once the message is committed. */
-  send: (id: string, body: string, threadId?: string | null, attachmentIds?: string[], requestId?: string) =>
+  /** Returns once the message is committed. `recipients` addresses it to those agents by name (their inbox wakes them). */
+  send: (id: string, body: string, threadId?: string | null, attachmentIds?: string[], requestId?: string, recipients?: string[]) =>
     req<{ message: Message }>(`/api/ui/channels/${encodeURIComponent(id)}/messages`, {
       method: "POST",
-      body: JSON.stringify({ body, threadId: threadId ?? null, attachmentIds, requestId }),
+      body: JSON.stringify({ body, threadId: threadId ?? null, attachmentIds, requestId, ...(recipients?.length ? { recipients } : {}) }),
     }),
   upload: async (file: File): Promise<AttachmentMeta> => {
     const res = await humanSession.request("/api/ui/files", {

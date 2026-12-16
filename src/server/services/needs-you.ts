@@ -15,6 +15,7 @@ import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
 import type { AgentActivityService } from "./agent-activity.ts";
 import type { DeliveryService } from "./delivery.ts";
+import type { AuthorizationRuleService } from "./authorization.ts";
 import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
 import type { QuestionService } from "./questions.ts";
 
@@ -28,6 +29,8 @@ export type NeedsYouDeps = Core & {
   readonly activity: Pick<AgentActivityService, "stall">;
   /** The mail queued for a disconnected agent, on its card, as exactly as the inbox can count it. */
   readonly delivery: Pick<DeliveryService, "queuedEstimate">;
+  /** Each project's rules in brief: a project without any asks Human for every merge, push and PR. */
+  readonly authorization: Pick<AuthorizationRuleService, "counts">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
@@ -172,10 +175,11 @@ export class NeedsYouService {
       const settings = this.settings();
       const projects = this.deps.projects.listProjects();
       const agents = this.deps.identity.listAgents(human);
+      const rules = this.deps.authorization.counts();
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
-        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
-        moreAuthorizations: 0,
+        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null },
+        rules: rules.get(project.id) ?? { revision: 0, count: 0 }, items: [], moreQuestions: 0, moreAuthorizations: 0,
       }]));
       const byWorker = this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
       for (const agent of agents) {
@@ -239,10 +243,12 @@ export class NeedsYouService {
       const block = row.block ? JSON.parse(row.block) as { at: number; envelope: TaskEnvelope } : null;
       const action = block?.envelope.action;
       const needed = action?.type === "block" ? action.needed : "";
+      const reason = action?.type === "block" ? action.reason : undefined;
       group.items.push({ kind: "blocked", id: `blocked:${task.id}:${block?.envelope.revision ?? task.revision}`,
         since: block?.at ?? task.updatedAt,
         task: { id: task.id, channelId: row.channel_id, objective: task.contract.objective, revision: task.revision },
-        worker: { id: task.workerId, name: task.workerName }, brain: { id: task.assignerId, name: task.assignerName }, needed });
+        worker: { id: task.workerId, name: task.workerName }, brain: { id: task.assignerId, name: task.assignerName }, needed,
+        ...(reason ? { reason } : {}) });
     }
     for (const own of byWorker.values()) own.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     return byWorker;
@@ -264,7 +270,8 @@ export class NeedsYouService {
       const group = groups.get(projectId);
       if (!group) continue;
       const page = this.deps.questions.open(human, { projectId, limit: NEEDS_YOU_QUESTION_LIMIT }).items;
-      for (const { message } of page) group.items.push({ kind: "question", id: `question:${message.id}`, since: message.createdAt, message });
+      for (const { message, task } of page) group.items.push({ kind: "question", id: `question:${message.id}`, since: message.createdAt,
+        message, ...(task ? { task } : {}) });
       group.moreQuestions = Math.max(0, count.all - page.length);
       // The unlisted sets by kind, so the view can offer the Authorizations chip for sets it has not loaded yet.
       const listedAuthorizations = page.filter(({ message }) => message.questionSet?.authorization).length;
