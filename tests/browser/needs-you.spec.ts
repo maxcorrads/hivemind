@@ -53,7 +53,8 @@ async function install(page: Page) {
     mentionsHasMore: false, mentionCounts: {} };
   const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge, idle], channels: [room], queued: {},
     needsYou: { count: 5, revision: "r.1" } };
-  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[] } = { current: view("r.1"), sockets: [], settings: [] };
+  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[]; answers: unknown[] } = { current: view("r.1"),
+    sockets: [], settings: [], answers: [] };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
@@ -64,9 +65,11 @@ async function install(page: Page) {
     state.settings.push(route.request().postDataJSON());
     return json(route, { settings: route.request().postDataJSON() });
   });
-  await page.route("**/api/ui/questions/*/answer", route => json(route, { message: { ...question,
-    questionSet: { ...question.questionSet!, status: "answered", answers: [{ selected: ["Hold"] }], answeredAt: Date.now(), answerMessageId: "a1" } },
-  answer: { ...question, id: "a1", seq: 3 } }));
+  await page.route("**/api/ui/questions/*/answer", route => {
+    state.answers.push(route.request().postDataJSON());
+    return json(route, { message: { ...question, questionSet: { ...question.questionSet!, status: "answered", answers: [{ selected: ["Hold"] }],
+      answeredAt: Date.now(), answerMessageId: "a1" } }, answer: { ...question, id: "a1", seq: 3 } });
+  });
   await page.routeWebSocket("**/ws", socket => {
     state.sockets.push(socket);
     socket.send(JSON.stringify({ type: "hello", payload: null, streamId: "needs-you", sequence: 1 }));
@@ -113,6 +116,8 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   const card = page.getByRole("region", { name: "Question from Atlas" });
   await card.getByRole("radio", { name: /Hold/ }).check();
   await card.getByRole("button", { name: "Submit" }).click();
+  // With the channel the card showed it in, so a set whose thread moved since is refused rather than answered there.
+  await expect.poll(() => state.answers).toEqual([{ answers: [{ selected: ["Hold"] }], channelId: question.channelId }]);
   state.current = view("r.2", false);
   for (const socket of state.sockets) socket.send(JSON.stringify({ type: "needs-you", payload: { count: 4, revision: "r.2" },
     streamId: "needs-you", sequence: 2 }));
