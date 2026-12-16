@@ -189,13 +189,11 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     return command == .newWindow || command == .help || command.bridgeCommand != nil
   }
 
-  /// Asks the running Hivemind Server.app to reconnect its hosts that have a problem (Needs you's Retry). Nothing
-  /// happens when it is not installed; macOS launches it when it is not running.
-  func reconnectServerHosts() {
+  /// Asks Hivemind Server.app to show its Hosts log (Needs you's host card). Nothing happens when it is not installed.
+  func showServerHostsLog() {
     guard let url = serverAppURL else { return }
-    let configuration = NSWorkspace.OpenConfiguration()
-    configuration.activates = false
-    NSWorkspace.shared.open([ServerAppURLCommand.reconnectHosts.url], withApplicationAt: url, configuration: configuration) { _, _ in }
+    NSWorkspace.shared.open([ServerAppURLCommand.hostsLog.url], withApplicationAt: url,
+                            configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
   }
 
   /// Launches Hivemind Server.app, or asks the running one to start its

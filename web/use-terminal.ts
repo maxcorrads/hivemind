@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import type { LaunchAccount } from "../src/shared/accounts.ts";
 import type { CliConversation, ConversationAccount, ConversationHome } from "../src/shared/cli-conversations.ts";
+import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
@@ -95,6 +96,7 @@ type Pending =
       timer: number }
   | { kind: "recovery"; resolve: (items: RecoveredSession[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "clone"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number; progress: (text: string) => void }
+  | { kind: "host-retry"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "attach"; stream: StreamEntry };
 type StreamEntry = {
   handlers: TerminalStreamHandlers;
@@ -305,6 +307,14 @@ export function createTerminalHub(win: Win,
         request.resolve();
         return;
       }
+      case "host-retried": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "host-retry") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve();
+        return;
+      }
       case "terminal-attached": {
         const request = detail.id ? pending.get(detail.id) : undefined;
         if (request?.kind !== "attach") return;
@@ -379,7 +389,7 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone",
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry",
     message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
       const id = message.id!;
@@ -420,9 +430,18 @@ export function createTerminalHub(win: Win,
     open(session: string) {
       return terminalSessionName(session) !== null && post({ type: "terminal-open", session });
     },
-    kill(session: string): Promise<void> {
+    /**
+     * Ends `session`. With `expect` (its host, null for this Mac, and tmux creation time), only that exact session: the
+     * broker lists it again first and refuses with no-such-session when it ended or another took its name.
+     */
+    kill(session: string, expect?: { host: string | null; createdAt: number }): Promise<void> {
       if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
-      return request<void>("kill", { type: "terminal-kill", id: newId(), session });
+      return request<void>("kill", { type: "terminal-kill", id: newId(), session, ...(expect ? { expect } : {}) });
+    },
+    /** Needs you's Retry of one remote host (docs/needs-you.md); resolves once Hivemind Server took it. */
+    retryHost(host: string): Promise<void> {
+      if (!HOST_ID_PATTERN.test(host)) return Promise.reject(new TerminalRequestError("bad-message", "Not a host id"));
+      return request<void>("host-retry", { type: "host-retry", id: newId(), host });
     },
     /**
      * Terminate all: ends every one of `sessions` with batch terminal-kills of at most TERMINAL_BROKER_LIMITS.kills,

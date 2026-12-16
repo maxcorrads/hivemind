@@ -115,8 +115,8 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 /** What the connect screen's Start Hivemind Server opens; the app intercepts it from the page too and cancels the navigation. */
 export const SERVER_START_URL = "hivemind-server://start";
 
-/** Asks Hivemind Server to reconnect its hosts that have a problem (Needs you's Retry); the app forwards it there. */
-export const SERVER_RECONNECT_HOSTS_URL = "hivemind-server://reconnect-hosts";
+/** Asks Hivemind Server to show its Hosts log (Needs you's host card); the app forwards it there. It changes nothing. */
+export const SERVER_HOSTS_LOG_URL = "hivemind-server://hosts-log";
 
 /** How the page opens a URL the app intercepts. Tests, which have no app to cancel it, replace `open`. */
 export const appLinks = { open(url: string) { window.location.assign(url); } };
@@ -136,13 +136,13 @@ export function startHivemindServer(win?: unknown): boolean {
 }
 
 /**
- * Asks Hivemind Server, through Hivemind.app, to reconnect every remote host that has a problem now, as each host's
- * Reconnect in its menu does. False in a browser, which is never offered it.
+ * Asks Hivemind Server, through Hivemind.app, to show its Hosts log, as the Hosts menu's Show Hosts Log does. False in
+ * a browser, which is never offered it.
  */
-export function reconnectHosts(win?: unknown): boolean {
+export function showHostsLog(win?: unknown): boolean {
   if (!nativeBridge(win)) return false;
   try {
-    appLinks.open(SERVER_RECONNECT_HOSTS_URL);
+    appLinks.open(SERVER_HOSTS_LOG_URL);
     return true;
   } catch {
     return false;
@@ -234,8 +234,11 @@ export type TerminalMessage =
    * more than 1 MiB of a window's output is not acked, and reads again at 256 KiB (HivemindKit TerminalOutputFlow).
    */
   | { type: "terminal-ack"; stream: number; bytes: number }
-  /** Answered with terminal-killed. The page confirms with the user first. */
-  | { type: "terminal-kill"; id?: string; session: string }
+  /**
+   * Answered with terminal-killed. The page confirms with the user first. With `expect`, only that exact session (its
+   * host, null for this Mac, and tmux creation time, as listed): one replaced meanwhile is refused with no-such-session.
+   */
+  | { type: "terminal-kill"; id?: string; session: string; expect?: { host: string | null; createdAt: number } }
   /**
    * Terminate all: 1–24 sessions (TERMINAL_BROKER_LIMITS.kills), killed one after another and counted as one request
    * against the app's kill throttle. Answered once, with terminal-killed carrying `sessions` and `errors`.
@@ -279,7 +282,12 @@ export type TerminalMessage =
    */
   | { type: "project-clone"; id: string; host: string; cwd: string }
   /** Stop that clone: the host stops it and removes what it cloned. */
-  | { type: "project-clone-cancel"; id: string };
+  | { type: "project-clone-cancel"; id: string }
+  /**
+   * Needs you's Retry of one remote host (docs/needs-you.md): a failed list is asked again over its connection, a host
+   * that cannot be reached reconnects. Answered with host-retried.
+   */
+  | { type: "host-retry"; id: string; host: string };
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };
@@ -341,6 +349,8 @@ export type TerminalEvent =
   | { type: "project-cloned"; id: string | null; host: string; cwd: string }
   /** A line of a project-clone's progress. */
   | { type: "clone-progress"; id: string; text: string }
+  /** The answer to host-retry. */
+  | { type: "host-retried"; id: string | null; host: string }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
 
@@ -501,6 +511,8 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
         ? { type: "project-cloned", id, host: detail.host, cwd: detail.cwd } : null;
     case "clone-progress":
       return id && typeof detail.text === "string" ? { type: "clone-progress", id, text: detail.text } : null;
+    case "host-retried":
+      return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) ? { type: "host-retried", id, host: detail.host } : null;
     case "terminal-error": {
       const stream = nullableStream(detail.stream);
       return typeof detail.code === "string" && typeof detail.message === "string" && stream !== undefined

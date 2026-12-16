@@ -180,12 +180,19 @@ export class QuestionService {
     });
   }
 
-  /** How many question sets wait for Human in each project (by project id), counted as `open` lists them. */
-  openCounts(): Map<string, number> {
-    const rows = this.db.prepare(`SELECT c.project_id AS project, COUNT(*) AS n FROM question_sets q
+  /**
+   * Every question set that waits for Human, oldest first, in brief: who asked, when, in which project, and its
+   * questions' text. What Needs you notifies of and watches for changes, however many there are; `open` pages the
+   * full messages for display.
+   */
+  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string }[] {
+    const rows = this.db.prepare(`SELECT q.message_id AS id, m.seq, m.created_at AS createdAt, c.project_id AS projectId,
+        a.name AS authorName, q.questions, m.body FROM question_sets q
       CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
-      WHERE q.answered_at IS NULL AND ${REACHABLE} GROUP BY c.project_id`).all() as { project: string; n: number }[];
-    return new Map(rows.map(row => [row.project, Number(row.n)]));
+      WHERE q.answered_at IS NULL AND ${REACHABLE} ORDER BY m.seq`).all() as
+      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string }[];
+    return rows.map(row => ({ id: row.id, seq: Number(row.seq), createdAt: Number(row.createdAt), projectId: row.projectId,
+      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question) }));
   }
 
   /**

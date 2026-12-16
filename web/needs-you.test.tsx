@@ -51,8 +51,12 @@ class SocketFixture {
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }
 
-/** The whole Human UI on a real hive inside Hivemind.app, with the server's live events forwarded when the test says. */
-async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
+/**
+ * The whole Human UI on a real hive inside Hivemind.app, with the server's live events forwarded when the test says.
+ * `hold` may delay a response that the server has already computed (an old snapshot still on its way).
+ */
+async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
+  hold: (url: string) => Promise<void> | null = () => null) {
   window.localStorage.clear(); SocketFixture.instances = [];
   window.happyDOM.setURL(`http://localhost/${hash}`);
   const app = createApp(hive);
@@ -60,7 +64,9 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     requests.push(`${init?.method ?? "GET"} ${url}`);
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
-    return app.request(url, init);
+    const response = await app.request(url, init);
+    await hold(url);
+    return response;
   });
   const nativeSocket = globalThis.WebSocket;
   Object.assign(globalThis, { WebSocket: SocketFixture });
@@ -73,7 +79,7 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
   resetTerminalHub();
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   const pending: Array<[string, unknown]> = [];
-  const forward = (["message", "question", "needs-you"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
+  const forward = (["message", "question", "needs-you", "agent"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
   for (const [type, listener] of forward) hive.bus.on(type, listener);
   t.after(async () => {
     for (const [type, listener] of forward) hive.bus.off(type, listener);
@@ -121,9 +127,9 @@ function seed() {
   const asked = hive.questions.ask(brain, { questions: [{ question: "Ship the release today?", header: "Release",
     options: [{ label: "Ship", description: "Tag and publish now" }, { label: "Hold", description: "Wait for the fix" }] }] });
   updateRows(hive, "agents", { last_seen_at: Date.now() - 8 * HOUR, online: 0 }, { id: idle.id });
-  hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-idle", project: "acme", agent: idle.name }] });
+  hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-idle", project: "acme", agent: idle.name, createdAt: 0 }] });
   hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
-    problem: { kind: "unreachable", message: "ssh: connect to host port 22: Operation timed out", since: Date.now() - 10 * 60_000 } }] });
+    problem: { kind: "unreachable", message: "The SSH connection timed out.", since: Date.now() - 10 * 60_000 } }] });
   markInboxRead(hive);
   return { dir, hive, human, brain, worker, idle, task, asked };
 }
@@ -140,14 +146,21 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
 
   const card = (label: string) => desk().querySelector(`article[aria-label^="${label}"]`)!;
   assert.match(card("Blocked task").textContent!, new RegExp(`${f.worker.name} needs: Which settings backend should I use\\?`));
-  assert.match(card("Host Build Mac").textContent!, /Build Mac cannot be reached.*Operation timed out/);
+  assert.match(card("Host Build Mac").textContent!, /Build Mac cannot be reached.*The SSH connection timed out\./);
   assert.match(card("Disconnected").textContent!, /Session hm-acme-idle/);
   assert.ok(card("Question").querySelector("section.question-card"), "the question set is answerable on its card");
   assert.match(desk().querySelector(".needs-you-group-head p")!.textContent!, /1 active task · 1 worker and 1 brain online/);
 
-  // Retry asks Hivemind Server to reconnect its hosts, through the app.
+  // Retry asks Hivemind Server, over the broker's connection, to retry this host only; the log only opens a file.
+  assert.equal(ui.button("Retry", card("Host Build Mac"))!.disabled, true, "no broker, no retry");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
   await ui.click("Retry", card("Host Build Mac"));
-  assert.deepEqual(ui.opened, ["hivemind-server://reconnect-hosts"]);
+  const retry = ui.posted.find(message => message.type === "host-retry") as Extract<NativeMessage, { type: "host-retry" }> | undefined;
+  assert.equal(retry?.host, HOST);
+  await ui.fromApp({ type: "host-retried", id: retry!.id, host: HOST });
+  assert.equal(ui.button("Retrying…", card("Host Build Mac"))!.disabled, true);
+  await ui.click("Show Hosts Log", card("Host Build Mac"));
+  assert.deepEqual(ui.opened, ["hivemind-server://hosts-log"], "no URL changes what runs");
 
   // Answered inline, the set leaves; the live count follows.
   const option = Array.from(card("Question").querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Hold")!
@@ -186,11 +199,155 @@ test("mounted app: a disconnected agent's session is stopped through the broker,
   // Resume: confirmed, the stale session ends first, then Launch agent opens to resume the agent.
   await ui.click("Resume…", card());
   await ui.click("Stop and resume", card());
+  await ui.until(() => ui.posted.some(message => message.type === "terminal-kill"), "the kill is sent");
   const kill = ui.posted.find(message => message.type === "terminal-kill") as Extract<NativeMessage, { type: "terminal-kill" }> | undefined;
   assert.ok(kill && "session" in kill);
   assert.equal(kill.session, "hm-acme-idle");
+  assert.deepEqual(kill.expect, { host: null, createdAt: 0 }, "only the exact session the card named");
   assert.equal(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]'), null, "Launch agent waits for the stop");
   await ui.fromApp({ type: "terminal-killed", id: kill.id, session: "hm-acme-idle" });
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume");
   assert.ok(ui.requests.some(request => request.endsWith(`/api/ui/agents/${f.idle.id}/runtime-event`)), "the stop is in the lifecycle log");
+});
+
+const killOf = (posted: NativeMessage[]) =>
+  posted.filter(message => message.type === "terminal-kill") as Array<Extract<NativeMessage, { type: "terminal-kill"; session: string }>>;
+
+test("mounted app: a confirmation goes stale when the session changes, and the broker's refusal stops nothing", async t => {
+  const f = seed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Disconnected"]')!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  const listed = (createdAt: number) => ui.fromApp({ type: "sessions",
+    items: [{ name: "hm-acme-idle", project: "acme", agent: f.idle.name, alive: true, attached: 0, createdAt }] });
+  await listed(0);
+  await ui.click("Stop…", card());
+  assert.ok(card().querySelector('[aria-label="Confirm session stop"]'));
+  // Another session took the name meanwhile: the question no longer stands, and Stop no longer applies.
+  await listed(5_000);
+  await ui.settle();
+  assert.equal(card().querySelector('[aria-label="Confirm session stop"]'), null);
+  assert.match(card().textContent!, /The session changed while you were asked/);
+  assert.equal(ui.button("Stop…", card())!.disabled, true);
+  assert.deepEqual(killOf(ui.posted), [], "nothing was sent");
+
+  // Confirmed against the right session, the broker still checks: a refusal is reported and nothing else happens.
+  await listed(0);
+  await ui.click("Stop…", card());
+  await ui.click("Confirm Stop", card());
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  await ui.fromApp({ type: "terminal-error", id: kill!.id, code: "no-such-session", stream: null,
+    message: "hm-acme-idle is no longer the session you confirmed; nothing was stopped" });
+  await ui.until(() => /Could not stop the session: hm-acme-idle is no longer/.test(card().textContent!), "the refusal is shown");
+});
+
+test("mounted app: a session launched as a new agent can be stopped and resumed after Human confirms that exact session", async t => {
+  const f = seed();
+  // Launch agent's new agent: the broker recorded the project only, and the agent reported the session when it joined.
+  updateRows(f.hive, "agents", { terminal_session: "hm-acme-new-1" }, { id: f.idle.id });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-new-1", project: "acme", agent: null, createdAt: 0 }] });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Disconnected"]')!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-new-1", project: "acme", agent: null, alive: true, attached: 0, createdAt: 0 }] });
+  assert.equal(ui.button("Stop…", card())!.disabled, false);
+  await ui.click("Resume…", card());
+  assert.match(card().querySelector('[aria-label="Confirm resume"]')!.textContent!,
+    new RegExp(`Hivemind cannot confirm that hm-acme-new-1 is ${f.idle.name}'s: it was launched as a new agent`));
+  await ui.click("Stop and resume", card());
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  assert.deepEqual([kill!.session, kill!.expect], ["hm-acme-new-1", { host: null, createdAt: 0 }]);
+  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-new-1" });
+  await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume");
+  assert.doesNotMatch(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!, /already has a running session/,
+    "the stopped session no longer holds the resume back");
+
+  // Another agent holding the label makes the session nobody's to stop from here.
+  await act(async () => (ui.host.querySelector('[role="dialog"] button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
+});
+
+test("mounted app: a remote agent resumes on its host, and nothing is stopped while that host is offline", async t => {
+  const f = seed();
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-idle", host: HOST, project: "acme", agent: f.idle.name, createdAt: 0 }] });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Disconnected"]')!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  assert.match(card().textContent!, /Session hm-acme-idle on Build Mac/);
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-idle", project: "acme", agent: f.idle.name, alive: true, attached: 0,
+    createdAt: 0, host: HOST }] });
+  await ui.click("Resume…", card());
+  await ui.click("Stop and resume", card());
+  await ui.until(() => /Build Mac is offline: nothing was stopped/.test(card().textContent!), "the destination is checked first");
+  assert.deepEqual(killOf(ui.posted), []);
+
+  f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  await ui.click("Resume…", card());
+  await ui.click("Stop and resume", card());
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  assert.deepEqual(kill!.expect, { host: HOST, createdAt: 0 });
+  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-idle" });
+  const hostField = () => Array.from(ui.host.querySelectorAll('[role="dialog"][aria-label="Launch agent"] label'))
+    .find(label => label.textContent?.trim().startsWith("Host"))?.querySelector("select") as unknown as HTMLSelectElement | undefined;
+  await ui.until(() => Boolean(hostField()), "Launch agent opens with its Host field");
+  assert.equal(hostField()!.value, HOST, "on the host the session ran on, not the saved pick");
+});
+
+test("mounted app: an empty hive still shows Needs you with a failing host", async t => {
+  const saved = process.env.HIVEMIND_FIXTURE_PROJECT;
+  delete process.env.HIVEMIND_FIXTURE_PROJECT;
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-empty-"));
+  let hive: Hive;
+  try { hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 }); } finally {
+    if (saved === undefined) delete process.env.HIVEMIND_FIXTURE_PROJECT; else process.env.HIVEMIND_FIXTURE_PROJECT = saved;
+  }
+  assert.deepEqual(hive.projects.listProjects(), []);
+  hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
+    problem: { kind: "unreachable", message: "The SSH connection timed out.", since: Date.now() - 10 * 60_000 } }] });
+  const ui = await mount(t, hive, "#/needs-you", dir);
+  await ui.until(() => Boolean(ui.host.querySelector('main.desk article[aria-label="Host Build Mac"]')), "the host is listed");
+  const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
+  assert.equal(entry.getAttribute("aria-current"), "page");
+  assert.equal(entry.querySelector("em")?.textContent, "1");
+  assert.equal(location.hash, "#/needs-you");
+});
+
+test("mounted app: a needs-you event that arrives while a snapshot is on its way outlives that snapshot", async t => {
+  const f = seed();
+  let release: (() => void) | null = null;
+  const gate = () => new Promise<void>(resolve => { release = resolve; });
+  let holding = true;
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => url === "/api/ui/snapshot" && holding ? gate() : null);
+  const count = () => Array.from(ui.host.querySelectorAll("aside.rail button.nav"))
+    .find(item => item.textContent?.includes("Needs you"))?.querySelector("em")?.textContent;
+  // The first snapshot was computed with 4 items; while it is held, a task blocks and the event says 5.
+  await ui.until(() => release !== null && SocketFixture.instances.length > 0, "the first snapshot is on its way");
+  const extra = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.worker.name, contract: { objective: "Write the docs",
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+  const step = (action: unknown) => f.hive.tasks.event(f.worker, extra.id, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(f.human, extra.id).revision, action });
+  step({ type: "accept" });
+  step({ type: "block", needed: "The docs outline" });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  holding = false;
+  await act(async () => release!());
+  await ui.until(() => count() === "5", "the event's count stays");
+
+  // The same after a reconnect: the hello's snapshot is held, an answer brings the count down meanwhile.
+  holding = true; release = null;
+  await act(async () => SocketFixture.instances[0]!.emit("hello", null));
+  await ui.until(() => release !== null, "the reconnect snapshot is on its way");
+  f.hive.questions.answer(f.human, f.asked.id, { answers: [{ selected: ["Hold"] }] });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  holding = false;
+  await act(async () => release!());
+  await ui.settle();
+  assert.equal(count(), "4");
 });

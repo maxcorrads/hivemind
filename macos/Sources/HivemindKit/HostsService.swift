@@ -7,7 +7,9 @@ import Foundation
 // and no catalog request: the app behaves as it did before hosts.
 
 /// What is wrong with a host, for Needs you (docs/needs-you.md): it cannot be reached, its runtime failed, or the
-/// broker cannot list its sessions; with the message the menu shows and since when it lasts (Unix ms).
+/// broker cannot list its sessions; with a fixed explanation and since when it lasts (Unix ms). The message leaves this
+/// app (the server, the web UI, a notification), so it is chosen from a fixed list by what went wrong, never ssh's or
+/// tmux's own words, which can name the destination, the user or a path: those stay in the Hosts log.
 public struct HostProblem: Codable, Equatable, Sendable {
   public enum Kind: String, Codable, Sendable { case unreachable, runtime, listing }
   /// The longest message the server takes, in UTF-16 code units as JavaScript counts them
@@ -17,6 +19,27 @@ public struct HostProblem: Codable, Equatable, Sendable {
   public let kind: Kind
   public let message: String
   public let since: Int64
+
+  /// The fixed explanation for a problem of `kind` whose raw reason (ssh's last line, the runtime's or tmux's error)
+  /// is `reason`: only the category of the reason is kept.
+  public static func explanation(_ kind: Kind, reason: String) -> String {
+    switch kind {
+    case .runtime: return "The Hivemind runtime could not be installed or checked on the host."
+    case .listing: return "The host's tmux sessions could not be listed."
+    case .unreachable:
+      let text = reason.lowercased()
+      let categories: [(needles: [String], message: String)] = [
+        (["permission denied", "too many authentication failures"], "SSH refused the login: check the key login to the host."),
+        (["host key verification failed", "remote host identification has changed"], "The host's SSH key could not be verified."),
+        (["could not resolve hostname", "nodename nor servname", "name or service not known"], "The host's name could not be resolved."),
+        (["connection refused"], "The host refused the SSH connection."),
+        (["timed out", "timeout"], "The SSH connection timed out."),
+        (["no route to host", "network is unreachable", "host is down"], "The network cannot reach the host."),
+        (["connection closed", "connection reset", "broken pipe"], "The host closed the SSH connection."),
+      ]
+      return categories.first { $0.needles.contains(where: text.contains) }?.message ?? "The SSH connection to the host failed."
+    }
+  }
 
   /// The message is made one line of visible text (control characters become spaces) and cut to `maxMessage`.
   public init(kind: Kind, message: String, since: Int64) {
@@ -221,21 +244,16 @@ public final class HostsService {
     }
   }
 
-  /// Brings `problems` up to date: a problem keeps its `since` while its kind stays the same.
+  /// Brings `problems` up to date: a problem keeps its `since` while its kind stays the same. Its message is the fixed
+  /// explanation of the raw reason (HostProblem.explanation); the reason itself stays in this app.
   private func refreshProblems() {
     var next: [String: HostProblem] = [:]
     for host in hosts {
-      guard let (kind, message) = currentProblem(host.id) else { continue }
+      guard let (kind, reason) = currentProblem(host.id) else { continue }
       let since = problems[host.id].flatMap { $0.kind == kind ? $0.since : nil } ?? Int64(deps.now().timeIntervalSince1970 * 1000)
-      next[host.id] = HostProblem(kind: kind, message: message, since: since)
+      next[host.id] = HostProblem(kind: kind, message: HostProblem.explanation(kind, reason: reason), since: since)
     }
     problems = next
-  }
-
-  /// Reconnects every host that has a problem now (`hivemind-server://reconnect-hosts`), as each one's Reconnect does.
-  public func reconnectTroubled() {
-    guard running else { return }
-    for host in hosts where currentProblem(host.id) != nil { connections[host.id]?.reconnect() }
   }
 
   // MARK: Lifecycle
@@ -415,6 +433,13 @@ extension HostsService: BrokerRemoteHosts {
     }
     return await deps.runner.stream(deps.transport.commandSpec(host, command: RemoteRuntime.remote(script)), stdin: stdin,
                                     timeout: timeout, line: line)
+  }
+
+  /// Needs you's Retry (through the broker, BrokerRemote.retryHost) of host `id` that is not ready: reconnects it only
+  /// when it cannot be reached or its runtime failed, so a host still connecting, or fine, is left alone.
+  public func retryConnection(host id: String) {
+    guard running, let kind = currentProblem(id)?.kind, kind != .listing else { return }
+    connections[id]?.reconnect()
   }
 
   public func listed(host id: String, failure: String?) {

@@ -122,6 +122,19 @@ extension TerminalBroker {
     return probe
   }
 
+  /// Needs you's Retry for host `id` (docs/needs-you.md): a ready host, whose only problem can be a failed list, is
+  /// listed again now over the connection it has; any other is reconnected by HostsService, and only when it has a
+  /// problem. False when no such host is configured.
+  func retryHost(_ id: String) -> Bool {
+    guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else { return false }
+    if host.ready {
+      listInBackground(host, again: true)
+    } else {
+      remoteHosts.retryConnection(host: id)
+    }
+    return true
+  }
+
   /// The host `session` was last listed on, from the last lists only.
   func knownRemoteHost(of session: SessionName) -> BrokerRemoteHost? {
     guard let remoteHosts = deps.remoteHosts else { return nil }

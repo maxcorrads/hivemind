@@ -341,8 +341,13 @@ public enum BrokerRequest: Equatable, Sendable {
   case resize(stream: BrokerStreamID, size: TerminalSize)
   /// Close a stream; the session keeps running. Answered with `exit`.
   case detach(stream: BrokerStreamID)
-  /// Kill a session and everything in it; answered with `killed`.
-  case kill(session: SessionName)
+  /// Kill a session and everything in it; answered with `killed`. With `expect`, only that exact session (its host and
+  /// tmux creation time, as listed): one replaced meanwhile under the same name is refused with no-such-session.
+  case kill(session: SessionName, expect: BrokerSessionExpectation? = nil)
+  /// Needs you's Retry for one remote host (docs/needs-you.md): a ready host whose list failed is listed again over its
+  /// connection, which stays up; a host that cannot be reached or whose runtime failed reconnects. Answered with
+  /// `host.retried`.
+  case hostRetry(host: String)
   /// The shell line that attaches a Terminal.app window to a running session, wherever it runs (docs/remote-hosts.md#sessions-and-terminals);
   /// answered with `attach.command`.
   case attachCommand(session: SessionName)
@@ -395,6 +400,7 @@ public enum BrokerRequest: Equatable, Sendable {
     case .recoveryDismiss: "recovery.dismiss"
     case .clone: "clone"
     case .cloneCancel: "clone.cancel"
+    case .hostRetry: "host.retry"
     }
   }
 }
@@ -429,7 +435,7 @@ extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
     case project, agent, title, cwd, command, environment
-    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since
+    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since, createdAt
   }
 
   public init(from decoder: any Decoder) throws {
@@ -494,7 +500,20 @@ extension BrokerRequestFrame: Codable {
     case "detach":
       request = .detach(stream: try BrokerCoding.stream(c, .stream))
     case "kill":
-      request = .kill(session: try BrokerCoding.session(c, .session))
+      let session = try BrokerCoding.session(c, .session)
+      let host = try BrokerCoding.optionalString(c, .host)
+      let createdAt: Int64?
+      do { createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) } catch {
+        throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")
+      }
+      if let createdAt {
+        guard createdAt >= 0 else { throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds") }
+        if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+        request = .kill(session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
+      } else {
+        guard host == nil else { throw BrokerProtocolError.invalid("host", "is only set with createdAt") }
+        request = .kill(session: session)
+      }
     case "attach.command":
       request = .attachCommand(session: try BrokerCoding.session(c, .session))
     case "secrets.list":
@@ -565,6 +584,10 @@ extension BrokerRequestFrame: Codable {
       request = .clone(host: host, cwd: cwd, tag: try BrokerCoding.tag(c, .tag))
     case "clone.cancel":
       request = .cloneCancel(tag: try BrokerCoding.tag(c, .tag))
+    case "host.retry":
+      let host = try BrokerCoding.string(c, .host)
+      guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      request = .hostRetry(host: host)
     default:
       throw BrokerProtocolError(.unknownType, "unknown message type \(BrokerText.quoted(type))")
     }
@@ -610,7 +633,11 @@ extension BrokerRequestFrame: Codable {
       try c.encode(size.rows, forKey: .rows)
     case .detach(let stream):
       try c.encode(stream, forKey: .stream)
-    case .kill(let session), .attachCommand(let session):
+    case .kill(let session, let expect):
+      try c.encode(session, forKey: .session)
+      try c.encodeIfPresent(expect?.createdAt, forKey: .createdAt)
+      try c.encodeIfPresent(expect?.host, forKey: .host)
+    case .attachCommand(let session):
       try c.encode(session, forKey: .session)
     case .secretsList(let template):
       try c.encode(template.rawValue, forKey: .template)
@@ -640,7 +667,26 @@ extension BrokerRequestFrame: Codable {
       try c.encode(tag, forKey: .tag)
     case .cloneCancel(let tag):
       try c.encode(tag, forKey: .tag)
+    case .hostRetry(let host):
+      try c.encode(host, forKey: .host)
     }
+  }
+}
+
+/// The exact session a kill insists on: the host it runs on (nil for this Mac) and when tmux created it (Unix ms), as
+/// the broker listed it. A session of the same name created since is another session.
+public struct BrokerSessionExpectation: Equatable, Sendable {
+  public let host: String?
+  public let createdAt: Int64
+
+  public init(host: String?, createdAt: Int64) {
+    self.host = host
+    self.createdAt = createdAt
+  }
+
+  /// Whether `session` is the expected one.
+  public func matches(_ session: BrokerSession) -> Bool {
+    session.host == host && session.createdAt == createdAt
   }
 }
 
@@ -681,6 +727,8 @@ public enum BrokerEvent: Equatable, Sendable {
   case cloned(host: String, cwd: String)
   /// A line of a clone's progress (git's own, one update at a time), pushed with the `tag` of its `clone`.
   case cloneProgress(tag: String, text: String)
+  /// The answer to `host.retry`: the host is being listed again or reconnected.
+  case hostRetried(host: String)
   /// `stream` is set when the error is about one stream.
   case error(code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
@@ -700,6 +748,7 @@ public enum BrokerEvent: Equatable, Sendable {
     case .recovery: "recovery"
     case .cloned: "cloned"
     case .cloneProgress: "clone.progress"
+    case .hostRetried: "host.retried"
     case .error: "error"
     }
   }
@@ -812,6 +861,10 @@ extension BrokerEventFrame: Codable {
     case "clone.progress":
       let text = try BrokerCoding.string(c, .text)
       event = .cloneProgress(tag: try BrokerCoding.tag(c, .tag), text: String(text.prefix(BrokerLimits.maxCloneProgressCharacters)))
+    case "host.retried":
+      let host = try BrokerCoding.string(c, .host)
+      guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      event = .hostRetried(host: host)
     case "error":
       let code: BrokerErrorCode
       do { code = try c.decode(BrokerErrorCode.self, forKey: .code) } catch {
@@ -872,6 +925,8 @@ extension BrokerEventFrame: Codable {
     case .cloneProgress(let tag, let text):
       try c.encode(tag, forKey: .tag)
       try c.encode(text, forKey: .text)
+    case .hostRetried(let host):
+      try c.encode(host, forKey: .host)
     case .error(let code, let message, let stream):
       try c.encode(code, forKey: .code)
       try c.encode(message, forKey: .message)

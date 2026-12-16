@@ -63,6 +63,31 @@ export function verifiedStopSession(agent: Agent, agents: readonly Agent[], term
   return session.name;
 }
 
+/** The exact session a Needs you card names: its host (null for this Mac), name and tmux creation time. */
+export type ExpectedSession = { name: string; host: string | null; createdAt: number };
+
+/**
+ * What Needs you's Stop may end for `agent`: the broker's live session that is exactly `expected` (same host, name and
+ * creation time), and on what authority. `owned` when the broker recorded the agent's name for it (verifiedStopSession);
+ * `unnamed` when it was launched for the agent's project without a name (Launch agent's new agent) and the agent
+ * reported it on join: the broker cannot vouch for the owner, so Human confirms that exact session. Null otherwise,
+ * also when another agent holds the session or the broker cannot be asked.
+ */
+export function stopTarget(agent: Agent, agents: readonly Agent[], terminals: TerminalState,
+  expected: ExpectedSession): { session: TerminalSessionInfo; authority: "owned" | "unnamed" } | null {
+  if (!terminals.native || terminals.broker !== "connected" || !terminals.sessions || !agent.project ||
+      agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
+  const session = terminals.sessions.find(entry => entry.name === expected.name && (entry.host ?? null) === expected.host &&
+    entry.createdAt === expected.createdAt && entry.alive);
+  if (!session || session.project !== agent.project) return null;
+  if (verifiedStopSession(agent, agents, terminals) === session.name && !terminals.sessions.some(entry =>
+    entry !== session && entry.name === session.name && entry.alive)) return { session, authority: "owned" };
+  if (session.agent !== null || agentSessionLabel(agent) !== session.name) return null;
+  if (agents.some(other => other.id !== agent.id && other.terminalSession === session.name && other.removedAt === undefined &&
+      other.archivedAt === undefined)) return null;
+  return { session, authority: "unnamed" };
+}
+
 function statusLine(agent: Agent, work?: AgentWork): string | null {
   if (agent.role === "human") return null;
   if (agent.pending) return "starting…";

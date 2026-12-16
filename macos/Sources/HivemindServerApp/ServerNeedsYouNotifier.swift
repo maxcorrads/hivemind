@@ -3,13 +3,15 @@ import HivemindKit
 import UserNotifications
 
 /// Needs you's macOS notifications (docs/needs-you.md#notifications). Server.app stays up without a Hivemind.app
-/// window, so it posts them itself: one per item, with the text the server wrote. A click opens Hivemind.app on Needs
-/// you through `hivemind://needs-you`, the only URL it opens. macOS asks for permission on the first notice, and a
-/// refusal is respected: nothing is posted until it is allowed in System Settings.
+/// window, so it posts them itself, through NeedsYouNotificationPoster: one per item, with the text the server wrote,
+/// none while Hivemind.app is in front. A click opens Hivemind.app on Needs you through `hivemind://needs-you`, the
+/// only URL it opens. macOS asks for permission on the first notice, and a refusal is respected: nothing is posted
+/// until it is allowed in System Settings.
 @MainActor
-final class ServerNeedsYouNotifier: NSObject, NeedsYouPresenting, UNUserNotificationCenterDelegate {
-  private static let prefix = "hivemind.needs-you."
-  private var authorizing: Task<Bool, Never>?
+final class ServerNeedsYouNotifier: NSObject, NeedsYouPresenting, NeedsYouNotificationCenter, UNUserNotificationCenterDelegate {
+  private lazy var poster = NeedsYouNotificationPoster(center: self, suppressed: {
+    NSWorkspace.shared.frontmostApplication?.bundleIdentifier == BundleID.ui
+  })
 
   /// nil outside an app bundle (`swift run`), where UNUserNotificationCenter traps instead of failing.
   private var center: UNUserNotificationCenter? {
@@ -18,39 +20,42 @@ final class ServerNeedsYouNotifier: NSObject, NeedsYouPresenting, UNUserNotifica
 
   func install() { center?.delegate = self }
 
+  // MARK: NeedsYouPresenting
+
   func present(_ notice: NeedsYouNotice) {
-    // Human is in Hivemind.app already: the sidebar's count says it.
-    guard let center, NSWorkspace.shared.frontmostApplication?.bundleIdentifier != BundleID.ui else { return }
-    Task {
-      guard await authorized(center) else { return }
-      let content = UNMutableNotificationContent()
-      content.title = notice.title
-      content.body = notice.body
-      content.sound = .default
-      content.threadIdentifier = "needs-you"
-      try? await center.add(UNNotificationRequest(identifier: Self.prefix + notice.id, content: content, trigger: nil))
+    guard center != nil else { return }
+    poster.present(notice)
+  }
+
+  func withdraw(_ ids: [String]) { poster.withdraw(ids) }
+
+  // MARK: NeedsYouNotificationCenter
+
+  func authorize() async -> Bool {
+    guard let center else { return false }
+    switch await center.notificationSettings().authorizationStatus {
+    case .authorized, .provisional: return true
+    case .notDetermined: return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
+    default: return false
     }
   }
 
-  func withdraw(_ ids: [String]) {
-    center?.removeDeliveredNotifications(withIdentifiers: ids.map { Self.prefix + $0 })
+  func add(id: String, title: String, body: String) async {
+    guard let center else { return }
+    let content = UNMutableNotificationContent()
+    content.title = title
+    content.body = body
+    content.sound = .default
+    content.threadIdentifier = "needs-you"
+    try? await center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
   }
 
-  /// One permission request at a time; later notices wait for its answer.
-  private func authorized(_ center: UNUserNotificationCenter) async -> Bool {
-    if let authorizing { return await authorizing.value }
-    let task = Task { @MainActor () -> Bool in
-      switch await center.notificationSettings().authorizationStatus {
-      case .authorized, .provisional: return true
-      case .notDetermined: return (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-      default: return false
-      }
-    }
-    authorizing = task
-    let granted = await task.value
-    authorizing = nil
-    return granted
+  func remove(ids: [String]) {
+    center?.removePendingNotificationRequests(withIdentifiers: ids)
+    center?.removeDeliveredNotifications(withIdentifiers: ids)
   }
+
+  // MARK: UNUserNotificationCenterDelegate
 
   nonisolated func userNotificationCenter(
     _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,

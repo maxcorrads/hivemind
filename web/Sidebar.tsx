@@ -114,6 +114,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
               {tools}
             </div>
             {find}
+            <NeedsYouNav sel={sel} go={go} count={needsYou} />
             <div className="group-h">
               <span>No projects.</span>
               <button type="button" className="plus" onClick={() => projectSheets.setCreatingProject(true)} title="New project"
@@ -153,6 +154,16 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
 }
 
 /** Single-sidebar layout: the current project as a card that opens the project picker, with other projects' alerts or unread. */
+/** The Needs you entry with its live count; it belongs to no project, so it is there with no project too. */
+function NeedsYouNav({ sel, go, count }: { sel: Sel; go: (sel: Sel) => void; count: number }) {
+  return <button type="button" className={`nav ${sel.kind === "needs-you" ? "active" : ""}`}
+    aria-current={sel.kind === "needs-you" ? "page" : undefined} onClick={() => go({ kind: "needs-you", project: null })}>
+    <BellRing className="nav-icon" size={15} aria-hidden="true" />
+    <span>Needs you</span>
+    {count > 0 && <em aria-label={`${count} waiting`}>{count > 99 ? "99+" : count}</em>}
+  </button>;
+}
+
 function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Project; onOpen: () => void }) {
   const online = snap.agents.filter(agent => agent.project === project.slug && agent.online
     && (agent.role === "brain" || agent.role === "worker")).length;
@@ -298,12 +309,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
       </div>
       {find}
       {/* Needs you spans every project, so its count is the same in each project's sidebar. */}
-      <button type="button" className={`nav ${sel.kind === "needs-you" ? "active" : ""}`}
-        aria-current={sel.kind === "needs-you" ? "page" : undefined} onClick={() => go({ kind: "needs-you", project: null })}>
-        <BellRing className="nav-icon" size={15} aria-hidden="true" />
-        <span>Needs you</span>
-        {needsYou > 0 && <em aria-label={`${needsYou} waiting`}>{needsYou > 99 ? "99+" : needsYou}</em>}
-      </button>
+      <NeedsYouNav sel={sel} go={go} count={needsYou} />
       <button
         className={`nav ${inboxActive ? "active" : ""}`}
         aria-current={inboxActive ? "page" : undefined}

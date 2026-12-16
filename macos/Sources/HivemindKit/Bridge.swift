@@ -36,8 +36,9 @@ public enum BridgeMessage: Equatable, Sendable {
   /// The page drew `bytes` (decoded) of a stream's terminal-output; the app
   /// stops reading the broker while too much is not acked (TerminalOutputFlow).
   case terminalAck(stream: BrokerStreamID, bytes: Int)
-  /// Kill a session (after the page's confirm modal); answered with terminal-killed.
-  case terminalKill(id: String?, session: SessionName)
+  /// Kill a session (after the page's confirm modal); answered with terminal-killed. With `expect` (`host`, null for
+  /// this Mac, and `createdAt`), only that exact session (Needs you's Stop): BrokerRequest.kill.
+  case terminalKill(id: String?, session: SessionName, expect: BrokerSessionExpectation? = nil)
   /// Kill several sessions (Terminate all, after the page's confirm modal):
   /// terminal-kill with `sessions` instead of `session`, 1–`maxKillSessions`
   /// names, each valid, repeats dropped. The app kills them one after
@@ -73,6 +74,8 @@ public enum BridgeMessage: Equatable, Sendable {
   case projectClone(id: String, host: String, cwd: String)
   /// Stop the clone of this page with `id`: the host removes what it cloned.
   case projectCloneCancel(id: String)
+  /// Needs you's Retry of one remote host (docs/needs-you.md); answered with host-retried.
+  case hostRetry(id: String?, host: String)
 
   static let maxText = 4096
   /// The most sessions one terminal-kill may name (web TERMINAL_BROKER_LIMITS.kills).
@@ -131,7 +134,17 @@ public enum BridgeMessage: Equatable, Sendable {
         self = .terminalKillMany(id: id, sessions: sessions)
       } else {
         guard let session = Self.session(object["session"]) else { return nil }
-        self = .terminalKill(id: id, session: session)
+        switch object["expect"] {
+        case nil:
+          self = .terminalKill(id: id, session: session)
+        case let fields as [String: Any]:
+          // Exactly host (a host id, or null for this Mac) and createdAt (Unix ms).
+          guard Set(fields.keys) == ["host", "createdAt"], let createdAt = Self.timestamp(fields["createdAt"]),
+                let host = Self.host(fields["host"]) else { return nil }
+          self = .terminalKill(id: id, session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
+        default:
+          return nil
+        }
       }
     case "sessions-subscribe":
       self = .sessionsSubscribe
@@ -215,6 +228,9 @@ public enum BridgeMessage: Equatable, Sendable {
     case "project-clone-cancel":
       guard let id = Self.requestID(object["id"]) ?? nil else { return nil }
       self = .projectCloneCancel(id: id)
+    case "host-retry":
+      guard let id = Self.requestID(object["id"]), let host = object["host"] as? String, RemoteHost.isID(host) else { return nil }
+      self = .hostRetry(id: id, host: host)
     default:
       return nil
     }
@@ -260,6 +276,14 @@ public enum BridgeMessage: Equatable, Sendable {
   }
 
   /// A JS integer (NSNumber, not a Bool, no fraction), or nil.
+  /// A Unix time in milliseconds: a whole, non-negative number JavaScript holds exactly.
+  static func timestamp(_ value: Any?) -> Int64? {
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    let double = number.doubleValue
+    guard double.isFinite, double == double.rounded(), double >= 0, double <= 9_007_199_254_740_991 else { return nil }
+    return Int64(double)
+  }
+
   static func integer(_ value: Any?) -> Int? {
     guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
     let double = number.doubleValue
@@ -504,6 +528,8 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
   case cloned(id: String?, host: String, cwd: String)
   /// A line of a project-clone's progress, with its id.
   case cloneProgress(id: String, text: String)
+  /// The answer to host-retry.
+  case hostRetried(id: String?, host: String)
   case error(id: String?, code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
   public enum TmuxStatus: String, Sendable, Equatable {
@@ -538,6 +564,7 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .recovery: "recovery"
     case .cloned: "project-cloned"
     case .cloneProgress: "clone-progress"
+    case .hostRetried: "host-retried"
     case .error: "terminal-error"
     }
   }
@@ -560,6 +587,7 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .secrets(let template, let names): self = .templateSecrets(id: id, template: template, names: names)
     case .accountPrepared(let preparation): self = .accountPrepared(id: id, preparation)
     case .conversations(let found): self = .conversationsFound(id: id, found)
+    case .hostRetried(let host): self = .hostRetried(id: id, host: host)
     case .error(let code, let message, let stream): self = .error(id: id, code: code, message: message, stream: stream)
     }
   }
@@ -647,6 +675,9 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
     case .cloneProgress(let id, let text):
       detail["id"] = id
       detail["text"] = text
+    case .hostRetried(let id, let host):
+      put("id", id)
+      detail["host"] = host
     case .error(let id, let code, let message, let stream):
       put("id", id)
       detail["code"] = code.rawValue

@@ -44,7 +44,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
-  /// hivemind-server://reconnect-hosts from Needs you's Retry. Anything else is
+  /// hivemind-server://hosts-log from Needs you's host card. Anything else is
   /// ignored (ServerAppURLCommand).
   @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
     guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
@@ -53,9 +53,8 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     case .start:
       // A launch by this URL starts the server in applicationDidFinishLaunching.
       if launched { model.start() }
-    case .reconnectHosts:
-      // A launch by this URL connects every host anyway.
-      if launched { model.hosts.reconnectTroubled() }
+    case .hostsLog:
+      model.showHostsLog()
     }
   }
 

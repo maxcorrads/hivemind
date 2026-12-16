@@ -55,6 +55,9 @@ public struct BrokerRemoteHost: Equatable, Sendable {
   /// The broker's last list of host `id`: nil when it succeeded, else why it failed. HostsService reports a failure
   /// to the server as the host's problem (docs/needs-you.md); with no report a host has none.
   func listed(host id: String, failure: String?)
+  /// Needs you's Retry of a host that is not ready: reconnects it, as its Reconnect in the menu does, when it cannot be
+  /// reached or its runtime failed; nothing otherwise.
+  func retryConnection(host id: String)
 }
 
 extension BrokerRemoteHosts {
@@ -73,6 +76,8 @@ extension BrokerRemoteHosts {
 
   /// Hosts that report no problem ignore the broker's lists.
   public func listed(host id: String, failure: String?) {}
+
+  public func retryConnection(host id: String) {}
 }
 
 /// Where a host script looks for tmux: the Homebrew locations, then the PATH of the host's shell, as TmuxLocator does

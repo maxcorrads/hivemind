@@ -49,9 +49,53 @@ private actor NeedsYouHTTPFake: LauncherHTTP {
   init(_ value: T) { self.value = value }
 }
 
-private func notices(_ revision: String, _ items: [(String, String)]) -> String {
+/// One answer of the server: the notices with their text, every active id (the notices' unless `active` says more),
+/// and whether the session list and the host catalog are known.
+private func notices(_ revision: String, _ items: [(String, String)], active: [String]? = nil, truncated: Bool = false,
+                     sessionsKnown: Bool = true, hostsKnown: Bool = true) -> String {
   let list = items.map { "{\"id\":\"\($0.0)\",\"title\":\"\($0.1)\",\"body\":\"Body of \($0.1)\"}" }.joined(separator: ",")
-  return "{\"revision\":\"\(revision)\",\"notices\":[\(list)]}"
+  let ids = (active ?? items.map(\.0)).map { "\"\($0)\"" }.joined(separator: ",")
+  return "{\"revision\":\"\(revision)\",\"notices\":[\(list)],\"active\":[\(ids)],\"truncated\":\(truncated),"
+    + "\"sessionsKnown\":\(sessionsKnown),\"hostsKnown\":\(hostsKnown)}"
+}
+
+/// A notification center that answers the permission request when the test says, and records what is added and removed.
+@MainActor private final class FakeCenter: NeedsYouNotificationCenter {
+  var added: [String] = []
+  var removed: [[String]] = []
+  var asked = 0
+  private var answer: CheckedContinuation<Bool, Never>?
+  private var adding: CheckedContinuation<Void, Never>?
+  var holdAdds = false
+
+  func authorize() async -> Bool {
+    asked += 1
+    return await withCheckedContinuation { answer = $0 }
+  }
+
+  func grant(_ granted: Bool = true) {
+    answer?.resume(returning: granted)
+    answer = nil
+  }
+
+  var waitingForAnswer: Bool { answer != nil }
+  var waitingToAdd: Bool { adding != nil }
+
+  func add(id: String, title: String, body: String) async {
+    if holdAdds { await withCheckedContinuation { adding = $0 } }
+    added.append(id)
+  }
+
+  func finishAdd() {
+    adding?.resume()
+    adding = nil
+  }
+
+  func remove(ids: [String]) { removed.append(ids) }
+}
+
+@MainActor private func until(_ condition: () -> Bool) async {
+  for _ in 0..<200 where !condition() { await Task.yield() }
 }
 
 @Suite("Needs you")
@@ -76,9 +120,34 @@ private func notices(_ revision: String, _ items: [(String, String)]) -> String 
                   "hivemind:needs-you", ""] {
       #expect(UIAppURLCommand(string: other) == nil, "\(other)")
     }
-    #expect(ServerAppURLCommand(string: "hivemind-server://reconnect-hosts") == .reconnectHosts)
-    #expect(ServerAppURLCommand.reconnectHosts.url.absoluteString == "hivemind-server://reconnect-hosts")
-    #expect(ServerAppURLCommand(string: "hivemind-server://reconnect-hosts?id=1") == nil)
+    // Server.app's URLs change nothing that runs: the Hosts log only opens a file, and no URL reconnects a host.
+    #expect(ServerAppURLCommand(string: "hivemind-server://hosts-log") == .hostsLog)
+    #expect(ServerAppURLCommand.hostsLog.url.absoluteString == "hivemind-server://hosts-log")
+    #expect(ServerAppURLCommand(string: "hivemind-server://hosts-log?id=1") == nil)
+    #expect(ServerAppURLCommand(string: "hivemind-server://reconnect-hosts") == nil)
+    #expect(Set(ServerAppURLCommand.allCases) == [.start, .hostsLog])
+  }
+
+  @Test func aHostProblemSaysWhatWentWrongInFixedWordsNeverSSHsOwn() {
+    let cases: [(HostProblem.Kind, String, String)] = [
+      (.unreachable, "ssh: connect to host mini.local port 22: Operation timed out", "The SSH connection timed out."),
+      (.unreachable, "ssh: connect to host mini.local port 22: Connection refused", "The host refused the SSH connection."),
+      (.unreachable, "user@mini.local: Permission denied (publickey).", "SSH refused the login: check the key login to the host."),
+      (.unreachable, "Host key verification failed.", "The host's SSH key could not be verified."),
+      (.unreachable, "ssh: Could not resolve hostname mini.local: nodename nor servname provided", "The host's name could not be resolved."),
+      (.unreachable, "ssh: connect to host 10.0.0.2 port 22: No route to host", "The network cannot reach the host."),
+      (.unreachable, "Connection closed by 10.0.0.2 port 22", "The host closed the SSH connection."),
+      (.unreachable, "ssh exited with status 255", "The SSH connection to the host failed."),
+      (.runtime, "cannot write /Users/someone/.hivemind-runtime: Permission denied", "The Hivemind runtime could not be installed or checked on the host."),
+      (.listing, "list-sessions failed: /opt/homebrew/bin/tmux: server exited", "The host's tmux sessions could not be listed."),
+    ]
+    for (kind, reason, expected) in cases {
+      let message = HostProblem.explanation(kind, reason: reason)
+      #expect(message == expected, "\(reason)")
+      for secret in ["mini.local", "10.0.0.2", "user@", "/Users/someone", "/opt/homebrew", "port 22"] {
+        #expect(!message.contains(secret), "\(secret) stays in the app")
+      }
+    }
   }
 
   @Test func aHostProblemIsOneLineOfBoundedTextAndAbsentFromTheWireWhenThereIsNone() throws {
@@ -114,12 +183,19 @@ private func notices(_ revision: String, _ items: [(String, String)]) -> String 
     #expect(body["sessions"]!.map { $0["name"] as? String } == ["hm-acme-atlas", "hm-acme-zed"], "live sessions, by name")
     #expect(body["sessions"]![0]["host"] as? String == "20000000-0000-4000-8000-000000000001")
     #expect(body["sessions"]![0]["agent"] is NSNull, "an unknown label is null, not absent")
-    #expect(body["sessions"]![1].keys.sorted() == ["agent", "name", "project"], "no host on this Mac")
+    #expect(body["sessions"]![1].keys.sorted() == ["agent", "createdAt", "name", "project"], "no host on this Mac")
+    #expect(body["sessions"]![1]["createdAt"] as? Int == 1)
     #expect(body["sessions"]![1]["project"] is NSNull, "a label longer than the server takes is left out")
 
     current.value = server(7521)
     try await report.postOnce()
     #expect(await http.recorded(SessionReportService.path).map { $0.url?.port } == [7520, 7521], "a new server gets the list")
+
+    // A remote host back online lists a session of the same name as one of this Mac's: both go, each with its host.
+    let host = "20000000-0000-4000-8000-000000000001"
+    sessions.value = [session("hm-acme-atlas", host: host), session("hm-acme-atlas"), session("hm-acme-atlas", host: host)]
+    #expect(report.report?.map { [$0.name, $0.host ?? "here"] } == [["hm-acme-atlas", "here"], ["hm-acme-atlas", host]],
+            "one per host and name, this Mac first")
   }
 
   @Test func theFirstAnswerOnlyLearnsWhatWaitsThenEachNewItemIsPresentedOnceAndLeavingOnesAreWithdrawn() async throws {
@@ -154,6 +230,103 @@ private func notices(_ revision: String, _ items: [(String, String)]) -> String 
     #expect(last.url?.port == 7521 && !(last.url?.query ?? "").contains("after="))
   }
 
+  @Test func whatWaitedBeforeTheSessionListAndHostCatalogArrivedIsLearnedNotNotifiedAndNotWithdrawnMeanwhile() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    // The first poll wins the race with the session report: no disconnected session can be listed yet.
+    await http.answer(200, notices("s1.1", [("blocked:t:4", "Forge is blocked")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.2", [("disconnected:a:1", "Quill is disconnected"), ("blocked:t:4", "Forge is blocked")],
+                                   hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.isEmpty, "a session that was already disconnected is not new once the list arrives")
+    await http.answer(200, notices("s1.3", [("disconnected:a:1", "Quill"), ("blocked:t:4", "Forge"), ("host:h:unreachable:1", "Build Mac")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.isEmpty, "nor is a host problem once the catalog arrives")
+    await http.answer(200, notices("s1.4", [("disconnected:a:1", "Quill"), ("blocked:t:4", "Forge"), ("host:h:unreachable:1", "Build Mac"),
+                                            ("disconnected:b:2", "Atlas is disconnected")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["disconnected:b:2"], "one that leaves afterwards is")
+
+    // The server restarts alone: until Server.app reports again, its silence about sessions and hosts withdraws nothing.
+    current.value = server(7521)
+    await http.answer(200, notices("s2.1", [("blocked:t:4", "Forge")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn.isEmpty)
+    await http.answer(200, notices("s2.2", [("blocked:t:4", "Forge"), ("disconnected:b:2", "Atlas")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["disconnected:b:2"], "nothing is notified twice")
+    #expect(presenter.withdrawn == [["disconnected:a:1", "host:h:unreachable:1"]], "what is gone once both are known is withdrawn")
+  }
+
+  @Test func whenTheSessionListArrivesBeforeTheFirstPollWhatAlreadyWaitedIsLearnedToo() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { self.server() }, http: http, presenter: presenter)
+    await http.answer(200, notices("s1.1", [("disconnected:a:1", "Quill is disconnected"), ("host:h:listing:1", "Build Mac")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.2", [("disconnected:a:1", "Quill"), ("host:h:listing:1", "Build Mac"),
+                                            ("disconnected:b:2", "Atlas is disconnected")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["disconnected:b:2"])
+  }
+
+  @Test func anItemWithoutItsTextStillCountsAsWaitingAndACutListWithdrawsNothing() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { self.server() }, http: http, presenter: presenter)
+    await http.answer(200, notices("r1", [("question:old", "Old")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("r2", [("question:new", "New")], active: ["question:old", "question:new"]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["question:new"])
+    #expect(presenter.withdrawn.isEmpty, "the old set is still active, only past the notices' text")
+    await http.answer(200, notices("r3", [("question:newest", "Newest")], active: ["question:newest"], truncated: true))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn.isEmpty, "a cut list proves nothing about what it left out")
+    await http.answer(200, notices("r4", [("question:newest", "Newest")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["question:new", "question:old"]])
+  }
+
+  @Test func aNoticeWithdrawnWhilePermissionIsAskedIsNeverPostedAndOneWithdrawnWhileAddedIsRemovedAgain() async {
+    let center = FakeCenter()
+    let poster = NeedsYouNotificationPoster(center: center)
+    poster.present(NeedsYouNotice(id: "question:q", title: "Atlas asks", body: "Ship it?"))
+    await until { center.waitingForAnswer }
+    poster.withdraw(["question:q"])
+    center.grant()
+    await poster.settle()
+    #expect(center.added.isEmpty, "resolved during the permission prompt: nothing is posted")
+    #expect(center.removed == [["hivemind.needs-you.question:q"]], "pending and delivered ones are removed")
+
+    center.holdAdds = true
+    poster.present(NeedsYouNotice(id: "blocked:t:4", title: "Forge is blocked", body: "Needs a key"))
+    await until { center.waitingForAnswer }
+    center.grant()
+    await until { center.waitingToAdd }
+    poster.withdraw(["blocked:t:4"])
+    center.finishAdd()
+    await poster.settle()
+    #expect(center.added == ["hivemind.needs-you.blocked:t:4"])
+    #expect(center.removed.last == ["hivemind.needs-you.blocked:t:4"], "removed again once it was in")
+    #expect(center.removed.count == 3)
+
+    center.holdAdds = false
+    poster.present(NeedsYouNotice(id: "host:h:runtime:1", title: "Build Mac", body: "Runtime"))
+    await until { center.waitingForAnswer }
+    center.grant(false)
+    await poster.settle()
+    #expect(center.added.count == 1, "a refusal is respected")
+
+    let hidden = NeedsYouNotificationPoster(center: center, suppressed: { true })
+    hidden.present(NeedsYouNotice(id: "question:x", title: "x", body: "x"))
+    await hidden.settle()
+    #expect(center.asked == 3, "nothing is asked or posted while Hivemind.app is in front")
+  }
+
   @Test func malformedNoticesAreDroppedAndAnUnverifiedServerIsNeverAsked() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let presenter = Presenter()
@@ -162,7 +335,10 @@ private func notices(_ revision: String, _ items: [(String, String)]) -> String 
     try await sut.pollOnce(timeoutMs: 0)
     await http.answer(200, notices("r2", [("bad id", "x"), ("ok:1", "Fine"), ("ok:2", "")]))
     try await sut.pollOnce(timeoutMs: 0)
-    #expect(presenter.presented.map(\.id) == ["ok:1"], "an id with a space or an empty title is not shown")
+    #expect(presenter.presented.isEmpty, "an id of no kind the server makes is not shown")
+    await http.answer(200, notices("r3", [("bad id", "x"), ("blocked:1", "Fine"), ("question:2", "")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["blocked:1"], "an id with a space or an empty title is not shown")
     await http.answer(500, "{}")
     await #expect(throws: (any Error).self) { try await sut.pollOnce(timeoutMs: 0) }
 

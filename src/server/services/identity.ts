@@ -561,7 +561,11 @@ export class IdentityService implements AgentDirectory {
     this.touch(agentId, false);
   }
 
-  /** Marks idle brains/workers offline; an agent blocked in a wait counts as present. */
+  /**
+   * Marks idle brains/workers offline; an agent blocked in a wait counts as present. An idle agent keeps its real last
+   * contact: the sweep saw nothing of it, so last_seen_at stays when it was last heard from (Needs you measures how
+   * long an agent has been disconnected from it, also across a server that slept or restarted).
+   */
   sweepPresence(maxIdleMs = PRESENCE_IDLE_MS) {
     this.expireReservations();
     const cutoff = now() - maxIdleMs;
@@ -573,7 +577,8 @@ export class IdentityService implements AgentDirectory {
         this.touch(r.id, true);
         continue;
       }
-      this.setOffline(r.id);
+      const expired = this.db.prepare("UPDATE agents SET online = 0 WHERE id = ? AND online = 1").run(r.id);
+      if (Number(expired.changes) > 0) this.deps.storage.afterCommit(() => this.deps.bus.emit("agent", this.getAgent(r.id)));
     }
   }
 

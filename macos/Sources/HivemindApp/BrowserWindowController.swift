@@ -535,10 +535,9 @@ extension BrowserWindowController: WKNavigationDelegate {
 
   /// hivemind-server://start from the page ("Start Hivemind Server to use
   /// terminals"): the same as the connect screen's button, then terminals
-  /// retry at once. hivemind-server://reconnect-hosts (Needs you's Retry) is
-  /// forwarded to Hivemind Server as it is. Each only does what a menu item of
-  /// Hivemind Server does, so it needs no gate beyond coming from the main
-  /// frame of this window.
+  /// retry at once. hivemind-server://hosts-log (Needs you's host card) is
+  /// forwarded to Hivemind Server as it is. Neither changes what runs, so
+  /// they need no gate beyond coming from the main frame of this window.
   private func startsServerApp(_ url: URL, isMainFrame: Bool) -> Bool {
     guard let command = ServerAppURLCommand(url: url) else { return false }
     guard isPrimary, isMainFrame else { return true }
@@ -546,8 +545,8 @@ extension BrowserWindowController: WKNavigationDelegate {
     case .start:
       app.startServerApp()
       terminals?.retry()
-    case .reconnectHosts:
-      app.reconnectServerHosts()
+    case .hostsLog:
+      app.showServerHostsLog()
     }
     return true
   }

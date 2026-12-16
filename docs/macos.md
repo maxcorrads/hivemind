@@ -143,9 +143,10 @@ handler exists, so a normal browser behaves exactly as before. The contract is
 - The page starts Hivemind Server (for **Start Hivemind Server** on a terminal
   notice) by opening `hivemind-server://start` in its main frame. The app
   cancels that navigation and does what the connect screen's button does; it is
-  not a bridge message. Needs you's **Retry** opens
-  `hivemind-server://reconnect-hosts` the same way, which the app forwards to
-  Hivemind Server.
+  not a bridge message. Needs you's **Show Hosts Log** opens
+  `hivemind-server://hosts-log` the same way, which the app forwards to
+  Hivemind Server. Needs you's **Retry** of a host is a bridge message
+  (`host-retry`), which goes to the broker over its authenticated socket.
 
 ### Verifying the server
 
@@ -494,9 +495,10 @@ The apps do not change the [Local Human security boundary](local-human-security.
   a token on every connection ([Terminal broker](terminal-broker.md#authentication)).
 - `hivemind-server://start` can be opened by any app or page (a browser asks
   first). It only starts the server, as the menu's **Start Server** does.
-  `hivemind-server://reconnect-hosts` only reconnects the hosts that have a
-  problem, as each one's **Reconnect** does, and `hivemind://needs-you` only
-  shows the Needs you view in Hivemind.app.
+  `hivemind-server://hosts-log` only opens the Hosts log, as the menu's **Show
+  Hosts Log** does, and `hivemind://needs-you` only shows the Needs you view in
+  Hivemind.app. No URL reconnects a host or ends a session: those go through the
+  broker's socket.
 
 Anything that can already talk to the local server can still do so, exactly as
 before; see the threat model in the security document.

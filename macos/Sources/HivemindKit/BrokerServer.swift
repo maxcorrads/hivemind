@@ -613,6 +613,13 @@ public final class BrokerConnection {
       clone(host: host, cwd: cwd, tag: tag, id: id)
     case .cloneCancel(let tag):
       clones[tag]?.cancel()
+    case .hostRetry(let host):
+      guard let broker else { return }
+      if broker.retryHost(host) {
+        send(.hostRetried(host: host), id: id)
+      } else {
+        send(.error(BrokerProtocolError(.badMessage, "no such host")), id: id)
+      }
     case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
       enqueue(frame)
     }
@@ -712,12 +719,14 @@ public final class BrokerConnection {
       await launch(launches, id: id)
     case .attach(let session, let size):
       await attach(session, size: size, id: id)
-    case .kill(let session):
+    case .kill(let session, nil):
       await kill(session, id: id)
+    case .kill(let session, let expect?):
+      await kill(session, expect: expect, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
     case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind,
-         .recoveryList, .recoveryDismiss, .clone, .cloneCancel:
+         .recoveryList, .recoveryDismiss, .clone, .cloneCancel, .hostRetry:
       break
     }
   }
@@ -1109,6 +1118,31 @@ public final class BrokerConnection {
     }
     guard let local else { return send(.error(Self.tmuxMissing), id: id) }
     answerKill(session, local, id: id)
+  }
+
+  /// A kill of exactly the session the client saw (Needs you's Stop): listed again on its host now, it must still have
+  /// the expected creation time. A session that ended, or was replaced under the same name, is refused, never killed.
+  private func kill(_ session: SessionName, expect: BrokerSessionExpectation, id: String?) async {
+    guard let broker else { return }
+    let changed = BrokerProtocolError(.noSuchSession, "\(session) is no longer the session you confirmed; nothing was stopped")
+    if let hostID = expect.host {
+      guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
+        return send(.error(code: .internal, message: "cannot reach the host of \(session) to end it", stream: nil), id: id)
+      }
+      await broker.listInBackground(host, again: true).value
+      guard isOpen else { return }
+      guard broker.remoteListings[hostID]?.sessions.contains(where: { $0.name == session && expect.matches($0) }) == true else {
+        return send(.error(changed), id: id)
+      }
+      return await kill(session, on: host, id: id)
+    }
+    guard let tmux = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
+    let listed = await broker.listLocalSessions()
+    guard isOpen else { return }
+    guard case .success(let sessions) = listed, sessions.contains(where: { $0.name == session && expect.matches($0) }) else {
+      return send(.error(changed), id: id)
+    }
+    answerKill(session, await broker.run(tmux, tmux.killSession(session)), id: id)
   }
 
   private func kill(_ session: SessionName, on host: BrokerRemoteHost, id: String?) async {

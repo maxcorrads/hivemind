@@ -45,7 +45,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
 }) {
   const { selRef, threadIdRef, viewingThread } = selection;
   const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
-    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork } = hive;
+    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou } = hive;
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
   const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
   const [live, setLive] = useState(false);
@@ -121,8 +121,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         return;
       }
       if (ev.type === "needs-you") {
-        const summary = ev.payload as NeedsYouSummary;
-        setSnap((s) => (s ? { ...s, needsYou: summary } : s));
+        receiveNeedsYou(ev.payload as NeedsYouSummary);
         return;
       }
       if (ev.type === "agent-work") {

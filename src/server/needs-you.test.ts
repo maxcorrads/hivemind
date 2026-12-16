@@ -4,8 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT, noticeText, type NeedsYouSummary,
-  type NeedsYouView } from "../shared/needs-you.ts";
+import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT,
+  noticeText, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { createApp } from "./app.ts";
@@ -79,7 +79,7 @@ test("Needs you lists each project's blocked tasks with the reason and its open 
     ["Which settings backend should I use?", f.workerA.name, f.brainA.name, "Ship the settings page", blocked.channelId]);
   assert.equal(item.id, `blocked:${blocked.id}:4`, "the id names the block, not the task's latest revision");
   assert.deepEqual(alpha.running.checkpoint && [alpha.running.checkpoint.taskId, alpha.running.checkpoint.nextAction,
-    alpha.running.checkpoint.workerName], [blocked.id, "Wait for the decision", f.workerA.name]);
+    alpha.running.checkpoint.workerName, alpha.running.checkpoint.stale], [blocked.id, "Wait for the decision", f.workerA.name, false]);
   assert.deepEqual([alpha.running.tasks, beta.running.tasks, beta.running.checkpoint], [1, 1, null]);
   assert.deepEqual(beta.items.map(entry => [entry.kind, entry.id]), [["question", `question:${asked.id}`]]);
   assert.equal(beta.items[0]!.kind === "question" && beta.items[0]!.message.questionSet?.status, "open");
@@ -131,14 +131,14 @@ test("an open session whose agent has been disconnected past the threshold is li
   assert.equal(unknown.sessionsKnown, false, "no session list from Server.app yet");
   assert.equal(f.group(unknown, "alpha").items.length, 0);
 
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
   const listed = f.view(now);
   assert.equal(listed.sessionsKnown, true);
   const item = f.group(listed, "alpha").items[0]!;
   assert.equal(item.kind, "disconnected");
   if (item.kind !== "disconnected") return;
   assert.deepEqual([item.agent.id, item.session, item.since, item.id],
-    [f.workerA.id, { name: "hm-alpha-forge", host: null }, now - 7 * HOUR, `disconnected:${f.workerA.id}:${now - 7 * HOUR}`]);
+    [f.workerA.id, { name: "hm-alpha-forge", host: null, createdAt: 0 }, now - 7 * HOUR, `disconnected:${f.workerA.id}:${now - 7 * HOUR}`]);
   assert.equal(listed.settings.disconnectedAfterMs, DEFAULT_DISCONNECTED_AFTER_MS);
 
   // Under the threshold, or with the session gone, nothing is listed.
@@ -153,29 +153,135 @@ test("an open session whose agent has been disconnected past the threshold is li
   f.hive.terminalSessions.replace({ sessions: [] });
   assert.equal(f.group(f.view(now), "alpha").items.length, 0);
 
-  // A session on a remote host carries the host's label from the catalog.
+  // A session on a remote host carries the host's label from the catalog; one launched as a new agent (no name) is the
+  // agent's when it reported it and the broker recorded its project.
   f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: null, agent: null }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: null, createdAt: 0 }] });
   const remote = f.group(f.view(now), "alpha").items[0]!;
-  assert.deepEqual(remote.kind === "disconnected" && remote.session, { name: "hm-alpha-forge", host: { id: HOST, label: "Build Mac" } });
+  assert.deepEqual(remote.kind === "disconnected" && remote.session,
+    { name: "hm-alpha-forge", host: { id: HOST, label: "Build Mac" }, createdAt: 0 });
 
   // An agent with no reported session label: the one unclaimed session launched for its project and name stands in.
   f.lastSeen(f.workerB, now - 2 * HOUR);
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name.toUpperCase() }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name.toUpperCase(), createdAt: 0 }] });
   assert.deepEqual(f.group(f.view(now), "beta").items.map(entry => entry.kind === "disconnected" && entry.session.name), ["hm-beta-worker"]);
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name },
-    { name: "hm-beta-worker-2", project: "beta", agent: f.workerB.name }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name, createdAt: 0 },
+    { name: "hm-beta-worker-2", project: "beta", agent: f.workerB.name, createdAt: 0 }] });
   assert.equal(f.group(f.view(now), "beta").items.length, 0, "two candidates prove nothing");
   // A removed agent's session is not listed: there is nobody to resume.
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name, createdAt: 0 }] });
   f.hive.identity.removeAgent(f.human, f.workerB.name);
   assert.equal(f.group(f.view(now), "beta").items.length, 0);
-  assert.throws(() => f.hive.terminalSessions.replace({ sessions: [{ name: "not-a-session", project: null, agent: null }] }), status(400));
+  assert.throws(() => f.hive.terminalSessions.replace({ sessions: [{ name: "not-a-session", project: null, agent: null, createdAt: 0 }] }), status(400));
+  assert.throws(() => f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: null, agent: null }] }), status(400),
+    "a session's creation time is required");
+});
+
+test("a reported label the broker contradicts claims nothing, and a name may repeat on another host", t => {
+  const f = fixture(t), now = Date.now();
+  f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: HOUR });
+  f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  // An agent of another project reports the label of the session the broker launched for workerA (taking the label over).
+  const beta = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.beta.slug, terminalSession: "hm-alpha-forge" }).agent;
+  assert.equal(f.hive.identity.getAgent(f.workerA.id).terminalSession, undefined);
+  f.lastSeen(beta, now - 2 * HOUR);
+  f.lastSeen(f.workerA, now - 2 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  const view = f.view(now);
+  assert.deepEqual(f.group(view, "beta").items, [], "a label for another project's session is refused");
+  assert.deepEqual(f.group(view, "alpha").items.map(item => item.kind === "disconnected" && [item.agent.id, item.session.name]),
+    [[f.workerA.id, "hm-alpha-forge"]], "the agent the broker launched it for still finds it");
+
+  // A name the agent reported, but for a session created after the agent was last seen: a later session reusing it.
+  updateRows(f.hive, "agents", { terminal_session: null }, { id: beta.id });
+  updateRows(f.hive, "agents", { terminal_session: "hm-alpha-forge" }, { id: f.workerA.id });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null, createdAt: now - HOUR }] });
+  assert.deepEqual(f.group(f.view(now), "alpha").items, [], "a session younger than the agent's last contact is not its");
+  // The broker names another agent: contradicted.
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: "Somebody", createdAt: 0 }] });
+  assert.deepEqual(f.group(f.view(now), "alpha").items, []);
+
+  // The same name on this Mac and on a host is a valid report; the agent's claim is then ambiguous and claims nothing.
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null, createdAt: 0 },
+    { name: "hm-alpha-forge", host: HOST, project: "alpha", agent: null, createdAt: 0 }] });
+  assert.deepEqual(f.group(f.view(now), "alpha").items, [], "two sessions of that name prove nothing");
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "beta", agent: null, createdAt: 0 },
+    { name: "hm-alpha-forge", host: HOST, project: "alpha", agent: null, createdAt: 0 }] });
+  assert.deepEqual(f.group(f.view(now), "alpha").items.map(item => item.kind === "disconnected" && item.session.host?.id), [HOST],
+    "only the one the broker's record agrees with");
+  assert.throws(() => f.hive.terminalSessions.replace({ sessions: [{ name: "hm-x", host: HOST, project: null, agent: null, createdAt: 0 },
+    { name: "hm-x", host: HOST, project: null, agent: null, createdAt: 1 }] }), status(400), "a name repeats on one host never");
+});
+
+test("an agent left online by a server that slept is disconnected, never also running, and the sweep keeps its last contact", t => {
+  const f = fixture(t), now = Date.now();
+  updateRows(f.hive, "agents", { last_seen_at: now - 7 * HOUR, online: 1 }, { id: f.workerA.id });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  const before = f.view(now);
+  assert.equal(f.group(before, "alpha").running.workers, 0, "silent past the threshold is not running");
+  assert.deepEqual(f.group(before, "alpha").items.map(item => item.kind), ["disconnected"]);
+  f.hive.identity.sweepPresence();
+  const swept = f.hive.identity.getAgent(f.workerA.id);
+  assert.deepEqual([swept.online, swept.lastSeenAt], [false, now - 7 * HOUR], "offline, with its real last contact");
+  assert.deepEqual(f.group(f.view(now), "alpha").items.map(item => item.kind === "disconnected" && item.id),
+    [`disconnected:${f.workerA.id}:${now - 7 * HOUR}`], "the same item, not a new one six hours later");
+});
+
+test("the newest checkpoint names the worker that saved it and is marked stale after a reassignment", t => {
+  const f = fixture(t);
+  const next = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.alpha.slug }).agent;
+  const room = f.hive.channels.createChannel(f.brainA, { name: "parser", type: "private", memberNames: [f.workerA.name, next.name] });
+  const task = f.hive.tasks.assign(f.brainA, { requestId: randomUUID(), worker: f.workerA.name, channel: room.id,
+    contract: contract("Finish the parser") }).task as TaskSnapshot;
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "checkpoint", checkpoint: checkpoint("Parse the header") });
+  f.hive.tasks.event(f.brainA, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
+    action: { type: "revise", reason: "Reassigned", worker: next.name, contract: contract("Handle the revised input format") } });
+  const stale = f.group(f.view(), "alpha").running.checkpoint!;
+  assert.deepEqual([stale.workerName, stale.objective, stale.nextAction, stale.stale],
+    [f.workerA.name, "Finish the parser", "Parse the header", true], "the old worker's checkpoint, for its old objective");
+  f.event(next, task, { type: "accept" });
+  f.event(next, task, { type: "checkpoint", checkpoint: checkpoint("Inspect revised inputs") });
+  const fresh = f.group(f.view(), "alpha").running.checkpoint!;
+  assert.deepEqual([fresh.workerName, fresh.objective, fresh.nextAction, fresh.stale],
+    [next.name, "Handle the revised input format", "Inspect revised inputs", false]);
+});
+
+test("a change of what the view shows moves the revision even when no item comes or goes", t => {
+  const f = fixture(t), now = Date.now();
+  const host = (message: string, label = "Build Mac") => f.hive.hosts.replace({ hosts: [{ id: HOST, label, online: false,
+    problem: { kind: "unreachable", message, since: now - 10 * HOUR } }] });
+  host("The SSH connection timed out.");
+  const first = f.hive.needsYou.refresh(now);
+  host("SSH refused the login: check the key login to the host.");
+  const message = f.hive.needsYou.refresh(now);
+  assert.notEqual(message.revision, first.revision, "a host's new message");
+  host("SSH refused the login: check the key login to the host.", "Studio Mac");
+  const label = f.hive.needsYou.refresh(now);
+  assert.notEqual(label.revision, message.revision, "a host's new label");
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null, createdAt: 0 }] });
+  const local = f.hive.needsYou.refresh(now);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: null, createdAt: 0 }] });
+  const moved = f.hive.needsYou.refresh(now);
+  assert.notEqual(moved.revision, local.revision, "the session moved to a host");
+  updateRows(f.hive, "projects", { name: "Alpha Prime" }, { id: f.alpha.id });
+  const renamed = f.hive.needsYou.refresh(now);
+  assert.notEqual(renamed.revision, moved.revision, "a project's new name");
+  assert.deepEqual(f.hive.needsYou.refresh(now + 1000), renamed, "time alone changes nothing shown");
+  assert.equal(f.events.at(-1)?.revision, renamed.revision, "each change was published");
+});
+
+test("an event that arrived while the snapshot was fetched outlives it, also across a server restart", () => {
+  assert.deepEqual(currentNeedsYou({ count: 1, revision: "aa.3" }, { count: 2, revision: "aa.4" }), { count: 2, revision: "aa.4" });
+  assert.deepEqual(currentNeedsYou({ count: 3, revision: "aa.5" }, { count: 2, revision: "aa.4" }), { count: 3, revision: "aa.5" });
+  assert.deepEqual(currentNeedsYou({ count: 1, revision: "aa.9" }, { count: 0, revision: "bb.1" }), { count: 0, revision: "bb.1" });
+  assert.deepEqual(currentNeedsYou(undefined, { count: 0, revision: "bb.1" }), { count: 0, revision: "bb.1" });
 });
 
 test("a host problem is listed once it has lasted the grace period, and notices name every item", t => {
   const f = fixture(t), now = Date.now();
-  const host = (since: number, kind = "unreachable", message = "ssh: connect to host port 22: Host is down") =>
+  const host = (since: number, kind = "unreachable", message = "The network cannot reach the host.") =>
     f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false, problem: { kind, message, since } }] });
   host(now - HOST_PROBLEM_GRACE_MS + 1000);
   assert.deepEqual(f.view(now).hosts, [], "a short drop raises nothing");
@@ -184,7 +290,7 @@ test("a host problem is listed once it has lasted the grace period, and notices 
   assert.equal(listed.count, 1);
   assert.deepEqual(listed.hosts, [{ kind: "host", id: `host:${HOST}:unreachable:${now - HOST_PROBLEM_GRACE_MS}`,
     since: now - HOST_PROBLEM_GRACE_MS, host: { id: HOST, label: "Build Mac" },
-    problem: { kind: "unreachable", message: "ssh: connect to host port 22: Host is down" } }]);
+    problem: { kind: "unreachable", message: "The network cannot reach the host." } }]);
   assert.throws(() => f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
     problem: { kind: "melted", message: "x", since: 1 } }] }), status(400));
   assert.throws(() => f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
@@ -195,16 +301,27 @@ test("a host problem is listed once it has lasted the grace period, and notices 
   f.event(f.workerA, task, { type: "block", needed: "Production credentials" });
   const asked = f.hive.questions.ask(f.brainB, { questions: [question, { ...question, header: "Cache" }] });
   f.lastSeen(f.workerA, now - 7 * HOUR);
-  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: f.workerA.name }] });
-  host(now - 10 * HOUR, "listing", "tmux: list-sessions failed");
-  const { notices } = f.hive.needsYou.notices(now);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  host(now - 10 * HOUR, "listing", "The host's tmux sessions could not be listed.");
+  const answer = f.hive.needsYou.notices(now);
+  const { notices } = answer;
   assert.deepEqual(notices.map(notice => [notice.title, notice.body]), [
-    ["Build Mac: its sessions cannot be listed", "tmux: list-sessions failed"],
+    ["Build Mac: its sessions cannot be listed", "The host's tmux sessions could not be listed."],
     [`${f.workerA.name} is disconnected · Alpha`, "Its session hm-alpha-forge on Build Mac is still open. Resume or stop it in Needs you."],
     [`${f.workerA.name} is blocked · Alpha`, "Production credentials"],
     [`${f.brainB.name} asks · Beta`, "Which database should the service use? (+1 more)"],
   ], "oldest first");
   assert.ok(notices.some(notice => notice.id === `question:${asked.id}`));
+  assert.deepEqual([answer.active, answer.truncated, answer.sessionsKnown, answer.hostsKnown],
+    [notices.map(notice => notice.id), false, true, true], "every item by id, and both catalogs known");
+});
+
+test("notices say whether Server.app's session list and host catalog are known yet", t => {
+  const f = fixture(t);
+  assert.deepEqual([f.hive.needsYou.notices().sessionsKnown, f.hive.needsYou.notices().hostsKnown], [false, false]);
+  f.hive.terminalSessions.replace({ sessions: [] });
+  f.hive.hosts.replace({ hosts: [] });
+  assert.deepEqual([f.hive.needsYou.notices().sessionsKnown, f.hive.needsYou.notices().hostsKnown], [true, true]);
 });
 
 test("notice text is one line of visible text, cut on whole characters", () => {
@@ -215,7 +332,7 @@ test("notice text is one line of visible text, cut on whole characters", () => {
   assert.equal(noticeText(`ok \ud800 end`, 20), "ok end", "a lone surrogate is dropped");
 });
 
-test("notices are bounded, oldest dropped first, and the open tasks are read with the task index", t => {
+test("notices are bounded, oldest dropped first, cover every open question set, and the open tasks are read with the task index", t => {
   const f = fixture(t);
   const brain = f.brainB;
   const agents = Array.from({ length: 6 }, () => f.hive.identity.join({ role: "worker", seniority: "mid", project: f.beta.slug }).agent);
@@ -225,10 +342,28 @@ test("notices are bounded, oldest dropped first, and the open tasks are read wit
       f.hive.questions.ask(agent, { channel: room.id, requestId: `r-${index}-${i}`, questions: [{ ...question, question: `Q${index}-${i}?` }] });
   const view = f.view();
   assert.equal(view.count, 120);
-  assert.equal(f.group(view, "beta").items.length, 100);
-  assert.equal(f.group(view, "beta").moreQuestions, 20);
-  const { notices } = f.hive.needsYou.notices();
-  assert.equal(notices.length, NEEDS_YOU_NOTICE_LIMIT);
+  assert.equal(f.group(view, "beta").items.length, NEEDS_YOU_QUESTION_LIMIT, "the oldest of the project inline");
+  assert.equal(f.group(view, "beta").moreQuestions, 120 - NEEDS_YOU_QUESTION_LIMIT);
+  const before = f.hive.needsYou.notices();
+  assert.equal(before.notices.length, NEEDS_YOU_NOTICE_LIMIT);
+  assert.equal(before.active.length, 120, "every open set by id");
+  // The 121st set is notified with its text and listed among the active ones, though the view lists it nowhere inline.
+  const late = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.beta.slug }).agent;
+  f.hive.channels.invite(brain, room.id, [late.name]);
+  const latest = f.hive.questions.ask(late, { channel: room.id, requestId: "r-late", questions: [{ ...question, question: "Late?" }] });
+  const after = f.hive.needsYou.notices();
+  assert.notEqual(after.revision, before.revision);
+  assert.equal(after.notices.at(-1)?.id, `question:${latest.id}`);
+  assert.match(after.notices.at(-1)!.body, /Late\?/);
+  assert.ok(after.active.includes(before.active[0]!), "the oldest set, cut from the notices' text, is still active");
+  assert.equal(after.truncated, false);
+  // Answered beyond the inline limit while another arrives: the count stays, the revision moves.
+  const quiet = f.hive.needsYou.refresh();
+  f.hive.questions.answer(f.human, latest.id, { answers: [{ selected: ["SQLite"] }] });
+  f.hive.questions.ask(late, { channel: room.id, requestId: "r-later", questions: [question] });
+  const swapped = f.hive.needsYou.refresh();
+  assert.equal(swapped.count, quiet.count);
+  assert.notEqual(swapped.revision, quiet.revision);
   assert.match(queryPlan(f.hive, `SELECT 1 FROM task_events e WHERE e.task_id = ? AND json_extract(e.envelope,'$.action.type')='block'
     ORDER BY e.rowid DESC LIMIT 1`, ["x"]), /task_event_task/);
 });
@@ -269,9 +404,9 @@ test("launcher channel: Server.app reports its sessions and long-polls the notic
   assert.equal((await app.request("/api/launcher/sessions", { method: "PUT", body: "{}" })).status, 401);
   assert.equal((await createApp(f.hive).request("/api/launcher/needs-you", {})).status, 404, "no secret, no channel");
   f.lastSeen(f.workerA, Date.now() - 7 * HOUR);
-  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null }] })).status, 200);
+  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null, createdAt: 0 }] })).status, 200);
   assert.equal(f.hive.terminalSessions.known, true);
-  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-x", project: null, agent: null, extra: 1 }] })).status, 400);
+  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-x", project: null, agent: null, createdAt: 0, extra: 1 }] })).status, 400);
 
   const first = await signed("GET", "/api/launcher/needs-you");
   const body = await first.json() as { revision: string; notices: { id: string }[] };

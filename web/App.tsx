@@ -133,10 +133,14 @@ export function App() {
   const [launchOpen, setLaunchOpen] = useState(false);
   const [agentPanelId, setAgentPanelId] = useState<string | null>(null);
   const [resumeAgentId, setResumeAgentId] = useState<string | null>(null);
+  /** Where a resumed agent's stopped session ran (Needs you): a host id, null for this Mac, undefined when not known. */
+  const [resumeHost, setResumeHost] = useState<string | null | undefined>(undefined);
   /** Project preselected in the Launch sheet when it is opened from a project's roster. */
   const [launchProject, setLaunchProject] = useState<string | null>(null);
   const [taskDraft, setTaskDraft] = useState<{ channelId: string; token: string; text: string } | null>(null);
-  const openLaunch = (project: string | null = null) => { setResumeAgentId(null); setLaunchProject(project); setLaunchOpen(true); };
+  const openLaunch = (project: string | null = null) => {
+    setResumeAgentId(null); setResumeHost(undefined); setLaunchProject(project); setLaunchOpen(true);
+  };
 
   const projectAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
   const { inboxBox, inboxItems, inboxPage, inboxBusy } = inbox;
@@ -164,7 +168,9 @@ export function App() {
     } catch (error) { setErr(String((error as Error)?.message || error)); }
   };
   const messageTaskBrain = (item: TaskOverview) => messageBrain(item.brain.name, item.task);
-  const resumeAgent = (agent: Agent) => { setResumeAgentId(agent.id); setLaunchProject(agent.project); setLaunchOpen(true); };
+  const resumeAgent = (agent: Agent, host?: string | null) => {
+    setResumeAgentId(agent.id); setResumeHost(host); setLaunchProject(agent.project); setLaunchOpen(true);
+  };
   /** Error banner retry: reload the snapshot and whatever conversation or inbox is on screen. */
   const retry = () => {
     setErr(null);
@@ -283,7 +289,13 @@ export function App() {
 
       <main className="desk">
         {wasLive && !live && <div className="conn-banner" role="status">Reconnecting… Live updates are paused.</div>}
-        {projects.length === 0 ? (
+        {sel.kind === "needs-you" && !search.searching ? (
+          // Needs you belongs to no project: host problems are listed even before the first project exists.
+          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents}
+            onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
+            onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
+            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
+        ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
               <h1>No projects</h1>
@@ -312,11 +324,6 @@ export function App() {
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}
             onOpenWorker={item => setAgentPanelId(item.worker.id)}
             onMessageBrain={item => void messageTaskBrain(item)} />
-        ) : sel.kind === "needs-you" ? (
-          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents}
-            onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
-            onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
-            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
         ) : sel.kind === "inbox" ? (
           <Inbox
             key={`${sel.project}:${inboxBox}`}
@@ -340,7 +347,7 @@ export function App() {
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
-        ) : sel.kind === "home" ? null : (
+        ) : sel.kind === "home" || sel.kind === "needs-you" ? null : (
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
@@ -426,7 +433,8 @@ export function App() {
           agents={snap.agents}
           defaultProject={launchProject ?? selectedProject}
           resumeAgentId={resumeAgentId ?? undefined}
-          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); }}
+          resumeHost={resumeAgentId ? resumeHost : undefined}
+          onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeHost(undefined); }}
         />
       )}
 

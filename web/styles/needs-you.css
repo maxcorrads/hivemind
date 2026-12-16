@@ -26,3 +26,5 @@
   .needs-you-card { padding: 12px; }
   .needs-you-actions .btn { flex: 1 1 auto; }
 }
+.needs-you-stale { color: var(--warn-ink); }
+.needs-you-warn { color: var(--ink); font-weight: 500; }

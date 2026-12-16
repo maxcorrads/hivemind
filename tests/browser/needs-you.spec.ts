@@ -26,17 +26,17 @@ const question: Message = { id: "q1", seq: 2, channelId: room.id, threadId: null
 const view = (revision: string, withQuestion = true): NeedsYouView => ({
   count: withQuestion ? 4 : 3, revision, at: now, sessionsKnown: true, settings: { disconnectedAfterMs: 6 * 3_600_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
-    problem: { kind: "unreachable", message: "ssh: connect to host port 22: Operation timed out" } }],
+    problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0,
     running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
-      objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000 } },
+      objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true } },
     items: [
       { kind: "blocked", id: "blocked:t1:4", since: now - 900_000, needed: "Which settings backend should I use?",
         task: { id: "t1", channelId: room.id, objective: "Ship the settings page", revision: 5 },
         worker: { id: forge.id, name: forge.name }, brain: { id: atlas.id, name: atlas.name } },
       ...(withQuestion ? [{ kind: "question" as const, id: "question:q1", since: question.createdAt, message: question }] : []),
       { kind: "disconnected", id: "disconnected:idle:1", since: now - 8 * 3_600_000, agent: idle,
-        session: { name: "hm-alpha-quill", host: null } }] }],
+        session: { name: "hm-alpha-quill", host: null, createdAt: 1 } }] }],
 });
 
 const json = (route: Route, body: unknown, status = 200) =>
@@ -85,9 +85,11 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(page.getByRole("article", { name: /Blocked task: Ship the settings page/ })).toContainText("Forge needs: Which settings backend");
   await expect(page.getByRole("article", { name: "Host Build Mac" })).toContainText("cannot be reached");
   await expect(page.getByRole("article", { name: "Disconnected: Quill" })).toContainText("hm-alpha-quill");
+  await expect(page.locator(".needs-you-checkpoint")).toContainText("saved before the task was revised or reassigned");
   // In a browser there is no broker to vouch for the session, and no Hivemind Server to ask for a retry.
   await expect(page.getByRole("article", { name: "Disconnected: Quill" }).getByRole("button", { name: "Stop…" })).toBeDisabled();
   await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Show Hosts Log" })).toHaveCount(0);
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -102,4 +104,16 @@ test("Needs you lists what waits for Human with its actions, follows the live co
 
   await page.getByRole("combobox").selectOption("12");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }]);
+});
+
+test("Needs you is reachable with no project, for a host problem", async ({ page }) => {
+  const state = await install(page);
+  state.current = { ...view("r.1", false), count: 1, projects: [] };
+  await page.route("**/api/ui/snapshot", route => json(route, { readInstance: "needs-you-fixture", readRevision: 0, readSeq: 0, unread: {},
+    mentions: [], mentionsHasMore: false, mentionCounts: {}, you: human, projects: [], agents: [human], channels: [], queued: {},
+    needsYou: { count: 1, revision: "r.1" } } satisfies Snapshot));
+  await page.goto("/#/needs-you");
+  await expect(page.getByRole("article", { name: "Host Build Mac" })).toContainText("cannot be reached");
+  await expect(page.getByRole("button", { name: /Needs you/ })).toContainText("1");
+  await expectNoAxeViolations(page, "needs you without projects");
 });

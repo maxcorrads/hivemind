@@ -46,6 +46,11 @@ type LaunchSheetProps = {
   onClose: () => void;
   /** A fixed-agent panel resumes exactly this agent, with launch settings chosen afresh. */
   resumeAgentId?: string;
+  /**
+   * Where the resumed agent's stopped session ran (Needs you): a host id, or null for this Mac; undefined when not known.
+   * The Host field starts there, not at the saved pick; a host no longer listed must be replaced deliberately.
+   */
+  resumeHost?: string | null;
 };
 
 /**
@@ -89,7 +94,7 @@ function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId }: LaunchSheetProps) {
+function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId, resumeHost }: LaunchSheetProps) {
   const [initial] = useState(loadLaunchSettings);
   const [software, setSoftware] = useState(resumeAgentId ? '' : initial.software);
   const [extraFlags, setExtraFlags] = useState(initial.extraFlags);
@@ -111,7 +116,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     if (!resumeAgentId) return initial.tunes;
     // A fixed agent's Resume chooses its settings afresh, but still resumes where it last ran.
     const name = agents.find((agent) => agent.id === resumeAgentId)?.name;
-    const host = name ? initial.tunes[name]?.host : undefined;
+    // Needs you names where its stopped session ran; a host no longer listed then waits for Human to pick another.
+    const host = resumeHost !== undefined ? resumeHost ?? "" : name ? initial.tunes[name]?.host : undefined;
     return name && host !== undefined ? { [name]: { ...emptyTune(), host } } : {};
   });
   // Kept per software in this browser (never sent anywhere but with a launch); restored when that software is chosen.
@@ -132,7 +138,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // launches on this Mac, as before hosts. Until they are read, a launch whose host is a remote one waits.
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const [hostsRead, setHostsRead] = useState<{ done: boolean; error: string | null }>({ done: false, error: null });
-  const [hostPick, setHostPick] = useState(initial.host);
+  // Where a resumed agent's stopped session ran (Needs you) holds over the saved pick.
+  const [hostPick, setHostPick] = useState(resumeHost === undefined ? initial.host : resumeHost ?? "");
   // The launch button that last started sessions, which says so for a moment.
   const [done, setDone] = useState<string | null>(null);
   const terminals = useTerminalState();

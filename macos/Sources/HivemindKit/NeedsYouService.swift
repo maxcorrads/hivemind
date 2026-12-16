@@ -20,12 +20,15 @@ public struct ReportedSession: Codable, Equatable, Sendable {
   /// The project slug and agent name recorded at launch; null when the broker did not start it or it is too long.
   public let project: String?
   public let agent: String?
+  /// When tmux created it (Unix ms): tells a name reused by a later session apart.
+  public let createdAt: Int64
 
   public init(_ session: BrokerSession) {
     name = session.name.rawValue
     host = session.host
     project = Self.label(session.project)
     agent = Self.label(session.agent)
+    createdAt = session.createdAt
   }
 
   private static func label(_ value: String?) -> String? {
@@ -33,7 +36,7 @@ public struct ReportedSession: Codable, Equatable, Sendable {
     return value
   }
 
-  private enum CodingKeys: String, CodingKey { case name, host, project, agent }
+  private enum CodingKeys: String, CodingKey { case name, host, project, agent, createdAt }
 
   public func encode(to encoder: any Encoder) throws {
     var container = encoder.container(keyedBy: CodingKeys.self)
@@ -42,6 +45,7 @@ public struct ReportedSession: Codable, Equatable, Sendable {
     // Both labels are always present, null when unknown, as the server's schema asks.
     try container.encode(project, forKey: .project)
     try container.encode(agent, forKey: .agent)
+    try container.encode(createdAt, forKey: .createdAt)
   }
 }
 
@@ -70,10 +74,18 @@ public final class SessionReportService {
     self.server = server; self.sessions = sessions; self.http = http; self.now = now; self.log = log
   }
 
-  /// What the server should hold: the live sessions, by name. Nil until the broker has listed them once.
+  /// What the server should hold: the live sessions, by name then host (this Mac first). Nil until the broker has
+  /// listed them once. A name is unique on one host only, so this Mac and a host may each list one of the same name;
+  /// both are sent, and a repeat of the same host and name (which tmux never lists) is dropped rather than making the
+  /// server refuse the whole list.
   public var report: [ReportedSession]? {
-    sessions().map { list in Array(list.filter(\.alive).sorted { $0.name.rawValue < $1.name.rawValue }
-      .prefix(Self.maxSessions).map(ReportedSession.init)) }
+    sessions().map { list in
+      var taken = Set<String>()
+      let live = list.filter(\.alive)
+        .sorted { ($0.name.rawValue, $0.host ?? "") < ($1.name.rawValue, $1.host ?? "") }
+        .filter { taken.insert("\($0.host ?? "")/\($0.name.rawValue)").inserted }
+      return Array(live.prefix(Self.maxSessions).map(ReportedSession.init))
+    }
   }
 
   /// The broker's sessions may have changed.
@@ -142,12 +154,24 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
   /// An id the server makes (`blocked:<uuid>:<n>`, `host:<uuid>:<kind>:<ms>`…), short text with no control character.
   var isValid: Bool {
-    let idCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._-")
     func visible(_ text: String, _ max: Int) -> Bool {
       !text.isEmpty && text.count <= max && !text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
+    return Self.isValidID(id) && visible(title, 120) && body.count <= 240
+      && !body.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+  }
+
+  static func isValidID(_ id: String) -> Bool {
+    let idCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:._-")
     return !id.isEmpty && id.count <= 200 && id.unicodeScalars.allSatisfy(idCharacters.contains)
-      && visible(title, 120) && body.count <= 240 && !body.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+  }
+
+  /// What an item is, from its id's prefix: the server knows blocked tasks and question sets from its own state, but
+  /// disconnected sessions and host problems only from what this app reports.
+  public enum Kind: String, Sendable { case blocked, question, disconnected, host }
+
+  static func kind(of id: String) -> Kind? {
+    id.split(separator: ":", maxSplits: 1).first.flatMap { Kind(rawValue: String($0)) }
   }
 }
 
@@ -159,9 +183,12 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
   func withdraw(_ ids: [String])
 }
 
-/// Long-polls the server's Needs you notices and presents each item once. The first answer of the app's life only
-/// learns what already waits (Human saw it before, or will in the view), so a restart raises no old notice; every item
-/// that appears after it is presented once, also across server restarts. An item that leaves is withdrawn.
+/// Long-polls the server's Needs you notices and presents each item once. What already waits when the app starts is
+/// only learned (Human saw it before, or will in the view), so a restart raises no old notice: blocked tasks and
+/// question sets from the first answer, disconnected sessions and host problems from the first answer in which the
+/// server holds this app's session list or host catalog (until then their absence is no evidence). Every item that
+/// appears after that is presented once, also across server restarts. An item that leaves the server's list of all
+/// that waits is withdrawn; one of a kind the server cannot know yet is kept.
 @MainActor
 public final class NeedsYouNotices {
   nonisolated public static let path = "/api/launcher/needs-you"
@@ -178,9 +205,10 @@ public final class NeedsYouNotices {
   private var verified: LauncherService.Server?
   /// The revision the current server answered last; a new server starts without one.
   private var revision: (server: LauncherService.Server, value: String)?
-  private var seeded = false
-  private var seen = NoticeDeduper(capacity: 2048)
-  /// The ids listed in the last answer.
+  /// The kinds whose items already waiting have been learned.
+  private var baselined: Set<NeedsYouNotice.Kind> = []
+  private var seen = NoticeDeduper(capacity: 8192)
+  /// The ids believed to wait now, for withdrawal.
   private var listed: Set<String> = []
 
   public init(server: @escaping @MainActor () -> LauncherService.Server?, http: any LauncherHTTP = URLSessionLauncherHTTP(),
@@ -224,24 +252,42 @@ public final class NeedsYouNotices {
       verified = nil
       throw BrokerFiles.Failure("needs-you HTTP \(status)")
     }
-    struct Answer: Decodable { let revision: String; let notices: [NeedsYouNotice] }
     let answer = try JSONDecoder().decode(Answer.self, from: data)
     guard answer.revision.count <= 64 else { throw BrokerFiles.Failure("needs-you revision is too long") }
-    receive(answer.notices.filter(\.isValid))
+    receive(answer)
     revision = (current, answer.revision)
   }
 
-  private func receive(_ notices: [NeedsYouNotice]) {
-    if !seeded {
-      seeded = true
-      for notice in notices { _ = seen.admit(tag: notice.id) }
-    } else {
-      for notice in notices where seen.admit(tag: notice.id) { presenter.present(notice) }
+  /// One answer of `GET /api/launcher/needs-you` (src/shared/needs-you.ts NeedsYouNotices).
+  struct Answer: Decodable {
+    let revision: String
+    let notices: [NeedsYouNotice]
+    let active: [String]
+    let truncated: Bool
+    let sessionsKnown: Bool
+    let hostsKnown: Bool
+  }
+
+  private func receive(_ answer: Answer) {
+    var known: Set<NeedsYouNotice.Kind> = [.blocked, .question]
+    if answer.sessionsKnown { known.insert(.disconnected) }
+    if answer.hostsKnown { known.insert(.host) }
+    let learning = known.subtracting(baselined)
+    let active = answer.active.filter(NeedsYouNotice.isValidID)
+    // What already waited when its kind became known is learned, not presented, with or without its text.
+    for id in active where NeedsYouNotice.kind(of: id).map(learning.contains) == true { _ = seen.admit(tag: id) }
+    for notice in answer.notices where notice.isValid {
+      guard let kind = NeedsYouNotice.kind(of: notice.id), known.contains(kind), !learning.contains(kind) else { continue }
+      if seen.admit(tag: notice.id) { presenter.present(notice) }
     }
-    let ids = Set(notices.map(\.id))
-    let gone = listed.subtracting(ids)
+    baselined.formUnion(learning)
+    let ids = Set(active)
+    // A cut list proves nothing about what it left out; an unknown kind's absence proves nothing either.
+    guard !answer.truncated else { return listed.formUnion(ids) }
+    let unknown = listed.filter { NeedsYouNotice.kind(of: $0).map(known.contains) != true }
+    let gone = listed.subtracting(ids).subtracting(unknown)
     if !gone.isEmpty { presenter.withdraw(gone.sorted()) }
-    listed = ids
+    listed = ids.union(unknown)
   }
 
   private func restart() {
@@ -265,5 +311,80 @@ public final class NeedsYouNotices {
         }
       }
     }
+  }
+}
+
+/// What posts and removes Needs you's macOS notifications: UNUserNotificationCenter in Server.app, a fake in the tests.
+@MainActor public protocol NeedsYouNotificationCenter: AnyObject {
+  /// Whether notifications may be posted, asking Human the first time.
+  func authorize() async -> Bool
+  func add(id: String, title: String, body: String) async
+  /// Removes these notifications, delivered or still pending.
+  func remove(ids: [String])
+}
+
+/// Presents Needs you's notices as notifications (NeedsYouPresenting). A notice waits for the permission answer before
+/// it is posted; one withdrawn meanwhile is never posted, and one withdrawn while it was being added is removed again
+/// once it is in. Nothing is posted while `suppressed` (Hivemind.app in front: the sidebar's count says it).
+@MainActor
+public final class NeedsYouNotificationPoster: NeedsYouPresenting {
+  /// Prefixes every notification's identifier, so a withdrawal never touches another notification of the app.
+  nonisolated public static let prefix = "hivemind.needs-you."
+
+  private let center: any NeedsYouNotificationCenter
+  private let suppressed: @MainActor () -> Bool
+  /// The presentations under way, by item id: posted only while their token is still here.
+  private var outstanding: [String: Int] = [:]
+  private var nextToken = 0
+  private var authorizing: Task<Bool, Never>?
+  private var tasks: [Int: Task<Void, Never>] = [:]
+
+  public init(center: any NeedsYouNotificationCenter, suppressed: @escaping @MainActor () -> Bool = { false }) {
+    self.center = center
+    self.suppressed = suppressed
+  }
+
+  public func present(_ notice: NeedsYouNotice) {
+    guard !suppressed() else { return }
+    nextToken += 1
+    let token = nextToken
+    outstanding[notice.id] = token
+    tasks[token] = Task { [weak self] in
+      guard let self else { return }
+      defer { self.tasks[token] = nil }
+      let granted = await self.authorized()
+      guard self.outstanding[notice.id] == token else { return }
+      guard granted else {
+        self.outstanding[notice.id] = nil
+        return
+      }
+      await self.center.add(id: Self.prefix + notice.id, title: notice.title, body: notice.body)
+      if self.outstanding[notice.id] == token {
+        self.outstanding[notice.id] = nil
+      } else {
+        // Withdrawn while it was being added: the removal ran before it was there.
+        self.center.remove(ids: [Self.prefix + notice.id])
+      }
+    }
+  }
+
+  public func withdraw(_ ids: [String]) {
+    for id in ids { outstanding[id] = nil }
+    center.remove(ids: ids.map { Self.prefix + $0 })
+  }
+
+  /// Waits for the presentations under way. For tests.
+  public func settle() async {
+    while let task = tasks.values.first { await task.value }
+  }
+
+  /// One permission request at a time; later notices wait for its answer.
+  private func authorized() async -> Bool {
+    if let authorizing { return await authorizing.value }
+    let task = Task { @MainActor [center] in await center.authorize() }
+    authorizing = task
+    let granted = await task.value
+    authorizing = nil
+    return granted
   }
 }

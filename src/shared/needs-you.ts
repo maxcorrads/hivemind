@@ -17,17 +17,26 @@ export const DEFAULT_DISCONNECTED_AFTER_MS = 6 * HOUR_MS;
 export const DISCONNECTED_AFTER_HOURS = [1, 2, 3, 6, 12, 24, 48] as const;
 /** A host problem is listed once it has lasted this long, so a reconnect after a short drop raises nothing. */
 export const HOST_PROBLEM_GRACE_MS = 2 * 60_000;
-/** The most notices one answer to Hivemind Server.app carries, oldest dropped first. */
+/** The most notices (with their text) one answer to Hivemind Server.app carries, oldest dropped first. */
 export const NEEDS_YOU_NOTICE_LIMIT = 100;
-/** The most question sets the view lists inline; the rest wait in For you. The count stays exact. */
-export const NEEDS_YOU_QUESTION_LIMIT = 100;
+/**
+ * The most ids one answer lists as still waiting, newest kept. Server.app withdraws a notification only when its item
+ * leaves this list, and withdraws nothing from an answer that had to cut it.
+ */
+export const NEEDS_YOU_ACTIVE_LIMIT = 4096;
+/** The most question sets each project lists inline at first; the view loads the next ones on demand. The count stays exact. */
+export const NEEDS_YOU_QUESTION_LIMIT = 20;
 
 export const needsYouSettingsSchema = z.object({
   disconnectedAfterMs: z.number().int().refine(ms => (DISCONNECTED_AFTER_HOURS as readonly number[]).includes(ms / HOUR_MS)),
 }).strict();
 export type NeedsYouSettings = z.infer<typeof needsYouSettingsSchema>;
 
-/** One tmux session the terminal broker lists, as Server.app reports it: its name, its host, and its launch labels. */
+/**
+ * One tmux session the terminal broker lists, as Server.app reports it: its name, its host, its launch labels and when
+ * tmux created it. A name is unique on one host only: this Mac and a remote host may each have a session of the same
+ * name, so a session is known by its host and name, and its creation time tells a reused name apart.
+ */
 const label = z.string().min(1).max(100).nullable();
 export const terminalSessionReportSchema = z.object({
   sessions: z.array(z.object({
@@ -37,9 +46,16 @@ export const terminalSessionReportSchema = z.object({
     /** The project slug and agent name recorded at launch (labels only, as in the Sessions sheet). */
     project: label,
     agent: label,
-  }).strict()).max(512).refine(sessions => new Set(sessions.map(session => session.name)).size === sessions.length),
+    /** When tmux created it, Unix ms (whole seconds). */
+    createdAt: z.number().int().nonnegative().safe(),
+  }).strict()).max(512).refine(sessions => new Set(sessions.map(sessionKey)).size === sessions.length),
 }).strict();
 export type ReportedSession = z.infer<typeof terminalSessionReportSchema>["sessions"][number];
+
+/** A session's identity among the broker's: its host ("" for this Mac) and its name. */
+export function sessionKey(session: { name: string; host?: string | null }): string {
+  return `${session.host ?? ""}/${session.name}`;
+}
 
 /** A blocked task: its worker said what it needs. */
 export type NeedsYouBlocked = {
@@ -51,11 +67,14 @@ export type NeedsYouBlocked = {
 };
 /** A question set that waits for Human's answer (docs/questions.md), answerable inline. */
 export type NeedsYouQuestion = { kind: "question"; id: string; since: number; message: Message };
-/** A tmux session still open whose agent has not been seen for longer than the threshold. */
+/**
+ * A tmux session still open whose agent has not been seen for longer than the threshold. `session` names the exact
+ * session the broker listed (host, name and creation time), so a Stop can insist on that one and no other.
+ */
 export type NeedsYouDisconnected = {
   kind: "disconnected"; id: string; since: number;
   agent: Agent;
-  session: { name: string; host: { id: string; label: string } | null };
+  session: { name: string; host: { id: string; label: string } | null; createdAt: number };
 };
 export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected;
 
@@ -66,7 +85,11 @@ export type NeedsYouHost = {
   problem: { kind: HostProblemKind; message: string };
 };
 
-/** What runs in a project now: open tasks, online agents and the newest saved checkpoint of an open task. */
+/**
+ * What runs in a project now: open tasks, online agents and the newest saved checkpoint of an open task. The checkpoint
+ * names the worker that saved it and the objective it was saved for; `stale` when the task was revised or reassigned
+ * since (checkpointFreshness), so its next action may no longer hold.
+ */
 export type NeedsYouRunning = {
   tasks: number;
   paused: number;
@@ -74,6 +97,7 @@ export type NeedsYouRunning = {
   workers: number;
   checkpoint: {
     taskId: string; channelId: string; workerName: string; objective: string; nextAction: string; savedAt: number;
+    stale: boolean;
   } | null;
 };
 
@@ -82,7 +106,10 @@ export type NeedsYouProject = {
   running: NeedsYouRunning;
   /** Oldest first. */
   items: NeedsYouItem[];
-  /** Open question sets not listed in `items` (beyond NEEDS_YOU_QUESTION_LIMIT); they count all the same. */
+  /**
+   * Open question sets not listed in `items` (beyond NEEDS_YOU_QUESTION_LIMIT); they count all the same, and the view
+   * loads them after the last listed set's seq (GET /api/ui/questions?project&afterSeq).
+   */
   moreQuestions: number;
 };
 
@@ -102,9 +129,35 @@ export type NeedsYouView = {
 /** The sidebar's count, in the snapshot and in each `needs-you` event. */
 export type NeedsYouSummary = { count: number; revision: string };
 
+/**
+ * Of a snapshot's summary and a `needs-you` event received while that snapshot was being fetched, the current one: in
+ * one server's series (`<series>.<generation>`) the later generation; across series (the server restarted) the event,
+ * which arrived after the request began.
+ */
+export function currentNeedsYou(snapshot: NeedsYouSummary | undefined, event: NeedsYouSummary): NeedsYouSummary {
+  if (!snapshot) return event;
+  const [snapSeries, snapGeneration] = snapshot.revision.split(".");
+  const [eventSeries, eventGeneration] = event.revision.split(".");
+  if (snapSeries !== eventSeries) return event;
+  return Number(snapGeneration) > Number(eventGeneration) ? snapshot : event;
+}
+
 /** What Hivemind Server.app notifies of, once per id (docs/needs-you.md#notifications). */
 export type NeedsYouNotice = { id: string; title: string; body: string };
-export type NeedsYouNotices = { revision: string; notices: NeedsYouNotice[] };
+export type NeedsYouNotices = {
+  revision: string;
+  /** The newest items, with their text, at most NEEDS_YOU_NOTICE_LIMIT. */
+  notices: NeedsYouNotice[];
+  /** Every item that waits now, by id, newest kept up to NEEDS_YOU_ACTIVE_LIMIT; `truncated` when some were cut. */
+  active: string[];
+  truncated: boolean;
+  /**
+   * Whether the server holds Server.app's session list and host catalog yet. Until it does, disconnected sessions or
+   * host problems are missing from the answer for want of evidence, not because they were resolved.
+   */
+  sessionsKnown: boolean;
+  hostsKnown: boolean;
+};
 
 /**
  * One line of visible text at most `max` code points long, for a notification: control and format characters, line

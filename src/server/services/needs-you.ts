@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { validated } from "../../shared/api-contract.ts";
 import type { HostProblemKind } from "../../shared/hosts.ts";
+import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
-  DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT,
-  needsYouSettingsSchema, noticeText, type NeedsYouHost, type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices,
+  DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT,
+  needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouHost, type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices,
   type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary, type NeedsYouView,
   type ReportedSession,
 } from "../../shared/needs-you.ts";
@@ -17,13 +18,15 @@ import type { QuestionService } from "./questions.ts";
 export type NeedsYouDeps = Core & {
   readonly identity: Pick<AgentDirectory, "getAgent" | "listAgents">;
   readonly projects: Pick<ProjectDirectory, "listProjects">;
-  readonly questions: Pick<QuestionService, "open" | "openCounts">;
-  readonly hosts: Pick<HostCatalog, "list">;
+  readonly questions: Pick<QuestionService, "open" | "openDigest">;
+  readonly hosts: Pick<HostCatalog, "list" | "known">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
-type Computed = Omit<NeedsYouView, "revision">;
+type QuestionDigest = ReturnType<QuestionService["openDigest"]>[number];
+/** The view, plus every open question set in brief: notices and the revision follow all of them, not only those listed. */
+type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
 
 const HOST_TITLE: Record<HostProblemKind, (label: string) => string> = {
   unreachable: label => `${label} is unreachable`,
@@ -72,7 +75,9 @@ export class NeedsYouService {
   view(actor: Agent, at = Date.now()): NeedsYouView {
     assertHuman(actor);
     const computed = this.compute(at);
-    return { ...computed, revision: this.commit(computed).revision };
+    const { revision } = this.commit(computed);
+    const { digest: _digest, ...view } = computed;
+    return { ...view, revision };
   }
 
   /** The count and revision of the last computation (computing it the first time). */
@@ -89,25 +94,37 @@ export class NeedsYouService {
     return this.commit(this.compute(at));
   }
 
-  /** What Hivemind Server.app notifies of: one notice per item, oldest first, at most NEEDS_YOU_NOTICE_LIMIT. */
+  /**
+   * What Hivemind Server.app notifies of: the newest items with their text (at most NEEDS_YOU_NOTICE_LIMIT), every item
+   * that waits by id, and whether the session list and the host catalog are known yet. Question sets come from all
+   * the open ones, not only those the view lists inline.
+   */
   notices(at = Date.now()): NeedsYouNotices {
     const computed = this.compute(at);
     const { revision } = this.commit(computed);
+    const names = new Map(computed.projects.map(group => [group.project.id, group.project.name]));
     const notices: Array<NeedsYouNotice & { since: number }> = [];
     for (const group of computed.projects) {
-      for (const item of group.items) notices.push({ ...itemNotice(item, group.project.name), since: item.since });
+      for (const item of group.items) if (item.kind !== "question") notices.push({ ...itemNotice(item, group.project.name), since: item.since });
+    }
+    for (const set of computed.digest) {
+      const project = names.get(set.projectId);
+      if (project !== undefined) notices.push({ ...questionNotice(set, project), since: set.createdAt });
     }
     for (const host of computed.hosts) notices.push({ id: host.id, since: host.since,
       title: noticeText(HOST_TITLE[host.problem.kind](host.host.label), 120), body: noticeText(host.problem.message, 240) });
     notices.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
-    return { revision, notices: notices.slice(-NEEDS_YOU_NOTICE_LIMIT).map(({ since: _since, ...notice }) => notice) };
+    const active = notices.slice(-NEEDS_YOU_ACTIVE_LIMIT).map(notice => notice.id);
+    return { revision, notices: notices.slice(-NEEDS_YOU_NOTICE_LIMIT).map(({ since: _since, ...notice }) => notice),
+      active, truncated: active.length < notices.length,
+      sessionsKnown: computed.sessionsKnown, hostsKnown: this.deps.hosts.known };
   }
 
   private commit(computed: Computed): NeedsYouSummary {
-    const signature = JSON.stringify([
-      computed.projects.map(group => [group.project.id, group.items.map(item => item.id), group.moreQuestions, group.running]),
-      computed.hosts.map(host => host.id), computed.settings, computed.sessionsKnown,
-    ]);
+    // Everything the view shows (and every open question set's id), but not the time it was computed at: a change of
+    // a host's message, a project's name or a session's host is a new revision as much as a new item is.
+    const { at: _at, digest, ...shown } = computed;
+    const signature = JSON.stringify([shown, digest.map(set => set.id), this.deps.hosts.known]);
     if (signature !== this.signature || !this.last) {
       const changed = this.signature !== null;
       this.signature = signature;
@@ -128,25 +145,33 @@ export class NeedsYouService {
         project: { id: project.id, slug: project.slug, name: project.name },
         running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
       }]));
-      this.tasks(groups);
+      this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
       for (const agent of agents) {
         const running = agent.projectId ? groups.get(agent.projectId)?.running : undefined;
         if (!running || !agent.online || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) continue;
+        // A row still marked online but silent past the threshold (a server that slept or restarted before its presence
+        // sweep) is listed as disconnected below, never also counted as running.
+        if (at - agent.lastSeenAt >= settings.disconnectedAfterMs) continue;
         if (agent.role === "brain") running.brains++;
         else if (agent.role === "worker") running.workers++;
       }
-      this.questions(human, groups);
+      const digest = this.deps.questions.openDigest();
+      this.questions(human, groups, digest);
       this.disconnected(agents, groups, settings, at);
       const hosts = this.hostProblems(at);
       const list = [...groups.values()];
       for (const group of list) group.items.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
       const count = list.reduce((sum, group) => sum + group.items.length + group.moreQuestions, 0) + hosts.length;
-      return { count, projects: list, hosts, settings, sessionsKnown: this.deps.terminalSessions.known, at };
+      return { count, projects: list, hosts, settings, sessionsKnown: this.deps.terminalSessions.known, at, digest };
     }, { immediate: false });
   }
 
-  /** Open tasks: the running counts, the newest checkpoint, and each blocked task with what its worker needs. */
-  private tasks(groups: Map<string, NeedsYouProject>): void {
+  /**
+   * Open tasks: the running counts, the newest checkpoint, and each blocked task with what its worker needs. A
+   * checkpoint is shown with the worker that saved it and the objective it was saved for, never the task's current
+   * ones: after a reassignment or revision the old checkpoint stays, marked stale (checkpointFreshness).
+   */
+  private tasks(groups: Map<string, NeedsYouProject>, names: Map<string, string>, at: number): void {
     const rows = this.db.prepare(`SELECT t.id, t.channel_id, c.project_id, t.snapshot,
         CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_object('at', m.created_at, 'envelope', json(e.envelope))
           FROM task_events e JOIN messages m ON m.id = e.message_id
@@ -160,8 +185,10 @@ export class NeedsYouService {
       if (task.state === "paused") running.paused++; else running.tasks++;
       const checkpoint = task.checkpoint;
       if (checkpoint && (!running.checkpoint || checkpoint.savedAt > running.checkpoint.savedAt)) {
-        running.checkpoint = { taskId: task.id, channelId: row.channel_id, workerName: task.workerName,
-          objective: task.contract.objective, nextAction: checkpoint.data.nextAction, savedAt: checkpoint.savedAt };
+        const workerName = checkpoint.workerId === task.workerId ? task.workerName : names.get(checkpoint.workerId) ?? "a former worker";
+        running.checkpoint = { taskId: task.id, channelId: row.channel_id, workerName, objective: checkpoint.objective,
+          nextAction: checkpoint.data.nextAction, savedAt: checkpoint.savedAt,
+          stale: checkpointFreshness(task, at).freshness !== "current" };
       }
       if (task.state !== "blocked") continue;
       const block = row.block ? JSON.parse(row.block) as { at: number; envelope: TaskEnvelope } : null;
@@ -174,43 +201,45 @@ export class NeedsYouService {
     }
   }
 
-  /** The question sets that wait for an answer, oldest first; beyond the inline limit they only count. */
-  private questions(human: Agent, groups: Map<string, NeedsYouProject>): void {
-    const counts = this.deps.questions.openCounts();
-    const listed = new Map<string, number>();
-    const bySlug = new Map([...groups.values()].map(group => [group.project.slug, group]));
-    for (const { message, project } of this.deps.questions.open(human, { limit: NEEDS_YOU_QUESTION_LIMIT }).items) {
-      const group = bySlug.get(project);
-      if (!group) continue;
-      group.items.push({ kind: "question", id: `question:${message.id}`, since: message.createdAt, message });
-      listed.set(group.project.id, (listed.get(group.project.id) ?? 0) + 1);
-    }
+  /**
+   * The question sets that wait for an answer: each project lists its oldest NEEDS_YOU_QUESTION_LIMIT inline; the rest
+   * count, and the view loads them on demand.
+   */
+  private questions(human: Agent, groups: Map<string, NeedsYouProject>, digest: QuestionDigest[]): void {
+    const counts = new Map<string, number>();
+    for (const set of digest) counts.set(set.projectId, (counts.get(set.projectId) ?? 0) + 1);
     for (const [projectId, count] of counts) {
       const group = groups.get(projectId);
-      if (group) group.moreQuestions = Math.max(0, count - (listed.get(projectId) ?? 0));
+      if (!group) continue;
+      const page = this.deps.questions.open(human, { projectId, limit: NEEDS_YOU_QUESTION_LIMIT }).items;
+      for (const { message } of page) group.items.push({ kind: "question", id: `question:${message.id}`, since: message.createdAt, message });
+      group.moreQuestions = Math.max(0, count - page.length);
     }
   }
 
   /**
    * Sessions the broker lists whose agent has not been seen for the threshold. An agent's session is the one its
-   * last join reported (agent.terminalSession); without one, the only unclaimed session launched for its project and
-   * name stands in for it, as in the Sessions sheet.
+   * last join reported (agent.terminalSession), but only when the broker's own record agrees: the same project, no
+   * other agent's name, created before the agent was last seen, and on one host only. Without a label, the only
+   * unclaimed session launched for its project and name stands in for it, as in the Sessions sheet. A label the broker
+   * contradicts claims nothing, so it never hides the session from the agent it was launched for.
    */
   private disconnected(agents: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number): void {
     if (!this.deps.terminalSessions.known) return;
     const sessions = this.deps.terminalSessions.list();
-    const byName = new Map(sessions.map(session => [session.name, session]));
-    const claimed = new Set(agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined)
-      .map(agent => agent.terminalSession).filter((name): name is string => Boolean(name)));
+    const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
+    const claims = new Map(live.map(agent => [agent.id, claimedSession(agent, sessions)]));
+    const claimed = new Set([...claims.values()].filter((session): session is ReportedSession => Boolean(session)).map(sessionKey));
     const labels = new Map(this.deps.hosts.list().map(host => [host.id, host.label]));
-    for (const agent of agents) {
-      if ((agent.role !== "brain" && agent.role !== "worker") || agent.removedAt !== undefined || agent.archivedAt !== undefined ||
-        agent.pending || !agent.projectId || at - agent.lastSeenAt < settings.disconnectedAfterMs) continue;
+    for (const agent of live) {
+      if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId ||
+        at - agent.lastSeenAt < settings.disconnectedAfterMs) continue;
       const group = groups.get(agent.projectId);
-      const session = agent.terminalSession ? byName.get(agent.terminalSession) : recorded(agent, sessions, claimed);
+      const session = agent.terminalSession ? claims.get(agent.id) : recorded(agent, sessions, claimed);
       if (!group || !session) continue;
       group.items.push({ kind: "disconnected", id: `disconnected:${agent.id}:${agent.lastSeenAt}`, since: agent.lastSeenAt, agent,
-        session: { name: session.name, host: session.host ? { id: session.host, label: labels.get(session.host) ?? "a remote host" } : null } });
+        session: { name: session.name, createdAt: session.createdAt,
+          host: session.host ? { id: session.host, label: labels.get(session.host) ?? "a remote host" } : null } });
     }
   }
 
@@ -225,22 +254,41 @@ export class NeedsYouService {
   }
 }
 
-function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string>): ReportedSession | undefined {
-  const matches = sessions.filter(session => session.project === agent.project && !claimed.has(session.name) &&
-    session.agent?.toLowerCase() === agent.name.toLowerCase());
+/**
+ * How much later than the agent's last contact a session may seem to have been created and still be its own: a remote
+ * host's tmux reads that host's clock, which may run a little ahead of this Mac's.
+ */
+const SESSION_CLOCK_SKEW_MS = 5 * 60_000;
+
+/** Whether the broker's record of `session` allows it to be `agent`'s: same project, no other name, older than its last contact. */
+function consistent(agent: Agent, session: ReportedSession): boolean {
+  return session.project !== null && session.project === agent.project &&
+    session.createdAt <= agent.lastSeenAt + SESSION_CLOCK_SKEW_MS &&
+    (session.agent === null || session.agent.toLowerCase() === agent.name.toLowerCase());
+}
+
+/** The one session `agent`'s reported label names that the broker's record agrees with; none when ambiguous or contradicted. */
+function claimedSession(agent: Agent, sessions: ReportedSession[]): ReportedSession | undefined {
+  if (!agent.terminalSession) return undefined;
+  const matches = sessions.filter(session => session.name === agent.terminalSession && consistent(agent, session));
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-function itemNotice(item: NeedsYouItem, project: string): NeedsYouNotice {
+function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string>): ReportedSession | undefined {
+  const matches = sessions.filter(session => !claimed.has(sessionKey(session)) && session.agent !== null && consistent(agent, session));
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
+function questionNotice(set: QuestionDigest, project: string): NeedsYouNotice {
+  const first = set.questions[0] ?? set.body;
+  return { id: `question:${set.id}`, title: noticeText(`${set.authorName} asks · ${project}`, 120),
+    body: noticeText(`${first}${set.questions.length > 1 ? ` (+${set.questions.length - 1} more)` : ""}`, 240) };
+}
+
+function itemNotice(item: Exclude<NeedsYouItem, { kind: "question" }>, project: string): NeedsYouNotice {
   const title = (text: string) => noticeText(`${text} · ${project}`, 120);
   if (item.kind === "blocked")
     return { id: item.id, title: title(`${item.worker.name} is blocked`), body: noticeText(item.needed || item.task.objective, 240) };
-  if (item.kind === "question") {
-    const questions = item.message.questionSet?.questions ?? [];
-    const first = questions[0]?.question ?? item.message.body;
-    return { id: item.id, title: title(`${item.message.authorName} asks`),
-      body: noticeText(`${first}${questions.length > 1 ? ` (+${questions.length - 1} more)` : ""}`, 240) };
-  }
   const where = item.session.host ? ` on ${item.session.host.label}` : "";
   return { id: item.id, title: title(`${item.agent.name} is disconnected`),
     body: noticeText(`Its session ${item.session.name}${where} is still open. Resume or stop it in Needs you.`, 240) };
