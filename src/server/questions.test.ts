@@ -204,13 +204,14 @@ test("a set shows files on its questions and options: the asking agent's uploads
     { label: "List", description: "One row per setting", attachmentIds: [list.id, shot.id] }] };
   const asked = f.hive.questions.ask(f.brain.agent, { questions: [layout, database], channel: f.room.id, threadId: root.id, requestId: "layout-1" });
   const set = f.hive.messageQueries.getMessageById(asked.id);
+  const ids = (files: AttachmentMeta[] | undefined) => (files ?? []).map(file => file.id);
   assert.deepEqual(set.questionSet!.questions, [
     { question: layout.question, header: "Layout", multiSelect: false, attachments: [meta(shot)], options: [
       { label: "Cards", description: "A grid of cards", attachments: [meta(cards)] },
       { label: "List", description: "One row per setting", attachments: [meta(list), meta(shot)] }] },
     { ...database, multiSelect: false }], "metadata in place of ids; a question without files has none");
-  // The brain's uploads go with the set's message; the worker's screenshot stays on its own.
-  assert.deepEqual(set.attachments!.map(file => file.id).sort(), [cards.id, list.id].sort());
+  // The brain's uploads go with the set's message, in the card's order; the worker's screenshot stays on its own.
+  assert.deepEqual(ids(set.attachments), [cards.id, list.id]);
   assert.deepEqual(f.hive.messageQueries.getMessageById(posted.id).attachments!.map(file => file.id), [shot.id]);
   // Whoever reads the conversation reads the files, as for any message: the worker downloads the brain's upload.
   assert.equal(f.hive.files.getAttachment(f.worker.agent, cards.id).channelId, f.room.id);
@@ -222,16 +223,99 @@ test("a set shows files on its questions and options: the asking agent's uploads
   assert.throws(() => f.hive.questions.ask(f.brain.agent, { questions: [{ ...layout, attachmentIds: [] }, database], channel: f.room.id,
     threadId: root.id, requestId: "layout-1" }), { status: 409 });
 
-  // Ten files per question and per option; the same file may show in several places and is bound once.
-  const ten: AttachmentMeta[] = [];
-  for (let index = 0; index < QUESTION_LIMITS.files; index++) ten.push(await upload(f, f.brain.agent, `shot-${index}.png`));
-  const ids = ten.map(file => file.id);
-  const full = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions: [{ ...database, attachmentIds: ids,
-    options: [{ ...database.options[0]!, attachmentIds: ids }, { ...database.options[1]!, attachmentIds: [...ids].reverse() }] }] });
+  // Ten distinct files on the question and on each option: thirty on the set's message, in the card's order,
+  // which is not the order they were uploaded in.
+  const batch = async (prefix: string) => {
+    const files: AttachmentMeta[] = [];
+    for (let index = 0; index < QUESTION_LIMITS.files; index++) files.push(await upload(f, f.brain.agent, `${prefix}-${index}.png`));
+    return files;
+  };
+  const second = await batch("second"), first = await batch("first"), context = await batch("context");
+  const full = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions: [{ ...database, attachmentIds: ids(context),
+    options: [{ ...database.options[0]!, attachmentIds: ids(first) }, { ...database.options[1]!, attachmentIds: ids(second).reverse() }] }] });
   const fullSet = f.hive.messageQueries.getMessageById(full.id);
-  assert.deepEqual(fullSet.questionSet!.questions[0]!.attachments, ten.map(meta));
-  assert.deepEqual(fullSet.questionSet!.questions[0]!.options[1]!.attachments, [...ten].reverse().map(meta));
-  assert.equal(fullSet.attachments!.length, QUESTION_LIMITS.files);
+  assert.deepEqual(fullSet.questionSet!.questions[0]!.attachments, context.map(meta));
+  assert.deepEqual(fullSet.questionSet!.questions[0]!.options[0]!.attachments, first.map(meta));
+  assert.deepEqual(fullSet.questionSet!.questions[0]!.options[1]!.attachments, [...second].reverse().map(meta));
+  const cardOrder = [...ids(context), ...ids(first), ...ids(second).reverse()];
+  assert.deepEqual(ids(fullSet.attachments), cardOrder);
+  // A reader of the conversation gets every file, in that order, from history and from expand_digest.
+  const worker = f.hive.identity.getAgent(f.worker.agent.id);
+  assert.deepEqual(ids(f.hive.messageQueries.getVisibleMessage(worker, fullSet.seq).attachments), cardOrder);
+  const expanded = f.hive.messageQueries.expandDigest(worker, { channel: f.room.id, messageIds: [full.id] }).messages[0]!;
+  assert.deepEqual([ids(expanded.attachments), expanded.attachmentCount, expanded.recovery], [cardOrder, undefined, undefined]);
+});
+
+test("expand_digest lists as many of a large set's files as fit its budget, counts them all and says where to read the rest", async t => {
+  const f = fixture(t);
+  // Three questions with ten files each and ten on each of their two options: ninety files with long names.
+  const questions = [];
+  const all: AttachmentMeta[] = [];
+  for (const header of ["One", "Two", "Three"]) {
+    const files = async (part: string) => {
+      const made: AttachmentMeta[] = [];
+      for (let index = 0; index < QUESTION_LIMITS.files; index++)
+        made.push(await upload(f, f.brain.agent, `${header}-${part}-${index}-${"x".repeat(150)}.png`));
+      all.push(...made);
+      return made.map(file => file.id);
+    };
+    const own = await files("question"), a = await files("a"), b = await files("b");
+    questions.push({ ...database, header, attachmentIds: own, options: [{ ...database.options[0]!, attachmentIds: a },
+      { ...database.options[1]!, attachmentIds: b }] });
+  }
+  const asked = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions });
+  const worker = f.hive.identity.getAgent(f.worker.agent.id);
+  const page = f.hive.messageQueries.expandDigest(worker, { channel: f.room.id, messageIds: [asked.id] });
+  const item = page.messages[0]!;
+  assert.equal(item.attachmentCount, 90, "every file is counted");
+  assert.ok(item.attachments!.length > 0 && item.attachments!.length < 90, `${item.attachments!.length} files fit`);
+  assert.deepEqual(item.attachments, all.slice(0, item.attachments!.length).map(meta), "the first ones, in order");
+  assert.deepEqual(item.recovery, { channel: f.room.id, threadId: asked.id, since: item.seq - 1, limit: 1, meta: false });
+  // History, where recovery points, lists them all.
+  assert.equal(f.hive.messageQueries.getVisibleMessage(worker, item.seq).attachments!.length, 90);
+});
+
+test("a task thread moved to another channel takes only the files posted in it, and a card loaded before the move cannot answer", async t => {
+  const f = fixture(t);
+  const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.room.id, body: "Pick a layout" });
+  // One file at the channel's top level, one in the thread, one the brain uploads for the set.
+  const outside = await upload(f, f.worker.agent, "outside.png"), inside = await upload(f, f.worker.agent, "inside.png");
+  f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, body: "", attachmentIds: [outside.id] });
+  f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, threadId: root.id, body: "", attachmentIds: [inside.id] });
+  const own = await upload(f, f.brain.agent, "own.png");
+  const asked = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, threadId: root.id, questions: [{ ...database,
+    attachmentIds: [outside.id, inside.id, own.id] }] });
+  const names = (message: Message) => message.questionSet!.questions[0]!.attachments?.map(file => file.name);
+  assert.deepEqual(names(f.hive.messageQueries.getMessageById(asked.id)), ["outside.png", "inside.png", "own.png"]);
+
+  // The thread moves to a replacement's private channel, where the brain is still a member.
+  const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private", memberNames: [replacement.name] });
+  f.hive.messages.moveTaskThread(root.id, f.room.id, moved.id);
+  const set = f.hive.messageQueries.loadMessagesByIds([asked.id], replacement.id)[0]!;
+  assert.equal(set.channelId, moved.id);
+  assert.equal(set.questionSet!.status, "open");
+  // Readers of the new channel see neither the left-behind file nor its metadata, and cannot download it.
+  assert.deepEqual(names(set), ["inside.png", "own.png"]);
+  assert.throws(() => f.hive.files.getAttachment(replacement, outside.id), { status: 403 });
+  assert.equal(f.hive.files.getAttachment(replacement, inside.id).channelId, moved.id);
+
+  // Human's card still shows the old channel: its answer, and Human's file, do not land in the new one.
+  const note = await upload(f, f.human, "note.txt", "text/plain");
+  const before = countTables(f.hive, ["messages", "question_sets"]);
+  assert.throws(() => f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }], attachmentIds: [note.id],
+    channelId: f.room.id }), { status: 409, message: "This question set moved to another conversation: open it there to answer" });
+  assert.deepEqual(countTables(f.hive, ["messages", "question_sets"]), before);
+  assert.equal(findRow(f.hive, "attachments", { id: note.id }, "message_id")!.message_id, null, "the file stays unsent");
+  // Over HTTP, the refusal carries the set as it stands, in its new channel.
+  const app = createApp(f.hive);
+  const refused = await app.request(`/api/ui/questions/${asked.id}/answer`, { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ answers: [{ selected: ["SQLite"] }], channelId: f.room.id }) });
+  const body = await refused.json() as { error: string; message: Message };
+  assert.deepEqual([refused.status, body.message.channelId], [409, moved.id]);
+  // Answered where it is now, it goes through.
+  const done = f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }], attachmentIds: [note.id], channelId: moved.id });
+  assert.equal(done.answer.channelId, moved.id);
 });
 
 test("a set's files are refused, and nothing written, unless they exist and the asking agent may show them there", async t => {
@@ -283,9 +367,11 @@ test("Human answers with files: the reply takes them, the answered card shows th
   ] as const) assert.throws(() => f.hive.questions.answer(f.human, asked.id, { answers, attachmentIds: [...attachmentIds] }), { status, message }, name);
   assert.deepEqual(countTables(f.hive, tables), { ...before, attachments: before.attachments! + 1 });
 
-  const done = f.hive.questions.answer(f.human, asked.id, { answers, attachmentIds: files.map(file => file.id) });
-  assert.deepEqual(done.answer.attachments!.map(file => file.id).sort(), files.map(file => file.id).sort());
-  assert.deepEqual(done.message.questionSet!.answerAttachments, files.map(meta), "the answered card shows them in Human's order");
+  // Human attached them in another order than they were uploaded in: that order holds everywhere.
+  const sent = [...files].reverse(), order = sent.map(file => file.id);
+  const done = f.hive.questions.answer(f.human, asked.id, { answers, attachmentIds: order });
+  assert.deepEqual(done.answer.attachments!.map(file => file.id), order);
+  assert.deepEqual(done.message.questionSet!.answerAttachments, sent.map(meta), "the answered card shows them in Human's order");
   assert.deepEqual(events.map(message => message.questionSet!.answerAttachments?.length), [QUESTION_LIMITS.files]);
   assert.match(done.answer.body, /^Human answered question set #\d+\n/, "the files add nothing to the readable body");
 
@@ -294,10 +380,15 @@ test("Human answers with files: the reply takes them, the answered card shows th
   const item = mail.mail![0]!;
   assert.equal(item.messageId, done.answer.id);
   assert.equal(item.attachmentCount, QUESTION_LIMITS.files);
-  assert.deepEqual(item.attachments!.map(file => file.id).sort(), files.map(file => file.id).sort());
+  assert.deepEqual(item.attachments!.map(file => file.id), order);
+  // fetch_file by seq and index reads the message's list: the same order.
+  const brainAgent = f.hive.identity.getAgent(f.brain.agent.id);
+  assert.deepEqual(f.hive.messageQueries.getVisibleMessage(brainAgent, done.answer.seq).attachments!.map(file => file.id), order);
+  assert.deepEqual(f.hive.messageQueries.expandDigest(brainAgent, { channel: done.answer.channelId, messageIds: [done.answer.id] })
+    .messages[0]!.attachments!.map(file => file.id), order);
   const brain = f.hive.identity.getAgent(f.brain.agent.id);
   assert.equal(f.hive.files.openAttachment(brain, files[0]!.id).meta.name, "answer-0.txt");
-  assert.throws(() => f.hive.files.getAttachment(f.worker.agent, files[0]!.id), { status: 403 }, "only readers of the DM");
+  assert.throws(() => f.hive.files.getAttachment(f.worker.agent, files[0]!.id), { status: 403 }, "only readers of the conversation");
   // A file is sent once: an upload already in an answer is not another answer's.
   const second = f.hive.questions.ask(f.brain.agent, ask({ requestId: "second" }));
   assert.throws(() => f.hive.questions.answer(f.human, second.id, { answers, attachmentIds: [files[0]!.id] }),
@@ -497,6 +588,48 @@ test("an answer of the largest size reaches wait with its structured choices, in
   assert.equal(item.body, firstLine);
   assert.deepEqual(item.recovery, { channel: done.answer.channelId, threadId: asked.id, since: done.answer.seq - 1, limit: 1, meta: false });
   assert.equal(f.hive.messageQueries.getMessageById(done.answer.id).body.split("\n").length, 5, "history keeps the whole body");
+});
+
+test("a large answer whose files do not fit beside it keeps its structured choices in wait; the files are counted and read from history", async t => {
+  const f = fixture(t);
+  // Control characters take six bytes in JSON and seven in the MCP envelope: the largest written answers, and ten
+  // files whose names are of the same kind, leave no room for the files' metadata beside the choices.
+  const hidden = (count: number) => "\u0001".repeat(count);
+  const questions = ["1", "2", "3", "4"].map(n => ({ question: `Question ${n}`, header: `Q${n}`, multiSelect: true,
+    options: ["a", "b", "c", "d"].map(o => ({ label: `${o}${"\\".repeat(QUESTION_LIMITS.label - 1)}`, description: `Option ${o}` })) }));
+  const answer = async (other: number, requestId: string) => {
+    const files: AttachmentMeta[] = [];
+    for (let index = 0; index < QUESTION_LIMITS.files; index++) files.push(await upload(f, f.human, `${index}${hidden(170)}.txt`, "text/plain"));
+    const asked = f.hive.questions.ask(f.brain.agent, { questions, requestId });
+    const done = f.hive.questions.answer(f.human, asked.id, { answers: questions.map(question => ({
+      selected: question.options.map(option => option.label), other: hidden(other) })), attachmentIds: files.map(file => file.id) });
+    return { asked, done, files };
+  };
+  const largest = await answer(QUESTION_LIMITS.other, "largest");
+  const recovery = { channel: largest.done.answer.channelId, threadId: largest.asked.id, since: largest.done.answer.seq - 1, limit: 1, meta: false };
+  const brain = f.hive.identity.getAgent(f.brain.agent.id);
+  const session = f.hive.delivery.openInboxSession(brain, crypto.randomUUID());
+  const take = (compact: boolean) => f.hive.delivery.wait(brain, 1, undefined, { sessionId: session, compact });
+  const compact = await take(true);
+  const mail = compact.mail![0]!;
+  assert.equal(mail.messageId, largest.done.answer.id);
+  assert.equal(mail.body, `Human answered question set #${largest.asked.seq}`);
+  assert.deepEqual(mail.questionAnswer, largest.done.answer.questionAnswer, "the structured choices stay");
+  assert.deepEqual([mail.attachments, mail.attachmentCount, mail.recovery], [[], QUESTION_LIMITS.files, recovery], "the files are counted");
+  const raw = (await take(false)).messages[0]!;
+  assert.deepEqual(raw.questionAnswer, largest.done.answer.questionAnswer);
+  assert.deepEqual([raw.attachments, raw.attachmentCount, raw.recovery], [[], QUESTION_LIMITS.files, recovery]);
+  // Recovery reads the answer with every file, in Human's order.
+  assert.deepEqual(f.hive.messageQueries.getVisibleMessage(brain, largest.done.answer.seq).attachments!.map(file => file.id),
+    largest.files.map(file => file.id));
+  f.hive.delivery.acknowledgeInbox(brain, session, compact.delivery!.id);
+
+  // A shorter answer keeps its files beside its first line: they go only when they do not fit.
+  const shorter = await answer(1600, "shorter");
+  const next = (await take(true)).mail![0]!;
+  assert.equal(next.messageId, shorter.done.answer.id);
+  assert.deepEqual([next.attachments!.map(file => file.id), next.attachmentCount, next.questionAnswer !== undefined],
+    [shorter.files.map(file => file.id), QUESTION_LIMITS.files, true]);
 });
 
 test("what waits for Human is read from the index of open sets, however long the history and however many sets were answered", t => {

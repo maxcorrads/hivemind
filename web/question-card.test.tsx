@@ -13,7 +13,8 @@ import type { AskHumanInput, QuestionChoice } from "../src/shared/questions.ts";
 import type { Agent, AttachmentMeta, Message } from "../src/shared/types.ts";
 import { mediaLength } from "./AttachmentStrip.tsx";
 import { Msg } from "./Msg.tsx";
-import { QuestionAnswerCard, QuestionCard, draftChoice, draftReady, questionSetFiles } from "./QuestionCard.tsx";
+import { ApiError } from "./api.ts";
+import { QuestionAnswerCard, QuestionCard, UPLOAD_REUSE_MS, draftChoice, draftReady, questionSetFiles, type AnswerOptions } from "./QuestionCard.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -424,31 +425,87 @@ test("Human attaches files to the answer as in the composer: ten at most, upload
   assert.equal(f.host.querySelector(".atts"), null);
 });
 
-test("an answer that fails keeps Human's files, and sending it again does not upload them again", async t => {
-  const uploads: string[] = [], sent: Array<string[] | undefined> = [];
+test("Human's files upload once per try of an answer, until removed, refused as unknown, too old, or sent", async t => {
+  const uploads: string[] = [], sent: AnswerOptions[] = [];
+  const outcomes: Array<Error | "ok"> = [];
   const set: Message = { id: "q1", seq: 7, channelId: "c", threadId: null, authorId: "atlas", authorName: "Atlas", authorRole: "brain",
     body: "Question for Human", kind: "chat", control: null, mentions: [], createdAt: 1,
     questionSet: { askerId: "atlas", status: "open", questions: [{ ...database, multiSelect: false }] } };
+  const clock = { now: Date.now() };
+  t.mock.method(Date, "now", () => clock.now);
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); });
   await act(async () => root.render(<QuestionCard m={set}
-    upload={async file => { uploads.push(file.name); return { id: `id-${file.name}` }; }}
-    submit={async (_id, _answers, attachmentIds) => { sent.push(attachmentIds); throw new Error("Server is shutting down"); }} />));
+    upload={async file => { uploads.push(file.name); return { id: `${file.name}#${uploads.length}` }; }}
+    submit={async (_id, _answers, options) => {
+      sent.push(options!);
+      const outcome = outcomes.shift() ?? "ok";
+      if (outcome !== "ok") throw outcome;
+      return { message: set };
+    }} />));
   const picker = host.querySelector("input[type=file]") as unknown as HTMLInputElement;
-  await act(async () => {
-    Object.defineProperty(picker, "files", { configurable: true, value: [new File(["a"], "a.txt"), new File(["b"], "b.txt")] });
+  const pick = (files: File[]) => act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
     picker.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
-  await act(async () => (host.querySelector("input[type=radio]") as unknown as HTMLInputElement).click());
-  for (let attempt = 0; attempt < 2; attempt++) {
+  const send = async () => {
     await act(async () => { host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
-    assert.equal(host.querySelector("[role=alert]")!.textContent, "Server is shutting down");
-  }
+  };
+  const pending = () => Array.from(host.querySelectorAll(".pending-files li")).map(item => item.textContent);
+  const a = new File(["a"], "a.txt"), b = new File(["b"], "b.txt");
+  await pick([a, b]);
+  await act(async () => (host.querySelector("input[type=radio]") as unknown as HTMLInputElement).click());
+
+  // A failed try keeps the files and their ids: the next one sends the same ids, and the card's channel.
+  outcomes.push(new Error("Server is shutting down"), new Error("Server is shutting down"));
+  await send();
+  await send();
+  assert.equal(host.querySelector("[role=alert]")!.textContent, "Server is shutting down");
   assert.deepEqual(uploads, ["a.txt", "b.txt"], "each file uploaded once");
-  assert.deepEqual(sent, [["id-a.txt", "id-b.txt"], ["id-a.txt", "id-b.txt"]]);
-  assert.equal(host.querySelectorAll(".pending-files li").length, 2, "the files stay for the next try");
+  assert.deepEqual(sent, [{ attachmentIds: ["a.txt#1", "b.txt#2"], channelId: "c" }, { attachmentIds: ["a.txt#1", "b.txt#2"], channelId: "c" }]);
+  assert.deepEqual(pending(), ["a.txt", "b.txt"]);
+
+  // A file removed and attached again is uploaded again: its old id left with it.
+  await act(async () => (host.querySelector('button[aria-label="Remove a.txt"]') as unknown as HTMLButtonElement).click());
+  await pick([a]);
+  outcomes.push(new Error("Server is shutting down"));
+  await send();
+  assert.deepEqual([uploads, sent.at(-1)!.attachmentIds], [["a.txt", "b.txt", "a.txt"], ["b.txt#2", "a.txt#3"]]);
+  // Past the time the hive keeps an unsent upload, both are uploaded again.
+  clock.now += UPLOAD_REUSE_MS + 1;
+  outcomes.push(new ApiError(404, "Attachment not found"));
+  await send();
+  assert.deepEqual(sent.at(-1)!.attachmentIds, ["b.txt#4", "a.txt#5"]);
+  // A refusal for an unknown file drops every id: the next try uploads again.
+  await send();
+  assert.deepEqual(sent.at(-1)!.attachmentIds, ["b.txt#6", "a.txt#7"]);
+  // Sent: the files are the answer's, and the card holds none any more.
+  assert.equal(host.querySelector("[role=alert]"), null);
+  assert.deepEqual(pending(), []);
+  assert.equal(uploads.length, 7);
+});
+
+test("a card loaded before its task thread moved to another channel answers nothing there, and says so", async t => {
+  let thread = { root: "", room: "" };
+  const f = await fixture(t, async (hive, brain) => {
+    const room = hive.channels.createChannel(brain, { name: "work", type: "private" });
+    const root = hive.messages.postMessage(brain, { channel: room.id, body: "Pick a database" });
+    thread = { root: root.id, room: room.id };
+    return { questions: [database], channel: room.id, threadId: root.id };
+  });
+  const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private" });
+  f.hive.messages.moveTaskThread(thread.root, thread.room, moved.id);
+  await f.tick("Database", "SQLite");
+  await f.submit();
+  assert.equal(f.host.querySelector("[role=alert]")!.textContent, "This question set moved to another conversation: open it there to answer");
+  assert.equal(f.read().questionSet!.status, "open", "nothing was answered");
+  // Rendered where the set is now, the card answers.
+  await f.render(f.read());
+  await f.submit();
+  assert.equal(f.read().questionSet!.status, "answered");
+  assert.equal(f.hive.messageQueries.getMessageById(f.read().questionSet!.answerMessageId!).channelId, moved.id);
 });
 
 test("a media length reads as m:ss, or h:mm:ss from an hour", () => {

@@ -180,6 +180,11 @@ export type Message = {
   mentions: string[];
   createdAt: number;
   attachments?: AttachmentMeta[];
+  /**
+   * How many files the message has, present when a bounded response (`wait`, `expand_digest`) lists fewer of them in
+   * `attachments`; `recovery` reads the message with all of them from history.
+   */
+  attachmentCount?: number;
   reactions?: ReactionCount[];
   /** Explicit bounded-wait fallback; full content remains in history. */
   recovery?: { channel: string; threadId: string; since: number; limit: 1; meta: false };

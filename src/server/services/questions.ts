@@ -37,7 +37,7 @@ type SetRow = {
   /** The action an authorization request names (`{action, request}`); null for any other set. */
   authorization: string | null;
 };
-type ViewRow = SetRow & { seq: number; gone: number };
+type ViewRow = SetRow & { seq: number; channel_id: string; gone: number };
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
 
 /** A task is over for its authorization requests once it is cancelled, or its worker rejected it. */
@@ -65,34 +65,45 @@ const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project
   AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = q.asker_id)
   AND ${BOUND})`;
 
-type FileRow = AttachmentMeta & { message_id: string | null };
+type FileRow = AttachmentMeta & { message_id: string; channel_id: string };
+/** A file a set names, with the channel its message is in now. */
+type NamedFile = { meta: AttachmentMeta; channelId: string };
 
 /**
- * The files of `sets`: what their questions and options name, by id, and what each answer's reply carries, in the
- * order Human attached them. A file that no longer exists is left out.
+ * The files of `sets`: what their questions and options name, by id, with the channel each one's message is in now,
+ * and what each answer's reply carries, in the order Human attached them. A file that no longer exists is left out.
  */
 function setFiles(db: DatabaseSync, sets: ReadonlyArray<{ questions: Question[]; answerMessageId: string | null }>) {
-  const byId = new Map<string, AttachmentMeta>(), byAnswer = new Map<string, AttachmentMeta[]>();
+  const byId = new Map<string, NamedFile>(), byAnswer = new Map<string, AttachmentMeta[]>();
   const meta = ({ id, name, mime, bytes }: FileRow): AttachmentMeta => ({ id, name, mime, bytes });
   const named = [...new Set(sets.flatMap(set => questionFileIds(set.questions)))];
   if (named.length) {
-    for (const row of db.prepare(`SELECT id, message_id, name, mime, bytes FROM attachments WHERE id IN (SELECT value FROM json_each(?))`)
-      .all(JSON.stringify(named)) as FileRow[]) byId.set(row.id, meta(row));
+    for (const row of db.prepare(`SELECT a.id, a.message_id, a.name, a.mime, a.bytes, om.channel_id FROM attachments a
+      JOIN messages om ON om.id = a.message_id WHERE a.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(named)) as FileRow[])
+      byId.set(row.id, { meta: meta(row), channelId: row.channel_id });
   }
   const answers = sets.flatMap(set => set.answerMessageId ? [set.answerMessageId] : []);
   if (answers.length) {
     for (const row of db.prepare(`SELECT id, message_id, name, mime, bytes FROM attachments
-      WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`).all(JSON.stringify(answers)) as FileRow[]) {
-      byAnswer.set(row.message_id!, [...byAnswer.get(row.message_id!) ?? [], meta(row)]);
+      WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY position, id`).all(JSON.stringify(answers)) as FileRow[]) {
+      byAnswer.set(row.message_id, [...byAnswer.get(row.message_id) ?? [], meta(row)]);
     }
   }
   return { byId, byAnswer };
 }
 
-/** A stored question as a view carries it: the metadata of its files and its options' files, in place of their ids. */
-function questionView(question: Question, files: ReadonlyMap<string, AttachmentMeta>): QuestionView {
+/**
+ * A stored question as a view carries it: the metadata of its files and its options' files, in place of their ids.
+ * Only files whose message is in the set's channel now: a task thread moved to another channel takes the set and the
+ * files posted in the thread along, while a file posted outside the thread stays behind, and the readers of the new
+ * channel see nothing of it.
+ */
+function questionView(question: Question, files: ReadonlyMap<string, NamedFile>, channelId: string): QuestionView {
   const shown = (ids: readonly string[] | undefined) => {
-    const found = (ids ?? []).flatMap(id => files.get(id) ?? []);
+    const found = (ids ?? []).flatMap(id => {
+      const file = files.get(id);
+      return file && file.channelId === channelId ? [file.meta] : [];
+    });
     return found.length ? { attachments: found } : {};
   };
   const { attachmentIds, ...rest } = question;
@@ -108,7 +119,7 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   const views = new Map<string, QuestionViews>();
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
-  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq,
+  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq, m.channel_id,
       CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
       LEFT JOIN agents a ON a.id = q.asker_id
@@ -125,7 +136,7 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
       const answerFiles = row.answer_message_id ? files.byAnswer.get(row.answer_message_id) : undefined;
       views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status,
-        questions: questions.map(question => questionView(question, files.byId)),
+        questions: questions.map(question => questionView(question, files.byId, row.channel_id)),
         ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}),
         ...(answerFiles ? { answerAttachments: answerFiles } : {}),
         ...(authorization ? { authorization } : {}) } });
@@ -265,6 +276,9 @@ export class QuestionService {
       if (!asker || asker.removedAt !== undefined || asker.archivedAt !== undefined)
         throw new HiveError(409, `${asker ? agentLabel(asker) : "The agent that asked"} left the hive: this question set is closed`);
       const question = this.deps.messageQueries.getMessageById(messageId);
+      // A card loaded before its task thread moved to another channel answers where Human saw it, or not at all.
+      if (input.channelId !== undefined && input.channelId !== question.channelId)
+        throw new HiveError(409, "This question set moved to another conversation: open it there to answer");
       if (!this.deps.channels.canSeeChannel(asker, this.deps.channels.getChannel(question.channelId)))
         throw new HiveError(409, `${agentLabel(asker)} can no longer read this conversation: this question set is closed`);
       if (!this.bound(messageId))

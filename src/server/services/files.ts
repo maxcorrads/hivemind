@@ -103,10 +103,11 @@ export class FileService {
     return unsent;
   }
 
+  /** Binds unsent uploads to a message, each at its place in `ids`: the order every read lists them in. */
   bindAttachments(messageId: string, ids: string[]) {
-    const bind = this.db.prepare("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL");
-    for (const id of ids) {
-      const result = bind.run(messageId, id);
+    const bind = this.db.prepare("UPDATE attachments SET message_id = ?, position = ? WHERE id = ? AND message_id IS NULL");
+    for (const [position, id] of ids.entries()) {
+      const result = bind.run(messageId, position, id);
       if (result.changes !== 1) throw new HiveError(409, "Attachment already sent");
     }
   }

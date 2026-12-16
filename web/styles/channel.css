@@ -234,13 +234,15 @@ button.att-action, a.att-action { padding: 0; border: 0; background: none; font:
 .modal:has(> .att-viewer) { padding: 12px; }
 .att-viewer { display: flex; flex-direction: column; width: min(1100px, 100%); max-height: calc(var(--visual-height, 100dvh) - 24px);
   overflow: hidden; border: 1px solid var(--line); border-radius: 14px; background: var(--raised); box-shadow: var(--shadow); }
-.att-viewer-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); }
-.att-viewer-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+/* The head wraps in a narrow window: the name takes what is left and ends in an ellipsis, and the actions (Close
+   among them) move to a line of their own rather than out of view. */
+.att-viewer-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); }
+.att-viewer-head strong { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
 .att-viewer-head small { flex: none; color: var(--mute); font-size: 12px; }
 /* In a set of files (a question set's), arrows and the position move between them. */
 .att-viewer-steps { display: inline-flex; flex: none; align-items: center; gap: 2px; margin-left: -8px; }
 .att-viewer-steps small { min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
-.att-viewer-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
+.att-viewer-actions { display: flex; flex: none; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 2px; max-width: 100%; margin-left: auto; }
 .att-viewer-body { display: grid; flex: 1 1 auto; min-height: 0; place-items: center; overflow: auto; padding: 12px; background: var(--sunk); }
 .att-viewer-body img, .att-viewer-body video { display: block; max-width: 100%; max-height: calc(var(--visual-height, 100dvh) - 110px); object-fit: contain; }
 .att-viewer-body video { width: 100%; background: #000; border-radius: 8px; }

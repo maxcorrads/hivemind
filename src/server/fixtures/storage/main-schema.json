@@ -297,7 +297,7 @@
   "type": "table",
   "name": "attachments",
   "tbl": "attachments",
-  "sql": "CREATE TABLE attachments ( id TEXT PRIMARY KEY, message_id TEXT, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL )"
+  "sql": "CREATE TABLE attachments ( id TEXT PRIMARY KEY, message_id TEXT, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, sha256 TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL , position INTEGER CHECK (position >= 0))"
  },
  {
   "type": "table",

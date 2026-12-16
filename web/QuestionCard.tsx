@@ -54,6 +54,15 @@ export function questionSetFiles(set: QuestionSetView): AttachmentMeta[] {
     ...set.answerAttachments ?? []];
 }
 
+/** What goes with Human's answer besides the choices: Human's files, and the channel the card showed the set in. */
+export type AnswerOptions = { attachmentIds?: string[]; channelId?: string };
+
+/**
+ * How long an uploaded file's id is reused for a retried answer. The hive drops an upload that was never sent after
+ * a day (docs/storage-and-backup.md), so an older one is uploaded again.
+ */
+export const UPLOAD_REUSE_MS = 12 * 3_600_000;
+
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
 function refusedState(failure: unknown): QuestionSetView | undefined {
   if (!(failure instanceof ApiError) || failure.status !== 409) return undefined;
@@ -70,8 +79,8 @@ function refusedState(failure: unknown): QuestionSetView | undefined {
  */
 export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upload }: {
   m: Message;
-  /** Sends the answers, with the ids of Human's files; the default posts them to the hive. */
-  submit?: (id: string, answers: QuestionChoice[], attachmentIds?: string[]) => Promise<{ message: Message }>;
+  /** Sends the answers, with the ids of Human's files and the set's channel; the default posts them to the hive. */
+  submit?: (id: string, answers: QuestionChoice[], options?: AnswerOptions) => Promise<{ message: Message }>;
   /** Uploads one of Human's files for the answer; the default is the composer's upload. */
   upload?: (file: File) => Promise<{ id: string }>;
 }) {
@@ -81,9 +90,14 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() => set.questions.map(() => EMPTY));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Human's files for the answer. A file uploaded once keeps its id, so a retried answer does not upload it again.
+  // Human's files for the answer. A file uploaded once keeps its id for a while, so a retried answer does not upload
+  // it again; a file removed from the answer leaves the cache with it.
   const [files, setFiles] = useState<File[]>([]);
-  const uploaded = useRef(new Map<File, string>());
+  const uploaded = useRef(new Map<File, { id: string; at: number }>());
+  const changeFiles = (next: File[]) => {
+    for (const file of uploaded.current.keys()) if (!next.includes(file)) uploaded.current.delete(file);
+    setFiles(next);
+  };
   const open = set.status === "open";
   const shown = open ? drafts : set.questions.map((_, index) => storedDraft(set.answers?.[index]));
   const ready = shown.every(draftReady);
@@ -96,13 +110,21 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
     (async () => {
       const ids: string[] = [];
       for (const file of files) {
-        if (!uploaded.current.has(file)) uploaded.current.set(file, (await upload(file)).id);
-        ids.push(uploaded.current.get(file)!);
+        const cached = uploaded.current.get(file);
+        if (!cached || Date.now() - cached.at > UPLOAD_REUSE_MS) uploaded.current.set(file, { id: (await upload(file)).id, at: Date.now() });
+        ids.push(uploaded.current.get(file)!.id);
       }
-      return submit(m.id, drafts.map(draftChoice), ids.length ? ids : undefined);
+      return submit(m.id, drafts.map(draftChoice), { ...(ids.length ? { attachmentIds: ids } : {}), channelId: m.channelId });
     })()
-      .then(result => { if (result.message.questionSet) setSent(result.message.questionSet); },
+      .then(result => {
+        // Sent: the files are the answer's now.
+        uploaded.current.clear();
+        setFiles([]);
+        if (result.message.questionSet) setSent(result.message.questionSet);
+      },
         failure => {
+          // An upload the hive no longer knows (collected, or never there) is uploaded again on the next try.
+          if (failure instanceof ApiError && failure.status === 404) uploaded.current.clear();
           const current = refusedState(failure);
           if (current) setSent(current);
           setError(String(failure?.message || failure));
@@ -141,7 +163,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
           <div className="card-actions">
             <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
               {busy ? "Sending…" : authorization ? "Submit decision" : count === 1 ? "Submit answer" : "Submit answers"}</button>
-            <PendingFiles files={files} onChange={setFiles} max={QUESTION_LIMITS.files} disabled={busy} />
+            <PendingFiles files={files} onChange={changeFiles} max={QUESTION_LIMITS.files} disabled={busy} />
             {!ready && <small>{authorization ? "Approve, deny, or write an answer." : count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
           </div>
         )}

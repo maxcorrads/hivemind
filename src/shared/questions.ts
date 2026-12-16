@@ -80,8 +80,13 @@ export const questionChoiceSchema = z.object({
 /** What Human sends to answer (`POST /api/ui/questions/:id/answer`): one choice per question, in order. */
 export const answerQuestionsSchema = z.object({
   answers: z.array(questionChoiceSchema).min(1).max(QUESTION_LIMITS.questions),
-  /** Human's own uploads, which the answer's message takes, as a composer send does. */
+  /** Human's own uploads, which the answer's message takes, as a composer send does, in this order. */
   attachmentIds: fileIdsSchema.optional(),
+  /**
+   * The channel the card showed the set in. A set whose task thread moved elsewhere since is refused (409), so that
+   * neither the answer nor Human's files land in a conversation Human did not see.
+   */
+  channelId: z.string().min(1).max(100).optional(),
 }).strict();
 
 export type QuestionOption = z.infer<typeof optionSchema>;

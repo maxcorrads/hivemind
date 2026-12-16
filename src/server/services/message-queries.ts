@@ -3,7 +3,6 @@ import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.
 import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
-import { MESSAGE_FILES_MAX } from "../../shared/questions.ts";
 import {
   WAIT_MAX_BYTES,
   HiveError,
@@ -113,7 +112,8 @@ export class MessageQueries implements MessageReader {
     for (const ids of batches([...new Set(messages.map((m) => m.id))])) {
       const placeholders = ids.map(() => "?").join(",");
       atts.push(...this.db.prepare(
-        `SELECT id, message_id, name, mime, bytes FROM attachments WHERE message_id IN (${placeholders})`,
+        // In the order they were sent (migration 58); `fetch_file` by seq and index reads this list.
+        `SELECT id, message_id, name, mime, bytes FROM attachments WHERE message_id IN (${placeholders}) ORDER BY position, id`,
       ).all(...ids) as typeof atts);
       reacts.push(...this.db.prepare(
         `SELECT message_id, emoji, agent_id FROM reactions WHERE message_id IN (${placeholders})`,
@@ -260,16 +260,28 @@ export class MessageQueries implements MessageReader {
         break;
       }
       const row = this.db.prepare("SELECT *, CAST(body AS BLOB) AS body FROM messages WHERE id = ?").get(header.id) as MessageRow;
-      const message = this.mapMessage(row);
-      message.attachments = this.db.prepare("SELECT id, name, mime, bytes FROM attachments WHERE message_id = ? ORDER BY id LIMIT ?")
-        .all(header.id, MESSAGE_FILES_MAX) as AttachmentMeta[];
-      const candidate = result([...messages, message]);
-      const pretty = JSON.stringify(candidate, null, 2);
-      const bytes = Math.max(Buffer.byteLength(pretty),
-        Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: pretty }] })));
-      if (bytes > WAIT_MAX_BYTES) {
-        if (!messages.length) throw tooLarge();
-        break;
+      const full = this.mapMessage(row);
+      // Every file, in the order it was sent: a question set's message may hold many more than a send's.
+      const files = (this.db.prepare("SELECT id, name, mime, bytes FROM attachments WHERE message_id = ? ORDER BY position, id")
+        .all(header.id) as AttachmentMeta[]).map(({ id, name, mime, bytes }) => ({ id, name, mime, bytes }));
+      const fits = (message: Message) => {
+        const pretty = JSON.stringify(result([...messages, message]), null, 2);
+        return Math.max(Buffer.byteLength(pretty), Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: pretty }] }))) <= WAIT_MAX_BYTES;
+      };
+      let message: Message = { ...full, attachments: files };
+      if (!fits(message)) {
+        if (messages.length) break;
+        // Alone on its page and still too large: as many files as fit, the count of all of them, and where to read
+        // the rest (history lists every file).
+        const shown = (count: number): Message => ({ ...full, attachments: files.slice(0, count), attachmentCount: files.length,
+          recovery: { channel: ch.id, threadId: full.threadId ?? full.id, since: full.seq - 1, limit: 1, meta: false } });
+        if (!fits(shown(0))) throw tooLarge();
+        let low = 0, high = files.length - 1;
+        while (low < high) {
+          const middle = Math.ceil((low + high) / 2);
+          if (fits(shown(middle))) low = middle; else high = middle - 1;
+        }
+        message = shown(low);
       }
       messages.push(message);
       if (messages.length === 8) break;

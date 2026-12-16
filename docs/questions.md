@@ -104,7 +104,9 @@ answer with up to 10 files. Files use the attachment storage, upload limits and 
   does.
 
 Whoever reads the set reads its channel, so every file it shows is readable to them, through the same download route
-as any attachment. A set whose file is unknown (404), another agent's upload (403), or a file of another channel or
+as any attachment. The set shows only files whose message is in its channel now: when a task thread moves to a
+replacement worker's channel, the set and the files posted in the thread go with it, and a file posted outside the
+thread stays behind, out of the set, so the readers of the new channel see neither it nor its name. A set whose file is unknown (404), another agent's upload (403), or a file of another channel or
 project (403) is refused, as is a list of more than 10 or one that names a file twice (400). A refusal writes nothing:
 no set, and an upload named in it stays unsent. The same file may show in several places of one set. The files are
 part of the set for a retry: the same `requestId` with other files is refused (409).
@@ -118,16 +120,19 @@ part of the set for a retry: the same `requestId` with other files is refused (4
   "channel": "work", "threadId": "7c0d7a5e-2f0f-4c62-9a55-0d8a3f6f4f11" }
 ```
 
-On the set's message, each question and option carries its files as `attachments` in place of the ids, with what
-`fetch_file` needs: `[{ "id": "…", "name": "cards.png", "mime": "image/png", "bytes": 48213 }]`. A question or an
-option without files has no `attachments`.
+On the set's message, each question and option carries its files as `attachments` in place of the ids, in the order
+they were named, with what `fetch_file` needs: `[{ "id": "…", "name": "cards.png", "mime": "image/png", "bytes": 48213 }]`.
+A question or an option without files has no `attachments`. The set's message itself lists the agent's uploads it
+took, in the card's order. `expand_digest` lists every file of a message that fits its 64 KiB; when they do not all
+fit, it lists the first ones, `attachmentCount` says how many there are and `recovery` reads them all from history.
 
 **Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
 composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question
 still needs an option or a written answer. The answer's reply carries them as its `attachments`, and the set's
-message lists them as `questionSet.answerAttachments`, in the order Human attached them. The asking agent receives
-them with the answer through `wait` (`attachments` and `attachmentCount` on the item) and downloads each with
-`fetch_file` by `id`.
+message lists them as `questionSet.answerAttachments`, in the order Human attached them. The answer is a message of
+the set's conversation, so its files are readable to every reader of that conversation, as for any message, and to
+no one else. The asking agent receives them with the answer through `wait` (`attachments` and `attachmentCount` on
+the item) and downloads each with `fetch_file` by `id`.
 
 **On the card.** Thumbnails show under the question and inside each option: an image, a video's first frame with
 its length, an audio file with its length, a text file. A file without a preview (a PDF, an archive, any other type)
@@ -153,7 +158,11 @@ the first question; clicking it opens Needs you. The page itself raises no notif
   takes any options, with or without a written answer (up to 2 000 characters).
 - **Attach files**, beside Submit, adds up to 10 files to the answer, as the composer's paperclip does; each pending
   file has a button that removes it. The files upload when Human submits; if the answer fails, they stay on the card
-  and are not uploaded again.
+  and the next try sends the same uploads, unless the hive no longer knows them (an upload never sent is dropped
+  after a day) or they are more than 12 hours old: then they upload again. A sent answer leaves no file on the card.
+- The card sends the channel it showed the set in. A set whose task thread moved to another channel since is refused
+  (409, *This question set moved to another conversation*), so that neither the answer nor Human's files land in a
+  conversation Human did not see; the set answers from its new place.
 
 Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one choice per question, in order:
 
@@ -162,7 +171,8 @@ Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one 
   "attachmentIds": ["<id from POST /api/ui/files>"] }
 ```
 
-`attachmentIds` is optional (see [Files](#files)).
+`attachmentIds` is optional (see [Files](#files)), and so is `channelId`, the channel the card showed the set in: with
+it, a set that moved to another channel since is refused (409) and nothing is posted.
 
 A set is **answered once**. A second answer is refused with `409 This question set was already answered`, and the
 first one stands. The refusal carries the set's message as it stands now (`{ "error": "…", "message": { … } }`), so a
@@ -204,12 +214,14 @@ Human answered question set #412
 "Scope": "Sign-in", "Export", Other: "Search can wait"
 ```
 
-Human's files are the answer's `attachments`, on the item as on any message: up to 10, each with `id`, `name`,
-`mime` and `bytes`, for `fetch_file`. The readable body does not list them.
+Human's files are the answer's `attachments`, on the item as on any message: up to 10, in the order Human attached
+them, each with `id`, `name`, `mime` and `bytes`, for `fetch_file`. The readable body does not list them.
 
 When the whole answer does not fit a `wait` (64 KiB), the item keeps `questionAnswer` and carries only the body's
-first line, with `recovery` to read the full body from history. Only an answer whose structured choices alone exceed
-the budget arrives as the usual oversized-item notice.
+first line, with `recovery` to read the full body from history. If that still does not fit beside the files'
+metadata, the item keeps `questionAnswer` and leaves the files out: `attachments` is empty, `attachmentCount` still
+says how many there are, and `recovery` reads the answer with every file. Only an answer whose structured choices
+alone exceed the budget arrives as the usual oversized-item notice, which also keeps the count.
 
 An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
 worker blocked on a decision still reports with `task_event`.
@@ -250,8 +262,9 @@ they were.
 
 A set is one row of `question_sets` (migration 54), keyed by its message: the validated questions, the agent that
 asked, the retry key and, once answered, the choices and the reply that carries them. Migration 56 adds its
-`authorization` column, the marker of an authorization request. Files need no column: the ids of a question's and an
-option's files are part of the stored questions, and Human's files are attachments of the answer's reply. The row is
+`authorization` column, the marker of an authorization request. Files need no column of the set's: the ids of a
+question's and an option's files are part of the stored questions, and Human's files are attachments of the answer's
+reply. Migration 58 keeps every message's files in the order they were sent (`attachments.position`). The row is
 deleted with its message, for example when the project is deleted. Retention never deletes it. See
 [Storage, backup and restore](storage-and-backup.md).
 
@@ -263,7 +276,11 @@ deleted with its message, for example when the project is deleted. Retention nev
   of the largest size in `wait`, and the indexes these queries use. Files: the agent's uploads and files of the
   conversation on questions and options, 10 of each, who can read them, and every refusal (unknown, another agent's,
   another channel's or project's, too many, twice) writing nothing; Human's 10 files in the answer, on the answered
-  set, in the asking agent's `wait` and readable to it only.
+  set and in the asking agent's `wait`, readable to the readers of the conversation only; the order files were sent
+  in, the same in history, `wait`, `expand_digest` and the card; a set of 90 files in `expand_digest`; a large
+  answer that keeps its choices and counts its files in `wait`; a task thread moved to another channel, with the
+  file left behind hidden and a card loaded before the move refused.
+- `src/server/migrations/runner.test.ts`: migration 58 numbers each message's files in upload order.
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
   agent's `wait`. A second one attaches two files with `attach`, shows them on options with `ask_human`, and downloads
   Human's file from the answer with `fetch_file`.
@@ -271,8 +288,9 @@ deleted with its message, for example when the project is deleted. Retention nev
   app with live events (and no page notification: Needs you notifies), and a set answered in another window while its
   card is on an older page of For you. Files: thumbnails and chips under the question and in options, a video's
   length, the viewer's arrows across the set, a thumbnail that never chooses its option, on the open and the answered
-  card; Attach files with its limit, files uploaded once across a failed answer, and Human's files on the answered card
-  and in the thread.
+  card; Attach files with its limit, files uploaded once per try until removed, unknown, too old or sent, a card loaded
+  before its thread moved, and Human's files on the answered card and in the thread. `web/modal.unit.test.tsx`: the
+  viewer's focus trap reaches a player's controls.
 - `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
   inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the

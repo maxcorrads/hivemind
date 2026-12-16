@@ -127,7 +127,10 @@ Call MCP `expand_digest` with the item's `expand` object, or POST it to
 The read-only response has `{messages, hasMore, nextAfterSeq}`. If `hasMore`, keep the
 same channel/ID list and pass `afterSeq: nextAfterSeq` (CLI `--after`). An empty final
 page has `hasMore: false` and `nextAfterSeq: null`. Messages are ordered by sequence,
-with up to eight originals and 64 KiB serialized per page, including MCP escaping.
+with up to eight originals and 64 KiB serialized per page, including MCP escaping. Each
+message lists its files in the order they were sent. One whose files do not all fit lists
+the first ones, with `attachmentCount` for all of them and `recovery` to read them from
+history; `wait` does the same for an item whose files it leaves out.
 Attachments are metadata only; file bytes require an explicit fetch. No reaction rosters.
 
 Expansion verifies current project/channel access and all requested IDs, accepts up
