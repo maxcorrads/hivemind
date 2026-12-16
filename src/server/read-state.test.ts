@@ -5,7 +5,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import type { Agent, Message, MessageEventType } from "../shared/types.ts";
-import type { ActivityItem, ActivityPage, ReadSnapshot } from "../shared/read-state.ts";
+import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
@@ -585,4 +585,43 @@ test("an archived channel leaves the unread counts and For you, and comes back w
   const back = f.hive.reads.readSnapshot(f.human);
   assert.ok((back.unread[side.id] ?? 0) >= 1, "Mark all read left the archived channel's mail as it was");
   assert.ok(back.mentions.some((m) => m.id === mention.id));
+});
+
+test("archiving moves the read revision; an archived channel has no jump, no divider and only read Activity entries (#461)", (t) => {
+  const f = fixture(t);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const mention = f.post("@Human look here", null, f.brain, side.id);
+  const before = f.hive.reads.readSnapshot(f.human);
+  assert.equal(f.hive.reads.latestUnread(f.human, side.id)?.seq, mention.seq);
+  f.hive.archives.setArchived(f.human, side.id, true);
+  const archived = f.hive.reads.readSnapshot(f.human);
+  assert.ok(archived.readRevision > before.readRevision, "the counts change without a message, so the revision moves");
+  assert.equal(f.hive.reads.latestUnread(f.human, side.id), null);
+  assert.equal(f.hive.reads.latestUnread(f.human, side.id, true), null);
+  assert.equal(f.hive.reads.firstUnreadSeq(f.human, side.id), null);
+  const entry = f.hive.reads.activity(f.human, { unreadOnly: false }).items.find((item) => item.message.id === mention.id);
+  assert.equal(entry?.read, true, "Activity lists it, but nothing in an archived channel counts as unread");
+  assert.equal(f.hive.reads.activityItem(f.human, mention)?.read, true, "so the Unread tab never receives it live");
+  f.hive.archives.setArchived(f.human, side.id, false);
+  const back = f.hive.reads.readSnapshot(f.human);
+  assert.ok(back.readRevision > archived.readRevision);
+  assert.equal(f.hive.reads.latestUnread(f.human, side.id)?.seq, mention.seq);
+});
+
+test("Human's read changes are announced with their stamp, after commit; agents' own reads are not", (t) => {
+  const f = fixture(t);
+  const events: ReadStamp[] = [];
+  f.hive.bus.on("read-state", (stamp) => events.push(stamp));
+  const root = f.post("a root"), mention = f.post();
+  f.hive.reads.markMessagesRead(f.human, f.room.id, [root.seq]);
+  f.hive.reads.markUnreadFrom(f.human, f.room.id, root.seq);
+  f.hive.reads.markRead(f.human, f.room.id, mention.seq);
+  f.hive.reads.markMentionsSeen(f.human, f.first.id);
+  f.hive.reads.setMuted(f.human, f.room.id, true);
+  const now = f.hive.reads.readSnapshot(f.human);
+  assert.deepEqual(events.at(-1), { readInstance: now.readInstance, readRevision: now.readRevision, readSeq: now.readSeq });
+  f.hive.reads.markMessagesRead(f.brain, f.room.id, [root.seq]);
+  f.hive.reads.markRead(f.brain, f.room.id, mention.seq);
+  assert.equal(events.length, 5);
+  for (let i = 1; i < events.length; i++) assert.ok(events[i]!.readRevision >= events[i - 1]!.readRevision);
 });

@@ -165,8 +165,12 @@ export const api = {
     req<ReadSnapshot>("/api/ui/read", {
       method: "POST", body: JSON.stringify({ channelId, threadId, messageSeqs }), signal,
     }),
+  /** Also answers where the channel's "New messages" divider now starts (`firstUnreadSeq`). */
   markUnread: (channelId: string, fromSeq: number) =>
-    req<ReadSnapshot>("/api/ui/unread", { method: "POST", body: JSON.stringify({ channelId, fromSeq }) }),
+    req<ReadSnapshot & { firstUnreadSeq?: number | null }>("/api/ui/unread", { method: "POST", body: JSON.stringify({ channelId, fromSeq }) }),
+  /** Which of these roots are settled task threads (task and job ended), drawn muted. */
+  settledThreads: (rootIds: string[], signal?: AbortSignal) =>
+    req<{ settledThreadIds: string[] }>("/api/ui/settled-threads", { method: "POST", body: JSON.stringify({ rootIds }), signal }),
   /** Mutes a channel for Human (no bold, no dot, only its For you number); answers with the read state. */
   setChannelMuted: (channel: string, muted: boolean) =>
     req<ReadSnapshot & { muted: boolean }>(`/api/ui/channels/${encodeURIComponent(channel)}/mute`, { method: muted ? "POST" : "DELETE" }),

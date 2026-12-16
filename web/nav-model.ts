@@ -103,7 +103,8 @@ export const SWITCHER_SHORTCUT = typeof navigator !== "undefined" && /Mac/.test(
 
 export type SwitchItem =
   | { key: string; kind: "project"; label: string; hint: string; project: Project }
-  | { key: string; kind: "channel" | "dm"; label: string; hint: string; channel: Channel; unread: number }
+  /** `forYou` and `bold` as the sidebar row shows them (channelMarks): a number, else a dot. */
+  | { key: string; kind: "channel" | "dm"; label: string; hint: string; channel: Channel; forYou: number; bold: boolean }
   | { key: string; kind: "agent"; label: string; hint: string; agent: Agent };
 
 const KIND_ORDER = { channel: 0, dm: 1, agent: 2, project: 3 } as const;
@@ -120,17 +121,17 @@ function score(label: string, q: string): number | null {
  * whole hive, best match first and the current project ahead of others. An
  * empty query lists the current project's conversations, unread first.
  */
-export function switcherItems(snap: Pick<Snapshot, "projects" | "channels" | "agents" | "unread" | "archivedChannelIds">,
+export function switcherItems(snap: Pick<Snapshot, "projects" | "channels" | "agents" | "unread" | "forYou" | "mutedChannelIds" | "archivedChannelIds">,
   query: string, currentProject: string, limit = 50): SwitchItem[] {
   const projectName = (slug: string | null) => snap.projects.find(project => project.slug === slug)?.name ?? slug ?? "";
   const archived = new Set(snap.archivedChannelIds ?? []);
   const withHuman = new Set(snap.channels.filter(isHumanDm).flatMap(channel => channel.memberIds));
   const items: Array<{ item: SwitchItem; home: boolean; recent: boolean }> = [];
   for (const channel of snap.channels) {
-    const dm = channel.type === "dm", unread = snap.unread[channel.id] ?? 0;
+    const dm = channel.type === "dm", { forYou, bold } = channelMarks(snap, channel.id);
     const hint = [projectName(channel.project), dm && !isHumanDm(channel) ? "between agents" : "",
       archived.has(channel.id) ? "archived" : ""].filter(Boolean).join(" · ");
-    items.push({ item: { key: `c:${channel.id}`, kind: dm ? "dm" : "channel", label: dm ? channel.name : `# ${channel.name}`, hint, channel, unread },
+    items.push({ item: { key: `c:${channel.id}`, kind: dm ? "dm" : "channel", label: dm ? channel.name : `# ${channel.name}`, hint, channel, forYou, bold },
       home: channel.project === currentProject, recent: !archived.has(channel.id) && (!dm || isHumanDm(channel)) });
   }
   for (const agent of snap.agents) {
@@ -145,9 +146,10 @@ export function switcherItems(snap: Pick<Snapshot, "projects" | "channels" | "ag
   const q = query.trim().toLowerCase().replace(/^#\s*/, "");
   const ranked = items.flatMap(({ item, home, recent }) => {
     if (!q) {
-      // Nothing typed: this project's live conversations (unread first), then the other projects.
+      // Nothing typed: this project's live conversations (those the sidebar marks first, so not a muted channel with
+      // nothing For you), then the other projects.
       if (item.kind === "project") return recent ? [{ item, rank: 2 }] : [];
-      return home && recent ? [{ item, rank: item.kind !== "agent" && item.unread ? 0 : 1 }] : [];
+      return home && recent ? [{ item, rank: item.kind !== "agent" && (item.forYou || item.bold) ? 0 : 1 }] : [];
     }
     const s = score(item.label.replace(/^# /, ""), q);
     return s === null ? [] : [{ item, rank: s * 2 + (home ? 0 : 1) }];

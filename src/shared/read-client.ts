@@ -16,6 +16,9 @@ export function createReadFence() {
   return {
     ticket: () => epoch,
     current: (ticket: number) => ticket === epoch,
+    /** A `read-state` event says the server moved past what this window accepted: fetch the read state again. */
+    behind: (stamp: Pick<ReadStamp, "readInstance" | "readRevision">) =>
+      !instance || instance !== stamp.readInstance || stamp.readRevision > revision,
     observe: (value: number) => { seq = Math.max(seq, value); },
     matches,
     accept: (stamp: ReadStamp, ticket: number) => {

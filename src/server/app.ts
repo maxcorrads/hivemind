@@ -367,7 +367,14 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/unread', async c => {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw);
     hive.reads.markUnreadFrom(human, String(body.channelId), body.fromSeq);
-    return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
+    // Where "New messages" now starts: a root that does not count (a settled task's) is passed over.
+    return c.json({ ok: true, ...hive.reads.readSnapshot(human), firstUnreadSeq: hive.reads.firstUnreadSeq(human, String(body.channelId)) });
+  });
+  // Which of the roots a channel shows are settled task threads, again after a task or job changed (drawn muted).
+  ui.post('/settled-threads', async c => {
+    hive.identity.getAgent('human');
+    const body = await requestJson(c.req.raw);
+    return c.json({ settledThreadIds: hive.reads.settledThreads(body.rootIds as string[]) });
   });
   ui.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(hive.identity.getAgent('human'), c.req.param('id')) }));

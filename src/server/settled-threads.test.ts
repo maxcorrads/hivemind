@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { MessageEventType } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
+import { listRows, readValue } from "./test-fixtures.ts";
 
 // A task thread whose task ended (and whose job, if any, is done) is settled: it no longer counts as unread
 // anywhere, except what names Human or asks a question, a blocker, a decision or action_required (#461).
@@ -38,8 +39,9 @@ function fixture(t: TestContext) {
   };
   /** Marks read every message of the thread except `keep`: the task's own events stay out of the counts below. */
   const readAllBut = (threadId: string, keep: { id: string }[]) => {
-    const seqs = (hive.db.prepare("SELECT seq, id FROM messages WHERE id = ? OR thread_id = ?").all(threadId, threadId) as
-      { seq: number; id: string }[]).filter((row) => !keep.some((m) => m.id === row.id)).map((row) => row.seq);
+    const thread = [...listRows(hive, "messages", { where: { id: threadId }, columns: ["seq", "id"] }),
+      ...listRows(hive, "messages", { where: { thread_id: threadId }, columns: ["seq", "id"] })] as { seq: number; id: string }[];
+    const seqs = thread.filter((row) => !keep.some((m) => m.id === row.id)).map((row) => row.seq);
     if (seqs.length) hive.reads.markMessagesRead(human, channel.id, seqs, threadId);
   };
   return { hive, human, project, brain, worker, channel, assign, event, finish, replies, readAllBut };
@@ -105,4 +107,113 @@ test("a finished task in a job settles only once its job is done", (t) => {
   assert.equal(f.hive.jobs.get(f.human, job.id).state, "done");
   assert.deepEqual(f.hive.reads.settledThreads([first.id, second.id]).sort(), [first.id, second.id].sort());
   assert.equal(f.hive.reads.readSnapshot(f.human).unread[f.channel.id], 0);
+});
+
+test("an untouched finished task counts nothing once settled: its own result and review are not asked of anyone", (t) => {
+  const f = fixture(t);
+  const task = f.assign();
+  f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "working on it", threadId: task.id, eventType: "progress" });
+  f.event(task.id, { type: "accept" });
+  f.event(task.id, { type: "result", result: { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+  const before = f.hive.reads.readSnapshot(f.human);
+  assert.equal(before.unread[f.channel.id], 4, "assignment, progress, acceptance and result are unread while the task runs");
+  f.event(task.id, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] }, f.brain);
+  const after = f.hive.reads.readSnapshot(f.human);
+  assert.equal(after.unread[f.channel.id], 0, "the result (action_required) and review (decision) settle with the task");
+  assert.ok(after.readRevision > before.readRevision, "settling moves the read revision");
+  assert.equal(f.hive.reads.latestUnread(f.human, f.channel.id), null);
+  assert.equal(f.hive.reads.firstUnreadSeq(f.human, f.channel.id), null);
+});
+
+test("once Human took part, a settled task keeps an agent's question For you, but not its review or its chat (#461)", (t) => {
+  const f = fixture(t);
+  const task = f.assign();
+  f.hive.messages.postMessage(f.human, { channel: f.channel.id, body: "Following this one", threadId: task.id });
+  f.event(task.id, { type: "accept" });
+  const question = f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "which value?", threadId: task.id, eventType: "question" });
+  const chat = f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "a thought", threadId: task.id });
+  f.event(task.id, { type: "result", result: { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+  const running = f.hive.reads.readSnapshot(f.human);
+  assert.equal(running.forYou?.[f.channel.id], 2, "the question and the result ask for Human while the task runs");
+  f.event(task.id, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] }, f.brain);
+  const settled = f.hive.reads.readSnapshot(f.human);
+  assert.deepEqual([settled.unread[f.channel.id], settled.forYou?.[f.channel.id]], [1, 1], "only the question still counts");
+  assert.deepEqual(settled.mentions.map((m) => m.id), [question.id]);
+  // Activity agrees with the counts: an untyped reply (event type NULL) in the settled thread is read, not unread.
+  const activity = f.hive.reads.activity(f.human, { projectId: f.project.id, unreadOnly: false }).items;
+  const entry = (id: string) => activity.find((item) => item.message.id === id);
+  assert.deepEqual([entry(chat.id)?.reason, entry(chat.id)?.read], ["update", true]);
+  assert.deepEqual([entry(question.id)?.reason, entry(question.id)?.read], ["thread", false]);
+  assert.ok(activity.filter((item) => item.message.id !== question.id).every((item) => item.read));
+});
+
+test("a rejected task settles; revised, it counts again, and each change moves the read revision", (t) => {
+  const f = fixture(t);
+  const task = f.assign();
+  f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "looking" , threadId: task.id });
+  const open = f.hive.reads.readSnapshot(f.human);
+  assert.equal(open.unread[f.channel.id], 2);
+  f.event(task.id, { type: "reject", reason: "Out of scope" });
+  const rejected = f.hive.reads.readSnapshot(f.human);
+  assert.equal(rejected.unread[f.channel.id], 0, "the rejection (a blocker) settles with its task");
+  f.event(task.id, { type: "revise", reason: "Narrower scope", worker: f.worker.name,
+    contract: { objective: "Report one value", scope: ["fixture only"], nonGoals: [], acceptanceCriteria: ["Reported"], dependencies: [], evidenceSeqs: [] } },
+  f.brain);
+  const reopened = f.hive.reads.readSnapshot(f.human);
+  assert.equal(f.hive.tasks.get(f.human, task.id).state, "sent");
+  assert.equal(reopened.unread[f.channel.id], 4, "the reopened thread's messages count again");
+  assert.ok(rejected.readRevision > open.readRevision && reopened.readRevision > rejected.readRevision);
+  assert.deepEqual(f.hive.reads.settledThreads([task.id]), []);
+});
+
+test("joining an active job unsettles a finished task at a new read revision, so an older read state cannot win", (t) => {
+  const f = fixture(t);
+  const finished = f.assign(), other = f.assign();
+  f.finish(finished.id);
+  f.readAllBut(other.id, []);
+  const settled = f.hive.reads.readSnapshot(f.human);
+  assert.equal(settled.unread[f.channel.id], 0);
+  const dm = f.hive.channels.openDm(f.brain, f.human.name);
+  const origin = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Build my request" });
+  const job = f.hive.jobs.event(f.brain, { requestId: randomUUID(), type: "open", title: "Human request", originMessageId: origin.id });
+  f.hive.jobs.attach(f.brain, other.id, job.id);
+  f.hive.jobs.attach(f.brain, finished.id, job.id);
+  const joined = f.hive.reads.readSnapshot(f.human);
+  assert.ok(joined.unread[f.channel.id]! > 0, "its job still has work: the finished task's thread counts again");
+  assert.ok(joined.readRevision > settled.readRevision, "the same counts never come back at the same stamp");
+  f.finish(other.id);
+  const done = f.hive.reads.readSnapshot(f.human);
+  assert.equal(f.hive.jobs.get(f.human, job.id).state, "done");
+  assert.ok(done.readRevision > joined.readRevision);
+  f.readAllBut(other.id, []);
+  assert.equal(f.hive.reads.readSnapshot(f.human).unread[f.channel.id], 0);
+});
+
+test("a reply posted under a reply joins its root's thread, so it settles with the task (#461)", (t) => {
+  const f = fixture(t);
+  const task = f.assign();
+  const reply = f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "first", threadId: task.id });
+  const nested = f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "progress under a reply", threadId: reply.id, eventType: "progress" });
+  assert.equal(nested.threadId, task.id);
+  assert.equal(readValue(f.hive, "messages", "thread_id", { id: nested.id }), task.id);
+  f.finish(task.id);
+  assert.equal(f.hive.reads.readSnapshot(f.human).unread[f.channel.id], 0);
+  assert.throws(() => f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "x", threadId: "no-such-message" }), /Thread not in this channel/);
+});
+
+test("mark unread answers where the divider now starts, passing over settled roots; settled roots are asked by id", async (t) => {
+  const f = fixture(t), app = createApp(f.hive);
+  const task = f.assign();
+  f.finish(task.id);
+  const root = f.hive.messages.postMessage(f.brain, { channel: f.channel.id, body: "an ordinary root" });
+  const taskSeq = readValue(f.hive, "messages", "seq", { id: task.id }) as number;
+  f.hive.reads.markRead(f.human, f.channel.id, root.seq);
+  const post = (path: string, body: unknown) => app.request(`/api/ui/${path}`, { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const unread = await (await post("unread", { channelId: f.channel.id, fromSeq: taskSeq })).json() as { firstUnreadSeq: number | null };
+  assert.equal(unread.firstUnreadSeq, root.seq, "the settled task's root is not where New messages starts");
+  const settled = await (await post("settled-threads", { rootIds: [task.id, root.id] })).json() as { settledThreadIds: string[] };
+  assert.deepEqual(settled.settledThreadIds, [task.id]);
+  assert.equal((await post("settled-threads", { rootIds: "x" })).status, 400);
+  assert.equal((await post("settled-threads", { rootIds: Array(501).fill("x") })).status, 400);
 });

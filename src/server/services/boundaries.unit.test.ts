@@ -93,6 +93,7 @@ const CROSS_DOMAIN_EXCEPTIONS: Record<string, string> = {
   // The unread predicate leaves out settled task threads (task ended, job done) in the statement it counts with.
   "read-state.ts task_records": "unread: whether a message's thread is a task that ended",
   "read-state.ts jobs": "unread: whether that task's job is done",
+  "read-state.ts channel_archives": "unread: an archived channel's messages do not count",
 };
 
 const SQL_TABLE = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-z_][a-z0-9_]*)\b/g;

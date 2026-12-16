@@ -29,11 +29,20 @@ export class ReadService {
     return this.deps.channels.listChannels(actor).filter((channel) => !archived.has(channel.id));
   }
 
+  /**
+   * After Human's read state changed: `read-state` carries the new stamp, so other windows (and the Dock) fetch theirs.
+   * Emitted after commit; agents' own reads announce nothing.
+   */
+  private changed(actor: Agent) {
+    if (actor.id === HUMAN_ID) this.deps.bus.emit("read-state", this.deps.readState.stamp());
+  }
+
   markRead(actor: Agent, channelId: string, seq: number) {
     this.db.prepare(
       `INSERT INTO reads (agent_id, channel_id, last_read_seq) VALUES (?, ?, ?)
        ON CONFLICT(agent_id, channel_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)`,
     ).run(actor.id, channelId, seq);
+    this.changed(actor);
   }
 
   readsFor(actor: Agent): Record<string, number> {
@@ -68,6 +77,7 @@ export class ReadService {
     if (channel.type === "dm") throw new HiveError(400, "Direct messages cannot be muted");
     this.deps.readState.setMuted(actor.id, channel.id, muted);
     this.deps.bus.emit("channel-mute", { channelId: channel.id, muted });
+    this.changed(actor);
     return { ...this.readSnapshot(actor), muted };
   }
 
@@ -83,6 +93,7 @@ export class ReadService {
       if (!root || root.channel_id !== channel.id || root.thread_id !== null) throw new HiveError(400, "Thread must be a root in the selected channel");
     }
     this.deps.readState.markMessages(actor.id, channel.id, seqs, threadId);
+    this.changed(actor);
   }
 
   /** Oldest unread root message of the channel, for the UI's "New messages" divider; null when all are read. */
@@ -117,10 +128,12 @@ export class ReadService {
       this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
         (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actor.id, channel.id, fromSeq);
     });
+    this.changed(actor);
   }
 
   markMentionsSeen(actor: Agent, projectId?: string) {
     this.deps.readState.markMentions(actor.id, this.unreadChannels(actor).map((channel) => channel.id), projectId);
+    this.changed(actor);
   }
 
   mentionInbox(actor: Agent, limit = 30, beforeSeq?: number, projectId?: string): MentionPage {

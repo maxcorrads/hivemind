@@ -1,5 +1,5 @@
 import { Archive, ArchiveRestore, Hash, Lock, UserPlus } from "lucide-react";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { ChannelTaskPage } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, ThreadStatus } from "../src/shared/types.ts";
 import { agentRuntime } from "./agent-runtime.ts";
@@ -34,7 +34,7 @@ export type ChannelTab = "messages" | "tasks" | "terminal";
  * running session) and, on Messages, the message stream and composer.
  */
 export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
-  go, onReopenThread, channelTick, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
+  go, onReopenThread, channelTick, settledTick = 0, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
   unreadTarget?: UnreadTarget | null;
@@ -52,12 +52,17 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   onReopenThread?: (channelId: string, threadId: string) => void;
   /** Bumps when this channel's tasks may have changed; the Tasks tab reloads. */
   channelTick: number;
+  /** Bumps when any task or job changed: the shown roots are asked again whether they are settled. */
+  settledTick?: number;
   onInvite: () => void;
   compose: ReturnType<typeof useSend>;
   draftInsert?: { token: string; text: string } | null;
   onDraftInserted?: (token: string) => void;
-  /** Marks root messages from `seq` on unread for the Human and refreshes the read state. */
-  onMarkUnread: (channelId: string, seq: number) => Promise<void>;
+  /**
+   * Marks root messages from `seq` on unread for the Human and refreshes the read state. Resolves with where the
+   * server puts the "New messages" divider now (undefined from a server that does not say).
+   */
+  onMarkUnread: (channelId: string, seq: number) => Promise<number | null | undefined>;
   setErr: (error: string) => void;
   /** Phones only: leaves the full-screen channel for the list it was opened from. */
   onBack: () => void;
@@ -66,6 +71,19 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const loaded = pane?.channel.id === channelId;
   const statuses = useMemo(() => new Map<string, ThreadStatus | null>((pane?.threads ?? []).map((t) => [t.id, t.status])), [pane?.threads]);
   const settled = useMemo(() => new Set(pane?.settledThreadIds ?? []), [pane?.settledThreadIds]);
+  // A task or job changed (here or in a sibling channel): ask again which of the shown roots are settled.
+  const shownRoots = loaded ? pane.messages.map((message) => message.id) : null;
+  const shownKey = shownRoots?.join(",");
+  useEffect(() => {
+    if (!settledTick || !shownRoots?.length) return;
+    const controller = new AbortController(), roots = shownRoots.slice(-500), asked = new Set(roots);
+    api.settledThreads(roots, controller.signal).then(({ settledThreadIds }) => {
+      if (controller.signal.aborted) return;
+      setPane((current) => current?.channel.id === channelId ? { ...current,
+        settledThreadIds: [...(current.settledThreadIds ?? []).filter((id) => !asked.has(id)), ...settledThreadIds] } : current);
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, [settledTick, channelId, shownKey]);
   const firstUnreadSeq = loaded ? pane.firstUnreadSeq ?? null : null;
   const messages = loaded ? pane.messages : NO_MESSAGES;
   const rows = useMemo(() => streamRows(messages, { firstUnreadSeq }), [messages, firstUnreadSeq]);
@@ -75,9 +93,13 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const reopenThreadRef = useRef(onReopenThread);
   reopenThreadRef.current = onReopenThread;
   // Stable across renders so memoized rows keep their props: the divider moves here at once, the server follows.
+  // The divider moves at once, then to where the server puts it: a settled task's root does not count as unread.
   const markUnread = useCallback((m: Message) => {
-    setPane((current) => current?.channel.id === m.channelId ? { ...current, firstUnreadSeq: m.seq } : current);
-    markUnreadRef.current(m.channelId, m.seq).catch((error) => setErr(String(error)));
+    const place = (seq: number | null) =>
+      setPane((current) => current?.channel.id === m.channelId ? { ...current, firstUnreadSeq: seq } : current);
+    place(m.seq);
+    markUnreadRef.current(m.channelId, m.seq).then((first) => { if (first !== undefined) place(first); })
+      .catch((error) => setErr(String(error)));
   }, [setPane, setErr]);
   const onThread = useCallback((m: Message, button: HTMLElement) => {
     const stream = channelStream.current;

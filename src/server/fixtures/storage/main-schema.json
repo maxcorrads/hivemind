@@ -523,6 +523,18 @@
  },
  {
   "type": "trigger",
+  "name": "ui_read_channel_archives_delete",
+  "tbl": "channel_archives",
+  "sql": "CREATE TRIGGER ui_read_channel_archives_delete AFTER DELETE ON channel_archives BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
+  "name": "ui_read_channel_archives_insert",
+  "tbl": "channel_archives",
+  "sql": "CREATE TRIGGER ui_read_channel_archives_insert AFTER INSERT ON channel_archives BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
   "name": "ui_read_channel_mutes_delete",
   "tbl": "channel_mutes",
   "sql": "CREATE TRIGGER ui_read_channel_mutes_delete AFTER DELETE ON channel_mutes BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
@@ -538,6 +550,12 @@
   "name": "ui_read_channels_delete",
   "tbl": "channels",
   "sql": "CREATE TRIGGER ui_read_channels_delete AFTER DELETE ON channels BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
+  "name": "ui_read_jobs_settlement",
+  "tbl": "jobs",
+  "sql": "CREATE TRIGGER ui_read_jobs_settlement AFTER UPDATE OF state ON jobs WHEN (OLD.state IN ('done', 'cancelled')) IS NOT (NEW.state IN ('done', 'cancelled')) BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",
@@ -580,6 +598,12 @@
   "name": "ui_read_reads_update",
   "tbl": "reads",
   "sql": "CREATE TRIGGER ui_read_reads_update AFTER UPDATE ON reads BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
+  "name": "ui_read_task_records_settlement",
+  "tbl": "task_records",
+  "sql": "CREATE TRIGGER ui_read_task_records_settlement AFTER UPDATE OF snapshot, job_id ON task_records WHEN (json_extract(OLD.snapshot, '$.state') IN ('accepted_complete', 'rejected', 'cancelled')) IS NOT (json_extract(NEW.snapshot, '$.state') IN ('accepted_complete', 'rejected', 'cancelled')) OR OLD.job_id IS NOT NEW.job_id BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",

@@ -34,6 +34,14 @@ export function mergeActivity(loaded: ActivityItem[], fresh: ActivityItem[]): Ac
   return newestFirst([...byId.values()]);
 }
 
+/**
+ * Whether "Mark all read" in `project` marked `item`, as the server does: a For you entry of that project outside an
+ * archived channel. Thread updates (not For you) and archived channels' entries keep their read state.
+ */
+export function markedByMarkAllRead(item: ActivityItem, project: string, archived: ReadonlySet<string>) {
+  return item.project === project && countsForYou(item.reason) && !archived.has(item.message.channelId);
+}
+
 /** Adds a realtime entry when the view shows it; the same list otherwise. Unread shows only what counts as For you. */
 export function receiveActivity(items: ActivityItem[], view: ActivityView, item: ActivityItem): ActivityItem[] {
   if (item.project !== view.project || (view.unreadOnly && (item.read || !countsForYou(item.reason)))) return items;

@@ -194,34 +194,37 @@ struct BridgeOutboxTests {
 }
 
 struct BadgeAggregatorTests {
-  @Test func showsTheHighestOpenWindow() {
+  @Test func showsTheLatestReport() {
     var badge = BadgeAggregator<String>()
     #expect(badge.count == 0)
     badge.set(3, for: "a")
-    badge.set(0, for: "b")
     #expect(badge.count == 3)
+    // Window b read the messages: its newer report replaces a's count.
+    badge.set(0, for: "b")
+    #expect(badge.count == 0)
     badge.set(-2, for: "a")
     #expect(badge.count == 0)
     badge.set(5, for: "b")
     badge.remove("b")
+    #expect(badge.count == 0, "a's latest report stands")
+    badge.remove("a")
     #expect(badge.count == 0)
     #expect(dockBadgeLabel(count: badge.count) == nil)
   }
 
-  @Test func showsADotWhileAnyWindowHasOtherUnreadMessages() {
+  @Test func showsADotUntilANewerReportHasNone() {
     var badge = BadgeAggregator<String>()
     badge.set(0, unread: true, for: "a")
-    badge.set(0, for: "b")
     #expect(badge.unread)
     #expect(badge.label == "•")
     badge.set(2, unread: true, for: "b")
     #expect(badge.label == "2")
+    // Another window read everything: no stale dot or count is left behind.
     badge.set(0, for: "a")
-    badge.set(0, for: "b")
     #expect(!badge.unread)
     #expect(badge.label == nil)
-    badge.set(0, unread: true, for: "a")
-    badge.remove("a")
+    badge.set(0, unread: true, for: "b")
+    badge.remove("b")
     #expect(badge.label == nil)
   }
 }

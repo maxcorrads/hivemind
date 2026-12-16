@@ -48,6 +48,16 @@ test("reconnect/deletion reset permits a new instance but rejects even a newer o
   assert.equal(fence.matches(stamp(1, 4, "restarted"), next), false);
 });
 
+test("a read-state event is behind only when the server moved past the accepted read state (#461)", () => {
+  const fence = createReadFence();
+  assert.equal(fence.behind(stamp(1)), true, "nothing accepted yet");
+  assert.equal(fence.accept(stamp(3), fence.ticket()), true);
+  assert.equal(fence.behind(stamp(3)), false, "this window's own change");
+  assert.equal(fence.behind(stamp(2)), false);
+  assert.equal(fence.behind(stamp(4)), true, "another window read something");
+  assert.equal(fence.behind(stamp(3, 10, "restarted")), true, "a restarted server");
+});
+
 test("read-state projection cannot overwrite roster, selection or messages in a global snapshot", () => {
   const snapshot = { ...stamp(), unread: { a: 2 }, mentions: [], mentionsHasMore: false, mentionCounts: { project: 1 }, agents: ["old"] };
   const fields = readFields(snapshot as ReadSnapshot);

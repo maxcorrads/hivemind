@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ActivityItem, ActivityReason } from "../src/shared/read-state.ts";
 import type { Message } from "../src/shared/types.ts";
-import { filterReasons, mergeActivity, receiveActivity, updateActivity } from "./activity.ts";
+import { filterReasons, markedByMarkAllRead, mergeActivity, receiveActivity, updateActivity } from "./activity.ts";
 
 const item = (id: string, seq: number, fields: { reason?: ActivityReason; read?: boolean; project?: string } = {}): ActivityItem => ({
   message: { id, seq, channelId: "general", threadId: null } as Message,
@@ -28,6 +28,17 @@ test("a realtime entry is added newest first only where the view shows it", () =
   assert.equal(receiveActivity(loaded, { ...activity, unreadOnly: true }, item("u", 9, { reason: "update" })), loaded);
   const threads = { ...activity, reasons: filterReasons("thread") };
   assert.deepEqual(ids(receiveActivity(loaded, threads, item("u", 9, { reason: "update" }))), ["u", "b", "a"]);
+});
+
+test("Mark all read marks what the server marks: this project's For you entries outside archived channels (#461)", () => {
+  const archived = new Set(["old"]);
+  const marked = (fields: Parameters<typeof item>[2], channelId = "general") =>
+    markedByMarkAllRead({ ...item("x", 1, fields), message: { ...item("x", 1).message, channelId } }, "acme", archived);
+  assert.equal(marked({ reason: "mention" }), true);
+  assert.equal(marked({ reason: "thread" }), true);
+  assert.equal(marked({ reason: "update" }), false, "a thread update stays unread");
+  assert.equal(marked({ reason: "mention" }, "old"), false, "an archived channel's entry keeps its state");
+  assert.equal(marked({ reason: "direct", project: "other" }), false);
 });
 
 test("merging the newest page keeps older loaded pages and takes fresher read state", () => {

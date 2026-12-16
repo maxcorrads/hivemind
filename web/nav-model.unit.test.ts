@@ -82,6 +82,20 @@ test("switcher lists the current project's live conversations when empty and ran
   assert.deepEqual(switcherItems(snap, "(", "alpha"), [], "regex characters are literal");
 });
 
+test("the switcher marks and ranks conversations as the sidebar does: For you numbered, muted channels not first (#461)", () => {
+  const reads = { ...snap, unread: { gen: 2, "dm-ada": 1 }, forYou: { "dm-ada": 1 }, mutedChannelIds: ["gen"] };
+  const empty = switcherItems(reads, "", "alpha");
+  assert.deepEqual(empty.map(item => item.label), ["Ada", "# general", "Beta"], "a muted channel with nothing For you ranks after marked ones");
+  const marks = (label: string) => {
+    const item = empty.find(entry => entry.label === label)!;
+    return item.kind === "channel" || item.kind === "dm" ? [item.forYou, item.bold] : null;
+  };
+  assert.deepEqual(marks("Ada"), [1, true]);
+  assert.deepEqual(marks("# general"), [0, false]);
+  const plain = switcherItems({ ...reads, mutedChannelIds: [] }, "", "alpha");
+  assert.deepEqual(plain.map(item => item.label), ["# general", "Ada", "Beta"], "a dotted channel ranks with the numbered ones");
+});
+
 test("desktop notices cover mentions and Human DMs only, and leave question sets to Needs you", () => {
   const message = (extra: Partial<Message>): Message => ({ id: "m", seq: 1, channelId: "gen", threadId: null, authorId: "ada",
     authorName: "Ada", authorRole: "brain", body: "hello", kind: "chat", control: null, mentions: [], createdAt: 0, ...extra });

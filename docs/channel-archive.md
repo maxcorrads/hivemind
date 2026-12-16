@@ -38,8 +38,10 @@ or thread. Manual collapse is preserved through ordinary live updates; a new sea
 or archived-channel selection reveals the relevant entry again.
 
 The sidebar section itself is navigation only: history and access are unchanged.
-Archived channels leave the unread counts and For you until they are unarchived
-(see [Unread navigation](unread-navigation.md)). Expanding the section does not mark
+Archived channels leave the unread counts and For you until they are unarchived;
+their messages count as unread nowhere, not even as a jump target or the "New
+messages" divider, and Activity lists their entries as read (see
+[Unread navigation](unread-navigation.md#archived-channels-and-other-windows)). Expanding the section does not mark
 messages read; opening a channel uses the usual visible-message read tracking.
 Reading or receiving a message in an archived channel does not unarchive it.
 

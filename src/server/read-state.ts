@@ -38,9 +38,11 @@ const ATTENTION = quoted(ATTENTION_EVENT_TYPES);
 const FINISHED_TASK = quoted(["accepted_complete", "rejected", "cancelled"]);
 const ENDED_JOB = quoted(["done", "cancelled"]);
 
-/** `m` names (mentions) or addresses (recipients) the reader. */
-const names = (actorId: string) => sql`(EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ${actorId})
-  OR EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId}))`;
+/** `m` names (mentions) or addresses (recipients) the reader. An empty list (most messages) is never parsed. */
+const names = (actorId: string) => sql`((m.mentions != '[]' AND EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ${actorId}))
+  OR (m.recipients != '[]' AND EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})))`;
+/** `m` asks something: a question, blocker, decision or action_required. Untyped messages (NULL) do not: never NULL. */
+const asks = sql`COALESCE(m.event_type IN (${ATTENTION}), 0)`;
 
 /**
  * The thread rooted at `root` is a settled task thread: its task ended (accepted, rejected or cancelled) and so did
@@ -51,21 +53,26 @@ const settledTask = (root: string) => sql`EXISTS (SELECT 1 FROM task_records t I
     AND (t.job_id IS NULL OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = t.job_id AND j.state IN (${ENDED_JOB}))))`;
 
 /**
- * The single unread predicate, over `m` with the reader's cursor `r` and receipt `seen` joined: someone else's
- * message after the cursor and without a receipt, unless it is in a settled task thread. There only a message that
- * names the reader or asks something (ATTENTION_EVENT_TYPES) still counts. The channel counts (bold and dot), For
- * you, the Unread tab, "Mark all read", the jump to the latest unread and the "New messages" divider all use it.
+ * The single unread predicate, over `m` with the reader's cursor `r`, receipt `seen` and the channel's archive `a`
+ * joined (see `scope`): someone else's message after the cursor, without a receipt, in a channel that is not
+ * archived, and not in a settled task thread. There only a message that names the reader, or one that asks something
+ * and is not the task's own lifecycle event (its result, review or cancellation), still counts. The channel counts
+ * (bold and dot), For you, the Unread tab, "Mark all read", Activity's read flags, the jump to the latest unread and
+ * the "New messages" divider all use it. Never NULL, so it and its negation always disagree.
  */
 const unread = (actorId: string) => sql`m.author_id != ${actorId} AND m.seq > COALESCE(r.last_read_seq, 0)
-  AND seen.message_id IS NULL
-  AND (m.event_type IN (${ATTENTION}) OR NOT ${settledTask("COALESCE(m.thread_id, m.id)")} OR ${names(actorId)})`;
+  AND seen.message_id IS NULL AND a.channel_id IS NULL
+  AND (NOT ${settledTask("COALESCE(m.thread_id, m.id)")} OR ${names(actorId)}
+    OR (${asks} AND NOT EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id)))`;
 
 /**
- * The visible channels' messages with the reader's cursor and receipts. Channels first, so each channel's messages
- * are read from its cursor on (`idx_messages_unread_cover`, which carries every column the predicates ask).
+ * The visible channels' messages with the reader's cursor, archive state and receipts. Channels first, so each
+ * channel's messages are read from its cursor on (`idx_messages_unread_cover`, which carries every column the
+ * predicates ask).
  */
 const scope = (actorId: string, channelIds: readonly string[], fromCursor = true) => sql`FROM channels c
   LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+  LEFT JOIN channel_archives a ON a.channel_id = c.id
   JOIN messages m ON m.channel_id = c.id
     ${fromCursor ? raw("AND m.seq > COALESCE(r.last_read_seq, 0)") : raw("")}
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
@@ -106,19 +113,20 @@ export class ReadState {
    * never For you. In a thread the reader took part in (started it or replied before),
    * only a question, blocker, decision or action_required is For you (`thread`); with
    * `updates`, Activity also lists the thread's other replies as `update`, which no
-   * count includes.
+   * count includes. Participation is probed once per reply.
    */
   private reason(actorId: string, updates = false) {
     const followed = sql`(EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ${actorId})
       OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ${actorId} AND p.seq < m.seq))`;
     return sql`CASE
       WHEN m.author_id = ${actorId} THEN NULL
-      WHEN EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})
+      WHEN m.recipients != '[]' AND EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})
         AND EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id) THEN 'task'
       WHEN c.type = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ${actorId}) THEN 'direct'
       WHEN ${names(actorId)} THEN 'mention'
-      WHEN m.thread_id IS NOT NULL AND m.event_type IN (${ATTENTION}) AND ${followed} THEN 'thread'
-      ${updates ? sql`WHEN m.thread_id IS NOT NULL AND ${followed} THEN 'update'` : raw("")}
+      ${updates
+        ? sql`WHEN m.thread_id IS NOT NULL AND ${followed} THEN CASE WHEN ${asks} THEN 'thread' ELSE 'update' END`
+        : sql`WHEN m.thread_id IS NOT NULL AND ${asks} AND ${followed} THEN 'thread'`}
     END`;
   }
 
@@ -132,19 +140,27 @@ export class ReadState {
     if (options.messageId !== undefined) filters.push(sql`m.id = ${options.messageId}`);
     const where = filters.reduce((all, filter) => sql`${all} AND ${filter}`, raw(""));
     const reasons = options.reasons?.length ? sql` AND reason IN (${inList(options.reasons)})` : raw("");
-    return sql`SELECT * FROM (SELECT m.id, m.seq, m.channel_id, m.thread_id, c.project_id, ${this.reason(actorId, !unreadOnly)} AS reason,
-        NOT (${unread(actorId)}) AS read
+    return sql`SELECT * FROM (SELECT m.id, m.seq, m.channel_id, m.thread_id, c.project_id, ${this.reason(actorId, !unreadOnly)} AS reason
       ${scope(actorId, channelIds, unreadOnly)} ${where}) WHERE reason IS NOT NULL${reasons}`;
   }
 
-  /** One newest-first page of For you (only unread rows unless `unreadOnly` is false). */
+  /**
+   * One newest-first page of For you (only unread rows unless `unreadOnly` is false). The read flag is the unread
+   * predicate's negation, worked out for the page's rows only.
+   */
   feed(actorId: string, channelIds: string[], options: FeedOptions = {}) {
     const beforeSeq = options.beforeSeq, limit = options.limit ?? 30;
     if (beforeSeq !== undefined && (!Number.isSafeInteger(beforeSeq) || beforeSeq < 1)) {
       throw new HiveError(400, "beforeSeq must be a positive safe integer");
     }
     const cap = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.trunc(limit))) : 30;
-    const rows = this.all<FeedRow>(sql`${this.forYou(actorId, channelIds, options)} ORDER BY seq DESC LIMIT ${cap + 1}`);
+    const rows = this.all<FeedRow>(sql`SELECT f.id, f.channel_id, f.reason, NOT (${unread(actorId)}) AS read
+      FROM (${this.forYou(actorId, channelIds, options)} ORDER BY seq DESC LIMIT ${cap + 1}) f
+        JOIN messages m ON m.id = f.id JOIN channels c ON c.id = m.channel_id
+        LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+        LEFT JOIN channel_archives a ON a.channel_id = c.id
+        LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
+      ORDER BY f.seq DESC`);
     return {
       rows: rows.slice(0, cap).map((row) => ({ id: row.id, channelId: row.channel_id, reason: row.reason, read: Boolean(row.read) })),
       hasMore: rows.length > cap,
@@ -162,7 +178,10 @@ export class ReadState {
       ? sql`SELECT seq, thread_id FROM (${this.forYou(actorId, [channelId], {})}) ORDER BY seq DESC LIMIT 1`
       : sql`SELECT m.seq, m.thread_id ${scope(actorId, [channelId])} AND ${unread(actorId)} ORDER BY m.seq DESC LIMIT 1`;
     const row = this.all<{ seq: number; thread_id: string | null }>(query)[0];
-    return row ? { channelId, seq: row.seq, threadId: row.thread_id } : null;
+    if (!row) return null;
+    // A reply posted under a reply before ids were normalised to their root: open the root's thread.
+    const parent = row.thread_id ? this.all<{ thread_id: string | null }>(sql`SELECT thread_id FROM messages WHERE id = ${row.thread_id}`)[0] : undefined;
+    return { channelId, seq: row.seq, threadId: parent?.thread_id ?? row.thread_id };
   }
 
   /** Oldest unread root of the channel, for the "New messages" divider; null when none is. */
@@ -177,9 +196,9 @@ export class ReadState {
    * `forYou` holds only the channels that have some.
    */
   tally(actorId: string, channelIds: string[]) {
-    const rows = this.all<{ id: string; unread: number; forYou: number }>(sql`SELECT m.channel_id AS id, COUNT(*) AS unread,
+    const rows = this.all<{ id: string; unread: number; forYou: number }>(sql`SELECT c.id AS id, COUNT(*) AS unread,
         COUNT(${this.reason(actorId)}) AS forYou
-      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY m.channel_id`);
+      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
     return {
       unread: { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.unread])) } as Record<string, number>,
       forYou: Object.fromEntries(rows.filter((r) => r.forYou > 0).map((r) => [r.id, r.forYou])) as Record<string, number>,
@@ -188,7 +207,7 @@ export class ReadState {
 
   counts(actorId: string, channelIds: string[]) {
     const rows = this.all<{ id: string; n: number }>(sql`SELECT m.channel_id AS id, COUNT(*) AS n
-      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY m.channel_id`);
+      ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
     return { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.n])) };
   }
 

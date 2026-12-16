@@ -86,30 +86,38 @@ public struct BridgeOutbox: Sendable {
 }
 
 /// The Dock badge across windows. Every window reports the same Human's
-/// attention total, so the badge is their maximum: a window still loading
-/// (or on the connect screen) must not blank what another one shows. The
-/// dot for other unread messages shows while any window reports one.
+/// attention, so the badge is the latest report: a window still loading (or
+/// on the connect screen) reports nothing and cannot blank what another one
+/// shows, and a window that has just read messages replaces the count an
+/// older report still holds (docs/unread-navigation.md#badges).
 public struct BadgeAggregator<Window: Hashable>: Sendable where Window: Sendable {
-  private var counts: [Window: Int] = [:]
-  private var dots: Set<Window> = []
+  private struct Report: Sendable {
+    let count: Int
+    let unread: Bool
+    let order: Int
+  }
+
+  private var reports: [Window: Report] = [:]
+  private var clock = 0
 
   public init() {}
 
-  public var count: Int { counts.values.max() ?? 0 }
+  private var latest: Report? { reports.values.max { $0.order < $1.order } }
 
-  public var unread: Bool { !dots.isEmpty }
+  public var count: Int { latest?.count ?? 0 }
+
+  /// The dot for unread messages that are not For you.
+  public var unread: Bool { latest?.unread ?? false }
 
   public var label: String? { dockBadgeLabel(count: count, unread: unread) }
 
   public mutating func set(_ count: Int, unread: Bool = false, for window: Window) {
-    counts[window] = max(0, count)
-    if unread { dots.insert(window) } else { dots.remove(window) }
+    clock += 1
+    reports[window] = Report(count: max(0, count), unread: unread, order: clock)
   }
 
-  public mutating func remove(_ window: Window) {
-    counts[window] = nil
-    dots.remove(window)
-  }
+  /// A closed window: the latest report of the others stands.
+  public mutating func remove(_ window: Window) { reports[window] = nil }
 }
 
 /// Which pages may talk to the native bridge: the main frame of the local

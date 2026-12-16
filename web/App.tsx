@@ -88,7 +88,7 @@ export function App() {
     taskRefreshTimer.current = window.setTimeout(() => { taskRefreshTimer.current = null; setTaskTick(value => value + 1); }, 80);
   };
   useEffect(() => () => { if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current); }, []);
-  const { live, channelTick, accountsTick } = useRealtime({
+  const { live, channelTick, accountsTick, settledTick } = useRealtime({
     selection, hive, channel: channelPane, thread: threadState, inboxLoad: inbox.inboxLoad, changeSelection,
     reopenDm: dms.reopenDm, onActivity: inbox.receive, onMessageUpdate: inbox.update, setErr,
     onLiveEvent: event => {
@@ -363,7 +363,7 @@ export function App() {
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
-            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick}
+            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick} settledTick={settledTick}
             onReopenThread={threadState.refreshThread}
             onInvite={() => channelSheets.setInviteOpen(true)}
             compose={compose} draftInsert={taskDraft?.channelId === sel.id ? taskDraft : null}
@@ -372,6 +372,7 @@ export function App() {
               const ticket = hive.readFence.current.ticket();
               const next = await api.markUnread(channelId, seq);
               if (!hive.acceptRead(next, ticket)) hive.readRefresh.current?.request();
+              return next.firstUnreadSeq;
             }}
             onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} />
         )}

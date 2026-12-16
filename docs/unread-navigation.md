@@ -47,17 +47,49 @@ Direct messages cannot be muted.
 A task thread whose task ended (accepted, rejected or cancelled) and whose job,
 if it has one, is done or cancelled is **settled**: its messages no longer
 count as unread anywhere — not the channel's bold and dot, the jump, the "New
-messages" divider, For you, the Unread tab or **Mark all read**. A message in it
-that mentions or addresses Human, or is a `question`, `blocker`, `decision` or
-`action_required`, still counts. The same predicate (`unread` in
-`src/server/read-state.ts`) decides it everywhere. The channel shows settled
-task roots muted (`settledThreadIds` on the channel page); they stay readable,
-and Activity still lists their For you entries, as read.
+messages" divider, For you, the Unread tab, **Mark all read** or Activity's
+read flags. Two kinds of message in it still count: one that mentions or
+addresses Human, and an agent's `question`, `blocker`, `decision` or
+`action_required` message. The task's own lifecycle events (its result,
+review, rejection or cancellation) do not, unless they address Human: once the
+task has ended they ask nothing more. A message without an event type never
+counts there. The same predicate (`unread` in `src/server/read-state.ts`)
+decides it everywhere, so Activity shows each settled entry as read unless it
+still counts.
 
-Migration 58 (`meaningful_badges`) adds `channel_mutes`, adds `event_type` to
-the unread cover index (a reply now counts by its type) and indexes each task's
-state and job (`idx_task_records_settled`), so the predicates read no message
-body and no task snapshot.
+Settlement changes without a new message: when a task ends or is revised back
+to work, when its job ends or reopens, or when a task joins or leaves a job.
+Each moves the read revision in the same transaction, so an older read state
+can never replace a newer one; `task` and `job` events make every window fetch
+its counts again. The channel draws settled task roots muted
+(`settledThreadIds` on the channel page, and `POST /api/ui/settled-threads`
+with `rootIds` after a task or job event, for sibling tasks too); they stay
+readable. "Mark unread" answers with the divider's new place
+(`firstUnreadSeq`), which passes over a settled root.
+
+Threads are one level deep: a reply posted with another reply's id as its
+thread joins the root's thread, so it belongs to the task and settles with it.
+
+## Archived channels and other windows
+
+An archived channel's messages count nowhere: no counts, no For you, no jump
+target, no divider, and Activity lists its entries as read. Archiving and
+unarchiving move the read revision and refresh every window's counts.
+
+Each change Human makes to the read state (receipts, a read cursor, "Mark
+unread", "Mark all read", a mute) is announced to every window as a
+`read-state` event with its stamp, after commit; a window behind that stamp
+fetches its read state, so the counts and the Dock agree across windows. The
+Dock shows the latest window's report.
+
+## Migration 58
+
+Migration 58 (`meaningful_badges`) adds `channel_mutes`, rebuilds the unread
+cover index with `event_type` (a reply now counts by its type) and indexes
+each task's state and job (`idx_task_records_settled`), so the predicates read
+no message body and no task snapshot. Triggers move the read revision on
+mutes, archives and settlement. See [Storage](storage-and-backup.md#schema-migrations)
+for its cost and how to go back.
 
 ## Jump to the latest unread message
 
@@ -115,10 +147,11 @@ A jump also reveals Messages when Tasks was selected,
 without discarding the composer's draft. That tab remains selectable afterwards.
 
 Archived channels do not count. Their unread messages leave the per-channel
-counts, the For you badge, the Unread tab and its "Mark all read", as the
-sidebar already left them out of a project's attention. Their history stays
-readable, Activity's every-entry view still lists their For you messages, and
-unarchiving a channel brings its unread back. This keeps the counts' cost to
+counts, the For you badge, the Unread tab and its "Mark all read", the jump
+and the divider, as the sidebar already left them out of a project's
+attention. Their history stays readable, Activity's every-entry view still
+lists their For you messages (as read), and unarchiving a channel brings its
+unread back. This keeps the counts' cost to
 the channels in use: on one hive, finished task channels held two thirds of
 every unread walk.
 
