@@ -122,20 +122,27 @@ struct ScreenReader: Sendable {
     // there, and a menu over it shows next to it.
     let from = composer.map { boxTop(lines, above: $0) } ?? 0
     for line in lines[from...] { if let rule = promptRule(line) { return WakeDecision(.prompt, rule: rule) } }
-    if lines.contains(where: isMenuOption) { return WakeDecision(.prompt, rule: "menu.pointer-number") }
+    let ready = composer.flatMap { readyRule(lines, composer: $0) }
+    // A menu's pointer above the composer's box. Above an idle composer (its footer, or its box) it may as well be the
+    // conversation's own text, a numbered line of the transcript ("› 1. …", "> 1. …"): no prompt to report, but nothing
+    // Wake up may type over either, so it cannot tell.
+    if lines[..<from].contains(where: isMenuOption) {
+      return ready == nil ? WakeDecision(.prompt, rule: "menu.pointer-number") : WakeDecision(.unknown, rule: "menu.above-composer")
+    }
     for line in lines {
       let lower = line.lowercased()
       if let busy = busyWords.first(where: { $0.matches(lower) }) { return WakeDecision(.busy, rule: busy.id) }
     }
-    guard let composer else { return WakeDecision(.unknown, rule: "composer.none") }
-    if let footer = lines[(composer + 1)...].prefix(patterns.footerWithinLines).lazy.compactMap(footerRule).first {
-      return WakeDecision(.ready, rule: footer)
-    }
-    let ruleAbove = composer > 0 && isRule(lines[composer - 1])
-    if ruleAbove && lines[(composer + 1)...].prefix(patterns.footerWithinLines).contains(where: isRule) {
-      return WakeDecision(.ready, rule: "composer.box")
-    }
-    return WakeDecision(.unknown, rule: "composer.unrecognized")
+    guard composer != nil else { return WakeDecision(.unknown, rule: "composer.none") }
+    return ready.map { WakeDecision(.ready, rule: $0) } ?? WakeDecision(.unknown, rule: "composer.unrecognized")
+  }
+
+  /// The rule that shows the composer at `composer` idle: a footer word within a few lines below it, or a rule right
+  /// above it and another below (Claude Code's input box). Nil when neither.
+  private func readyRule(_ lines: [String], composer: Int) -> String? {
+    let below = lines[(composer + 1)...].prefix(patterns.footerWithinLines)
+    if let footer = below.lazy.compactMap(footerRule).first { return footer }
+    return composer > 0 && isRule(lines[composer - 1]) && below.contains(where: isRule) ? "composer.box" : nil
   }
 
   func composerText(_ screen: String) -> String? {
@@ -156,8 +163,9 @@ struct ScreenReader: Sendable {
     let lines = bottom(screen)
     let composer = composerLine(lines)
     let from = composer.map { boxTop(lines, above: $0) } ?? 0
-    guard let first = lines.indices.first(where: { $0 >= from && promptRule(lines[$0]) != nil }) ?? lines.firstIndex(where: isMenuOption)
-    else { return nil }
+    // A menu above the composer's box counts only above one that is not idle, as in `decide`.
+    let menu = composer.flatMap { readyRule(lines, composer: $0) } == nil ? lines.firstIndex(where: isMenuOption) : nil
+    guard let first = lines.indices.first(where: { $0 >= from && promptRule(lines[$0]) != nil }) ?? menu else { return nil }
     var start = first
     if isBoxed(lines[first]) {
       // A dialog in a box: its whole content says what it asks (the command, the file).

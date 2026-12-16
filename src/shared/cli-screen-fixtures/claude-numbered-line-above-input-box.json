@@ -1,0 +1,20 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "menu.above-composer"
+  },
+  "fixture": 1,
+  "note": "A numbered message of the conversation (\"> 1. …\") above Claude Code's idle input box: not a prompt to report, and Wake up types nothing.",
+  "patterns": 2,
+  "screen": [
+    "> 1. Update the changelog",
+    "  2. Then run the tests",
+    "",
+    "⏺ Both done. The tests pass.",
+    "",
+    "────────────────────────────────────────────────────────────",
+    "> ",
+    "────────────────────────────────────────────────────────────",
+    "  ? for shortcuts"
+  ]
+}

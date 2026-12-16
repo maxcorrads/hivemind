@@ -403,6 +403,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
       token: bearer || body.token || null, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
+    // A join starts the agent's activity afresh (a claim or a resume from a session made since, a process joining again):
+    // Needs you then reads that session for a prompt, and forgets one of before (docs/needs-you.md#waiting-at-its-terminal).
+    hive.activity.joined(result.agent.id, result.token !== (bearer || body.token || null));
     // A returning agent is not sent its orders again, only the revision of its project's authorization rules: when its
     // orders show another one, it rereads them (docs/authorization-rules.md).
     const authorization = hive.authorization.snapshot(result.agent.projectId);

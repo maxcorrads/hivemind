@@ -284,7 +284,8 @@ export class NeedsYouService {
       const stall = group ? this.deps.activity.stall(agent, at) : null;
       if (!group || !stall || at - stall.since < settings.stalledAfterMs) continue;
       const id = `stalled:${agent.id}:${stall.since}`;
-      // An agent waiting at a prompt is listed as such: that is why it does not listen, and Wake up would refuse.
+      // An agent the broker saw waiting at a prompt is listed as such: that is why it does not listen, and Wake up would
+      // refuse. The hook's word alone is the agent session's own, so it hides nothing.
       if (prompted.has(agent.id)) { bound.add(id); continue; }
       const found = match ? agentSession(agent, match) : undefined;
       group.items.push({ kind: "stalled", id, since: stall.since, agent, queued: stall.queued,
@@ -295,8 +296,9 @@ export class NeedsYouService {
   /**
    * Agents waiting at a prompt in their terminal (docs/needs-you.md#waiting-at-its-terminal): a permission prompt
    * Claude Code's hook reported, or a prompt the broker read on the agent's pane, since the agent last did anything
-   * Hivemind saw, while it looks busy (online, no wait in flight). Listed at once, one item per prompt
-   * (`prompt:<agent>:<since>`); the session is matched and bound as a stalled agent's is. Gives the agents listed.
+   * Hivemind saw, while it looks busy (online, no wait in flight). Listed at once, one item per wait
+   * (`prompt:<agent>:<since>`); the session is matched and bound as a stalled agent's is, and once the broker read a
+   * prompt on one session, no other is the card's. Gives the agents the broker saw at a prompt.
    */
   private prompts(live: Agent[], groups: Map<string, NeedsYouProject>, at: number, match: SessionMatch | null,
     bound: Set<string>): Set<string> {
@@ -306,11 +308,12 @@ export class NeedsYouService {
       const group = groups.get(agent.projectId);
       const prompt = group ? this.deps.activity.prompt(agent, at) : null;
       if (!group || !prompt) continue;
-      prompted.add(agent.id);
+      if (prompt.session !== null) prompted.add(agent.id);
       const id = `prompt:${agent.id}:${prompt.since}`;
       const found = match ? agentSession(agent, match) : undefined;
+      const own = found && found.createdAt <= prompt.quietSince && (prompt.session === null || prompt.session === sessionIdentity(found));
       group.items.push({ kind: "prompt", id, since: prompt.since, agent, text: prompt.text, source: prompt.source, queued: prompt.queued,
-        session: this.bind(id, found && found.createdAt <= prompt.quietSince ? found : undefined, match, bound) });
+        session: this.bind(id, own ? found : undefined, match, bound) });
     }
     return prompted;
   }
@@ -321,7 +324,7 @@ export class NeedsYouService {
    */
   private bind(id: string, session: ReportedSession | undefined, match: SessionMatch | null, bound: Set<string>) {
     bound.add(id);
-    const identity = session && `${sessionKey(session)}@${session.createdAt}`;
+    const identity = session && sessionIdentity(session);
     const first = this.boundSessions.get(id);
     if (identity && first === undefined) this.boundSessions.set(id, identity);
     return session && match && (first === undefined || first === identity) ? shownSession(session, match) : null;
@@ -331,8 +334,10 @@ export class NeedsYouService {
    * The agents whose panes Server.app's broker should read for a prompt (docs/needs-you.md#waiting-at-its-terminal):
    * those that look busy (online, no wait in flight) and either have done nothing Hivemind saw for
    * PROMPT_CHECK_QUIET_MS, or have a prompt Claude Code's hook reported PROMPT_HOOK_CONFIRM_MS ago that no read has
-   * seen since; none read in the last PROMPT_CHECK_EVERY_MS. Each with its session, matched as a stalled agent's is
-   * (none, no check); the quietest first, at most PROMPT_CHECK_LIMIT. None before Server.app reported its sessions.
+   * seen since; none read in the last PROMPT_CHECK_EVERY_MS. Each with its session (`checkedSession`, created before the
+   * agent went quiet; none, no check). The hook's prompts to confirm first, then those never read, then the least
+   * recently read, the quietest first among equals: at most PROMPT_CHECK_LIMIT, so every agent's turn comes. None
+   * before Server.app reported its sessions.
    */
   promptChecks(at = Date.now()): { checks: PromptCheck[] } {
     const live = this.liveAgents();
@@ -341,22 +346,24 @@ export class NeedsYouService {
     const due = live.flatMap(agent => {
       const quiet = agent.projectId ? this.deps.activity.quiet(agent, at) : null;
       if (!quiet || (quiet.checkedAt !== null && at - quiet.checkedAt < PROMPT_CHECK_EVERY_MS)) return [];
-      const confirm = quiet.hookPromptSince !== null && at - quiet.hookPromptSince >= PROMPT_HOOK_CONFIRM_MS &&
-        (quiet.checkedAt === null || quiet.checkedAt < quiet.hookPromptSince);
+      const confirm = quiet.hookPromptAt !== null && at - quiet.hookPromptAt >= PROMPT_HOOK_CONFIRM_MS &&
+        (quiet.checkedAt === null || quiet.checkedAt < quiet.hookPromptAt);
       if (!confirm && at - quiet.quietSince < PROMPT_CHECK_QUIET_MS) return [];
-      const session = agentSession(agent, match);
+      const session = this.checkedSession(agent, match, at);
       if (!session || session.createdAt > quiet.quietSince) return [];
-      return [{ quietSince: quiet.quietSince, check: { agentId: agent.id,
+      return [{ confirm, checkedAt: quiet.checkedAt ?? -1, quietSince: quiet.quietSince, check: { agentId: agent.id,
         session: { name: session.name, ...(session.host ? { host: session.host } : {}), createdAt: session.createdAt } } }];
     });
-    due.sort((a, b) => a.quietSince - b.quietSince || a.check.agentId.localeCompare(b.check.agentId));
+    due.sort((a, b) => Number(b.confirm) - Number(a.confirm) || a.checkedAt - b.checkedAt || a.quietSince - b.quietSince ||
+      a.check.agentId.localeCompare(b.check.agentId));
     return { checks: due.slice(0, PROMPT_CHECK_LIMIT).map(entry => entry.check) };
   }
 
   /**
    * What the broker read on the panes it was asked about (`PUT /api/launcher/prompts`). A read counts only for the
-   * session Needs you matches to the agent now (its host, name and creation time): one of another session, made since
-   * or another agent's, says nothing about this agent. Refused whole when it does not validate.
+   * session `checkedSession` gives now (its host, name and creation time): one of another session, made since, another
+   * agent's, or another than the one a listed prompt is bound to, says nothing about this agent. Each read is dated
+   * when it began, at the latest now. Refused whole when it does not validate.
    */
   recordPromptChecks(raw: unknown, at = Date.now()): void {
     const { results } = validated(promptCheckResultsSchema, raw);
@@ -366,14 +373,27 @@ export class NeedsYouService {
     const agents = new Map(live.map(agent => [agent.id, agent]));
     for (const result of results) {
       const agent = agents.get(result.agentId);
-      const session = agent && agentSession(agent, match);
+      const session = agent && this.checkedSession(agent, match, at);
       if (!agent || !session || session.name !== result.session.name || (session.host ?? undefined) !== result.session.host ||
         session.createdAt !== result.session.createdAt) continue;
       const text = result.state === "prompt" ? promptWords(result.text ?? "") : "";
       this.deps.activity.screenChecked(agent.id, result.state === "prompt" && !text ? "unknown" : result.state, text || undefined,
-        Math.min(result.at, at));
+        Math.min(result.at, at), sessionIdentity(session));
     }
     this.refresh(at);
+  }
+
+  /**
+   * The session whose pane the prompt check reads for `agent`, and whose reads count: the agent's session (matched as a
+   * stalled agent's is), and, while a prompt of it is listed, only the session that item is bound to and the one the
+   * broker read it on. A session that took the name or the match meanwhile is never read in that one's place.
+   */
+  private checkedSession(agent: Agent, match: SessionMatch, at: number): ReportedSession | undefined {
+    const session = agentSession(agent, match);
+    const prompt = session && this.deps.activity.prompt(agent, at);
+    if (!session || !prompt) return session;
+    const identity = sessionIdentity(session), bound = this.boundSessions.get(`prompt:${agent.id}:${prompt.since}`);
+    return (bound === undefined || bound === identity) && (prompt.session === null || prompt.session === identity) ? session : undefined;
   }
 
   private liveAgents(): Agent[] {
@@ -426,6 +446,11 @@ function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** A session as an item binds it, and as a read of its pane counts: its host, name and creation time. */
+function sessionIdentity(session: ReportedSession): string {
+  return `${sessionKey(session)}@${session.createdAt}`;
+}
+
 /** `agent`'s session: the one its label names when the broker agrees, else the only unclaimed one recorded for it. */
 function agentSession(agent: Agent, match: SessionMatch): ReportedSession | undefined {
   return agent.terminalSession ? match.claims.get(agent.id) : recorded(agent, match.sessions, match.claimed);
@@ -448,8 +473,11 @@ function itemNotice(item: Exclude<NeedsYouItem, { kind: "question" }>, project: 
   const title = (text: string) => noticeText(`${text} · ${project}`, 120);
   if (item.kind === "blocked")
     return { id: item.id, title: title(`${item.worker.name} is blocked`), body: noticeText(item.needed || item.task.objective, 240) };
-  if (item.kind === "prompt")
-    return { id: item.id, title: title(`${item.agent.name} is waiting at its terminal`), body: noticeText(item.text, 240) };
+  if (item.kind === "prompt") {
+    // The hook's words reach the server as the agent session's own report: said as such until the screen shows them.
+    return { id: item.id, title: title(`${item.agent.name} is waiting at its terminal`),
+      body: noticeText(item.source === "hook" ? `Its session reports: ${item.text}` : item.text, 240) };
+  }
   if (item.kind === "stalled") {
     const mail = `${item.queued} message${item.queued === 1 ? " waits" : "s wait"} for it`;
     return { id: item.id, title: title(`${item.agent.name} is not listening`),

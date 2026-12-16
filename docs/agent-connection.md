@@ -115,10 +115,11 @@ with a `Notification` hook (matcher `permission_prompt`) that runs `hivemind pro
 words to the session's MCP process over a private Unix socket (`/tmp/hivemind-idle-<uid>/<digest>.prompt.sock`, beside
 Cursor's), keyed by `HIVEMIND_TMUX_SESSION` as Cursor's stop hook is; the MCP process, which holds the session key,
 reports it (`POST /api/agent/prompt`), and [Needs you](needs-you.md#waiting-at-its-terminal) lists the agent as waiting at
-its terminal until it does anything again. Every MCP process in a Hivemind session listens once it has joined. The hook
-holds no credential, prints nothing, always exits 0, and does nothing outside a Hivemind session or for any other
-notification. A Claude started outside Hivemind's launches has no such hook: the broker's screen check finds its
-prompts, as it does Codex's.
+its terminal until it does anything again (as the session's own report, until the broker reads the prompt on screen).
+Every MCP process in a Hivemind session listens once it has joined. The hook holds no credential, prints nothing,
+always exits 0, does nothing outside a Hivemind session or for any other notification, and sends nothing unless the
+socket's folder is this user's private one. A Claude started outside Hivemind's launches, or with its own `--settings`,
+has no such hook: the broker's screen check finds its prompts, as it does Codex's.
 
 ### Tool set changes (#218)
 

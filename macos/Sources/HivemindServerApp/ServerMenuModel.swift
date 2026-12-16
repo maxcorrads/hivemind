@@ -249,7 +249,9 @@ final class ServerMenuModel: ObservableObject {
   /// ~/Library/Application Support/Hivemind/screen-fixtures, and shows it in Finder.
   func saveScreenFixture(_ session: BrokerSession) {
     guard let broker = terminals.inProcessBroker else { return Dialogs.error("The terminal broker is not running", "") }
-    let names = [NSUserName(), Host.current().localizedName ?? "", ProcessInfo.processInfo.hostName] + hosts.hosts.flatMap { [$0.label, $0.ssh] }
+    // The session's own project and agent are masked too, even when they are words a dialog uses.
+    let names = [NSUserName(), Host.current().localizedName ?? "", ProcessInfo.processInfo.hostName, session.project ?? "",
+                 session.agent ?? ""] + hosts.hosts.flatMap { [$0.label, $0.ssh] }
     let redaction = ScreenRedaction(home: NSHomeDirectory(), names: names)
     Task { @MainActor in
       let now = Date()
@@ -259,7 +261,7 @@ final class ServerMenuModel: ObservableObject {
         Dialogs.error("Could not read \(session.name)", error.message)
       case .success(let fixture):
         let folder = paths.appSupport.appendingPathComponent("screen-fixtures", isDirectory: true)
-        let file = folder.appendingPathComponent("\(session.name)-\(Int(now.timeIntervalSince1970)).json")
+        let file = folder.appendingPathComponent(ScreenFixture.fileName(at: now))
         do {
           try BrokerFiles.preparePrivateFolder(folder)
           try BrokerFiles.writePrivately(try fixture.encoded(), to: file)

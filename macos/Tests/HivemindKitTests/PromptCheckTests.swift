@@ -129,6 +129,15 @@ private actor PromptHTTPFake: LauncherHTTP {
   var checks: [String] = []
 }
 
+/// A clock a slow fake read moves on.
+private final class SteppingClock: @unchecked Sendable {
+  private let lock = NSLock()
+  private var seconds: TimeInterval
+  init(_ seconds: TimeInterval) { self.seconds = seconds }
+  func now() -> Date { lock.withLock { Date(timeIntervalSince1970: seconds) } }
+  func advance(_ by: TimeInterval) { lock.withLock { seconds += by } }
+}
+
 @MainActor
 struct PromptWatchServiceTests {
   let secret = InstanceSecret.generate()
@@ -168,6 +177,23 @@ struct PromptWatchServiceTests {
     #expect(results[0]["rule"] as? String == "prompt.do-you-want" && results[0]["at"] as? Int == 1_700_000_100_000)
     #expect((results[1]["session"] as? [String: Any])?["host"] as? String == host)
     #expect(results[1]["state"] as? String == "clear" && results[1]["text"] == nil)
+  }
+
+  @Test func aResultIsDatedWhenItsReadBeganNotWhenItEnded() async throws {
+    let http = PromptHTTPFake(secret: secret)
+    await http.answer(#"""
+      {"checks":[{"agentId":"a1","session":{"name":"hm-acme-atlas","createdAt":1}},
+                 {"agentId":"a2","session":{"name":"hm-acme-forge","createdAt":2}}]}
+      """#)
+    let clock = SteppingClock(1_700_000_000)
+    let current = server
+    // Each read takes 5 seconds (a slow host): what it shows is the screen of its start, at the latest.
+    let watch = PromptWatchService(server: { current }, check: { _, _ in clock.advance(5); return .prompt(text: "Do you want to proceed?", rule: "prompt.do-you-want") },
+                                   http: http, now: { clock.now() })
+    try await watch.roundOnce()
+    let posts = await http.recorded(PromptWatchService.resultsPath)
+    let results = (try JSONSerialization.jsonObject(with: posts[0].httpBody!) as! [String: [[String: Any]]])["results"]!
+    #expect(results.map { $0["at"] as? Int } == [1_700_000_000_000, 1_700_000_005_000])
   }
 
   @Test func nothingIsReportedWhenNothingWasReadAndAFailedListIsAnError() async throws {

@@ -316,6 +316,28 @@ test("every Claude launch with Hivemind's MCP gets Hivemind's settings file, and
   }
 });
 
+test("a launch that passes its own --settings keeps it as its only settings argument", () => {
+  const binding = { command: "/fixture/node", args: ["/fixture/cli.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
+  const input = { ...base, software: "claude", model: "opus", cdWorktree: false, hivemindMcp: binding, hivemindCli: "fake_hivemind",
+    permissionProfile: "unmanaged" as const };
+  const capture = `function claude() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
+  const tap = "/Users/me/Library/Application Support/Hivemind/accounts/a1/settings.json";
+  for (const own of ["--settings /Users/me/team-settings.json", "--settings=/Users/me/team-settings.json"]) {
+    const block = buildLaunchBlock({ ...input, extraFlags: own });
+    assert.doesNotMatch(block, /claude-settings|hivemind_claude_settings|HIVEMIND_CLAUDE_SETTINGS/, own);
+    // Run with the tap set too: Claude still gets one settings argument, the template's.
+    const result = spawnSync("/bin/bash", ["-f"], { input: `${capture}${block}`, encoding: "utf8",
+      env: childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: tap }) });
+    assert.equal(result.status, 0, result.stderr);
+    const argv = JSON.parse(result.stdout) as string[];
+    assert.equal(argv.filter(arg => arg === "--settings" || arg.startsWith("--settings=")).length, 1, own);
+    assert.ok(!argv.includes(tap), own);
+  }
+  // Without the template's own, and with a --settings only past `--`, Hivemind's file comes as before.
+  assert.match(buildLaunchBlock(input), /fake_hivemind claude-settings/);
+  assert.match(buildLaunchBlock({ ...input, extraFlags: "-- --settings x" }), /fake_hivemind claude-settings/);
+});
+
 test("an account's command runs in place of Software, which still decides the flags and the prompt", () => {
   const binding = { command: "/fixture/node", args: ["/fixture/cli.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
   const claude = { ...base, software: "claude", model: "opus", effort: "high", cdWorktree: false, hivemindMcp: binding,

@@ -227,16 +227,20 @@ async function destinationProblem(host: { id: string; label: string } | null): P
  * that session as the agent's (stopTarget): the broker's record of the agent's name, or, for a session launched as a new
  * agent, Human's confirmation of that exact session. A confirmation lasts only while the session, its authority and the
  * agent's presence stay as they were, it is checked again on the broker's latest list right before the action, and the
- * broker checks it once more itself.
+ * broker checks it once more itself. `stillWaiting`, when given, asks the server right before the stop whether what the
+ * card is about still holds (a reason when not); and once the card is gone, nothing is stopped.
  */
 function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisconnected["session"] | null, presence: Presence,
-  onResume: Props["onResume"]) {
+  onResume: Props["onResume"], stillWaiting?: () => Promise<string | null>) {
   const terminals = useTerminalState();
   const expected: ExpectedSession | null = session && { name: session.name, host: session.host?.id ?? null, createdAt: session.createdAt };
   const target = expected && stopTarget(agent, agents, terminals, expected);
   const identity = stopIdentity(agent, target, presence);
   const latest = useRef({ agent, agents });
   latest.current = { agent, agents };
+  // The card left the view (what it was about is resolved): an action under way stops before anything is stopped.
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [confirm, setConfirm] = useState<{ action: SessionAction; identity: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -258,6 +262,10 @@ function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisco
     const hub = terminalHub();
     if (!hub || !session || !expected) throw new Error("The native terminal broker is unavailable.");
     try { await api.agentRuntimeEvent(agent.id, "stop_requested", session.name); } catch { /* the stop still runs */ }
+    // Right before the kill: what the card is about still holds on the server, and the card is still shown.
+    const reason = stillWaiting ? await stillWaiting() : null;
+    if (reason) throw new Error(`${reason}; nothing was stopped`);
+    if (!mounted.current) throw new Error("the card left Needs you; nothing was stopped");
     recheck(hub, confirmed, "stopped");
     await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
@@ -457,15 +465,26 @@ function openBlocker(item: NeedsYouStalled | NeedsYouPrompt, terminals: Terminal
 
 /**
  * An agent waiting at a prompt in its terminal (docs/needs-you.md#waiting-at-its-terminal): a permission, trust or update
- * question, or a menu, that its CLI shows and nobody answers. The card shows the prompt's words, as Claude Code's hook
- * reported them or as the broker read them on screen. Open terminal shows the session, to answer it there; Resume stops
- * the session after a confirmation, then opens Launch agent on its host. Nothing is ever typed from here: an answer to a
- * prompt is Human's own.
+ * question, or a menu, that its CLI shows and nobody answers. The card shows the prompt's words, as the agent's session
+ * reported them (Claude Code's hook, through its MCP process: the session's own word) or as the broker read them on
+ * screen. Open terminal shows the session, to answer it there; Resume stops the session after a confirmation, once the
+ * server still lists this wait on this session, then opens Launch agent on its host. Nothing is ever typed from here: an
+ * answer to a prompt is Human's own.
  */
 function PromptCard({ item, agents, projects, onResume }: { item: NeedsYouPrompt; agents: Agent[]; projects: Project[] } &
   Pick<Props, "onResume">) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
-  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume);
+  // The prompt may have been answered at the terminal while Human was asked, and the agent works on in the same session:
+  // the server's current view must still list this very wait, bound to this very session, before it is stopped.
+  const stillWaiting = async () => {
+    const view = await api.needsYou();
+    const listed = view.projects.flatMap(group => group.items).find(entry => entry.id === item.id);
+    const same = listed?.kind === "prompt" && listed.session !== null && item.session !== null &&
+      listed.session.name === item.session.name && (listed.session.host?.id ?? null) === (item.session.host?.id ?? null) &&
+      listed.session.createdAt === item.session.createdAt;
+    return same ? null : `${agent.name} is no longer waiting at that prompt`;
+  };
+  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume, stillWaiting);
   const { target, confirm, busy, ask, terminals } = actions;
   const [terminal, setTerminal] = useState<string | null>(null);
   const where = item.session?.host ? ` on ${item.session.host.label}` : "";
@@ -478,8 +497,8 @@ function PromptCard({ item, agents, projects, onResume }: { item: NeedsYouPrompt
     <h3>{agent.name} is waiting at a prompt in its terminal</h3>
     <blockquote className="needs-you-prompt">{item.text}</blockquote>
     {item.queued > 0 && <p className="needs-you-needed">{mail} queued for {agent.name} meanwhile.</p>}
-    <p className="needs-you-meta">{item.source === "hook" ? "Reported by Claude Code" : "Read on its screen"} · {item.session
-      ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
+    <p className="needs-you-meta">{item.source === "hook" ? "Reported by its session, not read on its screen yet" : "Read on its screen"} ·
+      {" "}{item.session ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
     <div className="needs-you-actions">
       <button type="button" className="btn" disabled={Boolean(opener)} title={opener ?? "Answer the prompt there"}
         onClick={() => setTerminal(item.session!.name)}>Open terminal</button>

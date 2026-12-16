@@ -743,7 +743,9 @@ says why. The file holds:
 A launch with Hivemind's MCP passes Claude one settings file of its own instead of `--settings "$HIVEMIND_CLAUDE_SETTINGS"`:
 [Hivemind's settings file](needs-you.md#the-hivemind-settings-file), written in the session from the tap's file, the
 [permission profile](worker-templates.md#permissions)'s permissions when it has one, and Hivemind's prompt hook, so the
-tap keeps working. When that file cannot be written for a launch without a profile, Claude gets the tap's own file.
+tap keeps working. When that file cannot be written for a launch without a profile, Claude gets the tap's own file. A
+launch whose CLI flags pass their own `--settings` (an Unmanaged template's) gets neither: its own is the only one, so
+the tap does not run there.
 
 **The tap.** `status` saves its input as `statusline.json`, then reads only `statusLine.command` from the own settings
 (`plutil`, each time) and runs it with `/bin/sh -c` on the same input, in Claude's folder and environment. It prints that

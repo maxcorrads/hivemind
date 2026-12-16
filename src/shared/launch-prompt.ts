@@ -466,12 +466,16 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   const conflict = permissionFlagConflict(family, extraFlags, profile);
   if (conflict) throw new Error(conflict);
   // Claude takes Hivemind's settings from one file: its prompt hook, its profile, and the tap's settings when the launch
-  // has them. Every launch with Hivemind's MCP gets one; a preview without it, only a profile's.
-  const hivemindSettings = family === "claude" && (profile || input.hivemindMcp) ? hivemindClaudeSettings(input.hivemindCli, profile) : null;
+  // has them. Every launch with Hivemind's MCP gets one; a preview without it, only a profile's. A launch whose CLI flags
+  // pass their own `--settings` (only an Unmanaged one may) keeps that one as its only settings argument: neither
+  // Hivemind's file nor the tap's is added beside it (docs/needs-you.md#the-hivemind-settings-file).
+  const ownSettings = family === "claude" && passesFlag(extraFlags, "--settings");
+  const hivemindSettings = family === "claude" && !ownSettings && (profile || input.hivemindMcp)
+    ? hivemindClaudeSettings(input.hivemindCli, profile) : null;
   const flags = [
     // Accounts apply only to exactly `claude` (accountDriverForSoftware), so a Software alias never gets the tap. An
     // account's own command does: it runs for Software `claude` and passes the flag on.
-    hivemindSettings ? hivemindSettings.flag : software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
+    hivemindSettings ? hivemindSettings.flag : software === "claude" && !ownSettings ? CLAUDE_SETTINGS_FLAG : "",
     profile ? permissionProfileFlags(family, profile) : "",
     buildModelFlags(software, input.model, input.effort),
     // Before the extra flags, which may end the options with `--`.
@@ -505,6 +509,15 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   const invoke = (hivemindSettings ? `${hivemindSettings.prepare} && ` : "") +
     `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [executable, flags, promptArg].filter(Boolean).join(" ");
   return { cwd: launchCwd(input), command: invoke };
+}
+
+/** Whether CLI flags pass `flag`, as `--flag value` or `--flag=value`, before any `--` that ends the options. */
+function passesFlag(extraFlags: string, flag: string): boolean {
+  for (const token of extraFlags.split(/\s+/)) {
+    if (token === "--") return false;
+    if (token === flag || token.startsWith(`${flag}=`)) return true;
+  }
+  return false;
 }
 
 /** The settings step a built command starts with, up to and with the ` && ` before the CLI (hivemindClaudeSettings), or "". */

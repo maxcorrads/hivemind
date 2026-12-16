@@ -548,7 +548,8 @@ test("mounted app: an agent waiting at a prompt in its terminal is listed with t
   const card = () => ui.host.querySelector(`main.desk article[aria-label="Waiting at its terminal: ${forge.name}"]`)!;
   await ui.until(() => Boolean(card()), "the view loads");
   assert.equal(card().querySelector(".needs-you-prompt")!.textContent, "Claude needs your permission to use Bash");
-  assert.match(card().textContent!, /Reported by Claude Code · Session hm-acme-forge/);
+  assert.match(card().textContent!, /Reported by its session, not read on its screen yet · Session hm-acme-forge/,
+    "the hook's word is the session's own until the broker reads it");
   assert.equal(ui.button("Wake up", card()), undefined, "nothing is typed into a prompt: its answer is Human's");
   for (const label of ["Open terminal", "Resume…"]) assert.equal(ui.button(label, card())!.disabled, true, `${label}: no broker yet`);
 
@@ -569,6 +570,19 @@ test("mounted app: an agent waiting at a prompt in its terminal is listed with t
   await ui.until(() => /Read on its screen/.test(card().textContent!), "the screen's words");
   assert.equal(card().querySelector(".needs-you-prompt")!.textContent, "Bash command\nnpm publish\nDo you want to proceed?\n❯ 1. Yes");
 
+  // Answered at the terminal while Human was asked, and the agent works on in the same session: the server no longer
+  // lists the wait, though the page has not heard yet. Nothing is stopped.
+  await ui.click("Resume…", card());
+  hive.activity.action(forge.id);
+  await ui.click("Stop and resume", card());
+  await ui.until(() => /no longer waiting at that prompt; nothing was stopped/.test(card()?.textContent ?? ""), "the stop is refused");
+  assert.equal(killOf(ui.posted).length, 0);
+
+  // Another prompt: Resume stops the session first, once the server still lists this very wait on it.
+  hive.activity.promptReported(forge.id, "Claude needs your permission to use Write");
+  hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => card()?.querySelector(".needs-you-prompt")?.textContent === "Claude needs your permission to use Write", "the new prompt");
   await ui.click("Resume…", card());
   assert.match(card().querySelector('[aria-label="Confirm resume"]')!.textContent!,
     new RegExp(`Resuming stops hm-acme-forge first, with the prompt still open, then opens Launch agent for ${forge.name}`));
@@ -578,8 +592,14 @@ test("mounted app: an agent waiting at a prompt in its terminal is listed with t
   await ui.fromApp({ type: "terminal-killed", id: killOf(ui.posted)[0]!.id, session: "hm-acme-forge" });
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume it");
 
-  // The agent acts again (Human answered the prompt): the card leaves.
+  // The agent acts again (Human answered the prompt): the server publishes the agent though its activity may not change,
+  // so its coalesced refresh (serve.ts) moves Needs you on, and the card leaves.
+  const published: string[] = [];
+  const heard = (agent: { id: string }) => { published.push(agent.id); };
+  hive.bus.on("agent", heard);
   hive.activity.action(forge.id);
+  hive.bus.off("agent", heard);
+  assert.deepEqual(published, [forge.id]);
   hive.needsYou.refresh();
   await ui.deliver();
   await ui.until(() => !card(), "the item leaves");

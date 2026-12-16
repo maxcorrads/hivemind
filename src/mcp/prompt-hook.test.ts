@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -13,7 +13,7 @@ import { Hive } from "../server/hive.ts";
 import { startServer } from "../server/serve.ts";
 import { childEnv } from "../test-support/child-process.ts";
 import { cursorIdleSocketPath } from "./cursor-idle.ts";
-import { permissionPrompt, promptHook, promptSocketPath, sendPrompt, startPromptListener } from "./prompt-hook.ts";
+import { permissionPrompt, privateSocket, promptHook, promptSocketPath, sendPrompt, startPromptListener } from "./prompt-hook.ts";
 
 // Claude Code's prompt hook (#465, docs/needs-you.md#waiting-at-its-terminal): `hivemind prompt-hook` hands a permission
 // prompt to the MCP process of the same Hivemind session, which tells the server with its session key.
@@ -82,6 +82,32 @@ test("the listener takes one prompt per connection, answers once it is passed on
   assert.equal(reported.length, 2, "nothing malformed is passed on");
   listener.close();
   assert.equal(await sendPrompt(socketPath, PERMISSION, 1_000), null, "nobody listens after close");
+});
+
+test("the hook hands a prompt only to a socket in this user's private folder: not through an open or linked one", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hm-prompt-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // A listener nobody vetted, as another user's could be, in a folder anyone may enter.
+  const open = path.join(dir, "open");
+  mkdirSync(open, { mode: 0o700 });
+  chmodSync(open, 0o755);
+  const socketPath = path.join(open, "x.prompt.sock");
+  let connections = 0;
+  const foreign = net.createServer(connection => { connections++; connection.end(`${JSON.stringify({ ok: true })}\n`); });
+  await new Promise<void>(resolve => foreign.listen(socketPath, resolve));
+  t.after(() => foreign.close());
+  assert.equal(privateSocket(socketPath), false);
+  assert.equal(await sendPrompt(socketPath, PERMISSION, 1_000), null, "nothing is sent");
+  // The same folder made private: it is this user's own, so the hook talks to it.
+  chmodSync(open, 0o700);
+  assert.equal(privateSocket(socketPath), true);
+  assert.deepEqual(await sendPrompt(socketPath, PERMISSION, 1_000), { ok: true });
+  // A link to it is not the folder itself, and a path with no socket is none.
+  const linked = path.join(dir, "linked");
+  symlinkSync(open, linked);
+  assert.equal(await sendPrompt(path.join(linked, "x.prompt.sock"), PERMISSION, 1_000), null);
+  assert.equal(privateSocket(path.join(open, "missing.sock")), false);
+  assert.equal(connections, 1, "only the private one was reached");
 });
 
 test("a Claude session's permission prompt reaches Needs you through its MCP process, and leaves when the agent acts", { timeout: 30_000 }, async () => {

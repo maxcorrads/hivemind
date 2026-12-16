@@ -23,7 +23,7 @@ struct CLIScreenPatternsTests {
   }
 
   @Test func everyRuleTheReadingNamesIsInTheDataFile() {
-    let named = ["menu.pointer-number", "prompt.numbered-option", "composer.box", "composer.unrecognized", "composer.none",
+    let named = ["menu.pointer-number", "menu.above-composer", "prompt.numbered-option", "composer.box", "composer.unrecognized", "composer.none",
                  "pane.shell", "pane.copy-mode", "session.changed", "host.unreachable", "check.rate-limited"]
     let ids = CLIScreenPatterns.current.ruleIDs
     for id in named { #expect(ids.contains(id), "\(id)") }
@@ -82,6 +82,21 @@ struct ScreenFixtureTests {
     #expect(redaction.redact("  100% context left · 12345 tokens") == "  100% context left · 00000 tokens")
     let line = "• Ran secret-tool --project Atlas"
     #expect(redaction.redact(line).count == line.count, "masked words keep their length, so the layout stays")
+  }
+
+  @Test func aFixtureKeepsNoNetworkAddressAndNoNameOfTheSessionItCameFrom() throws {
+    let names = ScreenRedaction(home: "/Users/jane", names: ["jane", "admin@10.0.4.17", "alpha", "Atlas"])
+    #expect(names.redact("ssh admin@10.0.4.17 -p 2222") == "xxx xxxxx@192.0.2.1 -x 0000", "a host's address, given as a name or not")
+    #expect(names.redact("on 172.16.254.3 and fe80::1ce:4ff:fe2a:9b1 and 2001:db8:85a3::8a2e:370:7334") == "on 192.0.2.1 and ::1 and ::1")
+    #expect(names.redact("at 12:30:45 · 100% · v1.2.3").hasSuffix("12:30:45 · 100% · x0.2.3"), "a time and a short version stay")
+    let screen = ["Bash command", "  ssh admin@10.0.4.17 'tail /Users/jane/alpha/log' # hm-alpha-atlas", "",
+                  "Do you want to proceed?", "❯ 1. Yes", "  2. No"].joined(separator: "\n")
+    let fixture = ScreenFixture(screen: screen, redaction: names, at: Date(timeIntervalSince1970: 1_765_900_000))
+    #expect(fixture.expect.readiness == "prompt" && fixture.expect.text != nil)
+    let saved = String(decoding: try fixture.encoded(), as: UTF8.self).lowercased()
+    for secret in ["10.0.4.17", "jane", "alpha", "atlas", "hm-"] { #expect(!saved.contains(secret), "\(secret)") }
+    // Its file is named by its time only: no session, project or agent.
+    #expect(ScreenFixture.fileName(at: Date(timeIntervalSince1970: 1_765_900_000)) == "screen-1765900000.json")
   }
 
   @Test func aFixtureSavesTheBottomLinesRedactedWithWhatThePatternsMadeOfThem() throws {

@@ -26,7 +26,8 @@ struct PromptCheckReport: Encodable, Equatable {
   let state: String
   let rule: String
   let text: String?
-  /// When the pane was read, Unix ms.
+  /// When the pane's read began, Unix ms: the screen is at least that recent, and no more can be said of it. A read that
+  /// took a while (an SSH round trip) is never dated after something the agent did meanwhile.
   let at: Int64
 }
 
@@ -97,13 +98,14 @@ public final class PromptWatchService {
       try Task.checkCancellation()
       guard let session = SessionName(target.session.name), target.session.createdAt >= 0,
             target.session.host.map(Self.isHostID) ?? true else { continue }
+      let began = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
       guard let outcome = await check(session, BrokerSessionExpectation(host: target.session.host, createdAt: target.session.createdAt))
       else { return }
       if case .unknown("check.rate-limited") = outcome { continue }
       var text: String?
       if case .prompt(let words, _) = outcome { text = words }
       reports.append(PromptCheckReport(agentId: target.agentId, session: target.session, state: outcome.state, rule: outcome.rule,
-                                       text: text, at: Int64((now().timeIntervalSince1970 * 1000).rounded())))
+                                       text: text, at: began))
     }
     guard !reports.isEmpty, server() == current else { return }
     struct Body: Encodable { let results: [PromptCheckReport] }

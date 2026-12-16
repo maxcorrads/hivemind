@@ -1,6 +1,6 @@
 {
   "$comment": "How Hivemind reads a CLI's terminal screen (docs/needs-you.md#screen-patterns): Wake up's readiness check and the broker's prompt check. The macOS build embeds this file (macos/Sources/HivemindKit/Resources links to it); src/shared/cli-screen-fixtures holds the screens the tests read with it. Bump version with every change. Words are lowercase and matched anywhere in a line, lowercased.",
-  "version": 1,
+  "version": 2,
   "bottomLines": 24,
   "characters": {
     "composerPrompts": [">", "›", "▌", "❯"],
@@ -58,7 +58,9 @@
   ],
   "structural": [
     { "id": "menu.pointer-number", "kind": "prompt",
-      "about": "A pointer then an option number anywhere at the bottom (\"❯ 1. Yes\", \"› 2. Skip\", \"▶ 1) Allow\")" },
+      "about": "A pointer then an option number (\"❯ 1. Yes\", \"› 2. Skip\", \"▶ 1) Allow\") from the composer's box down, or anywhere at the bottom with no idle composer" },
+    { "id": "menu.above-composer", "kind": "unknown",
+      "about": "A pointer then an option number above an idle composer: maybe a menu, maybe a numbered line of the conversation (\"› 1. …\"). Not reported as a prompt, and Wake up types nothing" },
     { "id": "prompt.numbered-option", "kind": "prompt",
       "about": "A numbered option from the composer's box down, or anywhere at the bottom with no composer (\"2. Yes, and…\")" },
     { "id": "composer.box", "kind": "ready",

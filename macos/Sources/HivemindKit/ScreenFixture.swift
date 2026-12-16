@@ -57,6 +57,10 @@ public struct ScreenFixture: Codable, Equatable, Sendable {
   /// The joined screen, as the patterns read it.
   public var shown: String { screen.joined(separator: "\n") }
 
+  /// The name of the file a fixture saved at `date` goes to: its time only, so no session's, project's or agent's name
+  /// ends up in it, nor in the repository it is meant for.
+  public static func fileName(at date: Date) -> String { "screen-\(Int(date.timeIntervalSince1970)).json" }
+
   /// Pretty JSON with sorted keys, ending with a newline.
   public func encoded() throws -> Data {
     let encoder = JSONEncoder()
@@ -65,9 +69,9 @@ public struct ScreenFixture: Codable, Equatable, Sendable {
   }
 }
 
-/// What a fixture must not keep. Paths, addresses, links, ids and keys go first; then every word that is neither a
-/// word of the patterns nor a common word of the CLIs' dialogs becomes as many `x` (`X` for capitals), so a fixture
-/// keeps its layout, its key words and its numbers but no project, file, command, person or machine.
+/// What a fixture must not keep. Paths, addresses, links, network addresses, ids and keys go first; then every word that
+/// is neither a word of the patterns nor a common word of the CLIs' dialogs becomes as many `x` (`X` for capitals), so a
+/// fixture keeps its layout, its key words and its short numbers but no project, file, command, person or machine.
 public struct ScreenRedaction: Sendable {
   /// This Mac's home folder, written `~`.
   public let home: String
@@ -101,12 +105,16 @@ public struct ScreenRedaction: Sendable {
     return mask(text)
   }
 
-  /// Paths of other users, addresses, links, ids and keys, in that order. Other ids and hashes are words outside the
-  /// vocabulary: masked like any other (`mask`).
+  /// Paths of other users, addresses, links, network addresses (IPv4, then IPv6 with `::` or four groups and more), ids and
+  /// keys, in that order: an address's parts are short numbers, which `mask` would keep. Other ids and hashes are words
+  /// outside the vocabulary: masked like any other (`mask`).
   nonisolated(unsafe) static let replacements: [(NSRegularExpression, String)] = [
     (#"(/(?:Users|home))/[^/\s]+"#, "$1/user"),
     (#"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"#, "user@example.com"),
     (#"\b[a-z][a-z0-9+.-]*://[^\s│┃]+"#, "https://example.com"),
+    (#"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])"#, "192.0.2.1"),
+    (#"(?<![0-9A-Za-z:])(?=[0-9A-Fa-f:]*::|(?:[0-9A-Fa-f]{1,4}:){3})(?:[0-9A-Fa-f]{0,4}:){2,7}[0-9A-Fa-f]{0,4}(?![0-9A-Za-z:])"#,
+     "::1"),
     (#"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"#, "00000000-0000-0000-0000-000000000000"),
     (#"\b(?:hmc?_|sk-|ghp_|gho_|github_pat_|xox[abp]-|AKIA)[A-Za-z0-9_-]{6,}"#, "[key]"),
   ].map { (try! NSRegularExpression(pattern: $0.0), $0.1) }

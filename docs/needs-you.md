@@ -30,7 +30,7 @@ Then **what waits for you**, oldest first:
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
 | **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
 | **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open terminal** shows the session, to see what the agent is doing. |
-| **Waiting at its terminal** | An agent's CLI shows a prompt that nobody answers: a permission or approval prompt, a trust or update question, a menu. Claude Code reports its permission prompts at once; for every CLI, the broker reads the screen of an agent that looks busy but has done nothing Hivemind saw for 3 minutes. Listed at once, with no threshold. The card shows the prompt's words, as plain text, since when, and the mail queued meanwhile; such an agent is not listed as not listening too. See [Waiting at its terminal](#waiting-at-its-terminal). | **Open terminal** shows the session, to answer the prompt there. **Resume…** stops that session, then opens Launch agent on its host, as a stalled agent's does. Nothing is ever typed into a prompt from Needs you. |
+| **Waiting at its terminal** | An agent's CLI shows a prompt that nobody answers: a permission or approval prompt, a trust or update question, a menu. A Claude Code session reports its permission prompts at once; for every CLI, the broker reads the screen of an agent that looks busy but has done nothing Hivemind saw for 3 minutes. Listed at once, with no threshold. The card shows the prompt's words, as plain text, where they come from, since when, and the mail queued meanwhile; once the broker read the prompt on screen, such an agent is not listed as not listening too. See [Waiting at its terminal](#waiting-at-its-terminal). | **Open terminal** shows the session, to answer the prompt there. **Resume…** stops that session, then opens Launch agent on its host, as a stalled agent's does; right before the stop, the server must still list this very wait on this very session. Nothing is ever typed into a prompt from Needs you. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. | **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Stop…** only ends the session. **Open agent** opens the agent panel. |
 
 Hosts have a group of their own, since they belong to no project:
@@ -49,7 +49,9 @@ Wake up, Open terminal and the Resume of a stalled agent or one waiting at its t
   the agent reported it on join, the confirmation says Hivemind cannot vouch that it is the agent's and shows when it
   started, and you decide. A confirmation lasts only while the session, its record and the agent's presence stay as
   they were: if any changes, it is withdrawn and you are asked again. The broker lists the session again right before
-  the kill and refuses it (nothing is stopped) when the session of that name is another one.
+  the kill and refuses it (nothing is stopped) when the session of that name is another one. A card that leaves the
+  view while its action is under way stops nothing; for an agent waiting at its terminal the page also asks the server
+  right before the kill, and stops nothing once the prompt is answered (the agent may work on in that same session).
 - **Resume** of a session that ran on a remote host checks that the host is online before anything is stopped, then
   opens Launch agent with that host in its Host field. If Hivemind Server no longer lists the host, Launch agent asks
   you to choose where to resume.
@@ -149,7 +151,7 @@ rather than typed after you stopped waiting for it). The log names the session a
 **The patterns** that tell a composer from a prompt or a turn are data, shared with the prompt check: see
 [Screen patterns](#screen-patterns). The agent's own words above the composer may ask anything: they are not read. The
 broker log names the rule that decided, for each read (`[broker] wake-up of hm-alpha-atlas: the screen reads prompt (rule
-prompt.do-you-want, patterns v1)`), never the screen or the line.
+prompt.do-you-want, patterns v2)`), never the screen or the line.
 
 **What remains.** The read before Return and Return itself are two tmux calls: a prompt that appears in between (tens of
 milliseconds on this Mac, an SSH round trip on a host) takes the Return. A CLI version that draws its composer or its
@@ -172,22 +174,33 @@ claude-settings`, [below](#the-hivemind-settings-file)), which has a `Notificati
 ("Claude needs your permission to use Bash"). The hook holds no credential: it hands the words to the MCP process of the
 same Hivemind session (`HIVEMIND_TMUX_SESSION`) over a private Unix socket (`/tmp/hivemind-idle-<uid>/<digest>.prompt.sock`,
 mode 0600 in a 0700 folder, as Cursor's [stop hook](agent-connection.md#cursor)), and the MCP process tells the server
-with its session key (`POST /api/agent/prompt`). The hook prints nothing, always exits 0, and does nothing outside a
-Hivemind session, for any other notification, or when no MCP process listens. Claude still raises its own terminal
-notification as before.
+with its session key (`POST /api/agent/prompt`). The hook sends nothing unless that folder is this user's own (no
+link, no one else let in) and the socket is this user's: the folder's name is predictable, and another user who made
+it first gets no prompt's words. The hook prints nothing, always exits 0, and does nothing outside a Hivemind session,
+for any other notification, or when no MCP process listens. Claude still raises its own terminal notification as
+before.
+
+The server cannot tell the hook from anything else that holds the agent's session key (the agent itself could make the
+same request), so a report is the agent session's own word until the broker reads the prompt on screen: the card says
+"Reported by its session, not read on its screen yet", the notification "Its session reports: …", and it does not keep
+the agent from being listed as not listening.
 
 **The broker reads the screen.** For every CLI (Codex first of all, which has no such hook), Hivemind Server.app asks the
 server once a minute which agents look busy but went quiet (`GET /api/launcher/prompt-checks`): a brain or worker online
 (its MCP process heard from), not reserved, with no `wait` in flight, that has done nothing Hivemind saw for 3 minutes,
 whose pane was not read in the last 2 minutes, and whose session the broker lists (matched as a stalled agent's is, and
-created before the agent went quiet), the quietest first, 16 at most. For each, the broker runs Wake up's readiness check
+created before the agent went quiet; while a prompt of it is listed, only the session its card is bound to). The hook's
+prompts to confirm come first, then the agents never read, then the least recently read, the quietest first among
+equals, 16 at most: with more agents quiet than that, each one's turn comes all the same. For each, the broker runs
+Wake up's readiness check
 on that session's pane, by the same steps (the active pane by name once, then by its id, only while it is still the
 session created at that time; on a host, over its connection) and the same [screen patterns](#screen-patterns), and types
 nothing. It reads the visible screen, of which the patterns look only at the bottom 24 lines, and reads any session at
 most once a minute whatever the server asks. It reports `prompt` with the prompt's words, `clear` (no prompt: the CLI
 waits at its composer, runs a turn, or exited and left its shell) or `unknown` (a screen it does not recognize, copy
 mode, another session under the name, a host or tmux that could not be asked), each with the rule that decided
-(`PUT /api/launcher/prompts`). The broker log names the session, the outcome and the rule, never the screen.
+(`PUT /api/launcher/prompts`), dated when the read began: a read that took a while (an SSH round trip) is never dated
+after something the agent did meanwhile. The broker log names the session, the outcome and the rule, never the screen.
 
 A prompt the hook reported is also read on the screen once it is a minute old, to see that it is still there, and
 gives the card the screen's words.
@@ -195,22 +208,30 @@ gives the card the screen's words.
 **The prompt's words** are the lines of the screen from the line where a prompt rule matched, with the dialog's box
 around it (the command or the file it asks about) or up to three lines of its paragraph above (a menu's question one
 blank line above it), down to the bottom: box borders, blank lines and runs of spaces dropped, at most 12 lines and 1000
-characters, plain text. The hook's words are Claude's notification message. The card shows the screen's words when the
-broker read them, else the hook's, and says which.
+characters, plain text. The hook's words are Claude's notification message. The card shows the newest words Hivemind
+has, the screen's or the hook's, and says which.
 
-**Since** is when Hivemind first learned of the prompt; another prompt before the agent does anything keeps it.
-**It leaves** when the agent does anything Hivemind sees (any request but its heartbeat and the prompt report itself,
-or a `wait`), when a read finds no prompt (`clear`, after the hook's report; `unknown` only ends what the screen showed),
-or when the agent goes offline, is archived or removed. So a prompt answered at the terminal leaves with the agent's
-next Hivemind call, or at the next read of its pane, within a few minutes. An agent waiting at its terminal with mail
-queued is listed as waiting at its terminal only, with the count: that is why it does not listen, and Wake up would
-refuse to type into a prompt.
+**Since** is when Hivemind first learned of the wait; another prompt before the agent does anything, whoever tells of
+it, is the same wait and keeps it (and its one notification). A read counts only when it began after the agent's last
+progress, and not before a read that already counted: a late answer from a slow host neither brings back an answered
+prompt nor ends a newer one.
+**It leaves** when the agent does anything Hivemind sees (any request but its heartbeat and the prompt report itself, a
+`wait`, or a join: a launch claiming its reserved worker, a resume, its process joining again), when a read finds no
+prompt (`clear`, after the hook's report; `unknown` only ends what the screen showed), or when the agent goes offline,
+is archived or removed. Going offline forgets the prompt: an agent that comes back starts afresh, and a prompt found
+then is a new item. So a prompt answered at the terminal leaves with the agent's next Hivemind call, or at the next
+read of its pane, within a few minutes. A join is also where an agent's quiet time starts: a launch or a resume that
+stops at a prompt (a trust question, say) before it calls anything else is read once it has been quiet 3 minutes. An
+agent the broker saw waiting at its terminal with mail queued is listed as waiting at its terminal only, with the
+count: that is why it does not listen, and Wake up would refuse to type into a prompt. With only the hook's report, it
+is listed as not listening too.
 
 **What remains.** What the server knows of a prompt lives in its memory, as a stall does: a restart forgets it, and the
 screen check finds it again once the agent has been quiet for 3 minutes. A Claude launch whose settings file could not
-be written, a session Hivemind did not launch, and a version of Claude Code that does not run the hook are found by the
-screen check only. A prompt the patterns do not know reads as unknown, so it is not listed; and the agent's own words
-above an idle composer are never a prompt.
+be written, a session Hivemind did not launch, a launch whose CLI flags pass their own `--settings`, and a version of
+Claude Code that does not run the hook are found by the screen check only. A prompt the patterns do not know reads as
+unknown, so it is not listed; and the agent's own words above an idle composer are never a prompt, not even a numbered
+line with a pointer before it (`menu.above-composer`).
 
 #### The Hivemind settings file
 
@@ -222,7 +243,10 @@ runtime's on a host) before Claude starts, and passes the file it prints to `--s
 [status-line tap](accounts.md#claude-status-line-tap)'s settings when the broker gave the session one. Claude merges it
 with your own settings and hooks. Without a profile, the hook is not worth a launch: when the file cannot be written,
 Claude starts with the tap's own file, or with no `--settings`, as before. The files are in
-`<HIVEMIND_HOME>/clients/claude-settings`, named by their content (`hivemind-<hash>.json` without a profile).
+`<HIVEMIND_HOME>/clients/claude-settings`, named by their content (`hivemind-<hash>.json` without a profile). A launch
+whose CLI flags pass their own `--settings` (as `--settings <file>` or `--settings=<file>`; only an Unmanaged template
+may) keeps that one as its only settings argument: Hivemind adds neither its file nor the tap's, so Claude never gets
+two, and that launch has no prompt hook.
 
 ### Screen patterns
 
@@ -239,25 +263,31 @@ it), so the apps, the tests and the fixtures read one copy. It holds:
   `esc to cancel`, `(y/n)`, `update available`, `select model`…); `busy.interrupt` a running turn (`esc to interrupt`);
   `footer.*` an idle composer's footer (Codex's `context left`, `? for shortcuts`, `⏎ send`, Claude Code's mode line).
 - `structural`: the rules decided by the screen's shape, named so a log line can name them: `menu.pointer-number` (a
-  pointer then an option number anywhere at the bottom), `prompt.numbered-option` (a numbered option from the composer's
-  box down), `composer.box` (a `>` line between two rules), `composer.unrecognized`, `composer.none`, and the steps
-  before the screen (`pane.shell`, `pane.copy-mode`, `session.changed`, `host.unreachable`, `check.rate-limited`).
+  pointer then an option number at the bottom), `menu.above-composer` (the same above an idle composer),
+  `prompt.numbered-option` (a numbered option from the composer's box down), `composer.box` (a `>` line between two
+  rules), `composer.unrecognized`, `composer.none`, and the steps before the screen (`pane.shell`, `pane.copy-mode`,
+  `session.changed`, `host.unreachable`, `check.rate-limited`).
 
 The reading, in order: a prompt word or a numbered option from the composer's box down (or anywhere at the bottom with
-no composer), or a menu's pointer anywhere, is a **prompt**; else a busy word is a **turn**; else a composer line with a
-footer word within 8 lines below, or between two rules, is **ready**; else **unknown**. Each answer names the rule that
-decided it.
+no composer), or a menu's pointer from there down, is a **prompt**; a menu's pointer above the composer's box is a
+**prompt** too, unless that composer is idle (a footer word within 8 lines below it, or a rule above and below it):
+then it may well be the conversation's own numbered line ("› 1. …"), so the screen reads **unknown**
+(`menu.above-composer`): not reported as a prompt, and Wake up types nothing. Else a busy word is a **turn**; else a
+composer line with a footer word within 8 lines below, or between two rules, is **ready**; else **unknown**. Each
+answer names the rule that decided it.
 
 **Fixtures.** [`src/shared/cli-screen-fixtures/`](../src/shared/cli-screen-fixtures) holds screens of Codex and Claude
 Code as JSON: the bottom lines, what the patterns decide (`expect.readiness`, `expect.rule`) and, for a prompt, its words
 (`expect.text`). The Swift tests read every fixture with the current patterns; the TypeScript tests check that each
 names a rule of the file that fits what it expects and keeps nothing private. To add one from a live pane, use
 Hivemind Server's **Debug → Save Screen as Test Fixture**, then the session: the broker reads that session's pane and
-saves `~/Library/Application Support/Hivemind/screen-fixtures/<session>-<time>.json` (0600), shown in Finder. It keeps
+saves `~/Library/Application Support/Hivemind/screen-fixtures/screen-<time>.json` (0600, named by its time only, never by
+the session), shown in Finder. It keeps
 only the bottom lines the patterns read, redacted: your home folder becomes `~`, other users' folders, addresses, links,
-ids and keys are replaced, and every word that is neither a word of the patterns nor a common word of the CLIs' dialogs
-becomes as many `x` (so the layout, the key words and the short numbers stay, and no project, file, command, person or
-machine name does), with your login, this Mac's and the hosts' names masked whatever they are. `expect` is what the
+network addresses (IPv4 and IPv6, whose parts are short numbers), ids and keys are replaced, and every word that is
+neither a word of the patterns nor a common word of the CLIs' dialogs becomes as many `x` (so the layout, the key words
+and the short numbers stay, and no project, file, command, person or machine name does), with your login, this Mac's
+and the hosts' names and addresses, and the session's project and agent, masked whatever they are. `expect` is what the
 current patterns decided: check it, describe the screen in `note`, read the file once more for anything private, and
 move it into the fixtures folder. When the patterns were wrong, correct `expect` and the patterns together.
 
@@ -269,7 +299,8 @@ closed. These are the only notifications Needs you sends; there are no other cha
 
 - **What it says.** "Forge is blocked · Alpha" with what Forge needs; "Atlas asks · Beta" with the first question;
   "Forge asks for authorization · Alpha" with the action and the request; "Atlas is not listening · Alpha" with how
-  many messages wait for it; "Forge is waiting at its terminal · Alpha" with the prompt's words; "Quill is disconnected · Alpha" with its session; "Build Mac is unreachable" with what
+  many messages wait for it; "Forge is waiting at its terminal · Alpha" with the prompt's words (after "Its session
+  reports:" while they are only the hook's); "Quill is disconnected · Alpha" with its session; "Build Mac is unreachable" with what
   went wrong, in fixed words.
 - **Once per item.** Each item has an id that changes only when the item happens again: a task blocked a second time,
   an agent that listened again and stopped again, an agent that reconnected and left again, a host that failed again.
@@ -312,9 +343,10 @@ which the server holds in memory only:
   kind stays the same.
 - **What the broker read on the panes the server asked about.** `PUT /api/launcher/prompts`: `{results: [{agentId,
   session: {name, host?, createdAt}, state: "prompt"|"clear"|"unknown", rule, text?, at}]}`, at most 32, with `text` the
-  prompt's words for `prompt` and `at` when the pane was read (Unix ms). A result counts only for the session Needs you
-  matches to the agent now (its host, name and creation time), and only when it was read after the agent's last
-  progress; anything else is dropped. See [Waiting at its terminal](#waiting-at-its-terminal).
+  prompt's words for `prompt` and `at` when the pane's read began (Unix ms). A result counts only for the session Needs
+  you matches to the agent now (its host, name and creation time; while a prompt of it is listed, the session its card
+  is bound to), and only when its read began after the agent's last progress and not before a read that already
+  counted; anything else is dropped. See [Waiting at its terminal](#waiting-at-its-terminal).
 
 An agent's session is the one its last join reported (`agent.terminalSession`), but only when the broker's record of
 it agrees: the same project, no other agent's name, created before the agent was last seen (give or take five minutes
@@ -384,8 +416,9 @@ Launcher channel (Hivemind Server.app only, signed):
 Agent API (an agent's MCP process, with its session key):
 
 - `POST /api/agent/prompt` with `{text}` (the prompt's words, at most 8000 characters, kept as at most 12 lines and
-  1000 characters of plain text; 400 when nothing is left) records that Claude Code showed the agent a permission prompt.
-  It is not the agent's own doing: it does not count as its activity. Answers `{ok: true}`.
+  1000 characters of plain text; 400 when nothing is left) records that the agent's session reports a permission prompt
+  (Claude Code's hook, through its MCP process; the server takes it as the session's own word). It does not count as
+  the agent's activity. Answers `{ok: true}`.
 
 The server recomputes the view (coalesced) after task, question, agent, channel and project events (an agent's activity
 changing is an agent event: a `wait` that starts or ends, mail that queues or drains), on every report from Server.app
@@ -416,21 +449,26 @@ See [Storage, backup and restore](storage-and-backup.md).
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection.
 - `src/server/needs-you-prompts.test.ts`: Waiting at its terminal: a hook's report listed at once with its words and
-  notice, kept by another prompt, gone when the agent acts, waits, or its session is superseded; the report's plain text
-  and who may make one; listed instead of not listening, and not while offline; the checks Server.app is asked for (quiet
-  long enough, the session, the host, the quietest first, not in a wait, not again too soon, not a session made since),
-  the hook's prompt read a minute later; what a read lists, keeps or ends (the screen's words over the hook's, unknown and
-  copy mode, a read from before the report or the agent's progress, another session's or agent's, a prompt with no
-  words); and the signed launcher endpoints.
+  notice (said to be the session's), kept by another prompt, gone when the agent acts, waits, or resumes through the
+  API (the old key reporting nothing); a prompt that goes published though the activity stays; the report's plain text
+  and its session key; listed instead of not listening once the broker saw it, and forgotten offline; the checks
+  Server.app is asked for (quiet long enough, the session, the host, not in a wait, not again too soon, not a session
+  made since), a claimed reservation and a resume read with no other request, every one of 33 quiet agents read in
+  turn; the hook's prompt read a minute later; what a read lists, keeps or ends (the newest words, the wait's one id,
+  unknown and copy mode, a late read older than one taken, a read from before the report or the agent's progress,
+  another session's or agent's, a namesake replacing a bound session, a prompt with no words); and the signed launcher
+  endpoints.
 - `src/mcp/prompt-hook.test.ts`: the hook takes only a permission prompt's notification, does nothing outside a Hivemind
-  session, and reaches its session's socket; the listener (one prompt per connection, a failed report, malformed
-  requests, nobody listening); and end to end, a Claude session's MCP process and `hivemind prompt-hook` putting the
+  session, and reaches its session's socket, never one in an open or linked folder; the listener (one prompt per
+  connection, a failed report, malformed requests, nobody listening); and end to end, a Claude session's MCP process and `hivemind prompt-hook` putting the
   agent in Needs you until it acts.
 - `src/client/claude-settings.test.ts`, `src/shared/launch-prompt.test.ts`, `src/shared/launch-permission-profiles.test.ts`:
   the Hivemind settings file with its hook, with and without a profile and a tap, and every Claude launch with
-  Hivemind's MCP passing it, starting without it when it cannot be written (in zsh and bash).
+  Hivemind's MCP passing it, starting without it when it cannot be written (in zsh and bash), and a template's own
+  `--settings` kept as the only one.
 - `src/shared/cli-screen-patterns.unit.test.ts`: the patterns file (one id per rule, no text twice, every rule the reading
-  names), the macOS build linking that very file, and every fixture naming a rule that fits and keeping nothing private.
+  names), the macOS build linking that very file, and every fixture naming a rule that fits and keeping nothing private
+  (in its screen, its words and its note, and in its file's name).
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset.
@@ -440,7 +478,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
   looked up in Launch agent, Open terminal, and why each is off without a session; an agent waiting at its terminal with
-  the hook's words, then the screen's, Open terminal, Resume, and no Wake up), both thresholds, an empty hive with a host
+  the hook's words, then the screen's, Open terminal, a Resume that stops nothing once the prompt is answered, Resume,
+  and no Wake up), both thresholds, an empty hive with a host
   problem, an event during a snapshot fetch, and live updates.
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there, and those of an agent
   waiting at its terminal, with the prompt's words), its live count, both thresholds, a hive with no project, and
@@ -457,10 +496,11 @@ See [Storage, backup and restore](storage-and-backup.md).
   without the line), and `WakeScreenTests` (Codex's and Claude Code's composers, prompts, menus and turns as they draw
   them, and the composer's text); `CLIScreenPatternsTests.swift`: the build embeds the file of `src/shared`, every rule
   the reading names is in it, every fixture reads as it says (readiness, rule and the prompt's words), the reading
-  follows the data, and a prompt's words are bounded; `ScreenFixtureTests`: the redaction and a saved fixture;
+  follows the data, and a prompt's words are bounded; `ScreenFixtureTests`: the redaction (network addresses, the
+  session's names), a saved fixture and its file's name;
   `PromptCheckTests.swift`: the broker's prompt check (a prompt with its words, a composer, a turn, a shell, copy mode,
   another session, an unknown host, the log naming the rule and not the screen, nothing ever typed, once a minute per
-  session), the Debug menu's fixture, and the round that reports to the server; `TmuxTests.swift`: Wake up's tmux
+  session), the Debug menu's fixture, and the round that reports to the server (each result dated when its read began); `TmuxTests.swift`: Wake up's tmux
   arguments; `HostsServiceTests.swift`: host problems and a host's retry; `RemoteHostLaunchTests.swift`: the broker's
   list reports, Wake up and a prompt check of a host's session there, and a host that cannot be listed now refusing a
   wake and an exact stop.

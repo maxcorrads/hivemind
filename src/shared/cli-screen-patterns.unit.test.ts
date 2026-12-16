@@ -24,7 +24,7 @@ test("the patterns are one versioned file whose rules each have one id and no te
   const texts = data.words.flatMap(rule => rule.texts);
   assert.equal(new Set(texts).size, texts.length, "a text decides for one rule only");
   // The ones the reading names (WakeScreen, BrokerPromptCheck): a log line always names a rule of this file.
-  for (const id of ["menu.pointer-number", "prompt.numbered-option", "composer.box", "composer.unrecognized", "composer.none",
+  for (const id of ["menu.pointer-number", "menu.above-composer", "prompt.numbered-option", "composer.box", "composer.unrecognized", "composer.none",
     "pane.shell", "pane.copy-mode", "session.changed", "host.unreachable", "check.rate-limited"]) assert.ok(ids.includes(id), id);
 });
 
@@ -51,9 +51,12 @@ test("every fixture names a rule of the patterns that fits what it expects, and 
     assert.equal(fixture.expect.text !== undefined, fixture.expect.readiness === "prompt", `${name}: a prompt's words, for a prompt only`);
     assert.ok(fixture.patterns <= data.version, name);
     assert.ok(fixture.screen.length > 0 && fixture.screen.length <= data.bottomLines, `${name}: the bottom lines only`);
-    const text = fixture.screen.join("\n");
+    // The screen, the prompt's words and the note alike; and the file's name is no session's.
+    const text = [...fixture.screen, fixture.expect.text ?? "", fixture.note].join("\n");
     assert.doesNotMatch(text, /\/(?:Users|home)\/(?!user\b)[^/\s]+/, `${name}: no one's home folder`);
     assert.doesNotMatch(text, /[A-Za-z0-9._%+-]+@(?!example\.com)[A-Za-z0-9-]+\.[A-Za-z]{2,}/, `${name}: no address`);
+    assert.doesNotMatch(text, /(?<![0-9.])(?!192\.0\.2\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9])/, `${name}: no network address`);
+    assert.doesNotMatch(name, /^hm-/, `${name}: not named after a session`);
     seen.add(fixture.expect.readiness);
   }
   assert.deepEqual([...seen].sort(), ["busy", "prompt", "ready", "unknown"], "every readiness has a fixture");

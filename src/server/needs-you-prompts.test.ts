@@ -4,8 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
-import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptWords,
+import { DEFAULT_STALLED_AFTER_MS, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS, PROMPT_HOOK_CONFIRM_MS, promptWords,
   type NeedsYouPrompt, type NeedsYouSummary, type PromptCheckResult } from "../shared/needs-you.ts";
+import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { launcherSignature } from "./launcher-channel.ts";
@@ -78,7 +79,9 @@ test("a permission prompt the hook reported is listed at once with its words, an
     "listed at once, with no session before Server.app reported them");
   assert.ok(f.events.length > 0, "a needs-you event goes out");
   const notice = f.hive.needsYou.notices().notices.find(entry => entry.id === item!.id);
-  assert.deepEqual(notice && [notice.title, notice.body], [`${f.worker.agent.name} is waiting at its terminal · Alpha`, PERMISSION]);
+  assert.deepEqual(notice && [notice.title, notice.body],
+    [`${f.worker.agent.name} is waiting at its terminal · Alpha`, `Its session reports: ${PERMISSION}`],
+    "the hook's words are the agent session's own report, and said so");
 
   // Another prompt before the agent did anything: the same wait, with the newest words.
   f.beat(start + 30_000);
@@ -92,16 +95,40 @@ test("a permission prompt the hook reported is listed at once with its words, an
   f.beat(start + 60_000);
   await f.report(PERMISSION);
   assert.deepEqual(f.prompts().map(entry => entry.id), [`prompt:${f.worker.agent.id}:${start + 60_000}`]);
-  // So is a wait that starts, or a session that replaced this one.
+  // So is a wait that starts.
   const token = f.hive.activity.waitStarted(f.worker.agent.id, "inbox", start + 61_000);
   assert.deepEqual(f.prompts(start + 61_000), []);
   f.hive.activity.waitEnded(f.worker.agent.id, token, "aborted", start + 62_000);
+  f.beat(start + 63_000);
   await f.report(PERMISSION);
-  f.hive.activity.sessionSuperseded(f.worker.agent.id, start + 63_000);
-  assert.deepEqual(f.prompts(start + 63_000), []);
+  assert.equal(f.prompts().length, 1);
+  // A resume replaces the agent's session (a new key): whatever the old one waited at is behind it.
+  f.beat(start + 64_000);
+  const resumed = await f.agentRequest("POST", "/api/agent/join", null,
+    { role: "worker", resume: f.worker.agent.name, project: "alpha", terminalSession: "hm-alpha-forge" });
+  assert.equal(resumed.status, 200);
+  assert.deepEqual(f.prompts(), [], "the resumed session starts afresh");
+  assert.equal((await f.report(PERMISSION)).status, 401, "the old session's key reports nothing any more");
+  assert.equal((await f.report(PERMISSION, resumed.data.token)).status, 200);
+  assert.deepEqual(f.prompts().map(entry => entry.id), [`prompt:${f.worker.agent.id}:${start + 64_000}`], "the new session's own prompt");
 });
 
-test("a prompt report is the prompt's words in plain text, and only an agent's MCP process can make one", async t => {
+test("a prompt that goes is published at once, even when the agent's activity stays the same", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  await f.report(PERMISSION);
+  const state = () => f.hive.activity.forAgent(f.hive.identity.getAgent(f.worker.agent.id)).state;
+  assert.equal(state(), "working");
+  const published: string[] = [];
+  f.hive.bus.on("agent", agent => published.push(agent.id));
+  f.hive.activity.action(f.worker.agent.id, start + 1_000);
+  assert.equal(state(), "working");
+  assert.deepEqual(published, [f.worker.agent.id], "Needs you hears of it, so the card leaves before anyone acts on it");
+});
+
+test("a prompt report is the prompt's words in plain text, and needs the agent's session key", async t => {
   const f = fixture(t);
   f.beat(Date.now());
   assert.equal(promptWords("  Do you want\tto proceed?\r\n\u0007\n\n❯ 1. Yes  \u202e"), "Do you want to proceed?\n❯ 1. Yes");
@@ -117,7 +144,7 @@ test("a prompt report is the prompt's words in plain text, and only an agent's M
   assert.equal((await f.agentRequest("POST", "/api/ui/prompt", null, { text: PERMISSION })).status, 404);
 });
 
-test("an agent waiting at a prompt is listed as such, not also as not listening; offline, it is not listed", async t => {
+test("an agent the broker saw at a prompt is listed as such, not also as not listening; offline, its prompt is forgotten", async t => {
   const f = fixture(t);
   const start = Date.now();
   f.beat(start);
@@ -129,11 +156,19 @@ test("an agent waiting at a prompt is listed as such, not also as not listening;
   f.beat(listedAt);
   assert.deepEqual(f.items(listedAt).map(item => item.kind), ["stalled"]);
   await f.report(PERMISSION);
+  assert.deepEqual(f.items(listedAt).map(item => item.kind).sort(), ["prompt", "stalled"],
+    "the hook's word is the agent session's own: listed, but it hides nothing");
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  f.record(f.result({ at: listedAt }));
   const [prompt, ...others] = f.items(listedAt);
-  assert.deepEqual([prompt!.kind, others], ["prompt", []], "the prompt is why it does not listen; Wake up would refuse");
+  assert.deepEqual([prompt!.kind, others], ["prompt", []], "the broker saw the prompt: that is why it does not listen, and Wake up would refuse");
   assert.equal(prompt!.kind === "prompt" && prompt.queued, 1, "the card says what waits meanwhile");
   updateRows(f.hive, "agents", { online: 0 }, { id: f.worker.agent.id });
   assert.deepEqual(f.items(listedAt), [], "an agent gone offline waits at no prompt Hivemind can vouch for");
+  f.hive.activity.sweep(listedAt);
+  updateRows(f.hive, "agents", { online: 1 }, { id: f.worker.agent.id });
+  assert.deepEqual(f.prompts(listedAt), [], "back online, it starts afresh: the old prompt and its time do not return");
+  assert.ok(f.hive.needsYou.promptChecks(listedAt).checks.some(check => check.agentId === f.worker.agent.id), "its pane is read again at once");
 });
 
 test("Server.app is asked to read the panes of agents that look busy but went quiet, each with its session, and not too often", async t => {
@@ -246,4 +281,125 @@ test("launcher channel: the checks and the results go over the signed channel on
     { results: [{ ...f.result(), session: { name: "not-a-session", createdAt: 5 } }] }, { results: [f.result()], extra: true }]) {
     assert.equal((await f.signed("PUT", "/api/launcher/prompts", bad)).status, 400, JSON.stringify(bad).slice(0, 80));
   }
+});
+
+test("a launch that claimed its reserved worker, or a resume, is read for a prompt though the agent did nothing else", async t => {
+  const f = fixture(t);
+  const spec: WorkerTemplateSpec = { label: "Codex mid", description: "Backend work.", software: "codex", model: "", effort: "",
+    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "backend", maxConcurrent: 2, enabled: true };
+  const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: "codex-mid", spec });
+  const reservedAt = Date.now();
+  const { agent, ticket } = f.hive.identity.reserve(f.human, template, null);
+  // The server observes the reserved worker from its next sweep, before tmux made its session.
+  f.beat(reservedAt);
+  const name = `hm-alpha-${agent.name.toLowerCase()}`;
+  const heartbeats = (from: number, minutes: number) => {
+    for (let minute = 1; minute <= minutes; minute++) {
+      const at = from + minute * 60_000;
+      t.mock.timers.setTime(at);
+      updateRows(f.hive, "agents", { last_seen_at: at, online: 1 }, { id: agent.id });
+      f.hive.activity.sweep(at);
+    }
+  };
+  const checks = () => f.hive.needsYou.promptChecks().checks.filter(check => check.agentId === agent.id);
+  const created = Math.ceil((reservedAt + 20_000) / 1000) * 1000;
+  f.sessions([{ name, agent: agent.name, createdAt: created }]);
+  t.mock.timers.setTime(reservedAt + 30_000);
+  const claimed = await f.agentRequest("POST", "/api/agent/join", null, { role: "worker", claim: ticket, project: "alpha", terminalSession: name });
+  assert.equal(claimed.status, 200);
+  // Its CLI sits at a prompt: only its MCP process's heartbeats are heard.
+  heartbeats(reservedAt + 30_000, 3);
+  assert.deepEqual(checks(), [{ agentId: agent.id, session: { name, createdAt: created } }], "its own session, made before it claimed");
+  f.record({ agentId: agent.id, session: { name, createdAt: created }, state: "prompt", rule: "prompt.do-you-trust",
+    text: "Do you trust the files in this folder?", at: Date.now() });
+  const card = f.prompts().find(entry => entry.agent.id === agent.id);
+  assert.equal(card?.session?.name, name, "its card names that session: Open terminal and Resume work");
+
+  // Resumed into a new session: the prompt of the old one goes, and the new one is read in turn.
+  const resumedAt = Date.now() + 60_000;
+  const recreated = Math.ceil((resumedAt - 10_000) / 1000) * 1000;
+  f.sessions([{ name, agent: agent.name, createdAt: recreated }]);
+  t.mock.timers.setTime(resumedAt);
+  const resumed = await f.agentRequest("POST", "/api/agent/join", null, { role: "worker", resume: agent.name, project: "alpha", terminalSession: name });
+  assert.equal(resumed.status, 200);
+  assert.equal(f.prompts().find(entry => entry.agent.id === agent.id), undefined);
+  heartbeats(resumedAt, 3);
+  assert.deepEqual(checks(), [{ agentId: agent.id, session: { name, createdAt: recreated } }]);
+});
+
+test("the newest word on a prompt is shown, the wait keeps its item, and a read that arrives late changes nothing", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  const read = start + PROMPT_CHECK_QUIET_MS;
+  f.beat(read);
+  f.record(f.result({ text: "Do you trust the files in this folder?", rule: "prompt.do-you-trust", at: read - 10 }));
+  const [first] = f.prompts();
+  assert.equal(first?.source, "screen");
+  // Answered at the terminal, then Claude asks for something else: the hook's word is newer than the screen's.
+  f.beat(read + 30_000);
+  await f.report(PERMISSION);
+  const shown = () => f.prompts().map(entry => [entry.id, entry.source, entry.text]);
+  assert.deepEqual(shown(), [[first!.id, "hook", PERMISSION]], "the same wait, with the newest words");
+  // A read that proves nothing of the hook's prompt leaves it, and the item keeps its id (no second notification).
+  f.record(f.result({ state: "unknown", rule: "composer.unrecognized", text: undefined }));
+  assert.deepEqual(shown(), [[first!.id, "hook", PERMISSION]]);
+  // A clear read ends it; a read that began before that one but arrived after it brings back nothing.
+  f.beat(read + 60_000);
+  f.record(f.result({ state: "clear", rule: "footer.shortcuts", text: undefined }));
+  assert.deepEqual(f.prompts(), []);
+  f.record(f.result({ at: read + 50_000 }));
+  assert.deepEqual(f.prompts(), [], "an older pane read says nothing new");
+  // Nor does a read that began before the agent's last progress, however late it arrives.
+  f.beat(read + 90_000);
+  f.hive.activity.action(f.worker.agent.id, read + 85_000);
+  f.record(f.result({ at: read + 80_000 }));
+  assert.deepEqual(f.prompts(), []);
+  // A clear read made before the hook's report does not end that report.
+  f.beat(read + 120_000);
+  await f.report(PERMISSION);
+  f.record(f.result({ state: "clear", rule: "footer.shortcuts", text: undefined, at: read + 100_000 }));
+  assert.deepEqual(f.prompts().map(entry => entry.source), ["hook"]);
+});
+
+test("a listed prompt's pane is read only on the session its card is bound to", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  f.beat(start);
+  f.hive.activity.action(f.worker.agent.id, start);
+  f.sessions([{ name: "hm-alpha-forge", agent: f.worker.agent.name, createdAt: 5 }]);
+  const read = start + PROMPT_CHECK_QUIET_MS;
+  f.beat(read);
+  f.record(f.result({ text: "Do you want to proceed?" }));
+  assert.deepEqual(f.prompts().map(entry => entry.session?.name), ["hm-alpha-forge"]);
+  // The session on this Mac is gone, and a namesake on a host, launched for the same agent, is now the only match.
+  f.sessions([{ name: "hm-alpha-forge", host: HOST, agent: f.worker.agent.name, createdAt: 6 }]);
+  assert.deepEqual(f.prompts().map(entry => entry.session), [null], "the card names no other session");
+  f.beat(read + PROMPT_CHECK_EVERY_MS);
+  assert.deepEqual(f.hive.needsYou.promptChecks().checks, [], "nor is the other one read in its place");
+  f.record(f.result({ session: { name: "hm-alpha-forge", host: HOST, createdAt: 6 }, state: "clear", rule: "footer.shortcuts", text: undefined }));
+  assert.deepEqual(f.prompts().map(entry => entry.text), ["Do you want to proceed?"], "and its reads say nothing of this prompt");
+});
+
+test("under load, every quiet agent's pane is read in turn: none waits behind the others for ever", async t => {
+  const f = fixture(t);
+  const start = Date.now();
+  const crowd = Array.from({ length: 2 * PROMPT_CHECK_LIMIT + 1 }, (_, index) =>
+    f.hive.identity.join({ role: "worker", seniority: "mid", project: "alpha", terminalSession: `hm-alpha-crowd-${index}` }).agent);
+  f.sessions(crowd.map((agent, index) => ({ name: `hm-alpha-crowd-${index}`, agent: agent.name, createdAt: 5 })));
+  const read = new Set<string>();
+  for (let round = 0; round < 30; round++) {
+    const at = start + PROMPT_CHECK_QUIET_MS + round * 60_500;
+    t.mock.timers.setTime(at);
+    updateRows(f.hive, "agents", { last_seen_at: at, online: 1 }, { role: "worker" });
+    f.hive.activity.sweep(at);
+    const { checks } = f.hive.needsYou.promptChecks(at);
+    assert.ok(checks.length <= PROMPT_CHECK_LIMIT);
+    for (const check of checks) read.add(check.agentId);
+    f.record(...checks.map(check => f.result({ agentId: check.agentId, session: check.session, state: "clear", rule: "footer.shortcuts",
+      text: undefined, at })));
+  }
+  assert.deepEqual(crowd.filter(agent => !read.has(agent.id)).map(agent => agent.name), [], "every one of them was read");
 });

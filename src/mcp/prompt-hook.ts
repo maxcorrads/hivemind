@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { cursorIdleDirectory, cursorIdleSession, listenPrivately } from "./cursor-idle.ts";
@@ -91,8 +92,30 @@ export function startPromptListener(socketPath: string, report: (text: string) =
   };
 }
 
-/** The hook's side: hands `text` to the MCP process at `socketPath`. Null when none listens there or it did not answer. */
+/**
+ * Whether `socketPath` is a socket of this user's in this user's private directory, as the MCP process makes it
+ * (`listenPrivately`): a directory that is no symbolic link, belongs to this user and lets no one else in. The folder's
+ * name is predictable, so another user could have made it first: the MCP process then refuses to listen there, and
+ * the hook must not hand a prompt to whatever listens there instead.
+ */
+export function privateSocket(socketPath: string): boolean {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  try {
+    const folder = lstatSync(path.dirname(socketPath));
+    if (!folder.isDirectory() || folder.isSymbolicLink() || (uid !== undefined && folder.uid !== uid) || (folder.mode & 0o077) !== 0) return false;
+    const socket = lstatSync(socketPath);
+    return socket.isSocket() && (uid === undefined || socket.uid === uid);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The hook's side: hands `text` to the MCP process at `socketPath`. Null when none listens there, it did not answer, or
+ * the socket is not this user's own private one (`privateSocket`): then nothing is sent.
+ */
 export function sendPrompt(socketPath: string, text: string, timeoutMs = HOOK_ANSWER_MS): Promise<PromptHookReply | null> {
+  if (!privateSocket(socketPath)) return Promise.resolve(null);
   return new Promise(resolve => {
     let buffer = "";
     let settled = false;
