@@ -71,7 +71,8 @@ export function useUnreadJump({ selection, channel, thread, go, clearSearch, ref
       if (!released && element.isConnected)
         stream.scrollTop += element.getBoundingClientRect().top - stream.getBoundingClientRect().top - 24;
     };
-    element.classList.add('unread-target'); element.tabIndex = -1;
+    // Keep a row's own tabindex: a message with actions is a tab stop (tabindex 0).
+    element.classList.add('unread-target'); if (!element.hasAttribute('tabindex')) element.tabIndex = -1;
     element.focus({ preventScroll: true }); scroll();
     const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scroll);
     for (const child of Array.from(stream.children)) resize?.observe(child);

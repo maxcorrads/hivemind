@@ -94,8 +94,9 @@ export const Msg = memo(function Msg({
       ref={row}
       data-message-seq={m.seq}
       className={`msg role-${m.authorRole} kind-${m.kind} ${grouped ? "grouped" : ""} ${toolsOpen ? "tools-open" : ""}`}
-      // Focusable so a tap on touch screens reveals the toolbar (:focus-within), as hover does with a mouse.
-      tabIndex={-1}
+      // Focusable so a tap on touch screens reveals the toolbar (:focus-within), as hover does with a mouse. A row with
+      // actions is also a tab stop: Tab reaches it, which shows its toolbar, and the next Tab enters the toolbar.
+      tabIndex={tools ? 0 : -1}
       onPointerDown={tools ? (event) => {
         if (event.pointerType !== "touch") return;
         cancelPress();

@@ -265,6 +265,20 @@ test("reactions show read-only, with their counts; a message without actions has
   assert.doesNotMatch(renderToStaticMarkup(<Msg m={m} replies={0} status={null} />), /msg-tools/);
 });
 
+test("a chat row with actions is a tab stop, so the keyboard reaches its toolbar without links or replies (#476)", async () => {
+  const m = message({ reactions: [{ emoji: "👍", count: 1 }] });
+  const host = await mount(<><Msg m={m} replies={0} status={null} actions onThread={() => undefined} onMarkUnread={() => undefined} />
+    <Msg m={message()} replies={0} status={null} />
+    <Msg m={message({ kind: "system", body: "Cipher joined" })} replies={0} status={null} actions /></>);
+  const [actionable, plain, system] = [...host.querySelectorAll<HTMLElement>("article")];
+  assert.equal(actionable!.tabIndex, 0);
+  // Its reactions are not focusable: the next tab stops are the toolbar's, which :focus-within shows.
+  assert.deepEqual([...actionable!.querySelectorAll("a, button, [tabindex]")].map(el => el.getAttribute("aria-label")),
+    ["Reply in thread", "Copy link", "Mark unread"]);
+  assert.equal(plain!.tabIndex, -1, "a row without actions (For you) is not a tab stop");
+  assert.equal(system!.tabIndex, -1, "a system line has no actions");
+});
+
 test("a long press opens the toolbar on touch and a touch elsewhere closes it", async () => {
   const host = await mount(<Msg m={message()} replies={0} status={null} actions />);
   const article = host.querySelector("article")!;
