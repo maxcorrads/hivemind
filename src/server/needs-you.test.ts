@@ -488,6 +488,26 @@ test("the running server recomputes after task events and forwards needs-you to 
   assert.equal(f.events.at(-1)?.count, 1);
 });
 
+test("a snapshot taken before the coalesced refresh has the current Needs you count, as its read state does", async t => {
+  const f = fixture(t);
+  const started = startServer({ port: 0, hive: f.hive, shutdownGraceMs: 1_000 });
+  await started.ready;
+  t.after(() => started.shutdown());
+  const app = createApp(f.hive);
+  const snapshot = async () => await (await app.request("/api/ui/snapshot")).json() as
+    { needsYou: { count: number }; questionUnread: Record<string, number> };
+  assert.equal((await snapshot()).needsYou.count, 0, "the summary is computed and cached");
+  // A question set arrives and a window opens at once, before the server's coalesced recomputation.
+  f.hive.questions.ask(f.brainA, { questions: [question] });
+  const opened = await snapshot();
+  assert.equal(opened.questionUnread.alpha, 1);
+  assert.equal(opened.needsYou.count, 1, "Needs you counts the set the read state already has");
+  assert.equal(f.events.at(-1)?.count, 1, "and the change is published once");
+  const published = f.events.length;
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(f.events.length, published, "the coalesced refresh finds nothing new");
+});
+
 /**
  * workerA online, with its mail queued and no wait in flight: a DM from Human that it never reads. `stalledAt` is when
  * the activity projection first saw it stalled (the sweep after ACTIVITY_STALL_MS), its heartbeat going on meanwhile.

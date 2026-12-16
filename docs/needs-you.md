@@ -385,6 +385,8 @@ Launcher channel (Hivemind Server.app only, signed):
 The server recomputes the view (coalesced) after task, question, agent, channel and project events (an agent's activity
 changing is an agent event: a `wait` that starts or ends, mail that queues or drains), on every report from Server.app,
 and on its 15-second sweep, which first sweeps the agents' activity and catches thresholds that pass with time alone.
+A snapshot taken after such an event and before the coalesced recomputation computes the count itself, so a window
+opening then never sees an unread question set its Needs you count leaves out.
 
 ## Storage
 
