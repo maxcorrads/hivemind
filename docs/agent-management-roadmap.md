@@ -72,7 +72,7 @@ Findings from reading the code at `8f0e583`. File paths are relative to the repo
 
 ### Presence
 
-- `online` means "the MCP process is alive". The MCP process pings `/api/agent/ping` every `MCP_HEARTBEAT_MS` (150 s). `sweepPresence` marks an agent offline after `PRESENCE_IDLE_MS` (10 min) without requests, unless a wait is in flight (`identity.ts`). An agent blocked in a wait counts as present.
+- `online` means "the MCP process is alive". The MCP process pings `/api/agent/ping` every `MCP_HEARTBEAT_MS` (150 s). `sweepPresence` marks an agent offline after `PRESENCE_IDLE_MS` (10 min) without requests, unless a wait is in flight (`identity.ts`). An agent blocked in a wait counts as present. The MCP process exits, aborting its wait, when its client goes away (stdin closed, stdout broken, or a new parent and no answer to a ping; #439), so an orphaned process no longer keeps its agent online.
 - MCP `wait` polls the server in `MCP_WAIT_POLL_MS` (20 s) bursts inside one tool call (`src/mcp/wait-loop.ts`, `src/server/services/delivery.ts`). `Waiters` (`src/server/services/waiters.ts`) knows whether an agent is currently inside a burst.
 - Nothing distinguishes an agent waiting for mail, one handling mail, one stopped at a permission prompt in its terminal, and one whose host stopped calling wait. Issue #258 documents the last case: Cursor's 60 s MCP client timeout makes the model stop calling `wait` while heartbeats keep the agent "online" and mail piles up.
 - The roster status line falls back to `idle`/`offline` when the agent has no task (`web/nav-model.ts`, `agentStatusLine`). Task-derived work comes from `/api/ui/nav-status` (`web/use-nav-status.ts`), presence from the snapshot: two sources with different refresh paths.
