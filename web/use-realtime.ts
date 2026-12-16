@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import type { createRequestGate } from "../src/shared/read-client.ts";
-import type { ActivityItem, ReadStamp } from "../src/shared/read-state.ts";
+import type { ActivityItem, ReadStateEvent } from "../src/shared/read-state.ts";
 import type { AgentWork, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
@@ -21,7 +21,7 @@ import type { ThreadPane } from "./use-thread-pane.ts";
 const SNAP_BATCH_MS = 50;
 /** Refetch ticks (channel tasks, accounts) run at most once per this window. */
 const TICK_MS = 250;
-/** Without a `hello` by then (a socket that cannot connect), the snapshot loads anyway while the socket retries. */
+/** Without a `hello` by then (a socket that cannot connect), the hive resyncs anyway (snapshot, open panes) while the socket retries. */
 const FIRST_SNAPSHOT_FALLBACK_MS = 5000;
 
 /**
@@ -77,9 +77,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   useEffect(() => {
     // No snapshot here: the socket's first `hello` loads it (and every pane), once per connection.
     let greeted = false;
-    const fallback = window.setTimeout(() => {
-      if (!greeted) refreshSnap().catch((e) => { if (e?.name !== "AbortError") setErr(String(e.message || e)); });
-    }, FIRST_SNAPSHOT_FALLBACK_MS);
+    // It resyncs like a hello: the panes loaded at mount may have missed what the silent socket did not deliver.
+    const fallback = window.setTimeout(() => { if (!greeted) resetReadConnection(); }, FIRST_SNAPSHOT_FALLBACK_MS);
     const snapUpdates = createUpdateBatch<Snapshot | null>(setSnap, SNAP_BATCH_MS);
     const channelTicks = createThrottle(() => setChannelTick(t => t + 1), TICK_MS);
     const settledTicks = createThrottle(() => setSettledTick(t => t + 1), TICK_MS);
@@ -106,7 +105,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         // A root the open channel shows live, or a reply the open thread shows live, is acknowledged by that pane's
         // receipt, which answers with the read state, and Human's own messages change no count: a read state from
         // before either still holds. Any other message (one held back while reading history, a reply to a thread that
-        // is not open) makes older read states stale and asks for the read state again.
+        // is not open) makes older read states stale and asks for the read state again. So does a live one whose pane
+        // is left before it showed it (the queue's `expect`).
         const pane = paneRef.current;
         const shownLive = msg.threadId === null
           ? pane?.channel.id === msg.channelId && pane.historyThrough === undefined
@@ -116,7 +116,9 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         recordChannelMessage(channelJournal.current, msg);
         setPane((p) => applyChannelMessage(p && isReadingHistory(channelStream.current) ? holdLivePane(p) : p, msg));
         onThreadMessage(msg);
-        if (msg.authorId !== HUMAN_ID && !shownLive) {
+        if (msg.authorId !== HUMAN_ID && shownLive)
+          (msg.threadId === null ? channelReads : threadReads).current?.expect({ channelId: msg.channelId, threadId: msg.threadId }, msg.seq);
+        else if (msg.authorId !== HUMAN_ID) {
           readFence.current.observe(msg.seq);
           readRefresh.current?.request();
         }
@@ -158,7 +160,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         return;
       }
       if (ev.type === "channel") {
-        hive.receiveChannel(ev.payload as Channel);
+        hive.receiveChannelEvent(ev.payload as Channel);
         return;
       }
       if (ev.type === "queued") {
@@ -182,7 +184,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === 'read-state') {
         // A window read, marked unread or muted: catch up unless this window has (or is receiving) that state.
-        receiveReadState(ev.payload as ReadStamp);
+        receiveReadState(ev.payload as ReadStateEvent);
         return;
       }
       // A task or job that ends or reopens settles or unsettles task threads, here or in sibling channels, without a

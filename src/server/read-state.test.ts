@@ -6,7 +6,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Agent, Message, MessageEventType } from "../shared/types.ts";
-import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
+import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp, ReadStateEvent } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
 import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
@@ -615,7 +615,7 @@ test("archiving moves the read revision; an archived channel has no jump, no div
 
 test("Human's read changes are announced with their stamp, after commit; agents' own reads are not", (t) => {
   const f = fixture(t);
-  const events: ReadStamp[] = [];
+  const events: ReadStateEvent[] = [];
   f.hive.bus.on("read-state", (stamp) => events.push(stamp));
   const root = f.post("a root"), mention = f.post();
   f.hive.reads.markMessagesRead(f.human, f.room.id, [root.seq]);
@@ -625,6 +625,7 @@ test("Human's read changes are announced with their stamp, after commit; agents'
   f.hive.reads.setMuted(f.human, f.room.id, true);
   const now = f.hive.reads.readSnapshot(f.human);
   assert.deepEqual(events.at(-1), { readInstance: now.readInstance, readRevision: now.readRevision, readSeq: now.readSeq });
+  assert.deepEqual(events[1]!.unreadFrom, { channelId: f.room.id, fromSeq: root.seq }, "Mark unread names what it marked");
   f.hive.reads.markMessagesRead(f.brain, f.room.id, [root.seq]);
   f.hive.reads.markMessagesRead(f.brain, f.room.id, [mention.seq]);
   assert.equal(events.length, 5);

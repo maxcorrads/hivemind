@@ -44,6 +44,8 @@ const RECEIPT_BATCH = 200;
 type MarkMember = {
   /** Its receipts in flight for `channelId`, the channel's own and its threads'. */
   flying: (channelId: string) => Promise<unknown>[];
+  /** Sends at once what it owes of `channelId` older than `before` (rows waiting out the gap), so it is in flight. */
+  flush: (channelId: string, before: number) => void;
   /** A mark was added, answered or lifted: acknowledge what is no longer held, forget what is. */
   changed: () => void;
 };
@@ -78,9 +80,20 @@ export function createUnreadMarks() {
     /** The channel pane opens fresh: the Human reads past its mark. */
     lift,
     /**
+     * The server marked `channelId` unread from `fromSeq` (a `read-state` event, maybe of another window), when
+     * `through` was its newest message: the rows are held like this window's own mark.
+     */
+    hold: (channelId: string, fromSeq: number, through: number) => {
+      const mark = marks.get(channelId);
+      if (mark) { mark.from = Math.min(mark.from, fromSeq); mark.through = Math.max(mark.through, through); }
+      else marks.set(channelId, { from: fromSeq, through, asked: [] });
+      changed();
+    },
+    /**
      * Marks `channelId`'s rows from `fromSeq` on unread with `apply`, the request (it answers with the read state). The
      * rows are held at once, and `apply` waits for every receipt of the channel in flight (also a thread's), so the mark
-     * lands after them and wins. A mark the server refused holds nothing.
+     * lands after them and wins. The rows before it that the panes showed and still owe go first, so the answer's first
+     * unread row is the one marked. A mark the server refused holds nothing.
      */
     mark: async <T extends { readSeq: number }>(channelId: string, fromSeq: number, apply: () => Promise<T>): Promise<T> => {
       let mark = marks.get(channelId);
@@ -88,6 +101,7 @@ export function createUnreadMarks() {
       const current = mark;
       current.asked.push(fromSeq);
       changed();
+      for (const member of members) member.flush(channelId, fromSeq);
       const settle = (readSeq?: number) => {
         if (marks.get(channelId) !== current) return;
         current.asked.splice(current.asked.indexOf(fromSeq), 1);
@@ -120,12 +134,16 @@ export type UnreadMarks = ReturnType<typeof createUnreadMarks>;
  * `reset` (a reconnect) drops what is owed and in flight; the pane it resumes is the same pane.
  * A receipt that fails without being aborted calls `onFailure`: its answer (the read state) never came, and no
  * `read-state` event may say what changed, so the window asks for the read state again.
+ * A live row the window counts on the pane to show (`expect`) asks for no read state: its receipt answers with it. If
+ * the pane is left before it showed the row (navigation, a closed thread), `onMissed` asks for the read state instead.
  */
 export function createReceiptQueue(
   send: (scope: ReadScope, seqs: number[], signal: AbortSignal) => Promise<void>,
   defer: Timer,
   onError: (error: unknown) => void,
-  { gapMs = 0, now = Date.now, onFailure, marks }: { gapMs?: number; now?: () => number; onFailure?: () => void; marks?: UnreadMarks } = {},
+  { gapMs = 0, now = Date.now, onFailure, onMissed, marks }: {
+    gapMs?: number; now?: () => number; onFailure?: () => void; onMissed?: () => void; marks?: UnreadMarks;
+  } = {},
 ) {
   let scope: ReadScope | null = null;
   let key = "";
@@ -135,6 +153,10 @@ export function createReceiptQueue(
   const seen = new Set<number>();
   /** The pane's top-level rows, the ones Mark unread covers. */
   let roots = new Set<number>();
+  /** Live rows counted on to show in the pane (`expect`) that it has not shown yet. */
+  const expected = new Set<number>();
+  /** The pane was left before it showed every row counted on: the read state is asked for again. */
+  const missed = () => { if (expected.size && !stopped) onMissed?.(); expected.clear(); };
   let active: AbortController | null = null;
   let sending: number[] = [];
   let cancel: (() => void) | null = null;
@@ -167,6 +189,7 @@ export function createReceiptQueue(
     caughtUp = -Infinity; highest = -Infinity; paced = false;
   };
   const reset = () => {
+    expected.clear();
     clear(true);
     for (const controller of leftBehind) controller.abort();
     leftBehind.clear();
@@ -188,6 +211,7 @@ export function createReceiptQueue(
   };
   /** Sends the rows the pane rendered and did not acknowledge (nor has in flight), then clears it. */
   const leave = () => {
+    missed();
     const selected = scope, rows = stopped || !selected ? [] : owed();
     clear(false);
     if (selected) sendApart(selected, rows);
@@ -246,6 +270,12 @@ export function createReceiptQueue(
   const leaveMarks = marks?.join({
     flying: (channelId) => [...flights].filter(([controller, flight]) => !controller.signal.aborted && flight.channelId === channelId)
       .map(([, flight]) => flight.done),
+    flush: (channelId, before) => {
+      if (stopped || !scope || scope.channelId !== channelId) return;
+      const rows = owed().filter((seq) => seq < before);
+      for (const seq of rows) seen.add(seq);
+      sendApart(scope, rows);
+    },
     changed: remark,
   });
   return {
@@ -267,6 +297,7 @@ export function createReceiptQueue(
       }
       scope = next;
       pending = next ? [...new Set(seqs)] : [];
+      for (const seq of pending) expected.delete(seq);
       roots = new Set(next ? top : []);
       const retained = new Set(pending);
       for (const seq of seen) if (!retained.has(seq)) seen.delete(seq);
@@ -274,6 +305,10 @@ export function createReceiptQueue(
     },
     /** True while the queue acknowledges what `target` renders. */
     watches: (target: ReadScope) => !stopped && scope?.channelId === target.channelId && scope.threadId === target.threadId,
+    /** A live row of the pane it `watches`, which it is about to show: acknowledged once shown, or missed (`onMissed`). */
+    expect: (target: ReadScope, seq: number) => {
+      if (!stopped && scope?.channelId === target.channelId && scope.threadId === target.threadId && !pending.includes(seq)) expected.add(seq);
+    },
     leave: () => { leave(); key = ""; scope = null; },
     /** A reconnect: drops what is owed and in flight. The next update of the same pane resumes it; it does not open it fresh. */
     reset: () => { reset(); scope = null; },
@@ -285,24 +320,32 @@ export function createReceiptQueue(
  * `read-state` events against this window's own read changes. The server announces a change before it answers the
  * request that made it, so a window usually hears of its own receipt first. While such a request is in flight the
  * event waits for that answer, which carries the read state; only a state still newer than the one accepted by then
- * asks for the read state again (`request`).
+ * asks for the read state again (`request`). With `defer`, an event waits at most `waitMs`: a receipt that does not
+ * answer (a stalled request) does not hold another window's change back.
  */
-export function createReadCatchUp(behind: (stamp: ReadStamp) => boolean, request: () => void) {
+export function createReadCatchUp(behind: (stamp: ReadStamp) => boolean, request: () => void,
+  { defer, waitMs = 0 }: { defer?: Timer; waitMs?: number } = {}) {
   let inFlight = 0;
   let awaited: ReadStamp | null = null;
+  let cancel: (() => void) | null = null;
+  const settle = () => {
+    cancel?.(); cancel = null;
+    const stamp = awaited;
+    awaited = null;
+    if (stamp && behind(stamp)) request();
+  };
   return {
     event: (stamp: ReadStamp) => {
-      if (inFlight) awaited = stamp;
-      else if (behind(stamp)) request();
+      if (!inFlight) { if (behind(stamp)) request(); return; }
+      awaited = stamp;
+      if (defer && !cancel) cancel = defer(() => { cancel = null; settle(); }, waitMs);
     },
     /** Runs a read change of this window (a receipt) whose answer is the read state; events wait for it. */
     track: <T>(write: Promise<T>): Promise<T> => {
       inFlight++;
       return write.finally(() => {
         if (--inFlight || !awaited) return;
-        const stamp = awaited;
-        awaited = null;
-        if (behind(stamp)) request();
+        settle();
       });
     },
   };

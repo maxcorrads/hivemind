@@ -3,11 +3,13 @@ import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import type { ChannelSheets } from "./use-sheets.ts";
 
-export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
+export function InviteSheet({ form, channel, agents, onInvite, onInvited, setErr }: {
   form: ChannelSheets;
   channel: Channel;
   agents: Agent[];
-  onInvited: (channel: Channel) => Promise<void>;
+  /** Called as the invite request starts; what it returns takes the answer in (the channel as the server has it). */
+  onInvite: (channelId: string) => (channel: Channel) => void;
+  onInvited: () => Promise<void>;
   setErr: (error: string) => void;
 }) {
   const { inviteNames, setInviteNames, setInviteOpen } = form;
@@ -18,12 +20,14 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
+          const answer = onInvite(channel.id);
           api
             .invite(channel.id, inviteNames)
             .then(async ({ channel: invited }) => {
+              answer(invited);
               setInviteOpen(false);
               setInviteNames([]);
-              await onInvited(invited);
+              await onInvited();
             })
             .catch((ex) => setErr(String(ex.message || ex)));
         }}
