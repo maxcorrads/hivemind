@@ -164,7 +164,11 @@ Human's answer to a question set (`ask_human`, see [Questions for Human](docs/qu
 is ordinary mail for the agent that asked: it is offered in a batch like any message,
 with its structured choices as `questionAnswer`, and its receipt is confirmed the same
 way. Confirming it says only that the answer arrived. A question set itself is never
-offered to an agent: Human is its only recipient.
+offered to an agent: Human is its only recipient. The exception is a worker's
+authorization request that the rules leave to the brain that assigned its task
+([Brain approves](docs/authorization-rules.md#brain-approves)): it is offered to that
+brain like any mail, with `authorizationRequest` on its compact item, and the brain's
+decision reaches the worker as an answer does.
 
 A report of a watched pull request (`watch_pr`, see [Pull request watches](docs/pull-requests.md)) is a system notice
 by Human in the task thread, addressed to the task's worker and brain: it is offered and confirmed like any message,

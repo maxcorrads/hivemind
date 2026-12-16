@@ -5,7 +5,7 @@ import type { AuthorizationRule, AuthorizationRules } from "../../src/shared/aut
 import type { Agent, Channel, Project } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
-// Per-project authorization rules (#425): the settings sheet in a real browser.
+// Per-project authorization rules (#425), with the brain approves decision (#467): the settings sheet in a real browser.
 const human: Agent = { id: "human", name: "Human", role: "human", seniority: null, focus: null, online: true, lastSeenAt: 1,
   createdAt: 1, projectId: null, project: null };
 const hive: Project = { id: "project-alpha", slug: "alpha", name: "Alpha", worktree: null, createdAt: 1 };
@@ -65,7 +65,10 @@ test("Human sets authorization rules from Project settings, saves them, and the 
 
   await decision("Merge a pull request").getByText("Allowed").click();
   await sheet.getByRole("checkbox", { name: "Only when its CI checks are green" }).check();
-  await decision("Open or update a pull request").getByText("Allowed").click();
+  // The third decision (#467): the brain that assigned the task approves in Human's place.
+  await decision("Open or update a pull request").getByText("Brain approves").click();
+  await expect(decision("Open or update a pull request").getByRole("radio", { name: "Brain approves" })).toBeChecked();
+  await expect(sheet).toContainText("Brain approves: a worker asks the brain that assigned its task");
   await sheet.getByRole("button", { name: "Add custom rule" }).click();
   await expect(sheet.getByRole("button", { name: "Save rules" })).toBeDisabled();
   // A new custom rule asks first; Human allows this one.
@@ -91,7 +94,7 @@ test("Human sets authorization rules from Project settings, saves them, and the 
   await expect.poll(() => state.puts).toEqual([{ expectedRevision: 0, rules: [
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
     { action: "push_branch", decision: "ask" },
-    { action: "open_pull_request", decision: "allow" },
+    { action: "open_pull_request", decision: "brain" },
     { action: "deploy_non_production", decision: "ask" },
     { action: "custom", decision: "allow", text: "Rerun a flaky CI job" },
     { action: "custom", decision: "ask", text: "Change a database migration" },

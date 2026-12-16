@@ -31,6 +31,8 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   send: writes(),
   // Without requestId every call posts another question set.
   ask_human: writes(),
+  // The same decision again answers the same; another is refused.
+  decide_authorization: writes({ repeatable: true }),
   worker_templates: READS,
   request_worker: writes({ repeatable: true }),
   // Closes the worker's terminal and starts it again.

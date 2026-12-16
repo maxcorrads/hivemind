@@ -518,6 +518,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive, c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/messages/:seq', c => c.json({ message: hive.messageQueries.getVisibleMessage(c.get('me'), Number(c.req.param('seq'))) }));
   agent.post('/questions', async c => c.json(hive.questions.ask(c.get('me'), await requestJson(c.req.raw))));
+  // The brain's decision on a worker's authorization request the rules leave to it (docs/authorization-rules.md).
+  agent.post('/questions/:id/decision', async c => c.json(hive.questions.decide(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/handoffs', c => c.json(hive.tasks.handoffs(c.get('me'), c.req.query('beforeTask'))));
   agent.get('/tasks/:id/handoff', c => c.json(hive.tasks.handoff(c.get('me'), c.req.param('id'))));
   agent.get('/tasks/:id', c => c.json({ task: hive.tasks.view(c.get('me'), c.req.param('id')) }));

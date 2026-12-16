@@ -1,7 +1,7 @@
 import { Check, X } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import {
-  APPROVE_LABEL, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS, DENY_LABEL, alwaysAllowRule, authorizationOutcome, isCatalogAction,
+  APPROVE_LABEL, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS, BRAIN_APPROVAL_TIMEOUT_MS, DENY_LABEL, alwaysAllowRule, authorizationOutcome, isCatalogAction,
   ruleStateLine, type AuthorizationOutcome, type AuthorizationRequest,
 } from "../src/shared/authorization.ts";
 import {
@@ -70,10 +70,14 @@ const DECISION: Record<AuthorizationOutcome, Tone> = {
   other: { tone: "accent", label: "Answered in words" },
 };
 
-/** The chip of a set: its state, or for an answered authorization request, the decision. */
+/**
+ * The chip of a set: its state, or for an authorization request, who it waits for (the brain the rules leave it to,
+ * until it escalates to Human) and, once answered, the decision.
+ */
 function chip(set: QuestionSetView): Tone & { outcome?: AuthorizationOutcome } {
   if (!set.authorization) return STATE[set.status];
-  if (set.status === "open") return { tone: "warn", label: "Needs your decision" };
+  if (set.status === "open") return set.approver && !set.approver.escalated ? { tone: "accent", label: `Waiting for ${set.approver.name}` }
+    : { tone: "warn", label: "Needs your decision" };
   if (set.status !== "answered" || !set.answers?.[0]) return STATE[set.status];
   const outcome = authorizationOutcome(set.answers[0]);
   return { ...DECISION[outcome], outcome };
@@ -105,6 +109,31 @@ export type AnswerOptions = { attachmentIds?: string[]; channelId?: string };
  * a day (docs/storage-and-backup.md), so an older one is uploaded again.
  */
 export const UPLOAD_REUSE_MS = 12 * 3_600_000;
+
+const MINUTES = BRAIN_APPROVAL_TIMEOUT_MS / 60_000;
+
+/**
+ * What became of a request the rules leave to the brain that assigned the task (docs/authorization-rules.md): it
+ * waits for that brain (Human may still decide it first), it escalated to Human and why, or that brain decided it, with
+ * its reason.
+ */
+function ApproverNote({ set }: { set: QuestionSetView }) {
+  const approver = set.approver;
+  if (!approver || set.status === "closed") return null;
+  if (approver.decided) return <p className="card-meta question-approver">
+    Decided by <bdi>{approver.name}</bdi>, the brain that assigned this task.
+    {approver.decided.reason !== undefined && <> Reason: <bdi>{approver.decided.reason}</bdi></>}
+  </p>;
+  if (set.status !== "open") return null;
+  if (approver.escalated) return <p className="card-meta question-approver" role="status">
+    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task, but it {approver.escalated.reason === "offline"
+      ? "was offline" : `did not answer within ${MINUTES} minutes`}: the decision is yours.
+  </p>;
+  return <p className="card-meta question-approver">
+    The rules leave this to <bdi>{approver.name}</bdi>, the brain that assigned this task. It comes to you if that brain does
+    not answer within {MINUTES} minutes or goes offline; you can also decide it now.
+  </p>;
+}
 
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
 function refusedState(failure: unknown): QuestionSetView | undefined {
@@ -270,6 +299,9 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
           {!embedded && <div className="card-top"><DecisionChip {...state} /></div>}
           <p className="question-request-block"><RequestText authorization={authorization} /></p>
           {ruleLine && <p className="card-meta authorization-why">{ruleLine}</p>}
+          {/* The custom rule the worker relied on to send it to the brain: Human's words, read with the request. */}
+          {authorization.rule !== undefined && <p className="card-meta">Under the custom rule set to Brain approves: <bdi>{authorization.rule}</bdi></p>}
+          <ApproverNote set={set} />
           {words !== null && <form className="authorization-words" onSubmit={sendWords}>
             <input type="text" aria-label={`Your answer in words to ${m.authorName}`} placeholder="Yes, after the release tag…"
               maxLength={QUESTION_LIMITS.other} value={words} disabled={busy} autoFocus onChange={event => setWords(event.target.value)} />
@@ -297,6 +329,8 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
             <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={drafts[index]!} authorization={authorization}
               disabled={busy} onChange={next => change(index, next)} />
           )) : <AnsweredSummary set={set} id={m.id} embedded={embedded} />}
+          {authorization?.rule !== undefined && <p className="card-meta">Under the custom rule set to Brain approves: <bdi>{authorization.rule}</bdi></p>}
+          <ApproverNote set={set} />
           {(set.answerAttachments?.length ?? 0) > 0 && (
             <div className="question-files">
               <small>Your files</small>
@@ -481,6 +515,8 @@ export function QuestionAnswerCard({ answer, files }: {
         <div className="card-top"><DecisionChip {...decision} /></div>
         {/* The agent's words are isolated, so right-to-left text in them cannot reorder the label around them. */}
         {answer.authorization && <p className="question-request-block"><RequestText authorization={answer.authorization} /></p>}
+        {/* A brain's decision may give its reason. */}
+        {answer.authorization?.reason !== undefined && <p className="card-meta">Reason: <bdi>{answer.authorization.reason}</bdi></p>}
         {(!answer.authorization || answer.authorization.decision === "other") &&
           <AnswerGrid rows={answer.answers} hideHeaders={Boolean(answer.authorization)} />}
         <AttachmentStrip files={files} label="Files in the answer" />

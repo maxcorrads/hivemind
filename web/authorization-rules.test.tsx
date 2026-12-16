@@ -37,6 +37,9 @@ test("the rows stand for the rules: every catalog action once, Ask me saved as A
   assert.equal(sameRules(rulesFrom({ ...drafts, fixed: { ...drafts.fixed, open_pull_request: { decision: "allow", requireCiGreen: false,
     requireBrainAccepted: false } } }), sheetRules(saved)), false);
   assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "ask", requireCiGreen: true }), { action: "merge_pull_request", decision: "ask" });
+  // The conditions belong to an allowed merge: a merge the brain approves drops them.
+  assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "brain", requireBrainAccepted: true }),
+    { action: "merge_pull_request", decision: "brain" });
   assert.deepEqual(cleanRule({ action: "merge_pull_request", decision: "allow", requireCiGreen: true }),
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false });
   assert.deepEqual(cleanRule({ action: "push_branch", decision: "allow", text: "left over", requireCiGreen: true }), { action: "push_branch", decision: "allow" });
@@ -83,7 +86,7 @@ async function fixture(t: TestContext, seed?: (hive: Hive, project: ReturnType<H
   };
   const customRow = (index: number) => host.querySelectorAll(".rule-custom")[index] as unknown as HTMLElement;
   /** Picks Ask me or Allowed in a row. */
-  const decide = async (row: HTMLElement, decision: "Ask me" | "Allowed") => {
+  const decide = async (row: HTMLElement, decision: "Ask me" | "Brain approves" | "Allowed") => {
     const found = Array.from(row.querySelectorAll(".rule-decision label")).find(item => item.textContent?.trim() === decision);
     assert.ok(found, decision);
     await act(async () => (found.querySelector("input") as unknown as HTMLInputElement).click());
@@ -120,13 +123,18 @@ test("Human allows actions, adds a rule in their own words, saves them, and remo
     "Deploy to a non-production environment"]);
   assert.ok(Array.from(f.host.querySelectorAll(".rule-row:not(.rule-custom)")).every(row => f.decision(row as unknown as HTMLElement) === "Ask me"));
   assert.equal(f.button("Save rules")!.disabled, true, "nothing changed yet");
+  assert.match(f.host.textContent!, /Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place/);
+  assert.match(f.host.textContent!, /within 10 minutes or is offline\. A brain's own requests always come to you\./);
+  // Each row offers the three decisions (#467), Ask me first.
+  assert.deepEqual(Array.from(f.fixedRow("Push to a branch other than the default branch").querySelectorAll(".rule-decision label"))
+    .map(label => label.textContent?.trim()), ["Ask me", "Brain approves", "Allowed"]);
 
   // The merge's conditions show only while it is allowed.
   const merge = f.fixedRow("Merge a pull request");
   assert.equal(merge.querySelector(".rule-conditions"), null);
   await f.decide(merge, "Allowed");
   await f.tick(merge, "Only when its CI checks are green");
-  await f.decide(f.fixedRow("Open or update a pull request"), "Allowed");
+  await f.decide(f.fixedRow("Open or update a pull request"), "Brain approves");
   assert.equal(f.button("Save rules")!.disabled, false);
   await f.click("Add custom rule");
   assert.equal(f.button("Save rules")!.disabled, true, "a custom rule needs its words");
@@ -145,7 +153,7 @@ test("Human allows actions, adds a rule in their own words, saves them, and remo
   assert.deepEqual(saved.rules, [
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
     { action: "push_branch", decision: "ask" },
-    { action: "open_pull_request", decision: "allow" },
+    { action: "open_pull_request", decision: "brain" },
     { action: "deploy_non_production", decision: "ask" },
     { action: "custom", decision: "allow", text: "Rerun a flaky CI job" },
     { action: "custom", decision: "ask", text: "Change a database migration" },
@@ -156,11 +164,14 @@ test("Human allows actions, adds a rule in their own words, saves them, and remo
   assert.ok(status.classList.contains("sheet-saved"), "a success style");
   assert.equal(f.button("Save rules")!.disabled, true, "saved: nothing to save until the next change");
 
+  // The merge's conditions belong to Allowed: under Brain approves they are gone, and so they are from the saved rule.
+  await f.decide(merge, "Brain approves");
+  assert.equal(merge.querySelector(".rule-conditions"), null);
   await f.decide(f.fixedRow("Open or update a pull request"), "Ask me");
   await f.click("Remove custom rule 1");
   await f.submit();
   assert.deepEqual(f.hive.authorization.get(f.project.id).rules, [
-    { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
+    { action: "merge_pull_request", decision: "brain" },
     { action: "push_branch", decision: "ask" }, { action: "open_pull_request", decision: "ask" }, { action: "deploy_non_production", decision: "ask" },
     { action: "custom", decision: "ask", text: "Change a database migration" }]);
   assert.equal(f.hive.authorization.get(f.project.id).revision, 2);

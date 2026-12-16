@@ -904,6 +904,37 @@ test("pull_request_watches adds two empty tables and a trigger: a watch belongs 
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
 });
 
+test("brain_approvals marks no existing question set as the brain's: every one stays Human's", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "brain_approvals")!.version;
+  assert.equal(version, 67);
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('w','Worker','worker','hw',1,1,'p');
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','w',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('m1','c','w','Authorize','chat','[]',1);
+      INSERT INTO question_sets(message_id,asker_id,request_id,request_hash,questions,created_at,authorization)
+        VALUES('m1','w','r1','h','[]',1,'{"action":"push_branch","request":"Push it"}');`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["brain_approvals"]);
+    assert.deepEqual(rowsOf(db), { ...before, question_sets: before.question_sets!.map(row => ({ ...(row as object),
+      approver_id: null, escalated_at: null, escalation: null, decision_reason: null, contract_version: null })) },
+      "an existing request stays Human's, and no other table changes");
+    assert.throws(() => db.exec("UPDATE question_sets SET escalation = 'later'"), /CHECK constraint failed/);
+    db.exec("UPDATE question_sets SET approver_id = 'w', escalated_at = 2, escalation = 'offline'");
+    rerunMigration(db, "brain_approvals");
+    assert.deepEqual(db.prepare("SELECT approver_id, escalated_at, escalation FROM question_sets").all().map(row => ({ ...row })),
+      [{ approver_id: "w", escalated_at: 2, escalation: "offline" }], "running it again changes nothing");
+    db.exec("UPDATE question_sets SET approver_id = NULL, escalated_at = NULL, escalation = NULL");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.approver, undefined);
+});
+
 test("a newer user_version refuses to start and leaves the file untouched", t => {
   const file = temp(t);
   open(t, file).db.close();

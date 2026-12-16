@@ -9,6 +9,7 @@ import { API_JSON_BYTES, integerArgument,
 import { taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
+import { decideAuthorizationSchema } from "../shared/authorization.ts";
 import { needsYouSettingsSchema, promptReportSchema } from "../shared/needs-you.ts";
 import { rereadRequestSchema } from "../shared/authorization.ts";
 import { wakeUpRecordSchema } from "../shared/supervision.ts";
@@ -62,6 +63,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/agent/workers/relaunch" && method === "POST") return relaunchWorkerSchema;
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
   if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
+  if (/^\/api\/agent\/questions\/[^/]+\/decision$/.test(path) && method === "POST") return decideAuthorizationSchema;
   if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
   if (path === "/api/ui/needs-you/wake-ups" && method === "POST") return wakeUpRecordSchema;

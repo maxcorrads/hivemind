@@ -1,7 +1,7 @@
 import { Check, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
-  AUTHORIZATION_ACTIONS, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS,
+  AUTHORIZATION_ACTIONS, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS, BRAIN_APPROVAL_TIMEOUT_MS,
   type AuthorizationAction, type AuthorizationDecision, type AuthorizationRule, type AuthorizationRules, type RuleHolder,
 } from "../src/shared/authorization.ts";
 import type { Project } from "../src/shared/types.ts";
@@ -85,7 +85,8 @@ export function sheetRules(rules: readonly AuthorizationRule[]): AuthorizationRu
   ];
 }
 
-const DECISIONS = [["ask", "Ask me"], ["allow", "Allowed"]] as const;
+/** Ask me first: it is what an action without a rule does. Brain approves leaves a worker's request to its brain (#467). */
+const DECISIONS = [["ask", "Ask me"], ["brain", "Brain approves"], ["allow", "Allowed"]] as const;
 
 /**
  * Project settings → Authorization rules: what the project's agents may do without asking Human. Nothing is allowed
@@ -237,6 +238,9 @@ export function AuthorizationRulesSheet({ project, prefill, onClose }: { project
                 </p>
               </section>
             </>}
+            <p className="help-p">Brain approves: a worker asks the brain that assigned its task, which approves or denies in your place,
+              in the task's thread. It comes to you, in Needs you, if that brain does not answer
+              within {BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes or is offline. A brain's own requests always come to you.</p>
             <p className="help-p">Agents find these rules in their standing orders, and each task assignment carries the rules in force
               when it was sent. Rules are instructions with an audit trail, not a sandbox: what an agent runs in its terminal is limited
               only by its CLI's own permissions.</p>

@@ -78,6 +78,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
       ask_human: [[], { questions: "array-object", authorization: "object", channel: "string", threadId: "string", requestId: "string" }],
+      decide_authorization: [["questionId", "decision"], { questionId: "string", decision: "string", reason: "string" }],
       worker_templates: [[], {}],
       request_worker: [["requestId", "template", "contract"], { requestId: "string", template: "string", contract: "object", slug: "string", job: "union", taskId: "string", expectedRevision: "integer" }],
       relaunch_worker: [["requestId", "worker", "permissionProfile"], { requestId: "string", worker: "string", permissionProfile: "string" }],
@@ -112,6 +113,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     const enums: Array<[string, string, string[]]> = [
       ["join", "role", ["brain", "worker"]],
       ["join", "seniority", ["junior", "mid", "senior"]],
+      ["decide_authorization", "decision", ["approve", "deny"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
     // send's file carries its refusals in the schema a client receives, and send stays a plain object (#471).
@@ -124,6 +126,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.deepEqual(authorization.properties.action!.enum,
       ["merge_pull_request", "push_branch", "open_pull_request", "deploy_non_production", "other"], "ask_human.authorization.action");
     assert.deepEqual([...authorization.required].sort(), ["action", "request"]);
+    assert.deepEqual(authorization.properties.approver!.enum, ["brain", "human"], "ask_human.authorization.approver");
     for (const [tool, field, values] of enums) {
       const schema = tools.find((entry) => entry.name === tool)!.inputSchema.properties![field] as Record<string, unknown>;
       assert.deepEqual(schema.enum, values, `${tool}.${field}`);
