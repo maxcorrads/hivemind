@@ -20,7 +20,7 @@ import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
 import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
-import { attachablePath } from "./attach-guard.ts";
+import { attachableForServer } from "./attach-guard.ts";
 import { sendToolSchema } from "./send-input.ts";
 import { inboxFolder } from "./inbox-folder.ts";
 import { leanToolList } from "./lean-schema.ts";
@@ -280,8 +280,10 @@ export async function startMcp() {
     "send",
     { ...declared("send"), inputSchema: sendToolSchema },
     async ({ body, file, mime, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
-      // Refuses credential stores, dotenv files and private keys, following symlinks (#218), before contacting the hive.
-      const upload = file === undefined ? undefined : { path: attachablePath(file), name: path.basename(path.resolve(file)) };
+      // Refuses credential stores, dotenv files and private keys, following symlinks (#218), before contacting the hive;
+      // then the server's data folder and its backups, wherever the server keeps them.
+      const upload = file === undefined ? undefined : { name: path.basename(path.resolve(file)), path: await attachableForServer(file,
+        async () => (await agentRequest<{ dataFolder?: string }>("GET", "/api/agent/me", undefined, token())).dataFolder) };
       let channelId = channel ? normalizeChannelReference(channel) : channel;
       if (to) {
         const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());

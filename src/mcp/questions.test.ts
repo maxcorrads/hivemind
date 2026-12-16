@@ -156,7 +156,8 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
 test("real MCP: an agent shows files it attached on a question set, and Human's files in the answer reach it for fetch_file", { timeout: 30_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-question-files-"));
-  const hive = new Hive(path.join(dir, "hive.db"));
+  // The hive in a data folder of its own: an upload refuses the server's data folder, and the files below are beside it.
+  const hive = new Hive(path.join(dir, "data", "hive.db"));
   const server = startServer({ port: 0, hive }); const base = `http://127.0.0.1:${await server.ready}`;
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
   const room = hive.channels.createChannel(brain.agent, { name: "work", type: "private", memberNames: [worker.agent.name] });

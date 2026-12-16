@@ -20,7 +20,7 @@ import { CODEX_MCP_ENV_VARS, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC } fro
 import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
-import { attachablePath } from "./mcp/attach-guard.ts";
+import { attachableForServer } from "./mcp/attach-guard.ts";
 import { askHumanSchema } from "./shared/questions.ts";
 
 function help() {
@@ -357,8 +357,10 @@ export async function runCli(argv: string[]): Promise<void> {
     let channel = arg(argv, "--channel");
     // A legacy --execution-id from older scripts is ignored unread (#211, #218).
     validated(sendInputSchema, { body, threadId: thread, eventType, recipients, requestId: arg(argv, "--request-id") });
-    // Any type uploads; the same sensitive-file refusal as MCP send's file applies, before contacting the hive.
-    const attached = file ? attachablePath(file) : undefined;
+    // Any type uploads; the same sensitive-file refusal as MCP send's file applies, before contacting the hive, then
+    // with the data folder the server reports.
+    const attached = file ? await attachableForServer(file,
+      async () => (await agentRequest<{ dataFolder?: string }>("GET", "/api/agent/me", undefined, token)).dataFolder) : undefined;
     if (to) {
       const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token);
       channel = dm.channel.id;

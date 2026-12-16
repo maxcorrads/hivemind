@@ -21,7 +21,8 @@ import { childEnv } from "../test-support/child-process.ts";
 // Actual CLI process restart, upload, HTTP after-commit loss and stdio tool calls.
 test("CLI and MCP preserve send keys and uploaded IDs across lost replies and process restarts", { timeout: 40_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), dir = mkdtempSync(path.join(os.tmpdir(), "hive-send-transports-"));
-  const hive = new Hive(path.join(dir, "hive.db"));
+  // The hive in a data folder of its own: an upload refuses the server's data folder, and the fixture file is beside it.
+  const hive = new Hive(path.join(dir, "data", "hive.db"));
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
   const dm = hive.channels.openDm(brain.agent, worker.agent.name);
   const listener = getRequestListener(createApp(hive).fetch);

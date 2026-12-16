@@ -19,9 +19,10 @@ const SENSITIVE_NAMES = [/^\.env/i, /^id_[a-z0-9_-]+$/i, /\.(?:pem|key|p12|pfx|j
 /**
  * `hiveHome`: this process's HIVEMIND_HOME. `serverHome`: the data folder of the server that launched this agent
  * (HIVEMIND_SERVER_HOME, src/server/launch-context.ts), which a launched MCP's HIVEMIND_HOME (`<data folder>/clients`)
- * is not.
+ * is not. `dataFolder`: the data folder the server this process sends to reports (GET /api/agent/me), which an MCP
+ * configured by hand (Codex's config.toml, Cursor's mcp.json) or a CLI run from the agent's shell knows no other way.
  */
-export type AttachRoots = { home: string; hiveHome: string; serverHome?: string };
+export type AttachRoots = { home: string; hiveHome: string; serverHome?: string; dataFolder?: string };
 
 /** The roots of this process: its environment's HIVEMIND_HOME and HIVEMIND_SERVER_HOME. */
 export function attachRoots(env: NodeJS.ProcessEnv = process.env): AttachRoots {
@@ -47,7 +48,8 @@ function sensitiveReason(target: string, roots: AttachRoots): string | undefined
     for (const dir of SENSITIVE_HOME_DIRS) if (within(target, path.join(home, dir))) return `it is inside ~/${dir}`;
     for (const file of SENSITIVE_HOME_FILES) if (within(target, path.join(home, file))) return `it is ~/${file}`;
   }
-  const data = [roots.hiveHome, ...(roots.serverHome ? [roots.serverHome] : []), ...homes.map(h => path.join(h, ".hivemind"))];
+  const data = [roots.hiveHome, ...[roots.serverHome, roots.dataFolder].filter((folder): folder is string => folder !== undefined),
+    ...homes.map(h => path.join(h, ".hivemind"))];
   for (const hive of new Set(data.flatMap(folder => [path.resolve(folder), canonical(folder)]))) {
     if (within(target, hive)) return "it is inside the Hivemind data directory";
     // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder, and the daily backups go
@@ -74,4 +76,16 @@ export function attachablePath(filePath: string, roots: AttachRoots = attachRoot
   if (reason) throw new Error(`upload refused ${filePath}: ${reason}. Credential stores, dotenv files and private keys are never uploaded; ask Human if this file must be shared.`);
   if (!statSync(real).isFile()) throw new Error(`Not a regular file: ${filePath}`);
   return real;
+}
+
+/**
+ * `attachablePath` for a file about to be sent: checked first against this process's roots, so a refused or missing
+ * file fails before the hive is contacted, then also against `dataFolder()`, the data folder the server reports. A
+ * value that is not an absolute path is ignored.
+ */
+export async function attachableForServer(filePath: string, dataFolder: () => Promise<unknown>,
+  roots: AttachRoots = attachRoots()): Promise<string> {
+  attachablePath(filePath, roots);
+  const reported = await dataFolder();
+  return attachablePath(filePath, typeof reported === "string" && path.isAbsolute(reported) ? { ...roots, dataFolder: reported } : roots);
 }

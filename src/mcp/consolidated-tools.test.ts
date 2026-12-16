@@ -15,7 +15,9 @@ import { childEnv } from '../test-support/child-process.ts';
 // Real stdio MCP against a real server: merged tools, #name references and the file denylist of send (#218, #471).
 test('real MCP: merged timeline, #name on invite/send, legacy executionId and the file denylist', { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'mcp-merged-'))), hive = new Hive(path.join(dir, 'hive.db'));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'mcp-merged-'))), data = path.join(dir, 'data');
+  mkdirSync(data);
+  const hive = new Hive(path.join(data, 'hive.db'));
   const server = startServer({ hive, port: 0 });
   const home = path.join(dir, 'home'), work = path.join(dir, 'work');
   mkdirSync(path.join(home, '.ssh'), { recursive: true }); mkdirSync(work);
@@ -66,6 +68,11 @@ test('real MCP: merged timeline, #name on invite/send, legacy executionId and th
     await refused({ file: path.join('keys', 'config') }, /upload refused .*inside ~\/\.ssh/);
     mkdirSync(path.join(dir, 'client'), { recursive: true }); writeFileSync(path.join(dir, 'client', 'journal.db'), 'state');
     await refused({ file: path.join(dir, 'client', 'journal.db') }, /upload refused .*Hivemind data directory/);
+    // The server's own data folder, which this MCP's config does not name (a Codex or Cursor config made by hand): the
+    // server reports it, with the backups beside it.
+    await refused({ file: path.join(data, 'hive.db') }, /upload refused .*Hivemind data directory/);
+    mkdirSync(`${data}-backups`); writeFileSync(path.join(`${data}-backups`, 'backup.json'), '{}');
+    await refused({ file: path.join(`${data}-backups`, 'backup.json') }, /upload refused .*backup directory/);
     await refused({ file: 'missing.txt' }, /File not found/);
     assert.equal(countRows(hive, 'messages', { channel_id: room.id }), messagesBefore, 'nothing was posted');
 
