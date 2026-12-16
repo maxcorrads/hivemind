@@ -808,7 +808,7 @@ test("a launch's reported creation time is kept, and the close of its removed ta
 test("the close of a launch on a host names the host with the creation time; LauncherQueue.kill reads them as it hands the kill out", async t => {
   const f = fixture(t), host = catalogHost(1, { online: true });
   assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [host] })).status, 200);
-  const remote = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "remote", spec: { ...spec(8), environment: {}, hostId: host.id } });
+  const remote = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "remote", spec: { ...spec(8), hostId: host.id } });
   const requestId = queueLaunch(f, remote);
   const launch = f.hive.launcherQueue.next(SERVER);
   assert.ok(launch?.kind === "launch" && launch.host === host.id);
