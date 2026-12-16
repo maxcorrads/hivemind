@@ -16,6 +16,7 @@ import { Msg } from "./Msg.tsx";
 import { ApiError } from "./api.ts";
 import { QuestionAnswerCard, QuestionCard, UPLOAD_REUSE_MS, draftChoice, draftReady, questionSetFiles, submitLabel, type AnswerOptions } from "./QuestionCard.tsx";
 import { SupervisionContext, type RuleNotice, type RulePrefill, type Supervision } from "./RuleShortcuts.tsx";
+import { StickyScope } from "./sticky-state.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -571,6 +572,44 @@ test("for another action, Approve and add a rule approves, then opens the rules 
   await g.press("Approve and add a rule…");
   assert.deepEqual(opened.at(-1), [g.hive.projects.listProjects()[0]!.id, { rule: { action: "custom", decision: "allow",
     text: "Run the staging database migrations" } }]);
+});
+
+test("a request refused as closed opens again on its card once a later revision shows it open (its task came back)", async t => {
+  const request = (status: "open" | "closed"): Message => ({ id: "q1", seq: 7, channelId: "c", threadId: "t", authorId: "forge", authorName: "Forge",
+    authorRole: "worker", body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "forge", status,
+      authorization: { action: "push_branch", request: "Push it" }, questions: [{ question: "Push to a branch other than the default branch: Push it",
+        header: "Authorize", multiSelect: false, options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }] } });
+  const sent: QuestionChoice[][] = [];
+  let refuse = true;
+  const submit = async (_id: string, answers: QuestionChoice[]) => {
+    sent.push(answers);
+    if (refuse) throw new ApiError(409, "Forge no longer works on this task: this authorization request is closed", { message: request("closed") });
+    return { message: request("open") };
+  };
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => { await act(async () => root.unmount()); host.remove(); });
+  // In Needs you, what a card holds is kept by its message while the card leaves the view and comes back.
+  const render = (m: Message | null) => act(async () => root.render(<StickyScope>{m && <QuestionCard m={m} submit={submit} />}</StickyScope>));
+  const approve = () => Array.from(host.querySelectorAll("button")).find(button => button.textContent === "Approve") as unknown as HTMLButtonElement | undefined;
+  const loaded = request("open");
+  await render(loaded);
+  await act(async () => approve()!.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  assert.equal(approve(), undefined, "the refusal's closed state shows at once");
+  assert.match(host.textContent!, /Forge can no longer receive an answer here/);
+  // The message the card was refused on, rendered again, stays closed: the refusal is newer than it.
+  await render(null);
+  await render(loaded);
+  assert.equal(approve(), undefined);
+  // A later revision shows the request open again: the card takes it, without the old refusal.
+  refuse = false;
+  await render(request("open"));
+  assert.ok(approve(), "the request can be decided again");
+  assert.equal(host.querySelector("[role=alert]"), null, "the old refusal left with its state");
+  await act(async () => approve()!.click());
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  assert.equal(sent.length, 2);
 });
 
 test("a closed authorization request says its task may have moved on", () => {
