@@ -8,6 +8,7 @@ import { STORED_TASK_ENVELOPE_MAX } from "../shared/tasks.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
 import { retiredNotice } from "./retired-notices.ts";
+import { pullRequestViews } from "./services/pull-requests.ts";
 import { questionViews } from "./services/questions.ts";
 import { agentLabelSql } from "./services/rows.ts";
 import type { NotificationRouter } from './notifications.ts';
@@ -109,6 +110,8 @@ export class InboxReader {
     // Every envelope a writer stores fits whole (STORED_TASK_ENVELOPE_MAX counts bytes, SQLite's length characters).
     const task = this.db.prepare(`SELECT substr(envelope, 1, ?) AS envelope,
       length(envelope) > ? AS oversized FROM task_events WHERE message_id = ?`).get(STORED_TASK_ENVELOPE_MAX, STORED_TASK_ENVELOPE_MAX, row.id);
+    // What a watched pull request did (docs/pull-requests.md).
+    const pullRequest = pullRequestViews(this.db, [String(row.id)]).get(String(row.id));
     // Reactions are not necessary to deliver mail. History/UI retain them; don't
     // hydrate an unbounded list of reactors on this latency-sensitive path.
     const message: Message = {
@@ -122,6 +125,7 @@ export class InboxReader {
       ...(row.recipients !== '[]' ? { recipientIds: JSON.parse(String(row.recipients)) as string[] } : {}),
       // Human's answer to a question set, with the chosen labels; the set itself is mail for Human only.
       ...questionViews(this.db, [String(row.id)]).get(String(row.id)),
+      ...(pullRequest ? { pullRequest } : {}),
     };
     if (bodyClipped || message.body.length > BODY_MAX || task?.oversized) {
       message.body = task?.oversized
@@ -218,7 +222,7 @@ export class InboxReader {
           // A single oversized legacy/control item must not permanently block the
           // inbox. Explicitly expose how to recover its original via history.
           message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
-            attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
+            attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined, pullRequest: undefined,
             mentions: header.urgent ? [actor.id] : [],
             recovery: this.recovery(message) };
           if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");

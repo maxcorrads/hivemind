@@ -22,6 +22,7 @@ import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-roo
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
 import { askHumanSchema } from "./shared/questions.ts";
+import { watchPrSchema } from "./shared/pull-requests.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -44,6 +45,7 @@ function help() {
   hivemind task handoff --id TASK_ID
   hivemind task get --id TASK_ID
   hivemind task event --id TASK_ID --input FILE.json
+  hivemind task watch-pr --id TASK_ID --repo OWNER/REPO --number N
   hivemind ask --input FILE.json
   hivemind search --q TEXT [--channel NAME] [--before N]
   hivemind agents
@@ -336,9 +338,17 @@ export async function runCli(argv: string[]): Promise<void> {
       console.log(JSON.stringify(await agentRequest('GET', `/api/agent/tasks/${encodeURIComponent(id)}`, undefined, token), null, 2));
       return;
     }
+    // A pull request of the task, which Hivemind Server.app reads with gh and reports on in its thread (docs/pull-requests.md).
+    if (operation === 'watch-pr') {
+      const repo = arg(argv, '--repo'), number = arg(argv, '--number');
+      if (!id || !repo || !number) throw new Error('task watch-pr --id TASK_ID --repo OWNER/REPO --number N');
+      const input = validated(watchPrSchema, { repo, number: integerArgument(number, 1) });
+      console.log(JSON.stringify(await agentRequest('POST', `/api/agent/tasks/${encodeURIComponent(id)}/pull-requests`, input, token), null, 2));
+      return;
+    }
     const file = arg(argv, '--input');
     if (!file || !['assign', 'event'].includes(operation) || (operation !== 'assign' && !id))
-      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json');
+      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json | task watch-pr --id ID --repo OWNER/REPO --number N');
     const input = JSON.parse(readFileSync(file, 'utf8'));
     console.log(JSON.stringify(await agentRequest('POST', operation === 'assign' ? '/api/agent/tasks' :
       `/api/agent/tasks/${encodeURIComponent(id!)}/events`, input, token), null, 2));

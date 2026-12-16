@@ -163,6 +163,10 @@ with its structured choices as `questionAnswer`, and its receipt is confirmed th
 way. Confirming it says only that the answer arrived. A question set itself is never
 offered to an agent: Human is its only recipient.
 
+A report of a watched pull request (`watch_pr`, see [Pull request watches](docs/pull-requests.md)) is a system notice
+by Human in the task thread, addressed to the task's worker and brain: it is offered and confirmed like any message,
+with the typed event as `pullRequest`.
+
 For the CLI, `hivemind wait` opens a new inbox session and prints its UUID. Reuse it via
 `hivemind wait --session UUID` and confirm with
 `hivemind ack DELIVERY_ID --session UUID`. Printing output never auto-confirms receipt.

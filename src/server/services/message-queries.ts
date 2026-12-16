@@ -18,6 +18,7 @@ import {
 } from "../../shared/types.ts";
 import type { ChannelService } from "./channels.ts";
 import type { Core, MessageReader, ProjectDirectory } from "./ports.ts";
+import { pullRequestViews } from "./pull-requests.ts";
 import { questionViews } from "./questions.ts";
 import { agentLabelSql, batches, type MessageRow } from "./rows.ts";
 
@@ -64,6 +65,7 @@ export class MessageQueries implements MessageReader {
       for (const event of found) taskEvents.set(event.message_id, JSON.parse(event.envelope) as StoredTaskEnvelope);
     }
     const questions = questionViews(this.db, rows.map(row => row.id));
+    const pullRequests = pullRequestViews(this.db, rows.map(row => row.id));
     for (const ids of batches([...new Set(rows.map((row) => row.author_id))])) {
       const found = this.db.prepare(
         `SELECT id, ${agentLabelSql("agents")} AS name, role FROM agents WHERE id IN (${ids.map(() => "?").join(",")})`,
@@ -84,6 +86,7 @@ export class MessageQueries implements MessageReader {
       ...(row.recipients && row.recipients !== '[]' ? { recipientIds: JSON.parse(row.recipients) as string[] } : {}),
       ...(taskEvents.has(row.id) ? { taskEvent: taskEvents.get(row.id)! } : {}),
       ...questions.get(row.id),
+      ...(pullRequests.has(row.id) ? { pullRequest: pullRequests.get(row.id)! } : {}),
     }));
   }
 

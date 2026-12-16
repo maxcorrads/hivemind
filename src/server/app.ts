@@ -490,6 +490,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(c.get('me'), c.req.param('id')) }));
   agent.get('/tasks/:id', c => c.json({ task: hive.tasks.view(c.get('me'), c.req.param('id')) }));
   agent.post('/tasks/:id/events', async c => c.json(hive.tasks.event(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
+  // Watch a pull request of the task (docs/pull-requests.md): Hivemind Server.app reads it, the thread hears what changed.
+  agent.post('/tasks/:id/pull-requests', async c => c.json(hive.pullRequests.watch(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.post('/files', async c => {
     const name = c.req.header('x-file-name') || 'file';
     const file = await hive.files.createFile(c.get('me'), { authorize: () => hive.identity.agentByToken(c.get('token')), name,

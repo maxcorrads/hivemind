@@ -46,6 +46,10 @@ final class ServerMenuModel: ObservableObject {
     server: { [weak self] in self?.launcherServer },
     check: { [weak self] session, expect in await self?.terminals.inProcessBroker?.checkPrompt(session, expect: expect) },
     log: { [weak self] in self?.needsYouLogLine($0) })
+  /// Pull request watches (docs/pull-requests.md): every 2 minutes, each watched pull request is read with the user's
+  /// own gh and the read goes to the server, which tells the task thread what changed.
+  lazy var pullRequests = PullRequestWatchService(
+    server: { [weak self] in self?.launcherServer }, log: { [weak self] in self?.pullRequestLog.append($0) })
   private let loginItem: any LoginItemControlling
   private let installer: CommandLineInstaller
 
@@ -69,6 +73,7 @@ final class ServerMenuModel: ObservableObject {
       self?.needsYou.serverChanged()
       self?.sessionReport.serverChanged()
       self?.promptWatch.serverChanged()
+      self?.pullRequests.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
     terminals.onChange = { [weak self] in
@@ -92,6 +97,8 @@ final class ServerMenuModel: ObservableObject {
   /// What the Needs you services could not send or fetch, retried meanwhile.
   private lazy var needsYouLog = RotatingLog(file: paths.logsDirectory.appendingPathComponent("needs-you.log"))
   private func needsYouLogLine(_ line: String) { needsYouLog.append(line) }
+  /// What the pull request reads could not do, retried at the next round.
+  private lazy var pullRequestLog = RotatingLog(file: paths.logsDirectory.appendingPathComponent("pull-requests.log"))
 
   /// The launcher channel's server: only the one this app runs, while it is up, with its secret.
   private var launcherServer: LauncherService.Server? {

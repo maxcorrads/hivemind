@@ -402,6 +402,10 @@ export async function startMcp() {
   server.registerTool("task_event",
     { ...declared("task_event"), inputSchema: { taskId: z.string().uuid(), ...taskEventSchema.shape } },
     async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/events`, args, token())));
+  // The server checks repo and number in full (docs/pull-requests.md): the schema stays short in every agent's context.
+  server.registerTool("watch_pr",
+    { ...declared("watch_pr"), inputSchema: { taskId: z.string().uuid(), repo: z.string(), number: z.number() } },
+    async ({ taskId, repo, number }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/pull-requests`, { repo, number }, token())));
 
   server.registerTool(
     "wait",
