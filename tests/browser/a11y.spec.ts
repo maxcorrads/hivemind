@@ -124,6 +124,29 @@ test("keyboard only: visible focus, sidebar menu with arrows and Escape, current
   await expect(page.getByRole("button", { name: "Attach files" })).toBeVisible();
 });
 
+test("keyboard only: Tab reaches the actions of a message with only reactions, and Enter runs one (#476)", async ({ page }) => {
+  await install(page);
+  const unread: unknown[] = [];
+  await page.route("**/api/ui/unread", route => { unread.push(route.request().postDataJSON()); return json(route, snapshot()); });
+  await page.goto("/#/c/general");
+  // "Plan is ready" has a reaction but no link, attachment or reply: the row itself must be the tab stop.
+  const row = page.locator("article.msg", { hasText: "Plan is ready" });
+  const tools = row.getByRole("toolbar", { name: "Message actions" });
+  await expect(row.locator(".react")).toHaveText("👍1");
+  await expect(tools).toBeHidden();
+  await page.getByRole("tab", { name: /^Messages/ }).focus();
+  for (let presses = 0; presses < 10 && !await row.evaluate(el => el === document.activeElement); presses++)
+    await page.keyboard.press("Tab");
+  await expect(row).toBeFocused();
+  await expect(tools).toBeVisible();
+  for (const name of ["Reply in thread", "Copy link", "Mark unread"]) {
+    await page.keyboard.press("Tab");
+    await expect(tools.getByRole("button", { name })).toBeFocused();
+  }
+  await page.keyboard.press("Enter");
+  await expect.poll(() => unread).toEqual([{ channelId: "general", fromSeq: 1 }]);
+});
+
 test("the channel shows loading, then an explicit empty state", async ({ page }) => {
   await install(page);
   let release!: () => void;

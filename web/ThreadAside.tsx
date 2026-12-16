@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useMemo, useRef } from "react";
 import { X } from "lucide-react";
-import type { Agent, Message } from "../src/shared/types.ts";
-import { api, type ChannelPayload } from "./api.ts";
+import type { Agent } from "../src/shared/types.ts";
+import type { ChannelPayload } from "./api.ts";
 import { Composer } from "./Composer.tsx";
 import { channelTitle } from "./labels.ts";
 import { BackButton } from "./MobileNav.tsx";
@@ -22,13 +22,9 @@ export function ThreadAside({ channelId, threadId, threadPane, thread, onClose, 
   projectAgents: Agent[];
   compose: ReturnType<typeof useSend>;
 }) {
-  const { threadStream, onThreadMessage } = thread;
+  const { threadStream } = thread;
   const touchY = useRef<number | null>(null);
   const scrollbarY = useRef<number | null>(null);
-  const onReact = useCallback((m: Message, emoji: string) => {
-    void api.react(m.seq, emoji, !m.reactions?.some(reaction => reaction.emoji === emoji && reaction.mine))
-      .then((r) => onThreadMessage(r.message));
-  }, [onThreadMessage]);
   const { sendThread } = compose;
   const onSend = useCallback((body: string, files: File[]) => sendThread(threadId, body, files), [sendThread, threadId]);
   const rows = useMemo(() => streamRows(threadPane.messages), [threadPane.messages]);
@@ -95,7 +91,7 @@ export function ThreadAside({ channelId, threadId, threadPane, thread, onClose, 
         {rows.map((row, index) => row.type === "date" ? <StreamDivider key={row.key} label={row.label} /> : row.type === "new" ? null : (
           <Fragment key={row.key}>
             {index === firstReply && <RepliesDivider count={replyCount} />}
-            <MessageRow m={row.message} grouped={row.grouped && index !== firstReply} replies={0} onReact={onReact}
+            <MessageRow m={row.message} grouped={row.grouped && index !== firstReply} replies={0} actions
               taskRoute={row.message.taskEvent && threadPane.task?.id === row.message.taskEvent.taskId
                 ? `${threadPane.task.assignerName} → ${threadPane.task.workerName}` : undefined} />
           </Fragment>

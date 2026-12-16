@@ -273,11 +273,6 @@ export const api = {
     if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
     return data.file as AttachmentMeta;
   },
-  react: (seq: number, emoji: string, present: boolean) =>
-    req<{ message: Message; added: boolean }>(`/api/ui/messages/${seq}/reactions`, {
-      method: "POST",
-      body: JSON.stringify({ emoji, present }),
-    }),
   /**
    * The question sets that wait for Human's answer, oldest first (docs/questions.md); with `project`, that project's.
    * With `hasMore`, the next page starts after the last item's `seq` (`afterSeq`).

@@ -502,7 +502,7 @@ test("after a change, the running agents that hold older rules are named, and on
   assert.deepEqual([...message.recipientIds!].sort(), [f.brain.agent.id, f.worker.agent.id].sort());
   assert.equal(message.eventType, "action_required");
   assert.equal(message.body, "Human changed the authorization rules of acme: they are now at revision 2. Reread your standing orders now "
-    + "(whoami with orders=true, or hivemind standing-orders) and follow revision 2 from here on.");
+    + "(whoami with orders=true, or GET /api/agent/me?orders=1) and follow revision 2 from here on.");
   for (const agent of [f.brain.agent, f.worker.agent]) assert.equal(f.hive.delivery.isFor(f.hive.identity.getAgent(agent.id), message), true);
   // A retry after a lost answer sends nothing again, even once some of them reread.
   await request("GET", "/api/agent/me?orders=1", undefined, f.worker.token);

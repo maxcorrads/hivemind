@@ -14,7 +14,7 @@ import { markInboxRead } from "../server/test-fixtures.ts";
 import { WAIT_MAX_BYTES, type Message, type WaitResult } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
-test("real MCP and CLI send typed events, reply by root ID and read the same digest with history after ACK", { timeout: 25_000 }, async () => {
+test("real MCP, HTTP and CLI send typed events, reply by root ID and read the same digest with history after ACK", { timeout: 25_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digest-clients-"));
   const hive = new Hive(path.join(dir, "hive.db"));
@@ -71,9 +71,11 @@ test("real MCP and CLI send typed events, reply by root ID and read the same dig
     const reply = await call<{ seq: number }>(reader, "send", { channel: digest.channelId, threadId: digest.rootId, body: "Answer" });
     assert.equal(hive.messageQueries.getVisibleMessage(brain.agent, reply.seq).threadId, first.id);
 
-    const cliPage = await cli(brain.token, ["history", "--channel", digest.history!.channel, "--thread", digest.history!.threadId,
-      "--since", String(digest.history!.since)]);
-    assert.deepEqual(cliPage.trim().split("\n").map(line => line.replace(/^\[[^\]]+\] /, "")),
+    // A raw HTTP client reads the digest with the same arguments, on the route MCP history calls.
+    const query = new URLSearchParams({ threadId: digest.history!.threadId, afterSeq: String(digest.history!.since), limit: "20" });
+    const httpPage = await (await fetch(`http://127.0.0.1:${port}/api/agent/channels/${encodeURIComponent(digest.history!.channel)}/messages?${query}`,
+      { headers: { authorization: `Bearer ${brain.token}` } })).json() as Page;
+    assert.deepEqual(httpPage.messages.map(m => `${m.authorName}: ${m.body}`),
       [...expected.map((_, i) => `${worker.agent.name}: Step ${i === 0 ? "zero" : i}`), `${worker.agent.name}: Decision needed`,
         `${brain.agent.name}: Answer`]);
     const sent = await cli(worker.token, ["send", "--channel", dm.id, "--thread", first.id, "--event-type", "question", "--body", "CLI question"]);
