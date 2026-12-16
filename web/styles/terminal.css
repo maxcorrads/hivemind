@@ -62,9 +62,7 @@
 .sessions-sheet .sheet-icon { color: var(--ink2); }
 .sheet-head > .term-head-actions { flex: none; display: flex; align-items: center; gap: 8px; }
 .term-head-actions > .btn { height: 32px; padding: 0 12px; border-radius: 8px; }
-.sessions-sheet .btn-danger { border-color: color-mix(in oklch, var(--bad) 45%, transparent); background: transparent; color: var(--bad-ink); font-weight: 600; }
-.sessions-sheet .btn-danger:hover:not(:disabled) { background: color-mix(in oklch, var(--bad) 10%, transparent); }
-.sessions-sheet > .sheet-body { padding: 8px 10px 12px; gap: 8px; }
+.sessions-sheet > .sheet-body { margin: 0; padding: 8px 10px 12px; gap: 8px; }
 .sessions-sheet > .sheet-body > :is(.err, .term-notice, .term-copied) { margin: 4px 2px 0; }
 .sessions-sheet > .sheet-body > .term { margin: 4px 10px 6px; }
 .term-copied { margin: 0; font-size: 12.5px; color: var(--mute); }

@@ -1,7 +1,8 @@
 import { ChevronRight, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
-import { buildLaunchCommand, effectiveSoftware, softwareFamily } from "../src/shared/launch-prompt.ts";
+import { buildLaunchCommand, buildLaunchPrompt, effectiveSoftware, shSingleQuote, softwareFamily, type LaunchInput }
+  from "../src/shared/launch-prompt.ts";
 import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
@@ -41,18 +42,26 @@ export function secretNamesFrom(text: string): string[] {
 }
 
 /**
- * What the template will run (without the prompt Hivemind adds at launch), or why it cannot. `account` is the
- * template's pinned account: its command, when it names one, runs in place of Software's (docs/accounts.md#command).
+ * What the template will run, or why it cannot. `text` is the command without its last argument, the prompt, which
+ * `prompt` holds unquoted, so the editor shows the command on its own and the prompt folded (null when the command does
+ * not end with it). The prompt is the generic one: Hivemind adds the task when a brain launches the worker. `account`
+ * is the template's pinned account: its command, when it names one, runs in place of Software's (docs/accounts.md#command).
  */
 export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<Project, "slug" | "worktree">,
-  account: Pick<AgentAccount, "driver" | "command"> | null = null): { ok: true; text: string } | { ok: false; error: string } {
+  account: Pick<AgentAccount, "driver" | "command"> | null = null):
+  { ok: true; text: string; prompt: string | null } | { ok: false; error: string } {
   try {
-    const { command } = buildLaunchCommand({ software: spec.software, model: spec.model, effort: spec.effort,
+    const input: LaunchInput = { software: spec.software, model: spec.model, effort: spec.effort,
       extraFlags: spec.extraFlags, workspacePath: project.worktree, cdWorktree: Boolean(project.worktree),
       projectSlug: project.slug, passProject: true, role: "worker", seniority: spec.seniority, focus: spec.focus || null,
-      adoptUntrusted: true, account, permissionProfile: spec.permissionProfile });
-    const prefix = launchEnvironmentPrefix(spec.environment);
-    return { ok: true, text: prefix ? `${prefix} ${command}` : command };
+      adoptUntrusted: true, account, permissionProfile: spec.permissionProfile };
+    const { command } = buildLaunchCommand(input);
+    const prompt = buildLaunchPrompt(input);
+    const quoted = ` ${shSingleQuote(prompt)}`;
+    const split = command.endsWith(quoted);
+    // `NAME='value' ` each, trailing space included, as the Launch sheet's preview shows them.
+    const environment = launchEnvironmentPrefix(spec.environment);
+    return { ok: true, text: environment + (split ? command.slice(0, -quoted.length) : command), prompt: split ? prompt : null };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
@@ -146,11 +155,14 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
             {Boolean(templates?.length) && <StatsWindowSelect value={statsWindow} onChange={setStatsWindow} />}
             {statsError && <p className="err" role="alert">Statistics: {statsError}</p>}
             {templates?.map(template => (
-              <section key={template.id} className="settings-card" aria-label={template.spec.label}>
-                <div className="settings-heading">
+              <section key={template.id} className="settings-card template-card" aria-label={template.spec.label}>
+                <div className="template-card-title">
                   <strong>{template.spec.label}</strong>
                   <code>{template.slug}</code>
-                  <span>{template.spec.enabled ? describe(template.spec) : `Disabled · ${describe(template.spec)}`}</span>
+                  {!template.spec.enabled && <span className="tone-chip muted">Disabled</span>}
+                </div>
+                <p className="template-card-meta">{describe(template.spec)}</p>
+                <div className="template-card-actions">
                   <button type="button" className="btn" disabled={busy} aria-label={`Edit ${template.spec.label}`}
                     onClick={() => setEditing({ template, slug: template.slug, spec: structuredClone(template.spec) })}>
                     <Pencil size={13} aria-hidden="true" /> Edit
@@ -510,7 +522,7 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
         <details className="settings-disclosure sheet-disclosure">
           <summary><ChevronRight size={14} aria-hidden="true" /><span>Claude's permission rules</span></summary>
           <section className="launch-preview" aria-label="Claude's permission rules">
-            <pre className="launch-pre">{JSON.stringify({ permissions: claudePermissions(profile) }, null, 2)}</pre>
+            <pre className="launch-pre" tabIndex={0}>{JSON.stringify({ permissions: claudePermissions(profile) }, null, 2)}</pre>
           </section>
         </details>
       )}
@@ -556,9 +568,18 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
         <input type="checkbox" checked={spec.enabled} onChange={event => set({ enabled: event.target.checked })} />
         Brains may use this template
       </label>
-      <section className="launch-preview" aria-label="Command preview">
+      <section className="launch-preview template-preview" aria-label="Command preview">
         <header><span>Command preview</span></header>
-        {preview.ok ? <pre className="launch-pre">{preview.text}</pre> : <p className="err">{preview.error}</p>}
+        {/* Focusable, so a long command scrolls from the keyboard too. */}
+        {preview.ok ? <pre className="launch-pre" tabIndex={0} role="region" aria-label="Command">
+          {preview.text}{preview.prompt !== null && <span className="template-prompt-arg"> &apos;&lt;prompt&gt;&apos;</span>}
+        </pre> : <p className="err">{preview.error}</p>}
+        {preview.ok && preview.prompt !== null && (
+          <details className="template-prompt sheet-disclosure">
+            <summary><ChevronRight size={14} aria-hidden="true" /><span>Prompt</span></summary>
+            <pre className="launch-pre" tabIndex={0} role="region" aria-label="Prompt">{preview.prompt}</pre>
+          </details>
+        )}
         {commandNote && <p className="help-p">{commandNote}</p>}
         <p className="help-p">Hivemind adds the prompt that joins the worker to its task when a brain launches it.</p>
       </section>

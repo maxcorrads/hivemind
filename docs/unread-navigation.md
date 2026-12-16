@@ -98,7 +98,10 @@ it (or focus it and press Enter/Space) to open the **newest** unread message in
 that conversation, or with a number the newest unread For you message. Replies
 open their thread, including old threads and replies beyond the initial page.
 The destination is briefly highlighted and receives keyboard focus. Clicking
-the conversation name keeps normal navigation.
+the conversation name keeps normal navigation. A badge's accessible name starts
+with its count ("2 for you in general: jump to the latest message for you",
+"4 unread in build: jump to last unread message"), so the number can be named
+by what is on screen.
 
 The jump loads a bounded historical page ending at the destination; it does not
 load the whole conversation. Use Jump to recent or Refresh thread to resume live

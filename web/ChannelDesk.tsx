@@ -139,6 +139,19 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     const stream = channelStream.current;
     if (tab === "messages" && stream && pane?.historyThrough === undefined) stream.scrollTop = stream.scrollHeight;
   }, [tab]);
+  // The jump pill comes with room under the stream's end (.stream:has(+ .jump-dock)). A live pane held where its end
+  // shows (a text selection holds it at the bottom) moves down into that room, so the end of the last card, a question
+  // set's hint under its Submit, comes clear of the pill. A pane scrolled up into history stays where it is.
+  const held = loaded && pane.historyThrough !== undefined;
+  const liveChannel = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const wasLive = liveChannel.current === channelId;
+    liveChannel.current = loaded && !held ? channelId : null;
+    const stream = channelStream.current;
+    const end = stream?.lastElementChild;
+    if (!held || !wasLive || !stream || !end || pane?.unreadTarget) return;
+    if (end.getBoundingClientRect().top <= stream.getBoundingClientRect().bottom) stream.scrollTop = stream.scrollHeight;
+  }, [held, loaded, channelId]);
   const openTasks = work.tasks?.open ?? 0;
   // Only a DM with a running session has views to switch between; any other channel shows its messages alone.
   const tabs: Array<{ id: ChannelTab; label: string }> | null = terminalSession
@@ -172,15 +185,15 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
           <div className="channel-h-tools">
             {activeChannel && <MemberStack channel={activeChannel} agents={agents} />}
             {shared && (
-              <button type="button" className="btn" onClick={onInvite}>
+              <button type="button" className="btn" title="Invite" onClick={onInvite}>
                 <UserPlus size={14} aria-hidden="true" />
-                Invite
+                <span className="btn-label">Invite</span>
               </button>
             )}
             {shared && (
-              <button type="button" className="btn" disabled={archiving} onClick={toggleArchived}>
+              <button type="button" className="btn" title={archived ? "Unarchive" : "Archive"} disabled={archiving} onClick={toggleArchived}>
                 {archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
-                {archived ? "Unarchive" : "Archive"}
+                <span className="btn-label">{archived ? "Unarchive" : "Archive"}</span>
               </button>
             )}
           </div>

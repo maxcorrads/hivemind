@@ -12,7 +12,8 @@ confirmation). The editor has the Launch sheet's fields (software, model and eff
 as `NAME=value` lines) plus the name, slug, "when to use it" description, seniority, focus, how many may run at once,
 secret names, the [permission profile](#permissions) and whether brains may use it. A model that is in no list (a new one, or a gateway's own name) goes in
 **Model → Custom model…**: one token the CLI takes as it is, with an effort when the CLI has one. A command preview shows what the template will run, built by the same
-code as the Launch sheet; Hivemind adds the prompt that joins the worker to its task at launch. Save is offered only
+code as the Launch sheet: the command on its own, ending in `'<prompt>'`, and the prompt it passes folded under
+**Prompt**; Hivemind adds the prompt that joins the worker to its task at launch. Save is offered only
 when the preview builds and the environment variables are valid; the server's reason is shown if it refuses.
 
 ## A template

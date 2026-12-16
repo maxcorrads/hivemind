@@ -177,7 +177,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
         <button type="button" className="icon-btn" aria-label="Close dialog" onClick={onClose} disabled={Boolean(busy)}><X size={16} /></button></header>
       <div className="sheet-body">
         {loading && !overview && <p role="status">Loading agent…</p>}
-        {error && <p className="err" role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
+        {error && <p className="err with-actions" role="alert"><span>{error}</span>
+          <button type="button" className="text-btn" onClick={() => void load()}>Retry</button></p>}
         {actionError && <p className="err" role="alert">{actionError}</p>}
         {stopResult && <p role="status">{stopResult}</p>}
         {overview && agent && <>

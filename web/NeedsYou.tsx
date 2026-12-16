@@ -85,7 +85,8 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
       <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
     </header>
     <div className="stream needs-you-stream">
-      {error && <p className="err" role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
+      {error && <p className="err with-actions" role="alert"><span>{error}</span>
+        <button type="button" className="text-btn" disabled={loading} onClick={() => void load()}>Retry</button></p>}
       {!view && loading && <p role="status" className="empty">Loading…</p>}
       {view && view.hosts.length > 0 && <section className="needs-you-group" aria-label="Hosts">
         <header className="needs-you-group-head"><h2>Hosts</h2></header>

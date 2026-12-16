@@ -720,6 +720,35 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           </button>
         </header>
         <div className="sheet-body">
+          {/* What the sheet launches comes first: new agents, or the project's employees again. */}
+          {!resumeAgentId && (
+            <div className="launch-resume">
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={resume}
+                  onChange={(e) => {
+                    setResume(e.target.checked);
+                    remember({ resume: e.target.checked });
+                  }}
+                />
+                Resume same employees
+              </label>
+              {resume && (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={allHives}
+                    onChange={(e) => {
+                      setAllHives(e.target.checked);
+                      remember({ allHives: e.target.checked });
+                    }}
+                  />
+                  all hives
+                </label>
+              )}
+            </div>
+          )}
           <label>
             Project
             <select disabled={Boolean(resumeAgentId)}
@@ -1169,30 +1198,6 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           )}
         </div>
         <div className="row sheet-footer launch-footer">
-          {!resumeAgentId && <label className="check">
-            <input
-              type="checkbox"
-              checked={resume}
-              onChange={(e) => {
-                setResume(e.target.checked);
-                remember({ resume: e.target.checked });
-              }}
-            />
-            Resume same employees
-          </label>}
-          {resume && !resumeAgentId && (
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={allHives}
-                onChange={(e) => {
-                  setAllHives(e.target.checked);
-                  remember({ allHives: e.target.checked });
-                }}
-              />
-              all hives
-            </label>
-          )}
           <button type="button" className="launch-close" onClick={onClose}>
             Close
           </button>

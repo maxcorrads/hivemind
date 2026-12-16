@@ -24,18 +24,18 @@ test("a channel row draws its icon but still reads as \"# name\"; a DM shows its
   assert.match(dm, /<span>Atlas<\/span><\/button>/);
 });
 
-test("sidebar rows: bold with a dot for unread, a number only for For you, a muted channel only its number (#461)", () => {
+test("sidebar rows: bold with a dot for unread, a number only for For you, a muted channel only its number (#461); each badge is named by its count first", () => {
   const row = (props: { unread: number; forYou?: number; muted?: boolean }) =>
     renderToStaticMarkup(<ChannelItem ch={channel({})} active={false} onClick={noop} onUnread={noop} {...props} />);
   const plain = row({ unread: 4 });
   assert.match(plain, /^<div class="nav  unread ">/);
-  assert.match(plain, /aria-label="Jump to last unread message in general \(4 unread\)"><i class="unread-dot" aria-hidden="true"><\/i><\/button>/);
+  assert.match(plain, /aria-label="4 unread in general: jump to last unread message"><i class="unread-dot" aria-hidden="true"><\/i><\/button>/);
   assert.doesNotMatch(plain, /<em>/, "no number without For you messages");
   const mentioned = row({ unread: 4, forYou: 2 });
   assert.match(mentioned, /^<div class="nav  unread ">/);
-  assert.match(mentioned, /aria-label="Jump to the latest message for you in general \(2 for you\)"><em>2<\/em><\/button>/);
+  assert.match(mentioned, /aria-label="2 for you in general: jump to the latest message for you"><em>2<\/em><\/button>/);
   assert.doesNotMatch(mentioned, /unread-dot/);
-  assert.match(row({ unread: 1, forYou: 120 }), /<em>99\+<\/em>/);
+  assert.match(row({ unread: 1, forYou: 120 }), /aria-label="99\+ for you in general: jump to the latest message for you"><em>99\+<\/em>/);
   const muted = row({ unread: 4, muted: true });
   assert.match(muted, /^<div class="nav   muted">/, "muted: not bold");
   assert.doesNotMatch(muted, /unread-jump|unread-dot/, "muted: no dot");
