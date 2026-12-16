@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
 import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
   NEEDS_YOU_QUESTION_LIMIT, noticeText, type NeedsYouStalled, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
@@ -560,6 +560,83 @@ test("an agent not listening past the threshold is listed with its queued mail, 
   assert.throws(() => f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 2 * HOUR }), status(400));
   assert.throws(() => f.hive.needsYou.setSettings(f.human, {}), status(400));
   assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { stalledAfterMs: 2 * MINUTE }), status(403));
+});
+
+test("#463: an agent whose turn ended is listed a minute after its mail, without waiting for the threshold", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  const sweep = (at: number) => {
+    t.mock.timers.setTime(at);
+    for (const agent of [f.brainA, f.workerA, f.brainB, f.workerB]) updateRows(f.hive, "agents", { last_seen_at: at }, { id: agent.id });
+    f.hive.activity.sweep(at);
+  };
+  const stalled = (at: number) => {
+    sweep(at);
+    return f.view(at).projects.flatMap(group => group.items).filter((item): item is NeedsYouStalled => item.kind === "stalled");
+  };
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 60 * MINUTE });
+  // Its CLI reported a finished turn (Codex's notify, or Claude's Stop hook letting the turn end), then mail came.
+  const start = Date.now();
+  f.hive.activity.turnEnded(f.workerA.id, start);
+  f.hive.messages.postMessage(f.human, { channel: f.hive.channels.openDm(f.human, f.workerA.name).id, body: "Are you there?" });
+  assert.deepEqual(stalled(start + ACTIVITY_TURN_END_STALL_MS - 1), []);
+  const at = start + ACTIVITY_TURN_END_STALL_MS;
+  const [item, ...more] = stalled(at);
+  assert.deepEqual(more, []);
+  assert.deepEqual([item?.id, item?.since, item?.queued], [`stalled:${f.workerA.id}:${at}`, at, 1], "listed at once, threshold or not");
+  assert.ok(f.hive.needsYou.notices(at).active.includes(item!.id), "and notified");
+  // Waiting again takes it out, and with it the turn: a later stall waits for the threshold again.
+  const token = f.hive.activity.waitStarted(f.workerA.id, "session-1", at + 1);
+  assert.deepEqual(stalled(at + 2), []);
+  f.hive.activity.waitEnded(f.workerA.id, token, "aborted", at + 3);
+  assert.deepEqual(stalled(at + 3 + ACTIVITY_STALL_MS), [], "stalled again, but not for the threshold yet");
+  assert.equal(stalled(at + 3 + ACTIVITY_STALL_MS + 60 * MINUTE).length, 1);
+});
+
+test("#463: a finished turn's stall read before any sweep is one item, one notice and one session across views and notices", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  /** The agents' MCP heartbeats, which keep them online through `until` (an agent's card shows when it was last seen). */
+  const heartbeat = (until: number) => {
+    for (const agent of [f.brainA, f.workerA, f.brainB, f.workerB]) updateRows(f.hive, "agents", { last_seen_at: until }, { id: agent.id });
+  };
+  f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: f.workerA.name, createdAt: 5 }] });
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 60 * MINUTE });
+  const start = Date.now();
+  f.hive.activity.turnEnded(f.workerA.id, start);
+  f.hive.messages.postMessage(f.human, { channel: f.hive.channels.openDm(f.human, f.workerA.name).id, body: "Are you there?" });
+  // The launcher's long poll and Hivemind.app read Needs you between the activity sweeps: each read is the same stall.
+  const at = start + ACTIVITY_TURN_END_STALL_MS;
+  const id = `stalled:${f.workerA.id}:${at}`;
+  const revisions = new Set<string>();
+  heartbeat(at + 3_000);
+  for (const time of [at, at + 1, at + 1_000, at + 2_000]) {
+    t.mock.timers.setTime(time);
+    const items = f.view(time).projects.flatMap(group => group.items).filter((item): item is NeedsYouStalled => item.kind === "stalled");
+    assert.deepEqual(items.map(item => [item.id, item.since, item.session?.name]), [[id, at, "hm-alpha-forge"]], `at +${time - at}`);
+    const notices = f.hive.needsYou.notices(time);
+    assert.deepEqual(notices.active.filter(notice => notice.startsWith("stalled:")), [id]);
+    revisions.add(notices.revision);
+  }
+  assert.equal(revisions.size, 1, "nothing changed, so neither did the revision");
+  // The sweep then records the same start.
+  t.mock.timers.setTime(at + 3_000);
+  f.hive.activity.sweep(at + 3_000);
+  assert.equal(f.hive.activity.forAgent(f.hive.identity.getAgent(f.workerA.id), undefined, at + 3_000).since, at);
+  assert.deepEqual(f.hive.needsYou.notices(at + 3_000).active.filter(notice => notice.startsWith("stalled:")), [id]);
+});
+
+test("#463: an agent the fallback stalled whose turn then ends is listed a minute after that turn, not at once", t => {
+  const f = stalledWorker(t);
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 60 * MINUTE });
+  const ended = f.stalledAt + MINUTE;
+  assert.deepEqual(f.stalled(ended), []);
+  f.hive.activity.turnEnded(f.workerA.id, ended);
+  assert.deepEqual(f.stalled(ended), [], "the turn ended just now");
+  assert.deepEqual(f.stalled(ended + ACTIVITY_TURN_END_STALL_MS - 1), []);
+  assert.deepEqual(f.stalled(ended + ACTIVITY_TURN_END_STALL_MS).map(item => item.id), [`stalled:${f.workerA.id}:${f.stalledAt}`],
+    "the stall the sweep saw, listed once the turn's minute has passed");
 });
 
 test("a stalled agent leaves Needs you when it listens again, and a new stall is a new item", t => {

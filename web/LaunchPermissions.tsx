@@ -1,9 +1,8 @@
 import { ChevronRight } from "lucide-react";
 import { softwareFamily } from "../src/shared/launch-prompt.ts";
 import {
-  CURSOR_HIVEMIND_TOOLS, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, claudePermissions, hivemindToolsApproved,
-  isPermissionProfile, launchPermissionProfiles, permissionProfileApplied, permissionProfileEffect, type PermissionProfile,
-  type TemplatePermissionProfile,
+  CURSOR_HIVEMIND_TOOLS, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES, claudePermissions,
+  hivemindToolsApproved, isPermissionProfile, permissionProfileApplied, permissionProfileEffect, type TemplatePermissionProfile,
 } from "../src/shared/permission-profiles.ts";
 
 /**
@@ -17,24 +16,22 @@ export function hivemindToolsNote(software: string, profile: TemplatePermissionP
 }
 
 /**
- * Launch agent's **Permissions** (docs/worker-templates.md#launch-agent): the worker templates' profiles, offered up to
- * the project's permission maximum, with what the chosen one does for the Software's CLI. `picked` is Human's last pick
- * in the project, which may be above a maximum lowered since; `value` is what the launch runs with.
+ * Launch agent's **Permissions** (docs/worker-templates.md#launch-agent): every worker template profile, and Unmanaged,
+ * whatever the project's permission maximum (that limits brains only), with what the chosen one does for the Software's
+ * CLI. `value` is what the launch runs with.
  */
 export function LaunchPermissions(props: {
-  software: string; value: TemplatePermissionProfile; picked: TemplatePermissionProfile | undefined; maximum: PermissionProfile;
-  note?: string | null; onChange: (profile: TemplatePermissionProfile) => void;
+  software: string; value: TemplatePermissionProfile; note?: string | null; onChange: (profile: TemplatePermissionProfile) => void;
 }) {
-  const { software, value, picked, maximum } = props;
+  const { software, value } = props;
   const family = softwareFamily(software.trim() || "codex");
-  const above = picked && picked !== value ? picked : null;
   return (
     <>
       <label>
         Permissions
         <select value={value} aria-describedby="launch-permission-help"
           onChange={(event) => props.onChange(event.target.value as TemplatePermissionProfile)}>
-          {launchPermissionProfiles(maximum).map((profile) => (
+          {TEMPLATE_PERMISSION_PROFILES.map((profile) => (
             <option key={profile} value={profile}>{PERMISSION_PROFILE_LABELS[profile]}</option>
           ))}
         </select>
@@ -44,8 +41,6 @@ export function LaunchPermissions(props: {
         {permissionProfileApplied(family, value) ? `${PERMISSION_PROFILE_DESCRIPTIONS[value]} ` : ""}
         {permissionProfileEffect(family, value)}
         {hivemindToolsNote(software, value) && ` ${hivemindToolsNote(software, value)}`}
-        {maximum !== "full" && ` Offered up to this project's permission maximum, ${PERMISSION_PROFILE_LABELS[maximum]} (Project settings).`}
-        {above && ` Your last pick here, ${PERMISSION_PROFILE_LABELS[above]}, is above it.`}
         {props.note && ` ${props.note}`}
       </p>
       {isPermissionProfile(value) && family === "claude" && (

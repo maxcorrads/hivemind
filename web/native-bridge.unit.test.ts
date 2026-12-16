@@ -285,8 +285,8 @@ const seat = (id: string, name: string, role: "brain" | "worker"): Agent => ({ i
 async function mountLaunchSheet(agents: Agent[] = []) {
   const original = { launchContext: api.launchContext, accounts: api.accounts, hosts: api.hosts, launchPermissions: api.launchPermissions };
   api.launchContext = async () => launchContext;
-  // Each project's maximum as a new project has it, checked right before each launch (docs/worker-templates.md#launch-agent).
-  api.launchPermissions = async () => ({ maximums: { acme: "read-only" }, workers: {} });
+  // No task-bound worker, whose profile is read right before each launch (docs/worker-templates.md#launch-agent).
+  api.launchPermissions = async () => ({ workers: {} });
   // A loaded catalog with no account and no hosts: a launch of codex or claude waits for the catalog, then runs as before
   // accounts, on this Mac.
   api.accounts = async () => ({ accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] });
@@ -516,7 +516,9 @@ test("the preview starts the command with the variables, single-quoted", async (
   installBridge();
   const sheet = await mountLaunchSheet();
   const [block] = sheet.blocks();
-  assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && TOOL_DISABLE_CACHE='1' ` +
+  // After Claude's settings step (#463), so the variables go with the command that starts Claude.
+  assert.ok(block!.startsWith(`cd -- '/Users/me/My Acme' && hivemind_claude_settings="$(` ), block);
+  assert.ok(block!.includes(` claude-settings)" && TOOL_DISABLE_CACHE='1' ` +
     `TOOL_CONFIG_CONTENT='{"snapshot":false,"x":"${ENV_MARKER}"}' QUOTE='it'\\''s $HOME \`id\` 😀' HIVEMIND_ROLE='brain' claude `), block);
 });
 
@@ -566,7 +568,7 @@ test("the apps send the variables beside the command, never in it, and Resume gi
   assert.deepEqual(resume.launches.map(l => l.environment), [ENV, ENV]);
   assert.ok(resume.launches.every(l => !l.command.includes(ENV_MARKER)));
   assert.equal(resumed.blocks().length, 2);
-  assert.ok(resumed.blocks().every(block => block.includes("&& TOOL_DISABLE_CACHE='1' ") &&
+  assert.ok(resumed.blocks().every(block => block.includes(` claude-settings)" && TOOL_DISABLE_CACHE='1' `) &&
     (block.includes("😀' HIVEMIND_ROLE='brain' claude ") || block.includes("😀' HIVEMIND_ROLE='worker' claude "))),
     "each card's preview shows them too");
 

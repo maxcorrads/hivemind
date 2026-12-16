@@ -21,7 +21,7 @@ export const DEFAULT_DISCONNECTED_AFTER_MS = 6 * HOUR_MS;
 export const DISCONNECTED_AFTER_HOURS = [1, 2, 3, 6, 12, 24, 48] as const;
 /**
  * An agent that is not listening (its activity `stalled`: mail queued, no wait in flight) is listed once it has been so
- * this long, unless Human set another.
+ * this long, unless Human set another; at once when its last activity was a finished turn (docs/needs-you.md).
  */
 export const DEFAULT_STALLED_AFTER_MS = 10 * MINUTE_MS;
 /** The thresholds Human may choose for agents that are not listening, in whole minutes. */
@@ -115,7 +115,7 @@ export type NeedsYouAgentTask = { id: string; channelId: string; objective: stri
 export const NEEDS_YOU_AGENT_TASK_LIMIT = 3;
 /**
  * An agent that is not listening: online, with mail queued and no wait in flight (its activity `stalled`), for longer
- * than the threshold. `since` is when the server saw it stop listening; `queued` how much mail waits for it. `session`
+ * than the threshold, or since its turn ended. `since` is when the server saw it stop listening; `queued` how much mail waits for it. `session`
  * is the exact session the broker lists as the agent's (host, name and creation time), null when none is known: Open
  * terminal, Wake up and Resume act on that session only.
  */

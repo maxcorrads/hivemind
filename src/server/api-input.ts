@@ -91,7 +91,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/ui/accounts/policy' && method === 'PUT') return accountPolicy;
   if (path === '/api/ui/accounts/resolve' && method === 'POST') return accountResolve;
   if (/^\/api\/ui\/accounts\/[^/]+$/.test(path) && method === 'PUT') return accountEditEnvelope;
-  if (/\/(?:ping|leave)$/.test(path) || /\/(?:retry|discard)$/.test(path)) return empty;
+  if (/\/(?:ping|leave|turn-ended)$/.test(path) || /\/(?:retry|discard)$/.test(path)) return empty;
   // Configuration and recovery routes have their own narrower ingress readers.
   return undefined;
 }

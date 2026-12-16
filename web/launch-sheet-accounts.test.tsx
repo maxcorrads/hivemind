@@ -12,6 +12,7 @@ import type { AccountSpec } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { NativeMessage } from "./native-bridge.ts";
+import { withoutListeningHooks } from "../src/test-support/listening-hooks.ts";
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, localStorage: window.localStorage, CustomEvent: window.CustomEvent,
@@ -126,15 +127,23 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
     await act(async () => target.click());
     await settle();
   };
-  /** The one terminal-launch message the page posted, if any. */
-  const launched = () => posted.find(message => message.type === "terminal-launch");
+  /**
+   * The one terminal-launch message the page posted, if any, its commands without what keeps each agent listening (#463):
+   * `raw` has them, and launch-prompt.test.ts checks them word for word.
+   */
+  const raw = () => posted.find(message => message.type === "terminal-launch");
+  const launched = (): NativeMessage | undefined => {
+    const message = raw();
+    return message && "launches" in message
+      ? { ...message, launches: message.launches.map(item => ({ ...item, command: withoutListeningHooks(item.command) })) } : message;
+  };
   /** The app's answer to a launch: one name per launch, and which of them it created. */
   const answer = async (id: string, names: string[], created: string[]) => {
     await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id, names,
       created, errors: [] } })); });
     await settle();
   };
-  return { hive, host, accounts, labelled, sheetLabelled, button, setInput, choose, click, launched, answer, settle, resolves: () => resolves, posted };
+  return { hive, host, accounts, labelled, sheetLabelled, button, setInput, choose, click, launched, raw, answer, settle, resolves: () => resolves, posted };
 }
 
 test("in a browser the sheet offers no account and resolves none: launching needs the macOS app", async t => {
@@ -163,8 +172,8 @@ test("the Account select lists the driver's accounts in order, and Launch starts
   assert.match(f.host.textContent!, /Started/);
 });
 
-/** The Launch sheet's command preview for a new agent. */
-const preview = (host: Element) => host.querySelector('[aria-label="Command preview"] pre')!.textContent!;
+/** The Launch sheet's command preview for a new agent, without what keeps the agent listening (#463). */
+const preview = (host: Element) => withoutListeningHooks(host.querySelector('[aria-label="Command preview"] pre')!.textContent!);
 const wrapped = spec({ label: "Work", command: "codex-work" });
 
 test("on Auto the account the server picks decides the command: the launch runs it, and the sheet says which accounts would", async t => {
@@ -237,8 +246,8 @@ test("Resume gives the Codex overrides to each card that resumes on a host, what
   const buildMac = "20000000-0000-4000-8000-000000000001";
   const f = await fixture(t, true, { accounts: [spec()], extraAgents: workers, hosts: [{ id: buildMac, label: "Build Mac", online: true }],
     saved: { resume: true, software: "codex", host: buildMac, tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", host: "" } } } });
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' codex -c 'mcp_servers\.hivemind\.command="\/bin\/sh"' /);
-  assert.doesNotMatch(card(f.host, "Atlas").textContent!, /mcp_servers\.hivemind/);
+  assert.match(cardText(f.host, "Bea"), /HIVEMIND_ROLE='worker' codex -c 'mcp_servers\.hivemind\.command="\/bin\/sh"' /);
+  assert.doesNotMatch(cardText(f.host, "Atlas"), /mcp_servers\.hivemind/);
   assert.ok(f.host.querySelector(".launch-codex-env"), "Atlas resumes on this Mac, whose config.toml must list env_vars");
   await f.click("Start 2 in background");
   const launch = f.launched();
@@ -368,13 +377,15 @@ const claudeWork = spec({ driver: "claude", label: "Claude work", homePath: "~/.
 /** The Resume card of `name`. */
 const card = (host: Element, name: string) => Array.from(host.querySelectorAll("article.launch-card"))
   .find(item => item.querySelector("strong")?.textContent === name)!;
+/** The text of `name`'s Resume card, its command without what keeps the agent listening (#463). */
+const cardText = (host: Element, name: string) => withoutListeningHooks(card(host, name).textContent!);
 
 test("a Resume card can choose its own software, which brings its own account, model and environment", async t => {
   const f = await fixture(t, true, { accounts: [spec(), claudeWork], extraAgents: workers, saved: {
     resume: true, software: "codex", model: "gpt-6-astra", effort: "xhigh", extraFlags: "--search",
     tunes: { Bea: { software: "claude", model: "", effort: "" } },
     environments: { claude: "CLAUDE_CODE_MAX_OUTPUT_TOKENS=64000" } } });
-  const atlas = card(f.host, "Atlas").textContent!, bea = card(f.host, "Bea").textContent!;
+  const atlas = cardText(f.host, "Atlas"), bea = cardText(f.host, "Bea");
   assert.match(atlas, /codex -m gpt-6-astra -c model_reasoning_effort=xhigh --search/);
   assert.match(bea, /CLAUDE_CODE_MAX_OUTPUT_TOKENS='64000' HIVEMIND_ROLE='worker' claude /, "the variables kept for claude");
   assert.doesNotMatch(bea, /gpt-6-astra|--search/, "another CLI takes neither the model nor the extra flags above");
@@ -409,8 +420,8 @@ test("Resume gives each new session its own driver's account and command, and le
   await f.settle();
   // Pinned for Claude, Auto for Codex: Bea's card already shows the command, Atlas's the note.
   await f.choose("Account (Claude)", f.accounts[1]!.id);
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' claude-work /);
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex -m gpt-6-astra/);
+  assert.match(cardText(f.host, "Bea"), /HIVEMIND_ROLE='worker' claude-work /);
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' codex -m gpt-6-astra/);
   assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs codex-work\./);
   assert.doesNotMatch(f.host.textContent!, /Claude work runs claude-work\./, "the pinned driver has nothing left to choose");
 
@@ -420,8 +431,12 @@ test("Resume gives each new session its own driver's account and command, and le
   const [atlas, bea, cy] = launch.launches;
   assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh '"), atlas!.command.slice(0, 100));
   assert.equal(atlas!.account?.command, "codex-work");
-  // Claude's flags stay Claude's: the tap, the resume and the MCP binding go to the wrapper.
-  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' claude-work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 100));
+  // Claude's flags stay Claude's: the settings file (Hivemind's Stop hook and the tap), the resume and the MCP binding go
+  // to the wrapper; Codex's notify goes to Codex's.
+  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' claude-work --resume "), bea!.command.slice(0, 100));
+  const [rawAtlas, rawBea] = (f.raw() as Extract<NativeMessage, { type: "terminal-launch" }>).launches;
+  assert.match(rawBea!.command, /^hivemind_claude_settings="\$\(.* claude-settings\)" && HIVEMIND_ROLE='worker' claude-work --settings "\$hivemind_claude_settings" --resume /);
+  assert.match(rawAtlas!.command, /^HIVEMIND_ROLE='worker' codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh -c 'notify=\[.* codex-notify .*\]' '/);
   assert.match(bea!.command, / --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 --mcp-config '/);
   assert.equal(bea!.account?.command, "claude-work");
   // Cy's session is reused: nothing runs, so its launch carries no account and stays as the card built it.
@@ -434,7 +449,7 @@ test("Resume gives each new session its own driver's account and command, and le
 test("a card that changes to another kind of CLI starts its model again from the default, and is remembered", async t => {
   const f = await fixture(t, true, { accounts: [spec()], extraAgents: workers, saved: {
     resume: true, software: "codex", tunes: { Bea: { software: "", model: "gpt-6-sol", effort: "high" } } } });
-  assert.match(card(f.host, "Bea").textContent!, /codex -m gpt-6-sol -c model_reasoning_effort=high/);
+  assert.match(cardText(f.host, "Bea"), /codex -m gpt-6-sol -c model_reasoning_effort=high/);
   const input = Array.from(card(f.host, "Bea").querySelectorAll("label")).find(item => item.firstChild?.textContent?.trim() === "Software")!
     .querySelector("input")!;
   assert.equal(input.placeholder, "same as above (codex)");
@@ -445,11 +460,11 @@ test("a card that changes to another kind of CLI starts its model again from the
   });
   await act(async () => { input.dispatchEvent(new window.FocusEvent("focusout", { bubbles: true }) as unknown as Event); });
   await f.settle();
-  const bea = card(f.host, "Bea").textContent!;
+  const bea = cardText(f.host, "Bea");
   assert.match(bea, /HIVEMIND_ROLE='worker' claude /);
   assert.doesNotMatch(bea, /gpt-6-sol/, "Codex's model is dropped for Claude");
   assert.deepEqual(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea, { software: "claude", model: "", effort: "", conversation: "" });
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex /, "the other cards keep the Software field's");
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' codex /, "the other cards keep the Software field's");
 });
 
 test("Find last conversations fills each card with its conversation and CLI, and the launch continues them", async t => {
@@ -461,12 +476,12 @@ test("Find last conversations fills each card with its conversation and CLI, and
     } });
   await f.click("Find last conversations");
   assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 agents\./);
-  assert.match(card(f.host, "Atlas").textContent!, /codex -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
+  assert.match(cardText(f.host, "Atlas"), /codex -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
   // The card keeps its conversation's CLI: the Software field changing later never sends it to another CLI.
   await f.setInput("Software", "claude");
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
   await f.setInput("Software", "codex");
-  const bea = card(f.host, "Bea").textContent!;
+  const bea = cardText(f.host, "Bea");
   assert.match(bea, /HIVEMIND_ROLE='worker' claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 /, "Claude 2's home holds it");
   assert.doesNotMatch(bea, /gpt-6-sol/, "a Codex model does not follow the card to Claude");
   await f.click("Start 2 in background");
@@ -491,9 +506,9 @@ test("Find last conversations pins the account whose folder holds each conversat
   await f.click("Find last conversations");
   assert.equal(cardAccount("Atlas").value, own!.id, "Atlas's conversation is in Personal's folder");
   assert.equal(cardAccount("Bea").value, work!.id);
-  assert.match(card(f.host, "Atlas").textContent!, /Last conversation on This Mac, in ~\/\.codex-personal \(Personal\)\. 11\.8 MB · last written 2h ago/,
+  assert.match(cardText(f.host, "Atlas"), /Last conversation on This Mac, in ~\/\.codex-personal \(Personal\)\. 11\.8 MB · last written 2h ago/,
     "its size and age, as the agent panel shows them");
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926/,
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926/,
     "reached with the account, so with codex itself, not the folder's alias");
   assert.equal(card(f.host, "Atlas").querySelector("pre")!.closest("details")?.open, false, "the command and prompt are folded");
   await f.click("Start 2 in background");
@@ -514,13 +529,13 @@ test("Find last conversations pins the account whose folder holds each conversat
     await f.settle();
   };
   await pick(work!.id);
-  assert.match(card(f.host, "Atlas").textContent!,
+  assert.match(cardText(f.host, "Atlas"),
     /This conversation is in `~\/\.codex-personal`, which Work does not use: pick Personal, or clear Conversation to start a new one\./);
   // The background launch button (it reads "Started" for a moment after a launch).
   const start = () => Array.from(f.host.querySelectorAll("button")).find(item => /in background|^Started$/.test(item.textContent ?? ""))!;
   assert.equal(start().disabled, true);
   await pick("");
-  assert.match(card(f.host, "Atlas").textContent!, /pick the account that holds it \(Personal\) instead of Auto\./);
+  assert.match(cardText(f.host, "Atlas"), /pick the account that holds it \(Personal\) instead of Auto\./);
   assert.equal(start().disabled, true);
   await pick(own!.id);
   assert.equal(start().disabled, false);
@@ -531,7 +546,7 @@ test("a conversation in a folder no account uses names that folder and launches 
     conversations: { atlas: { cli: "codex", software: "codex", id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme", at: 2,
       folder: "~/.codex", accounts: [] } } });
   await f.click("Find last conversations");
-  assert.match(card(f.host, "Atlas").textContent!,
+  assert.match(cardText(f.host, "Atlas"),
     /This conversation is in `~\/\.codex`, which no Codex account uses: add an account for that folder, or clear Conversation to start a new one\./);
   assert.equal(Array.from(f.host.querySelectorAll("button")).find(item => item.textContent?.includes("in background"))!.disabled, true);
 });
@@ -569,15 +584,15 @@ test("Find last conversations resumes a conversation in an account's folder unde
   assert.equal(software.value, "claude");
   assert.equal(cardAccount(f.host, "Bea")!.value, f.accounts[1]!.id);
   assert.equal(cardAccount(f.host, "Atlas")!.value, "", "Atlas follows the sheet's Account");
-  assert.match(card(f.host, "Bea").textContent!, new RegExp(`HIVEMIND_ROLE='worker' /opt/work .* --resume ${beaConversation} `));
-  assert.doesNotMatch(card(f.host, "Bea").textContent!, /launches without a Claude account/);
+  assert.match(cardText(f.host, "Bea"), new RegExp(`HIVEMIND_ROLE='worker' /opt/work --resume ${beaConversation} `));
+  assert.doesNotMatch(cardText(f.host, "Bea"), /launches without a Claude account/);
   assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea.account, f.accounts[1]!.id);
 
   await f.click("Start 2 in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
   const [atlas, bea] = launch.launches;
-  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 80));
+  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work --resume "), bea!.command.slice(0, 80));
   assert.match(bea!.command, new RegExp(`--resume ${beaConversation} `));
   assert.deepEqual(bea!.account, { id: f.accounts[1]!.id, driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "",
     command: "/opt/work" });
@@ -597,7 +612,7 @@ test("in the fixed-agent panel Find last conversations sets the Software field a
   assert.equal(f.labelled("Software")!.querySelector("input")!.value, "claude");
   assert.equal(card(f.host, "Bea").querySelector('input[list="launch-software"]'), null);
   assert.equal(cardAccount(f.host, "Bea")!.value, f.accounts[1]!.id);
-  assert.match(card(f.host, "Bea").textContent!, new RegExp(`HIVEMIND_ROLE='worker' /opt/work .* --resume ${beaConversation} `));
+  assert.match(cardText(f.host, "Bea"), new RegExp(`HIVEMIND_ROLE='worker' /opt/work --resume ${beaConversation} `));
   await f.click("Start in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
@@ -615,8 +630,8 @@ test("a card's own account wins over the sheet's for its driver, and follows the
     select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
   await f.settle();
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /);
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' claude /);
+  assert.match(cardText(f.host, "Bea"), /HIVEMIND_ROLE='worker' \/opt\/work /);
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' claude /);
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(cardAccount(f.host, "Bea")!, "");
     cardAccount(f.host, "Bea")!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
@@ -624,7 +639,7 @@ test("a card's own account wins over the sheet's for its driver, and follows the
   await f.settle();
   assert.equal("account" in JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea, false, "no account of its own is stored as none");
   await f.choose("Account", f.accounts[1]!.id);
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /, "Same as above: the sheet's pin");
+  assert.match(cardText(f.host, "Bea"), /HIVEMIND_ROLE='worker' \/opt\/work /, "Same as above: the sheet's pin");
 });
 
 test("while the catalog loads, a launch resolves its account on the server and runs that account's command", async t => {
@@ -677,9 +692,9 @@ test("a running agent's launch never names a pinned account's command, so a sess
     name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1 }] } })); });
   await f.settle();
   await f.choose("Account", f.accounts[0]!.id);
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' claude /, "Atlas keeps its session: no account, so not its command");
+  assert.match(cardText(f.host, "Atlas"), /HIVEMIND_ROLE='worker' claude /, "Atlas keeps its session: no account, so not its command");
   assert.equal(cardAccount(f.host, "Atlas"), undefined, "a running agent keeps its account");
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /);
+  assert.match(cardText(f.host, "Bea"), /HIVEMIND_ROLE='worker' \/opt\/work /);
   await f.click("Start 2 in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);

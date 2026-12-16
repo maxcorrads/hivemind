@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { HttpError, agentDownloadToFile, agentRequest } from "../client/http.ts";
 import { imagePreview } from "../server/files.ts";
 import { guessMime } from "../shared/mime.ts";
-import { waitHasMail, waitUntilMail } from "./wait-loop.ts";
+import { isTransientWaitError, waitHasMail, waitUntilMail } from "./wait-loop.ts";
 import { createWaitView } from "./wait-view.ts";
 import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSession, cursorIdleSocketPath, cursorStopHookConfigured,
   startCursorIdleServer } from "./cursor-idle.ts";
@@ -20,11 +20,12 @@ import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { sendToolSchema } from "./send-input.ts";
+import { Listening, sessionHookSocketPath, startSessionHookServer } from "./session-hooks.ts";
 import { inboxFolder } from "./inbox-folder.ts";
 import { launchPermissionProfile } from "../shared/permission-profiles.ts";
 import { leanToolList } from "./lean-schema.ts";
 import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
-import { terminalSessionFields } from "../shared/terminal-session.ts";
+import { terminalSessionFields, terminalSessionName } from "../shared/terminal-session.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, joinNext, type ToolName } from "./tool-text.ts";
 import { TOOL_ANNOTATIONS } from "./tool-annotations.ts";
 import { MCP_HEARTBEAT_MS, MCP_WAIT_POLL_MS, type Agent, type Channel, type WaitResult } from "../shared/types.ts";
@@ -131,6 +132,36 @@ export async function startMcp() {
     }
   };
 
+  // Keeping agents listening (./session-hooks.ts): once joined in a Hivemind tmux session, this process answers the
+  // session's Claude Stop hook and Codex notify, from what it knows of its own waits.
+  const hookSession = terminalSessionName(process.env.HIVEMIND_TMUX_SESSION);
+  const listening = new Listening();
+  const reportTurnEnded = () => {
+    if (!closing && sessionToken) agentRequest("POST", "/api/agent/turn-ended", {}, sessionToken, 10_000).catch(() => undefined);
+  };
+  let hookServer: ReturnType<typeof startSessionHookServer> | undefined;
+  const startHookServer = () => {
+    // Cursor's own stop hook waits for mail outside the model instead (./cursor-idle.ts).
+    if (closing || !hookSession || !sessionToken || cursorHookMode()) return;
+    // A process that replaced this one for the session took the path, and is gone again: listen there once more.
+    if (hookServer && !hookServer.orphaned()) return;
+    hookServer?.close();
+    try {
+      hookServer = startSessionHookServer(sessionHookSocketPath(hookSession), {
+        claudeStop: stopHookActive => {
+          const decision = listening.stop(Boolean(sessionToken), stopHookActive);
+          if (decision.turnEnded) reportTurnEnded();
+          return decision.block;
+        },
+        // A turn that ended while a wait still runs here (a host that left it in the background) is still listening.
+        turnEnded: () => { if (listening.waits === 0) reportTurnEnded(); },
+      });
+    } catch (error) {
+      hookServer = undefined;
+      console.error(`hivemind: the session's hooks are off: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   server.registerTool(
     "join",
     { ...declared("join"), inputSchema: {
@@ -174,11 +205,14 @@ export async function startMcp() {
         undefined,
         extra.signal,
       );
-      if (sessionToken !== result.token) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
+      const newSession = sessionToken !== result.token;
+      if (newSession) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
       sessionToken = result.token;
       joinedName = result.agent.name;
+      listening.joined(newSession);
       ensureHeartbeat();
       startIdleServer();
+      startHookServer();
       return text({
         name: result.agent.name,
         describe: result.describe,
@@ -328,27 +362,40 @@ export async function startMcp() {
     "wait",
     { ...declared("wait"), inputSchema: {} },
     async (_args, extra) => {
-      const { sessionId } = await inboxSession(extra.signal);
-      if (cursorHookMode()) {
-        startIdleServer();
-        // One short look; with nothing pending the session ends its turn and the stop hook waits outside the model.
-        const result = await agentRequest<WaitResult>("POST", "/api/agent/wait", { timeoutMs: 1000, compact: true, sessionId },
-          token(), 15_000, extra.signal);
-        return text(waitHasMail(result) ? cursorWaitView(result) : { idle: true, next: CURSOR_IDLE_NEXT });
+      // Counted for the session's Stop hook: a wait in flight is listening; new mail read is new work (a redelivery of
+      // the same mail is not); a wait that fails for good (superseded, gone, protocol changed) means stop, as the
+      // standing orders say.
+      listening.waits += 1;
+      try {
+        startHookServer();
+        const { sessionId } = await inboxSession(extra.signal);
+        if (cursorHookMode()) {
+          startIdleServer();
+          // One short look; with nothing pending the session ends its turn and the stop hook waits outside the model.
+          const result = await agentRequest<WaitResult>("POST", "/api/agent/wait", { timeoutMs: 1000, compact: true, sessionId },
+            token(), 15_000, extra.signal);
+          return text(waitHasMail(result) ? cursorWaitView(result) : { idle: true, next: CURSOR_IDLE_NEXT });
+        }
+        const result = await waitUntilMail(
+          () =>
+            agentRequest<WaitResult>(
+              "POST",
+              "/api/agent/wait",
+              { timeoutMs: MCP_WAIT_POLL_MS, compact: true, sessionId },
+              token(),
+              MCP_WAIT_POLL_MS + 10_000,
+              extra.signal,
+            ),
+          { signal: extra.signal },
+        );
+        listening.mailRead(result.delivery?.id);
+        return text(waitView(result));
+      } catch (error) {
+        if (!extra.signal.aborted && !isTransientWaitError(error)) listening.waitFailed();
+        throw error;
+      } finally {
+        listening.waits -= 1;
       }
-      const result = await waitUntilMail(
-        () =>
-          agentRequest<WaitResult>(
-            "POST",
-            "/api/agent/wait",
-            { timeoutMs: MCP_WAIT_POLL_MS, compact: true, sessionId },
-            token(),
-            MCP_WAIT_POLL_MS + 10_000,
-            extra.signal,
-          ),
-        { signal: extra.signal },
-      );
-      return text(waitView(result));
     },
   );
 
@@ -443,6 +490,7 @@ export async function startMcp() {
     closing = true;
     if (heartbeat) clearInterval(heartbeat);
     idleServer?.close();
+    hookServer?.close();
     // Closing stdin is how a client normally ends its MCP server; the other reasons mean it died.
     if (reason && reason !== "stdin-end" && reason !== "stdin-close") console.error(`hivemind: the MCP client is gone (${reason}); exiting`);
     server.close().catch(() => undefined);
