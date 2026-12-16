@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { ATTACHMENTS_MAX, attachmentIdsSchema, memberNamesSchema, messageBodySchema, nameSchema, referenceSchema } from "../shared/api-contract.ts";
+import { attachmentIdsSchema, memberNamesSchema, messageBodySchema, nameSchema, referenceSchema } from "../shared/api-contract.ts";
 import { requestIdSchema } from "../shared/mutation.ts";
-import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
+import { FILES_PER_MESSAGE, MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { PARAM_DESCRIPTIONS } from "./tool-text.ts";
 
 /**
@@ -32,7 +32,7 @@ export const sendToolSchema = z.looseObject({
     ctx.addIssue({ code: "custom", path: ["body"], message: "Provide body or file" });
   if (input.mime !== undefined && input.file === undefined)
     ctx.addIssue({ code: "custom", path: ["mime"], message: "mime is the type of file: pass file with it" });
-  if (input.file !== undefined && (input.attachmentIds?.length ?? 0) >= ATTACHMENTS_MAX)
+  if (input.file !== undefined && (input.attachmentIds?.length ?? 0) >= FILES_PER_MESSAGE)
     ctx.addIssue({ code: "custom", path: ["attachmentIds"],
-      message: `A message carries at most ${ATTACHMENTS_MAX} attachments: with file, pass at most ${ATTACHMENTS_MAX - 1} attachmentIds` });
+      message: `A message carries at most ${FILES_PER_MESSAGE} attachments: with file, pass at most ${FILES_PER_MESSAGE - 1} attachmentIds` });
 });

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BODY_MAX, DEFAULT_WAIT_MS, FILE_MAX_BYTES, HiveError, MESSAGE_EVENT_TYPES } from "./types.ts";
+import { BODY_MAX, DEFAULT_WAIT_MS, FILE_MAX_BYTES, FILES_PER_MESSAGE, HiveError, MESSAGE_EVENT_TYPES } from "./types.ts";
 import { requestIdSchema } from "./mutation.ts";
 import { TERMINAL_SESSION_PATTERN } from "./terminal-session.ts";
 
@@ -25,9 +25,8 @@ export function normalizeChannelReference(reference: string): string {
   return value.startsWith("#") ? value.slice(1) : value;
 }
 export const memberNamesSchema = z.array(nameSchema).max(32);
-/** The most files one message carries, uploaded in the same send or already stored. */
-export const ATTACHMENTS_MAX = 4;
-export const attachmentIdsSchema = z.array(z.string().uuid()).max(ATTACHMENTS_MAX);
+/** The files a send carries, uploaded in the same send or already stored: at most FILES_PER_MESSAGE. */
+export const attachmentIdsSchema = z.array(z.string().uuid()).max(FILES_PER_MESSAGE);
 export const messageBodySchema = z.string().max(BODY_MAX).refine(value =>
   new TextEncoder().encode(value).length <= BODY_MAX * 4, "Message exceeds UTF-8 budget");
 export const joinInputSchema = z.object({
