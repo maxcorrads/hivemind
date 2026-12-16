@@ -220,10 +220,11 @@ private actor HTTPFake: LauncherHTTP {
       let running = BrokerFake(), interrupted = JournalFake()
       running.listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task", alive: true, attached: 0, createdAt: 1)]
       interrupted.values[commandID] = try journalEntry(item.digest, result: false)
-      #expect(try await service(running, interrupted).execute(command) == .launched(workerSession), "\(wire)")
+      #expect(try await service(running, interrupted).execute(command) == .launched(workerSession, createdAt: 1), "\(wire)")
       #expect(running.launches.isEmpty && running.kills.isEmpty)
       #expect(interrupted.values[commandID] == LauncherJournalEntry(digest: item.digest, session: workerSession.rawValue, kind: .launch,
-                                                                    result: .launched(workerSession)), "the entry keeps its digest")
+                                                                    result: .launched(workerSession, createdAt: 1)),
+              "the entry keeps its digest")
       let gone = BrokerFake(), uncertain = JournalFake()
       uncertain.values[commandID] = try journalEntry(item.digest, result: false)
       #expect(try await service(gone, uncertain).execute(command) == .failed("launch outcome uncertain after restart"))
@@ -243,11 +244,11 @@ private actor HTTPFake: LauncherHTTP {
     // The folder its CLI read, and where its login is, as migration 73 made the catalog's account.
     #expect(command.account == LaunchAccount(id: "a2", driver: .claude, label: "Claude work", homePath: "~/.claude-work"))
     let broker = BrokerFake(), journal = JournalFake()
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.map(\.account?.homePath) == ["~/.claude-work"])
     #expect(broker.launches.map(\.environment) == [nil], "a template has no environment any more")
     #expect(journal.writes.map(\.digest) == [command.digest, command.digest], "a new entry takes this release's digest")
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.count == 1)
   }
 
