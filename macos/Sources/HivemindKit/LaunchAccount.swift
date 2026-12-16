@@ -71,16 +71,31 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
   }
 
   private enum Keys: String, CodingKey { case id, driver, label, homePath, command }
+  private enum LegacyKeys: String, CodingKey { case shadowPath }
 
   /// The four fields are required strings; `command` may be absent, and is
-  /// a string when it is there. A `shadowPath` an older sender adds is not
-  /// read: shadow accounts are removed.
+  /// a string when it is there. `shadowPath` is what a release before #475
+  /// sent: a string when it is there, and when it names a folder that folder
+  /// is the account's home, as migration 58 made it in the catalog
+  /// (`legacyHome`). A launch the server queued before the upgrade still
+  /// carries it.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: Keys.self)
+    let legacy = try decoder.container(keyedBy: LegacyKeys.self)
+    let homePath = try container.decode(String.self, forKey: .homePath)
+    let shadowPath = legacy.contains(.shadowPath) ? try legacy.decode(String.self, forKey: .shadowPath) : nil
     self.init(
       id: try container.decode(String.self, forKey: .id), driver: try container.decode(Driver.self, forKey: .driver),
-      label: try container.decode(String.self, forKey: .label), homePath: try container.decode(String.self, forKey: .homePath),
+      label: try container.decode(String.self, forKey: .label), homePath: Self.legacyHome(homePath, shadowPath: shadowPath),
       command: container.contains(.command) ? try container.decode(String.self, forKey: .command) : "")
+  }
+
+  /// The home of an account a release before #475 sent with a `shadowPath`: the shadow's folder when it names one,
+  /// since that is the folder its CLI read and where its login is; else `homePath`. validate() then checks it as any
+  /// home path.
+  static func legacyHome(_ homePath: String, shadowPath: String?) -> String {
+    guard let shadowPath, !shadowPath.isEmpty else { return homePath }
+    return shadowPath
   }
 
   /// `command` only when the account names one: an account on its driver's

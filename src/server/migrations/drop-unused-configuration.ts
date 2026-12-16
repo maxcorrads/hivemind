@@ -1,12 +1,14 @@
 import type { DatabaseSync } from "node:sqlite";
 import { hasColumn, hasTable } from "./schema.ts";
+import { requireReceiptKey } from "./validate.ts";
 
 /**
  * Removes code and configuration that nothing used (#475).
  *
  * - The per-channel read cursors (`reads`): unread is the per-message receipts of `message_reads`. A cursor an older
  *   release kept becomes receipts first, for every message it covered that its reader did not write, so nothing read
- *   becomes unread again. The table's revision triggers go with it.
+ *   becomes unread again. The table's revision triggers go with it. A receipt table keyed otherwise than one row per
+ *   reader and message would silently keep only some of them: the migration then stops, and changes nothing.
  * - `task_request_aliases`: the request IDs that room assignments consumed. Nothing has written to it since rooms were
  *   removed; such an ID can be used again.
  * - Closing a job (`jobs.closed_at`). A job that was closed keeps its state, done or cancelled, and can take new tasks.
@@ -21,6 +23,7 @@ import { hasColumn, hasTable } from "./schema.ts";
  */
 export function dropUnusedConfiguration(db: DatabaseSync): void {
   if (hasTable(db, "reads")) {
+    requireReceiptKey(db);
     db.exec(`INSERT OR IGNORE INTO message_reads (agent_id, message_id)
         SELECT r.agent_id, m.id FROM reads r
         JOIN agents a ON a.id = r.agent_id

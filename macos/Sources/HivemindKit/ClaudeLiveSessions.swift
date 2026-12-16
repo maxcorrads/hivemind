@@ -1,7 +1,8 @@
 import Foundation
 
 /// Whether a Claude transcript is open in another process (docs/accounts.md, "Live sessions"). A running Claude keeps
-/// `sessions/<pid>.json` in its own config directory, next to its transcripts: the check reads the launch's directory.
+/// `sessions/<pid>.json` in its own config directory: the check reads the launch's directory, and every folder whose
+/// `projects` is the same real folder, as a former shadow account's links make it (`sharingTranscripts`).
 /// Only `pid`, `sessionId`, `procStart`, `pidDomain` and `cwd` are taken from a record, and `sessions/*.key` is never
 /// opened. A record is live when its `pidDomain` is `darwin`, `kill(pid, 0)` succeeds and `procStart` is that process's
 /// start time (Claude's own guard against a reused pid). Claude does not refuse a second writer by itself.
@@ -83,6 +84,43 @@ public struct ClaudeLiveSessions {
   /// The directory a Claude account logs in to: its `homePath`, or ~/.claude, with a leading `~/` expanded.
   public static func directory(of account: LaunchAccount, home: String) -> String {
     expandingHome(account.homePath.isEmpty ? account.driver.defaultHome : account.homePath, home: home)
+  }
+
+  /// `directories`, then every other config folder on this Mac whose transcripts are the same real folder as one of
+  /// theirs, named by its path: each `~/.claude*` folder of `home` whose `projects` resolves to that folder, then the
+  /// folder a `projects` link leads into when it is none of them. A shadow account of a release before #475 linked its
+  /// `projects` to its tree's and kept its own `sessions/`; migration 58 made it an account in its own folder and left
+  /// the links, so a session live under the tree or under another such folder holds the same transcripts. A remote
+  /// host finds the same folders in its facts (RemoteHostScripts.factsProgram).
+  public static func sharingTranscripts(with directories: [Directory], home: String) -> [Directory] {
+    let roots = Set(directories.compactMap { transcripts(of: $0.path) })
+    guard !roots.isEmpty else { return directories }
+    var seen = Set(directories.map { canonical($0.path) })
+    let base = home.hasSuffix("/") && home.count > 1 ? String(home.dropLast()) : home
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+    let candidates = names.filter(isClaudeFolderName).sorted().map { base + "/" + $0 }
+      + roots.sorted().compactMap { root in root.hasSuffix("/projects") ? String(root.dropLast("/projects".count)) : nil }
+    var found = directories
+    for candidate in candidates {
+      let real = canonical(candidate)
+      guard !seen.contains(real), let root = transcripts(of: candidate), roots.contains(root) else { continue }
+      seen.insert(real)
+      found.append(Directory(path: candidate, label: candidate))
+    }
+    return found
+  }
+
+  /// A `~/.claude*` name, as Find last conversations reads them (src/server/cli-conversations.ts).
+  static func isClaudeFolderName(_ name: String) -> Bool {
+    name.hasPrefix(".claude") && name.dropFirst().allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+  }
+
+  /// The real folder of a config folder's `projects`, links followed; nil when it is not a folder.
+  private static func transcripts(of folder: String) -> String? {
+    var isFolder: ObjCBool = false
+    let path = folder + "/projects"
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { return nil }
+    return canonical(path)
   }
 
   /// The live session in `directories` that holds what `resume` resumes from `cwd`, or nil: a record with that

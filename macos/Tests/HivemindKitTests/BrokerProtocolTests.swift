@@ -397,9 +397,30 @@ struct BrokerEventTests {
       #"{"type":"clone.cancel"}"#,
       #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"cursor","homePath":""}]}"#,
       #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"rel"}]}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"","shadowPath":"rel"}]}"#,
     ]
     for line in bad {
       #expect(throws: BrokerProtocolError.self, "\(line)") { try BrokerRequestFrame.decode(Data(line.utf8)) }
+    }
+  }
+
+  @Test func anOlderSendersShadowIsTheAccountsHome() throws {
+    // A sender before #475 adds shadowPath: naming a folder, that folder is the account's home, as migration 58 made
+    // the catalog's; it is checked as any home.
+    let host = "20000000-0000-4000-8000-000000000001"
+    let launch = #"{"type":"launch","launches":[{"project":"acme","title":"t","cwd":"/x","command":"claude","#
+      + #""account":{"id":"a1","driver":"claude","label":"Claude work","homePath":"","shadowPath":"~/.claude-work"}}]}"#
+    #expect(try BrokerRequestFrame.decode(Data(launch.utf8)).request
+      == .launch([try BrokerLaunch(project: "acme", agent: nil, title: "t", cwd: "/x", command: "claude", account: claudeWork)]))
+    let prepare = #"{"type":"account.prepare","account":{"id":"a1","driver":"claude","label":"Claude work","homePath":"","shadowPath":"~/.claude-work"}}"#
+    #expect(try BrokerRequestFrame.decode(Data(prepare.utf8)).request == .accountPrepare(account: claudeWork))
+    let find = #"{"type":"conversations.find","host":"\#(host)","agents":[],"#
+      + #""accounts":[{"id":"acc-1","driver":"claude","homePath":"","shadowPath":"~/.claude-work"}]}"#
+    #expect(try BrokerRequestFrame.decode(Data(find.utf8)).request
+      == .conversationsFind(host: host, agents: [], accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")]))
+    let relative = launch.replacingOccurrences(of: "~/.claude-work", with: "claude-work")
+    #expect(throws: BrokerProtocolError.invalid("launches[0].account.homePath", "a path starts with / or ~/")) {
+      try BrokerRequestFrame.decode(Data(relative.utf8))
     }
   }
 

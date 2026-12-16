@@ -72,12 +72,17 @@ export class AccountStore {
     return Number((this.db.prepare("SELECT COUNT(*) AS n FROM agent_accounts WHERE driver = ?").get(driver) as { n: number }).n);
   }
 
-  /** Label unique per driver, one account per driver and home: 409 each. */
-  private assertUnique(spec: AccountSpec, except: string | null) {
+  /**
+   * Label unique per driver, one account per driver and home: 409 each. An edit that keeps the account's home
+   * (`keptHome`) is not refused for it: migration 58 gave a former shadow its shadow's folder, which an older catalog
+   * let a primary of the same driver use too (docs/accounts.md#decisions). Both keep their IDs and pins, and such an
+   * account can be edited until Human moves one of them to a folder of its own.
+   */
+  private assertUnique(spec: AccountSpec, except: string | null, keptHome = false) {
     if (this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND label = ? AND id IS NOT ?").get(spec.driver, spec.label, except))
       throw new HiveError(409, `Another ${spec.driver} account already uses this label`);
-    if (this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND home_path = ? AND id IS NOT ?").get(spec.driver, spec.homePath, except))
-      throw new HiveError(409, "Another account already uses this homePath");
+    if (!keptHome && this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND home_path = ? AND id IS NOT ?")
+      .get(spec.driver, spec.homePath, except)) throw new HiveError(409, "Another account already uses this homePath");
   }
 
   get(id: string): AgentAccount {
@@ -118,7 +123,7 @@ export class AccountStore {
       if (row.revision !== input.expectedRevision) throw new HiveError(409, "The account changed; reload it before saving");
       const spec = parse(accountSpecSchema, { driver: row.driver, label: input.label ?? row.label,
         homePath: input.homePath ?? row.home_path, command: input.command ?? row.command });
-      this.assertUnique(spec, id);
+      this.assertUnique(spec, id, spec.homePath === row.home_path);
       this.db.prepare("UPDATE agent_accounts SET label = ?, home_path = ?, command = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
         .run(spec.label, spec.homePath, storedCommand(spec), Date.now(), id);
       this.changed();

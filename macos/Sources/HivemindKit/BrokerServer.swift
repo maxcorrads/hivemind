@@ -809,10 +809,11 @@ public final class BrokerConnection {
         }
       }
       // Nor, with an account, is a Claude transcript (docs/accounts.md, "Live sessions"). Claude keeps its live sessions per config
-      // directory, so every directory of the launch's shared tree the broker knows is read, this launch's own included.
+      // directory, so the launch's own is read, and every folder whose `projects` is the same real folder (a former shadow's links).
       if launch.account != nil, let resume = ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) {
         do {
-          let directories = ClaudeLiveSessions.directories(for: launch.account, home: broker.deps.home)
+          let directories = ClaudeLiveSessions.sharingTranscripts(
+            with: ClaudeLiveSessions.directories(for: launch.account, home: broker.deps.home), home: broker.deps.home)
           if let holder = try ClaudeLiveSessions(processStart: broker.deps.processStart).holder(of: resume, cwd: launch.cwd, in: directories) {
             results.append(nil)
             let message = "Claude session `\(holder.sessionID)` is already open in another process (account `\(holder.label)`)."

@@ -245,6 +245,25 @@ public struct ConversationAccount: Codable, Equatable, Sendable {
     self.homePath = homePath
   }
 
+  private enum Keys: String, CodingKey { case id, driver, homePath, shadowPath }
+
+  /// A release before #475 also sends `shadowPath`, a string: its folder, when it names one, is the account's home
+  /// (LaunchAccount.legacyHome). It is never encoded.
+  public init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: Keys.self)
+    let homePath = try container.decode(String.self, forKey: .homePath)
+    let shadowPath = container.contains(.shadowPath) ? try container.decode(String.self, forKey: .shadowPath) : nil
+    self.init(id: try container.decode(String.self, forKey: .id), driver: try container.decode(LaunchAccount.Driver.self, forKey: .driver),
+              homePath: LaunchAccount.legacyHome(homePath, shadowPath: shadowPath))
+  }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: Keys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(driver, forKey: .driver)
+    try container.encode(homePath, forKey: .homePath)
+  }
+
   public var isValid: Bool {
     (1...LaunchAccount.maxIDBytes).contains(id.utf8.count) && !BrokerText.hasControlCharacters(id)
       && LaunchAccount.pathProblem(homePath) == nil

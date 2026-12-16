@@ -27,6 +27,13 @@ private func writeRecord(in directory: String, name: String? = nil, pid: Int32 =
   try JSONSerialization.data(withJSONObject: object).write(to: URL(fileURLWithPath: folder + "/" + (name ?? "\(pid).json")))
 }
 
+/// `path` with its links resolved, as realpath(3) gives it.
+private func realPath(_ path: String) -> String {
+  guard let resolved = realpath(path, nil) else { return path }
+  defer { free(resolved) }
+  return String(cString: resolved)
+}
+
 /// Runs `body` with a fresh fake home at its real path, `<root>/.claude` and a second config directory
 /// `<root>/.claude-personal` (neither created); the temp folder is removed afterwards.
 private func withTrees(_ body: (String, ClaudeLiveSessions.Directory, ClaudeLiveSessions.Directory) throws -> Void) throws {
@@ -210,6 +217,44 @@ struct ClaudeLiveSessionsTests {
       == [Directory(path: "/Users/a/.claude-work", label: "Work")])
   }
 
+  /// A former shadow account (#475): its folder's `projects` links to its tree's, and migration 58 left the link.
+  private func link(_ folder: String, to tree: String) throws {
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: folder + "/projects", withDestinationPath: tree + "/projects")
+  }
+
+  @Test func theFoldersThatShareALaunchsTranscriptsAreReadToo() throws {
+    try withTrees { root, shared, _ in
+      typealias Directory = ClaudeLiveSessions.Directory
+      let outside = root + "/accounts/claude shadow"
+      try FileManager.default.createDirectory(atPath: shared.path + "/projects", withIntermediateDirectories: true)
+      try link(root + "/.claude-work", to: shared.path)
+      try link(root + "/.claude-other", to: shared.path)
+      try link(outside, to: shared.path)
+      try FileManager.default.createDirectory(atPath: root + "/.claude-new", withIntermediateDirectories: true)
+      let tree = root + "/accounts/tree"
+      try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+      try link(root + "/.claude-solo", to: tree)
+      func sharing(_ path: String) -> [String] {
+        ClaudeLiveSessions.sharingTranscripts(with: [Directory(path: path, label: "Launch")], home: root).map(\.path)
+      }
+      // From a former shadow: each ~/.claude* folder on the same transcripts, its tree among them.
+      #expect(sharing(root + "/.claude-work") == [root + "/.claude-work", shared.path, root + "/.claude-other"])
+      #expect(sharing(outside) == [outside, shared.path, root + "/.claude-other", root + "/.claude-work"])
+      // From the tree: each ~/.claude* folder linked to it (a link from elsewhere is not found from here).
+      #expect(sharing(shared.path) == [shared.path, root + "/.claude-other", root + "/.claude-work"])
+      // A tree that is no ~/.claude* folder is found through the link, at its real path.
+      #expect(sharing(root + "/.claude-solo") == [root + "/.claude-solo", realPath(tree)])
+      #expect(sharing(tree) == [tree, root + "/.claude-solo"])
+      // No transcripts: only itself.
+      #expect(sharing(root + "/.claude-new") == [root + "/.claude-new"])
+      #expect(sharing(root + "/.claude-missing") == [root + "/.claude-missing"])
+      let found = ClaudeLiveSessions.sharingTranscripts(with: [Directory(path: root + "/.claude-work", label: "Work")], home: root + "/")
+      #expect(found == [Directory(path: root + "/.claude-work", label: "Work"), Directory(path: shared.path, label: shared.path),
+                        Directory(path: root + "/.claude-other", label: root + "/.claude-other")], "named by their paths")
+    }
+  }
+
   @Test func theKernelsStartTimeIsWhatPsPrints() throws {
     let ps = Process()
     ps.executableURL = URL(fileURLWithPath: "/bin/ps")
@@ -336,6 +381,38 @@ struct ClaudeLiveSessionsBrokerTests {
                                   command: "claude --continue", account: primary)
     await h.send(connection, .launch([resume, brokerLaunch(nil, command: "claude")]))
     #expect(transport.events().first == .launched(names: [nil, second], created: [second], errors: [refusal("Claude")]))
+  }
+
+  // A former shadow account (#475) is an account in its own folder whose `projects` still links to its tree's: a
+  // session live under either holds the same transcripts.
+  @Test func aSessionLiveUnderAFolderSharingTheTranscriptsIsHeldEitherWay() async throws {
+    let (h, root) = try harness()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let tree = root.path + "/.claude", former = root.path + "/.claude-work"
+    try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: former, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: former + "/projects", withDestinationPath: tree + "/projects")
+    let work = LaunchAccount(id: "a3", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
+    await h.start()
+    let (transport, connection) = await h.client()
+    func resume(_ account: LaunchAccount) throws -> BrokerLaunch {
+      try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
+                       command: "claude --resume \(session)", account: account)
+    }
+    try writeRecord(in: tree)
+    await h.send(connection, .launch([try resume(work)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [refusal(tree)]))
+    try FileManager.default.removeItem(atPath: tree + "/sessions")
+    try writeRecord(in: former)
+    await h.send(connection, .launch([try resume(primary)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [refusal(former)]))
+    #expect(h.tmux.calls("new-session").isEmpty)
+    // Once the folder has its own transcripts, it holds nothing of the tree's.
+    try FileManager.default.removeItem(atPath: former + "/projects")
+    try FileManager.default.createDirectory(atPath: former + "/projects", withIntermediateDirectories: true)
+    await h.send(connection, .launch([try resume(primary)]))
+    let atlas = SessionName("hm-acme-atlas")!
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
   }
 
   @Test func resumingASessionWhoseProcessIsGoneStarts() async throws {

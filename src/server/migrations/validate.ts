@@ -25,6 +25,14 @@ export function validateCoreStorage(db: DatabaseSync): void {
 }
 
 /**
+ * The read receipts are the whole read state: one row per reader and message (`message_reads`, its primary key).
+ * Anything else would let `INSERT OR IGNORE` drop receipts silently.
+ */
+export function requireReceiptKey(db: DatabaseSync): void {
+  requireKey(requireShape(db, "message_reads", ["agent_id", "message_id"]), "message_reads", ["agent_id,message_id"]);
+}
+
+/**
  * A legacy hive as the baseline migrations expect it: the core tables, the channel read
  * cursors (`reads`, which drop_unused_configuration turns into receipts and drops) and the
  * Telegram tables of that time (either the unrouted or the per-bot routed shape), which
@@ -86,6 +94,7 @@ export function schemaShape(db: DatabaseSync): SchemaShape {
  */
 export function validateSchema(db: DatabaseSync, reference: SchemaShape): void {
   validateCoreStorage(db);
+  requireReceiptKey(db);
   const actual = schemaShape(db);
   for (const [table, names] of reference.tables) {
     const present = actual.tables.get(table);

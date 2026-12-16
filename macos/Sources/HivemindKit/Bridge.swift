@@ -252,8 +252,10 @@ public enum BridgeMessage: Equatable, Sendable {
       for item in items {
         guard let fields = item as? [String: Any], let id = fields["id"] as? String,
               let driver = (fields["driver"] as? String).flatMap(LaunchAccount.Driver.init(rawValue:)),
-              let homePath = fields["homePath"] as? String else { return nil }
-        let account = ConversationAccount(id: id, driver: driver, homePath: homePath)
+              let homePath = fields["homePath"] as? String,
+              let shadowPath = LaunchAccount.bridgeShadowPath(fields["shadowPath"]) else { return nil }
+        // An older page's shadow is the account's home, as for a launch's account.
+        let account = ConversationAccount(id: id, driver: driver, homePath: LaunchAccount.legacyHome(homePath, shadowPath: shadowPath))
         guard account.isValid else { return nil }
         accounts.append(account)
       }
@@ -468,20 +470,32 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
 extension LaunchAccount {
   /// An account as the page sends it: an object whose four fields are strings,
   /// with a known driver, and whose `command` is a string when it is there.
-  /// Nil for anything else; the values are not checked here.
+  /// Nil for anything else; the values are not checked here. A page of a
+  /// release before #475 also sends `shadowPath`, a string, whose folder is
+  /// then the account's home (`legacyHome`).
   init?(bridge value: Any?) {
     guard let fields = value as? [String: Any],
           let id = fields["id"] as? String,
           let driver = (fields["driver"] as? String).flatMap(Driver.init(rawValue:)),
           let label = fields["label"] as? String,
-          let homePath = fields["homePath"] as? String else { return nil }
+          let homePath = fields["homePath"] as? String,
+          let shadowPath = Self.bridgeShadowPath(fields["shadowPath"]) else { return nil }
     let command: String
     switch fields["command"] {
     case nil: command = ""
     case let named as String: command = named
     default: return nil
     }
-    self.init(id: id, driver: driver, label: label, homePath: homePath, command: command)
+    self.init(id: id, driver: driver, label: label, homePath: Self.legacyHome(homePath, shadowPath: shadowPath), command: command)
+  }
+
+  /// A page's `shadowPath`: missing is "", a string is itself, anything else nil (the account is dropped).
+  static func bridgeShadowPath(_ value: Any?) -> String? {
+    switch value {
+    case nil: ""
+    case let path as String: path
+    default: nil
+    }
   }
 }
 

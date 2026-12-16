@@ -58,6 +58,26 @@ struct BridgeTerminalMessageTests {
       == .accountPrepare(id: "p1", account: work))
   }
 
+  @Test func anOlderPagesShadowIsTheAccountsHome() {
+    // A page before #475 sends shadowPath: empty, the account is as sent; naming a folder, that folder is its home, as
+    // migration 58 made the catalog's, never the default login.
+    let shadow = accountFields(["homePath": "", "shadowPath": "~/.codex_personal"])
+    let parsed = launchMessage([launchItem(["account": accountFields(["shadowPath": ""])]), launchItem(["account": shadow])])
+    guard case .terminalLaunch(_, let launches, _) = parsed else { Issue.record("dropped"); return }
+    #expect(launches.map(\.account) == [codexPersonal, codexPersonal])
+    #expect(launches[1].brokerLaunch(home: "/Users/me")?.account?.environment(home: "/Users/me").map(\.value) == ["/Users/me/.codex_personal"])
+    #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": shadow]) == .accountPrepare(id: "p1", account: codexPersonal))
+    let accounts: [[String: Any]] = [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "accounts": accounts])
+      == .conversationsFind(id: "c1", host: fakeHost.id, agents: [],
+                            accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")]))
+    // Checked as any home: a shadow that is not a path, or not a string, drops the message.
+    #expect(launchMessage([launchItem(["account": accountFields(["homePath": "", "shadowPath": "codex_personal"])])]) == nil)
+    #expect(launchMessage([launchItem(["account": accountFields(["shadowPath": 7])])]) == nil)
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [],
+                                 "accounts": [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "rel"]]]) == nil)
+  }
+
   @Test func passesTheHostOnAndDropsALaunchWhoseHostIsNotAHostID() {
     let host = "20000000-0000-4000-8000-000000000001"
     let parsed = launchMessage([launchItem(["host": host]), launchItem(["host": NSNull()]), launchItem()])

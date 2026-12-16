@@ -83,6 +83,8 @@ Migration 38 adds identity revisions, Human override markers, capability editor 
 lifecycle log. It also added reserved name aliases for a rename that has since been removed: a later migration
 (`drop_launch_approval_and_name_aliases`) drops them and keeps only the names, retired. Migration 58
 (`drop_unused_configuration`) drops the identity revision and the override markers with identity editing; an
-`identity_edited` entry already in the lifecycle log stays as history. Lifecycle retention follows the operational-log retention setting; messages and task
+`identity_edited` entry already in the lifecycle log stays as history. The `CONTROL identity_changed` notice an edit
+sent stays stored as written; while it is unread, a wait delivers it as a system message saying identity edits were
+removed, not as a control order. Lifecycle retention follows the operational-log retention setting; messages and task
 history remain. Server observations are distinguished from Human UI stop reports; heartbeat loss alone never proves
 that a native process ended.

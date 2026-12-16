@@ -9,10 +9,14 @@ import { Hive } from "../hive.ts";
 import { insertRow, listRows, rerunMigration } from "../test-fixtures.ts";
 import { applyMigrations, LATEST_VERSION, MIGRATIONS, schemaVersion } from "./index.ts";
 import { hasColumn, hasTable } from "./schema.ts";
+import type { WaitMailItem } from "../../shared/types.ts";
 
 const VERSION = MIGRATIONS.find(migration => migration.name === "drop_unused_configuration")!.version;
 const AT = 1_700_000_000_000;
 const JOB = "00000000-0000-4000-8000-0000000000a1";
+/** What IdentityService.editIdentity posted to the agent it edited. */
+const IDENTITY_NOTICE = "CONTROL identity_changed: Human updated your Hivemind identity. Call whoami with orders=true now and use the " +
+  "returned focus and seniority.";
 const contract = { objective: "Fixture", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] };
 /** A template spec as the previous release saved it: environment variables and secret names included. */
 const savedSpec = (extra: Record<string, unknown> = {}) => ({ label: "Worker", description: "Task work", software: "codex", model: "",
@@ -38,6 +42,11 @@ function previousHome(t: TestContext) {
   agent("w", "Forge", "worker", { seniority: "senior", focus: "human focus", identity_revision: 3, seniority_overridden: 1, focus_overridden: 1 });
   insertRow(db, "agent_lifecycle_events", { agent_id: "w", project_id: "p", actor_id: "human", kind: "identity_edited",
     summary: "Human updated this agent identity.", at: AT, source: "server" });
+  // The notice the edit sent the worker, still unread.
+  insertRow(db, "channels", { id: "dm:human:w", name: "Human, Forge", type: "dm", created_by: "human", created_at: AT, project_id: "p" });
+  for (const agentId of ["human", "w"]) insertRow(db, "channel_members", { channel_id: "dm:human:w", agent_id: agentId });
+  const identityNotice = insertRow(db, "messages", { id: "identity", channel_id: "dm:human:w", author_id: "human", body: IDENTITY_NOTICE,
+    kind: "control", mentions: "[]", created_at: AT });
   insertRow(db, "channels", { id: "c", name: "work", type: "public", created_by: "b", created_at: AT, project_id: "p" });
   const message = (id: string, author: string, threadId: string | null = null) =>
     insertRow(db, "messages", { id, channel_id: "c", thread_id: threadId, author_id: author, body: id, kind: "chat", mentions: "[]", created_at: AT });
@@ -78,10 +87,10 @@ function previousHome(t: TestContext) {
     t.after(() => hive.db.close());
     return hive;
   };
-  return { file, seqs, open };
+  return { file, seqs: { ...seqs, identityNotice }, open };
 }
 
-test("the upgrade keeps what was read, drops the removed tables and columns, and cleans template specs and accounts", t => {
+test("the upgrade keeps what was read, drops the removed tables and columns, and cleans template specs and accounts", async t => {
   const home = previousHome(t);
   const db = new DatabaseSync(home.file);
   t.after(() => { if (db.isOpen) db.close(); });
@@ -135,10 +144,80 @@ test("the upgrade keeps what was read, drops the removed tables and columns, and
     ["claude-shadow", "/Users/test/claude work", false], ["codex-primary", "", false], ["codex-shadow", "~/.codex_personal", false]]);
   const worker = hive.identity.getAgent("w");
   assert.deepEqual([worker.seniority, worker.focus, "identityRevision" in worker], ["senior", "human focus", false]);
+  // The edit's unread notice reaches the worker as history (retiredNotice), not as a clear_context order; it is stored as written.
+  const session = hive.delivery.openInboxSession(worker, randomUUID());
+  const waited = await hive.delivery.wait(worker, 1, undefined, { sessionId: session, compact: true });
+  assert.deepEqual(waited.control, []);
+  assert.deepEqual((waited.mail as WaitMailItem[]).filter(item => item.seq === home.seqs.identityNotice).map(item => [item.kind, item.body]),
+    [["system", "Identity edits were removed; this old notice needs no action."]]);
+  assert.equal(hive.messageQueries.getMessageById("identity").body, IDENTITY_NOTICE);
   // The job a release closed reads with its state and takes new work; the consumed request ID can be used again.
   const job = hive.jobs.get(human, JOB);
   assert.equal(job.state, "done");
   assert.equal("closedAt" in job, false);
   assert.equal(hive.jobs.resolve(brain, { id: JOB }, randomUUID()).id, JOB);
   assert.equal(hive.tasks.get(human, "t1").state, "accepted_complete");
+});
+
+/** Rebuilds `message_reads` keyed on its reader alone: one receipt per reader, as no release made it. */
+function keyReceiptsByReader(db: DatabaseSync) {
+  db.exec(`DROP TABLE message_reads;
+    CREATE TABLE message_reads (agent_id TEXT NOT NULL PRIMARY KEY, message_id TEXT NOT NULL);
+    CREATE INDEX message_reads_message ON message_reads(message_id);`);
+}
+
+test("a receipt table not keyed by reader and message stops the upgrade before any cursor is converted", t => {
+  const home = previousHome(t);
+  const db = new DatabaseSync(home.file);
+  t.after(() => { if (db.isOpen) db.close(); });
+  keyReceiptsByReader(db);
+  const before = Object.fromEntries(["reads", "message_reads", "agents", "jobs", "agent_accounts", "worker_templates"]
+    .map(table => [table, listRows(db, table)]));
+  assert.throws(() => applyMigrations(db), /Invalid storage schema: message_reads primary key/);
+  assert.equal(schemaVersion(db), VERSION - 1, "the version stays");
+  assert.deepEqual(Object.fromEntries(Object.keys(before).map(table => [table, listRows(db, table)])), before,
+    "the cursors and everything else are as they were");
+  assert.equal(hasTable(db, "task_request_aliases"), true);
+});
+
+test("a current hive whose receipt table is not keyed by reader and message does not open", t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-receipt-key-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = new DatabaseSync(path.join(dir, "hive.db"));
+  t.after(() => db.close());
+  applyMigrations(db);
+  keyReceiptsByReader(db);
+  assert.throws(() => applyMigrations(db), /Invalid storage schema: message_reads primary key/);
+});
+
+test("a shadow moved onto another account's folder keeps its ID and pins, and both can be edited until one moves", t => {
+  const home = previousHome(t);
+  const db = new DatabaseSync(home.file);
+  // The older catalog let a primary use a folder that another account of its driver used as its shadow.
+  db.exec("DELETE FROM agent_accounts");
+  const account = (id: string, position: number, homePath: string, shadowPath: string) => insertRow(db, "agent_accounts",
+    { id, driver: "claude", label: id, position, home_path: homePath, shadow_path: shadowPath, revision: 1, created_at: AT, updated_at: AT });
+  account("work-primary", 0, "~/work", "");
+  account("work-shadow", 1, "", "~/work");
+  insertRow(db, "worker_templates", { id: "pinned", project_id: "p", slug: "pinned", revision: 1,
+    spec: JSON.stringify({ ...savedSpec({ software: "claude" }), accountId: "work-shadow" }), created_at: AT, updated_at: AT });
+  db.close();
+
+  const hive = home.open();
+  const human = hive.identity.getAgent("human");
+  assert.deepEqual(hive.accounts.list().accounts.map(item => [item.id, item.homePath, item.revision]),
+    [["work-primary", "~/work", 1], ["work-shadow", "~/work", 2]]);
+  assert.equal(hive.workerTemplates.get("pinned").spec.accountId, "work-shadow", "the pin is kept");
+  // An edit that keeps the folder is not refused for it; one onto a folder another account uses still is.
+  assert.equal(hive.accounts.update(human, "work-shadow", { expectedRevision: 2, label: "Work (former shadow)" }).label,
+    "Work (former shadow)");
+  assert.equal(hive.accounts.update(human, "work-primary", { expectedRevision: 1, command: "claude-work", homePath: "~/work" }).command,
+    "claude-work");
+  hive.accounts.create(human, { driver: "claude", label: "Other", homePath: "~/other" });
+  assert.throws(() => hive.accounts.update(human, "work-shadow", { expectedRevision: 3, homePath: "~/other" }),
+    (error: Error & { status?: number }) => error.status === 409 && /homePath/.test(error.message));
+  assert.throws(() => hive.accounts.create(human, { driver: "claude", label: "Third", homePath: "~/work" }),
+    (error: Error & { status?: number }) => error.status === 409 && /homePath/.test(error.message));
+  // Moved to a folder of its own, it is like any other account.
+  assert.equal(hive.accounts.update(human, "work-shadow", { expectedRevision: 3, homePath: "~/.claude-work" }).homePath, "~/.claude-work");
 });

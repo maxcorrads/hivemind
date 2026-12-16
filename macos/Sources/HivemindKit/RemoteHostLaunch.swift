@@ -113,6 +113,14 @@ public struct RemoteFactsRequest: Codable, Equatable, Sendable {
 
   public struct Claude: Codable, Equatable, Sendable {
     public let directories: [String]
+    /// The host's home: the folders there whose `projects` is the same real folder as one of `directories`' are read
+    /// too (ClaudeLiveSessions.sharingTranscripts). Nil: only `directories`.
+    public var home: String?
+
+    public init(directories: [String], home: String? = nil) {
+      self.directories = directories
+      self.home = home
+    }
   }
 
   /// Where an account's login lives on the host (AccountLogin): its login check, and for Claude its identity.
@@ -169,6 +177,9 @@ public struct RemoteFacts: Codable, Equatable, Sendable {
   public struct ClaudeSessions: Codable, Equatable, Sendable {
     public let records: [ClaudeRecord]?
     public let error: String?
+    /// The folders read after the request's directories, whose `projects` is the same real folder as one of theirs; a
+    /// record's `directory` counts them after the request's.
+    public let linked: [String]?
   }
 
   public struct ProjectSettings: Codable, Equatable, Sendable {
@@ -622,8 +633,28 @@ public struct RemoteHostScripts: Sendable {
     $out{cwd}{real} = $real if defined $real;
     if (my $lock = $request->{codexLock}) { $out{codexLock} = codex_lock($lock->{directory}, $lock->{thread}); }
     if (my $claude = $request->{claude}) {
-      my (@records, $error);
-      my $dirs = $claude->{directories};
+      my (@records, $error, @linked);
+      my $dirs = [@{$claude->{directories}}];
+      # The folders whose `projects` is the same real folder as one of the directories' (ClaudeLiveSessions.sharingTranscripts).
+      if (defined(my $home = $claude->{home})) {
+        my $transcripts = sub { my ($dir) = @_; return -d "$dir/projects" ? realpath("$dir/projects") : undef; };
+        my %roots = map { ($_ => 1) } grep { defined } map { $transcripts->($_) } @$dirs;
+        my %seen = map { my $real = realpath($_); ((defined $real ? $real : $_) => 1) } @$dirs;
+        my @candidates;
+        if (%roots && opendir(my $hh, $home)) {
+          @candidates = map { "$home/$_" } sort grep { /\A\.claude[A-Za-z0-9_-]*\z/ } readdir($hh);
+          closedir($hh);
+        }
+        push(@candidates, map { my $owner = $_; $owner =~ s{/projects\z}{} ? ($owner) : () } sort keys %roots);
+        for my $candidate (@candidates) {
+          my $real = realpath($candidate);
+          my $root = $transcripts->($candidate);
+          next if !defined $real || $seen{$real} || !defined $root || !$roots{$root};
+          $seen{$real} = 1;
+          push(@linked, $candidate);
+        }
+        push(@$dirs, @linked);
+      }
       DIR: for my $index (0 .. $#$dirs) {
         my $folder = "$dirs->[$index]/sessions";
         my $dh;
@@ -650,7 +681,7 @@ public struct RemoteHostScripts: Sendable {
         }
         closedir($dh);
       }
-      $out{claude} = defined $error ? { error => $error } : { records => \@records };
+      $out{claude} = defined $error ? { error => $error } : { records => \@records, linked => \@linked };
     }
     if (my $files = $request->{projectSettings}) {
       my @found;

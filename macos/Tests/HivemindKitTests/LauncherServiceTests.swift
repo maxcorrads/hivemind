@@ -162,6 +162,80 @@ private actor HTTPFake: LauncherHTTP {
     #expect(fresh.launches.isEmpty, "the saved result replays, never a second launch")
   }
 
+  /// A command as a server before #475 dispatched it, with what that release read and this one does not: the
+  /// template's environment and the account's shadowPath. Each journal entry below is as that release wrote it.
+  private func dispatchedBeforeTheUpgrade(environment: Bool, account: String?) -> String {
+    #"{"# + (account.map { #""account":\#($0),"# } ?? "") + #""agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","#
+      + (environment ? #""environment":{"MODE":"test"},"# : "")
+      + #""id":"\#(commandID)","kind":"launch","project":"acme","requestId":"\#(requestID)","session":"hm-acme-forge-task","#
+      + #""templateId":"\#(templateID)","title":"Forge task"}"#
+  }
+
+  private func journalEntry(_ digest: String, result: Bool) throws -> LauncherJournalEntry {
+    let text = #"{"digest":"\#(digest)","session":"hm-acme-forge-task","kind":"launch""#
+      + (result ? #","result":{"status":"launched","session":"hm-acme-forge-task"}}"# : "}")
+    return try JSONDecoder().decode(LauncherJournalEntry.self, from: Data(text.utf8))
+  }
+
+  @Test func aCommandDispatchedBeforeTheUpgradeStillMatchesItsJournalEntry() async throws {
+    let codexAccount = #"{"driver":"codex","homePath":"~/.codex-work","id":"a1","label":"Codex work","shadowPath":""}"#
+    let claudeShadow = #"{"driver":"claude","homePath":"","id":"a2","label":"Claude work","shadowPath":"~/.claude-work"}"#
+    // The digests the release before #475 computed for these payloads (the first is the fixture that release tested).
+    let cases: [(environment: Bool, account: String?, digest: String)] = [
+      (true, nil, "6aa761a0dccd83e1c77ebf79cdf080abb0117773f6ca127944bf8be7e2c4f455"),
+      (true, codexAccount, "8899d7d302f0f14ff43ddebc34bb06daf83fe72f7dfa9a7156bdb769e7672309"),
+      (false, codexAccount, "15df85fccfe67aae18f4f2d4c09a15a03010f473ba94ad5e7697fbf35fd342cc"),
+      (false, claudeShadow, "ed22bdac5dc3fc70c718aa3bf2eca7ac87b22f45bfe49f5678d821b32db48461"),
+    ]
+    for item in cases {
+      let wire = dispatchedBeforeTheUpgrade(environment: item.environment, account: item.account)
+      let command = try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8))
+      #expect(command.legacyDigest == item.digest, "\(wire)")
+      #expect(command.digest != item.digest)
+      let encoded = String(decoding: try JSONEncoder().encode(command), as: UTF8.self)
+      #expect(!encoded.contains("environment") && !encoded.contains("shadowPath") && !encoded.contains("legacy"))
+
+      // Launched, and its acknowledgement lost: the saved result replays, and nothing is launched or killed.
+      let done = BrokerFake(), completed = JournalFake()
+      completed.values[commandID] = try journalEntry(item.digest, result: true)
+      #expect(try await service(done, completed).execute(command) == .launched(workerSession), "\(wire)")
+      #expect(done.launches.isEmpty && done.kills.isEmpty)
+
+      // Interrupted before its result: reconciled against the session, never launched again.
+      let running = BrokerFake(), interrupted = JournalFake()
+      running.listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task", alive: true, attached: 0, createdAt: 1)]
+      interrupted.values[commandID] = try journalEntry(item.digest, result: false)
+      #expect(try await service(running, interrupted).execute(command) == .launched(workerSession), "\(wire)")
+      #expect(running.launches.isEmpty && running.kills.isEmpty)
+      #expect(interrupted.values[commandID] == LauncherJournalEntry(digest: item.digest, session: workerSession.rawValue, kind: .launch,
+                                                                    result: .launched(workerSession)), "the entry keeps its digest")
+      let gone = BrokerFake(), uncertain = JournalFake()
+      uncertain.values[commandID] = try journalEntry(item.digest, result: false)
+      #expect(try await service(gone, uncertain).execute(command) == .failed("launch outcome uncertain after restart"))
+      #expect(gone.launches.isEmpty)
+
+      // Another entry under the same id is still another command.
+      let other = JournalFake()
+      other.values[commandID] = try journalEntry(String(repeating: "0", count: 64), result: true)
+      #expect(try await service(BrokerFake(), other).execute(command) == .failed("launcher command id was reused with different content"))
+    }
+  }
+
+  @Test func aCommandDispatchedBeforeTheUpgradeLaunchesUnderTheShadowsFolderWithoutTheEnvironment() async throws {
+    let wire = dispatchedBeforeTheUpgrade(environment: true,
+      account: #"{"driver":"claude","homePath":"","id":"a2","label":"Claude work","shadowPath":"~/.claude-work"}"#)
+    let command = try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8))
+    // The folder its CLI read, and where its login is, as migration 58 made the catalog's account.
+    #expect(command.account == LaunchAccount(id: "a2", driver: .claude, label: "Claude work", homePath: "~/.claude-work"))
+    let broker = BrokerFake(), journal = JournalFake()
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(broker.launches.map(\.account?.homePath) == ["~/.claude-work"])
+    #expect(broker.launches.map(\.environment) == [nil], "a template has no environment any more")
+    #expect(journal.writes.map(\.digest) == [command.digest, command.digest], "a new entry takes this release's digest")
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(broker.launches.count == 1)
+  }
+
   @Test func anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne() async throws {
     // An account that runs its driver's own command, however it was written, is the account from before the field:
     // the same wire and the same digest, so a journal entry written then still matches.

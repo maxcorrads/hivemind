@@ -30,7 +30,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Who resolves an account | The Node server. The broker receives the resolved paths and never reads the catalog (`TerminalBrokerService` does not know `HIVEMIND_HOME`). |
 | Empty catalog | A driver with no accounts launches exactly as today. |
 | Account paths | Same shape for both drivers. `homePath` is the account's directory, where its login lives (`""` = the CLI default `~/.codex` / `~/.claude`). The variable is `homePath` if set, else not set. An account with an empty `homePath` sets nothing: `CLAUDE_CONFIG_DIR=~/.claude` set explicitly changes which `.claude.json` and keychain item Claude uses. |
-| Shadow accounts (#475, 2026-12) | Removed. A shadow was a second login in its own folder (`shadowPath`) linked to a shared tree's transcripts; no account used one. Migration 58 (`drop_unused_configuration`) turns a stored shadow into an account whose `homePath` is the shadow's folder, so its login is still found there; the links a shadow had stay on disk and are not checked any more. A request that sends `shadowPath` is refused with 400. |
+| Shadow accounts (#475, 2026-12) | Removed. A shadow was a second login in its own folder (`shadowPath`) linked to a shared tree's transcripts; no account used one. Migration 58 (`drop_unused_configuration`) turns a stored shadow into an account whose `homePath` is the shadow's folder, so its login is still found there. A request to the server that sends `shadowPath` is refused with 400. What an older release already sent the apps still runs under the shadow's folder: a launch the server queued before the upgrade, or a page of that release, carries `shadowPath`, and Hivemind Server.app and Hivemind.app take a `shadowPath` that names a folder as the account's home, checked as any home path. A launch Server.app started before the upgrade whose result never reached the server still matches its journal entry. The links a shadow had stay on disk. The [one-writer check](#one-writer-per-transcript) follows them, but nothing rebuilds them or keeps the folders' `cleanupPeriodDays` equal, so give the linked folders the same value or replace the link with a folder of its own ([retention](#cleanupperioddays-of-linked-folders)). The older catalog let a primary account use a folder that another account of its driver used as its shadow: after the upgrade both accounts have that `homePath` and keep their IDs and template pins. An edit that keeps an account's `homePath` is allowed, and one that moves either account to a folder no other account uses separates them. |
 | Aliases | Keep working. When `software` is in the codex/claude family (`softwareFamily`) but is not exactly `codex`/`claude`, and that driver has accounts, the Launch sheet and the template editor show a warning. Such a launch skips accounts. Since #428 the warning says how to keep the alias and use accounts: set Software to the driver and put the alias in an account's [Command](#command). |
 | Command (#428, 2026-12-15) | An account may name the command it runs. Software stays exactly `codex` or `claude` in the Launch sheet and in templates, and decides the flags and the prompt; the account's command is only the word that runs, with the account's variables as before. It is stored in `agent_accounts.command` (migration v51), `''` for the driver's own. The one place that puts it in a launch is `buildLaunchCommand`, which every launch path calls. |
 | Exhaustion | From usage snapshots only. Spikes 0.2/0.3 found no reliable limit-error source: Claude's `rate_limit` stop is shown next to the snapshot but not used by the policy, and Codex's limit errors cannot be tied to an account without reading the session. HiveMind does not read terminal output. |
@@ -509,13 +509,25 @@ refused when a live session has the launch's folder, compared by real path. New 
 
 Claude keeps live sessions in `sessions/<pid>.json` in each config folder, and sees only its own. Hivemind reads only the
 `pid`, `sessionId`, `procStart`, `pidDomain` and `cwd` of each `sessions/[0-9]*.json` in the launch account's config
-folder, and never opens `sessions/*.key`. A record is live when `pidDomain` is `darwin`, `kill(pid, 0)` succeeds, and the
+folder, and in every other config folder whose `projects` is the same real folder: each `~/.claude*` folder whose
+`projects` resolves to it, and the folder a `projects` link leads into. A former shadow account (#475) left such links
+(its `projects` links to its tree's); a folder elsewhere that links to the launch's own is not found. A holder found in
+one of those folders is named by its path. On a remote host the same folders are read there. It never opens
+`sessions/*.key`. A record is live when `pidDomain` is `darwin`, `kill(pid, 0)` succeeds, and the
 process start time equals `procStart`. The broker never reads the catalog itself.
 
 ### Parallel accounts
 
 Parallel Claude accounts are allowed. Each has its own `.claude.json`, keychain item, settings and `sessions/`, so two can run
 at once. The `~/.claude.json` swap and the "one Claude account at a time" limit of #319 are dropped ([Decisions](#decisions)).
+
+### cleanupPeriodDays of linked folders
+
+Each config folder runs Claude's retention sweep over its `projects/` with its own `cleanupPeriodDays` and
+`.last-cleanup`. A former shadow's folder whose `projects` still links to its tree's sweeps the tree's transcripts, so
+the smallest value among the linked folders deletes every account's old transcripts. Hivemind no longer checks it: set
+the same top-level `cleanupPeriodDays` in each linked folder's `settings.json`, or leave it out of all of them, or
+replace the link with a `projects` folder of its own.
 
 ### Prepare, then log in
 
@@ -731,7 +743,7 @@ runners), so none needs a login.
 | #319 test plan | Covered by |
 | --- | --- |
 | Two Codex accounts share session files and keep different `auth.json` files. A copied full home is rejected. | Dropped by #475 with shadow accounts ([Decisions](#decisions)): each Codex account is its own home, with its own sessions and `auth.json`. `BrokerAccountTests`: `prepareReportsACodexAccountsLoginAndBuildsNothing`, `aCodexAccountsHomeIsNeverMade` |
-| Two Claude accounts share `projects/` and keep different `.credentials.json` files. A second launch against a live transcript is refused. | Sharing `projects/` was dropped by #475 with shadow accounts. `BrokerAccountTests`: `aClaudeAccountLaunchesUnderItsConfigDirAndNothingIsLinked`; `ClaudeLiveSessionsBrokerTests`: `resumingASessionLiveUnderItsAccountFailsOnlyItsItem`, `continuingInTheFolderOfALiveSessionFailsAndANewSessionThereStarts` |
+| Two Claude accounts share `projects/` and keep different `.credentials.json` files. A second launch against a live transcript is refused. | Sharing `projects/` was dropped by #475 with shadow accounts; a folder a former shadow left linked is still checked. `BrokerAccountTests`: `aClaudeAccountLaunchesUnderItsConfigDirAndNothingIsLinked`; `ClaudeLiveSessionsBrokerTests`: `resumingASessionLiveUnderItsAccountFailsOnlyItsItem`, `continuingInTheFolderOfALiveSessionFailsAndANewSessionThereStarts`, `aSessionLiveUnderAFolderSharingTheTranscriptsIsHeldEitherWay`; `RemoteHostLaunchTests`: `aSessionLiveOnTheHostUnderAFolderSharingTheTranscriptsIsHeld` |
 | A second Claude account does not start while another Claude process is running (`~/.claude.json` swap). | Dropped ([Decisions](#decisions)): each account keeps its own `.claude.json`, so parallel accounts are allowed. `ClaudeLiveSessionsBrokerTests`: `aSecondAccountStartsANewSessionWhileAnotherAccountsSessionIsLive` |
 | Sequential uses account 1 until its window is exhausted, then account 2, and returns to account 1 after the reset. | `src/shared/account-selection.test.ts`: "sequential uses the first account…", "a past reset is not exhausted"; `src/server/accounts-http.test.ts`: "the policy and the exhausted set agree on stored snapshots…" |
 | Balanced picks the account with more remaining percent; equal remaining follows the configured order. | `src/shared/account-selection.test.ts`: "balanced picks the account with the most quota left…", "balanced ties go by order…", "with no snapshots, balanced round-robins…" |

@@ -706,7 +706,8 @@ the broker `ClaudeStatusTap` (`TerminalBroker.Dependencies.claudeTap`); without
 one nothing changes. See [Claude status-line tap](accounts.md#claude-status-line-tap).
 
 **The open-transcript check** reads the config folder of the launch's Claude account (its home path, else
-`~/.claude`). See [One writer per transcript](accounts.md#one-writer-per-transcript).
+`~/.claude`), and the folders whose `projects` is the same real folder (a former shadow's links). See
+[One writer per transcript](accounts.md#one-writer-per-transcript).
 
 **Reused sessions with an account.** A reused session is not checked against
 its account: nothing runs, nothing is written, and it keeps the account it

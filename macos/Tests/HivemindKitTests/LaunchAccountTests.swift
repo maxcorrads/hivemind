@@ -223,10 +223,23 @@ struct LaunchAccountTests {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
     #expect(String(decoding: try encoder.encode(decoded), as: UTF8.self) == json)
-    // The shadow path an older sender adds is not read: shadow accounts are removed.
+    // A sender before #475 adds a shadow path: empty, the account is its home's; naming a folder, that folder is the
+    // account's home, as migration 58 made the catalog's (a launch queued before the upgrade still carries it).
     let older = #"{"driver":"claude","homePath":"~/.claude-work","id":"a1","label":"Claude work","shadowPath":""}"#
     #expect(try JSONDecoder().decode(LaunchAccount.self, from: Data(older.utf8)) == decoded)
+    let shadow = #"{"driver":"claude","homePath":"","id":"a1","label":"Claude work","shadowPath":"~/.claude-work"}"#
+    let moved = try JSONDecoder().decode(LaunchAccount.self, from: Data(shadow.utf8))
+    #expect(moved == decoded)
+    #expect(moved.environment(home: "/Users/me").map(\.value) == ["/Users/me/.claude-work"], "not the default login")
+    #expect(String(decoding: try encoder.encode(moved), as: UTF8.self) == json)
+    let codexShadow = #"{"driver":"codex","homePath":"~/.codex","id":"a1","label":"x","shadowPath":"/Users/me/codex work"}"#
+    #expect(try JSONDecoder().decode(LaunchAccount.self, from: Data(codexShadow.utf8)).homePath == "/Users/me/codex work")
+    // Its folder is checked as any home path.
+    let relative = #"{"driver":"claude","homePath":"","id":"a1","label":"x","shadowPath":"claude-work"}"#
+    #expect(problem(try JSONDecoder().decode(LaunchAccount.self, from: Data(relative.utf8)))?.hasPrefix("account.homePath:") == true)
     for bad in [
+      #"{"driver":"claude","homePath":"","id":"a1","label":"x","shadowPath":7}"#,
+      #"{"driver":"claude","homePath":"","id":"a1","label":"x","shadowPath":null}"#,
       #"{"driver":"cursor","homePath":"","id":"a1","label":"x"}"#,
       #"{"driver":"codex","id":"a1","label":"x"}"#,
       #"{"driver":"codex","homePath":null,"id":"a1","label":"x"}"#,

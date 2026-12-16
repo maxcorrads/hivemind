@@ -266,7 +266,7 @@ extension TerminalBroker {
     }
     let resume = launch.account != nil ? ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) : nil
     let directories = resume != nil ? ClaudeLiveSessions.directories(for: launch.account, home: home) : []
-    if resume != nil { request.claude = .init(directories: directories.map(\.path)) }
+    if resume != nil { request.claude = .init(directories: directories.map(\.path), home: home) }
     if launch.account?.driver == .claude { request.projectSettings = BrokerConnection.projectSettingsFiles(cwd: launch.cwd) }
     // The account's login there, for the same-account check below (docs/remote-hosts.md#accounts).
     if let account = launch.account { request.login = .init(AccountLogin(account, home: home), driver: account.driver) }
@@ -306,7 +306,9 @@ extension TerminalBroker {
     }
     if let resume {
       if let error = facts.claude?.error { return failed(.internal, "command", error) }
-      if let holder = ClaudeLiveSessions.holder(of: resume, cwd: facts.cwd.real ?? launch.cwd, in: directories,
+      // The folders that share the launch's transcripts there (a former shadow's links), after the launch's own.
+      let linked = (facts.claude?.linked ?? []).map { ClaudeLiveSessions.Directory(path: $0, label: $0) }
+      if let holder = ClaudeLiveSessions.holder(of: resume, cwd: facts.cwd.real ?? launch.cwd, in: directories + linked,
                                                 records: facts.claude?.records ?? []) {
         return failed(.internal, "command",
                       "Claude session `\(holder.sessionID)` is already open in another process on \(host.label) (account `\(holder.label)`).")

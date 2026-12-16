@@ -935,6 +935,36 @@ struct RemoteHostLaunchTests {
       message: "launches[0].account: `\(r.project)/.claude/settings.local.json` sets `anthropic_api_key`, which overrides the account `Claude`. Remove it from that file.")]))
   }
 
+  @Test func aSessionLiveOnTheHostUnderAFolderSharingTheTranscriptsIsHeld() async throws {
+    // A former shadow account there (#475): its folder's `projects` still links to its tree's.
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    let session = "11111111-2222-4333-8444-555555555555"
+    let tree = r.home + "/.claude", former = r.home + "/.claude-work"
+    try FileManager.default.createDirectory(atPath: tree + "/projects", withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(atPath: former, withIntermediateDirectories: true)
+    try FileManager.default.createSymbolicLink(atPath: former + "/projects", withDestinationPath: tree + "/projects")
+    let started = try #require(ClaudeLiveSessions.systemProcessStart(getpid()))
+    let record: [String: Any] = ["pid": Int(getpid()), "sessionId": session, "procStart": started, "pidDomain": "darwin", "cwd": r.project]
+    func live(in folder: String) throws {
+      try FileManager.default.createDirectory(atPath: folder + "/sessions", withIntermediateDirectories: true)
+      try JSONSerialization.data(withJSONObject: record).write(to: URL(fileURLWithPath: folder + "/sessions/\(getpid()).json"))
+    }
+    let primary = LaunchAccount(id: "claude-main", driver: .claude, label: "Claude", homePath: "")
+    let work = LaunchAccount(id: "claude-work", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    try live(in: former)
+    await r.h.send(connection, .launch([try r.launch(command: "claude --resume \(session)", account: primary)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
+      message: "launches[0].command: Claude session `\(session)` is already open in another process on Build Mac (account `\(former)`).")]))
+    try FileManager.default.removeItem(atPath: former + "/sessions")
+    try live(in: tree)
+    await r.h.send(connection, .launch([try r.launch(command: "claude --resume \(session)", account: work)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
+      message: "launches[0].command: Claude session `\(session)` is already open in another process on Build Mac (account `\(tree)`).")]))
+  }
+
   @Test func aCodexAccountOnAHostRunsUnderItsOwnHomeThere() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
