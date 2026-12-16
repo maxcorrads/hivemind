@@ -52,6 +52,14 @@ export function recordedAgentSession(agent: AgentIdentity, roster: Roster,
 
 /** Native Stop requires a connected broker and one live session owned by the agent's name. */
 export function verifiedStopSession(agent: Agent, agents: readonly Agent[], terminals: TerminalState): string | null {
+  return verifiedStopTarget(agent, agents, terminals)?.name ?? null;
+}
+
+/**
+ * The exact session verifiedStopSession names: its host (null for this Mac), name and tmux creation time, for a Stop
+ * that must end that session and no other that took its name meanwhile.
+ */
+export function verifiedStopTarget(agent: Agent, agents: readonly Agent[], terminals: TerminalState): ExpectedSession | null {
   if (!terminals.native || terminals.broker !== 'connected' || !terminals.sessions || !agent.project ||
       agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
   const label = agentSessionLabel(agent);
@@ -61,7 +69,12 @@ export function verifiedStopSession(agent: Agent, agents: readonly Agent[], term
   const session = matches[0]!;
   if (agents.some(other => other.id !== agent.id && other.project === agent.project &&
       other.terminalSession === session.name && other.removedAt === undefined && other.archivedAt === undefined)) return null;
-  return session.name;
+  return { name: session.name, host: session.host ?? null, createdAt: session.createdAt };
+}
+
+/** Whether two exact sessions are the same one. */
+export function sameSession(a: ExpectedSession | null, b: ExpectedSession | null): boolean {
+  return a !== null && b !== null && a.name === b.name && a.host === b.host && a.createdAt === b.createdAt;
 }
 
 /** The exact session a Needs you card names: its host (null for this Mac), name and tmux creation time. */

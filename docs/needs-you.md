@@ -11,7 +11,8 @@ and the terminal broker's sessions. No model is called and no token is spent.
 
 **Needs you** is at the top of the sidebar, with a count of everything that waits. It is the same in every project's
 sidebar, and there before the first project too: the view spans all projects (`#/needs-you`), and a host problem can
-need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh.
+need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh. When nothing
+waits, the header says so once: *Nothing needs you.*
 
 The count is where you already look, too:
 
@@ -53,21 +54,24 @@ was revised or reassigned says so, since its next action may no longer hold; the
 link's tooltip gives the objective the checkpoint was saved for. An agent still marked online but silent for longer
 than the threshold (a server that slept or restarted) is not counted: it is listed as disconnected.
 
-Then **what waits for you**, oldest first:
+Then **what waits for you**, oldest first. Each card has a thin stripe in its kind's colour (the colour of its label)
+and its time right after the label: *Blocked for 52m*, *Not listening for 12m*, *Host 25m ago*, *Atlas asked 14m
+ago*. Each has one primary action (**Open thread** for a blocked task, **Approve** or **Submit** for a question, **Wake
+up**, **Resume…**, **Retry**), drawn as such among the others.
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words, and why when the worker named a reason, as a chip (*Blocked · Permissions*). A worker that gave no words reads "*Forge blocked without saying why. Open the thread to see what it was doing.*" | **Reply to <worker>…** posts one line in the task thread, addressed to the worker (it wakes it; the brain reads it in the same thread); sending the same words again after a failure posts them once. **Open thread**, **Ask <brain>** (opens the brain's DM with a link to the task in the draft; nothing is sent). A permission block shows the project's **permission maximum** with **Change…** (Project settings); an authorization block shows the project's **authorization rules** with a link to them. |
-| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. A set asked in a task thread names the task (its objective opens the thread) and the brain it is from: *Task Ship the importer · task from Atlas*. | Answer it on the card, or **Open conversation**. An authorization request takes one click (see [Deciding authorization requests](#deciding-authorization-requests)). Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
+| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**, and reads as the action, small, over the agent's request. A set asked in a task thread names the task (its objective opens the thread) and the brain it is from: *Task Ship the importer · task from Atlas*. | Answer it on the card, or **Open thread**. The set sits flat in the card, at its full width, with no frame or state label of its own. An authorization request takes one click (see [Deciding authorization requests](#deciding-authorization-requests)). Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
 | **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. The card says what the agent leaves behind: its open tasks (up to three by name, each a link to its thread, the rest counted), for a brain those it delegated and whose results it reviews too (**delegated · waiting for its review**), and the mail queued for it: exactly, or **at least** so many when the inbox could not count it all, and never "no mail" when it could not count any. | **Open terminal** shows the session. **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 
 Hosts belong to no project. Every host with a problem is in one card, after what waits in the projects, each with its
-own **Retry**; where hosts are set up, and **Show Hosts Log**, are said once:
+own **Retry**; where hosts are set up, and **Show host log**, are said once:
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
-| **Host** | A [remote host](remote-hosts.md) cannot be reached, its Hivemind runtime failed to install, or the broker cannot list its sessions, for at least 2 minutes (a short drop raises nothing). The card says what went wrong in fixed words (the connection timed out, the login was refused, the sessions could not be listed…); ssh's and tmux's own lines, which can name the host's address, a user or a path, stay in Hivemind Server's Hosts log. | **Retry** retries this host only: a failed list is asked again over the connection the host has, a host that cannot be reached or whose runtime failed reconnects (as its **Reconnect** in the Hivemind Server menu does). **Show Hosts Log** opens the details. Hosts are set up in the Hivemind Server menu, under **Hosts**. |
+| **Host** | A [remote host](remote-hosts.md) cannot be reached, its Hivemind runtime failed to install, or the broker cannot list its sessions, for at least 2 minutes (a short drop raises nothing). The card says what went wrong in fixed words (the connection timed out, the login was refused, the sessions could not be listed…); ssh's and tmux's own lines, which can name the host's address, a user or a path, stay in Hivemind Server's Hosts log. | **Retry** retries this host only: a failed list is asked again over the connection the host has, a host that cannot be reached or whose runtime failed reconnects (as its **Reconnect** in the Hivemind Server menu does). **Show host log** opens the details. Hosts are set up in the Hivemind Server menu, under **Hosts**. |
 
 Resume, Stop session, Wake up, Open terminal and Retry need Hivemind.app; in a browser the view shows the same items,
 with Stop session, Wake up, Open terminal and Resume disabled, each saying why, and no Retry.
@@ -189,12 +193,14 @@ offline, is archived or removed, a disconnected agent reconnects or its session 
 
 At the end of the view:
 
-- **List an agent that is not listening (mail queued, no wait in flight) once it has been so for** 2, 5, 10 (the
-  default), 30 or 60 minutes. It counts from when Hivemind marked the agent stalled, itself 5 minutes after the mail
-  or the agent's last request: with 10 minutes, an agent is listed about 15 minutes after it stopped listening.
-- **List an open session once its agent has been disconnected for** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
+- **Show an agent that is not listening (mail queued, no wait in flight) here after** 2, 5, 10 (the default), 30 or 60
+  minutes. It counts from when Hivemind marked the agent stalled, itself 5 minutes after the mail or the agent's last
+  request: with 10 minutes, an agent is listed about 15 minutes after it stopped listening.
+- **Show a disconnected agent's session here after** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
 
-Each is stored in the hive and applies at once.
+Each is stored in the hive and applies at once; *Saved.* beside it says so, and the select shows the value the server
+took even before the view reloads. One save runs at a time: both selects wait for it. A save that fails puts the select
+back to the value last saved, says why, and choosing the value again retries it.
 
 ### Wake up
 
@@ -403,11 +409,13 @@ See [Storage, backup and restore](storage-and-backup.md).
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset.
 - `web/needs-you.test.tsx`: the mounted app on a real hive in Hivemind.app: the sidebar count, every card and its action
-  (Retry of one host, Show Hosts Log, an inline answer, Open thread, Stop and Resume of the exact session through the
+  (Retry of one host, Show host log, an inline answer, Open thread, Stop and Resume of the exact session through the
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
-  looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
+  looked up in Launch agent, Open terminal, and why each is off without a session), each card's tone, time and one primary action, the empty state
+  said once, both thresholds and their saved confirmation (beside the value saved when the view cannot reload, and
+  put back after a failed save), an empty hive with a host problem, an event during
   a snapshot fetch, and live updates; the keyboard queue (j, k, a, d, o, the focus handed on when a card is resolved or
   leaves), Approve all (one decision per request), a blocked card's reason, fix, reply to its worker and Ask <brain>,
   a block without words, the project without rules, and Approve and always allow with its notice kept at the top; a

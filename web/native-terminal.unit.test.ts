@@ -164,7 +164,7 @@ test("a launch's environment variables are checked as the app checks them, never
     assert.notEqual(problem, null, JSON.stringify(shape)?.slice(0, 40));
     assert.ok(!problem!.includes(marker), problem!);
   }
-  // Resume gives each employee the same variables. 24 of the largest fit in the broker's 1 MiB line, but not once
+  // Resume gives each agent the same variables. 24 of the largest fit in the broker's 1 MiB line, but not once
   // JSON escapes double them.
   const full = (char: string) => Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`V${i}`, char.repeat(8188)]));
   const many = (count: number, char = "x") => Array.from({ length: count }, (_, i) => ({ ...good, agent: `A${i}`, environment: full(char) }));

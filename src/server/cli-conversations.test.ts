@@ -26,7 +26,7 @@ function write(file: string, text: string, at: number) {
 // (buildLaunchPrompt) and join's answer (src/mcp/index.ts), so a change to either shows here.
 const prompt = (patch: Partial<LaunchInput>) => buildLaunchPrompt({ software: "claude", workspacePath: "/Users/me/acme", cdWorktree: true,
   projectSlug: "acme", passProject: false, role: "brain", adoptUntrusted: false, ...patch });
-/** Resume same employees' prompt for `name`. */
+/** Resume same agents' prompt for `name`. */
 const resumed = (name: string) => prompt({ resume: true, resumeName: name });
 /** A reserved worker's prompt for `name`. */
 const reserved = (name: string) => prompt({ role: "worker", claim: `hmc_${"a".repeat(48)}`, claimName: name });

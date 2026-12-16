@@ -18,6 +18,7 @@ import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { templateSecretValueProblem } from "./native-bridge.ts";
 import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
+import { seniorityLabel } from "./labels.ts";
 import { blockSummary, FEW_TASKS, formatDuration, formatRate, formatRework, MIXED_REVISIONS_LABEL, revisionLabel, statsFigures,
   statsSummary, templateComparison, type ComparedMetric, type ComparisonRow } from "./template-stats.ts";
 
@@ -70,7 +71,7 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
 
 /** What the template runs, in one line: software, model and effort, seniority and how many at once. */
 const describe = (spec: WorkerTemplateSpec) =>
-  [spec.software, spec.model && (spec.effort ? `${spec.model} · ${spec.effort}` : spec.model), spec.seniority,
+  [spec.software, spec.model && (spec.effort ? `${spec.model} · ${spec.effort}` : spec.model), seniorityLabel(spec.seniority),
     `up to ${spec.maxConcurrent} at once`].filter(Boolean).join(" · ");
 
 /**
@@ -95,7 +96,11 @@ type Editing = {
   focus?: "permissions";
 };
 
-/** Project settings → Worker templates: the workers this project's brains may launch. */
+/**
+ * Project settings → Worker templates: the workers this project's brains may launch. The sheet reads and saves by the
+ * project's id, never its slug: once this project is deleted a new one may take its slug, and a draft meant for this
+ * one must not reach it.
+ */
 export function WorkerTemplatesSheet({ project, onClose }: { project: Project; onClose: () => void }) {
   const [templates, setTemplates] = useState<WorkerTemplate[] | null>(null);
   // Why the list could not be read; a reload replaces it.
@@ -109,23 +114,25 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
   const [statsWindow, setStatsWindow] = useState<TemplateStatsWindow>("30d");
   const [stats, setStats] = useState<TemplateStatsView | null>(null);
   const [statsError, setStatsError] = useState("");
+  const [statsAttempt, setStatsAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     setLoadError("");
-    api.workerTemplates(project.slug)
+    api.workerTemplates(project.id)
       .then(result => { if (active) setTemplates(result.templates); })
       .catch(failure => { if (active) setLoadError(String(failure.message || failure)); });
     return () => { active = false; };
-  }, [project.slug, reload]);
+  }, [project.id, reload]);
   // Statistics load apart: the list and the editor work without them.
   useEffect(() => {
     let active = true;
     setStatsError("");
-    api.workerTemplateStats(project.slug, statsWindow)
+    api.workerTemplateStats(project.id, statsWindow)
       .then(view => { if (active) setStats(view); })
       .catch(failure => { if (active) { setStats(null); setStatsError(String(failure.message || failure)); } });
     return () => { active = false; };
-  }, [project.slug, statsWindow, reload]);
+  }, [project.id, statsWindow, reload, statsAttempt]);
+  const retryStats = () => setStatsAttempt(value => value + 1);
   const statsOf = (template: WorkerTemplate) => stats?.window === statsWindow
     ? stats.templates.find(entry => entry.templateId === template.id) ?? null : null;
   // Opening the editor leaves the list, and the last change's error with it.
@@ -182,22 +189,21 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
             <X size={16} aria-hidden="true" />
           </button>
         </header>
-        <div className="sheet-body">
-          {loadError && <p className="err" role="alert">{loadError}</p>}
-          {error && <p className="err" role="alert">{error}</p>}
-          {editing ? (
-            <TemplateEditor project={project} editing={editing} taken={taken} busy={busy} onBusy={setBusy}
-              statistics={editing.template ? { stats: statsOf(editing.template), view: stats, error: statsError, window: statsWindow,
-                onWindow: setStatsWindow } : null}
-              onCancel={() => setEditing(null)}
-              onSaved={() => { setEditing(null); setReload(value => value + 1); }} />
-          ) : <>
+        {editing ? (
+          <TemplateEditor project={project} editing={editing} taken={taken} busy={busy} onBusy={setBusy} sheetError={error}
+            statistics={editing.template ? { stats: statsOf(editing.template), view: stats, error: statsError, window: statsWindow,
+              onWindow: setStatsWindow, onRetry: retryStats } : null}
+            onCancel={() => setEditing(null)}
+            onSaved={() => { setEditing(null); setReload(value => value + 1); }} />
+        ) : <>
+          <div className="sheet-body">
+            {loadError && <p className="err" role="alert">{loadError}</p>}
             {templates === null && !loadError && <p role="status">Loading…</p>}
             {templates?.length === 0 && (
               <p className="help-p">No templates yet. Add one for each kind of worker brains should be able to launch.</p>
             )}
             {Boolean(templates?.length) && <StatsWindowSelect value={statsWindow} onChange={setStatsWindow} />}
-            {statsError && <p className="err" role="alert">Statistics: {statsError}</p>}
+            {statsError && <StatsError error={statsError} onRetry={retryStats} />}
             {templates && templates.length > 1 && stats?.window === statsWindow && (
               <TemplateComparison rows={templateComparison(templates.map(template => ({ templateId: template.id,
                 label: template.spec.label, stats: statsOf(template) })))} />
@@ -237,17 +243,17 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                 )}
               </section>
             ))}
-          </>}
-        </div>
-        {!editing && (
-          <div className="row">
+          </div>
+          <div className="row sheet-foot">
+            {/* A failed delete or disable is said here, in view however far down the list its template was. */}
+            {error && templates !== null && <p className="sheet-foot-note err" role="alert">{error}</p>}
+            <button type="button" disabled={busy} onClick={onClose}>Close</button>
             <button type="button" className="primary" disabled={busy || templates === null}
               onClick={() => startEditing({ template: null, slug: "", spec: emptyTemplateSpec() })}>
               <Plus size={14} aria-hidden="true" /> New template
             </button>
-            <button type="button" disabled={busy} onClick={onClose}>Close</button>
           </div>
-        )}
+        </>}
       </div>
       {deleting && (
         <DeleteTemplate template={deleting} project={project} busy={busy} onCancel={() => setDeleting(null)}
@@ -337,11 +343,11 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
   const [stored, setStored] = useState<StoredSecrets | null>(null);
   useEffect(() => {
     let active = true;
-    api.workerTemplateStats(project.slug, "all")
+    api.workerTemplateStats(project.id, "all")
       .then(view => { if (active) setTasks(view.templates.find(entry => entry.templateId === template.id)?.tasks ?? 0); })
       .catch(() => { if (active) setTasks(undefined); });
     return () => { active = false; };
-  }, [project.slug, template.id]);
+  }, [project.id, template.id]);
   useEffect(() => {
     const hub = terminalHub();
     if (!terminals.native || !hub) { setStored({ unavailable: "browser" }); return; }
@@ -386,7 +392,7 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
               on again. Its launches still waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too.</p>
           )}
         </div>
-        <div className="row">
+        <div className="row sheet-foot">
           <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
           {template.spec.enabled && <button type="button" disabled={busy} onClick={onDisable}>Disable instead</button>}
           <button type="button" className="danger" disabled={busy || counting} onClick={() => onDelete(keychain)}>
@@ -398,10 +404,12 @@ function DeleteTemplate({ template, project, busy, onCancel, onDisable, onDelete
   );
 }
 
-function StatsWindowSelect({ value, onChange }: { value: TemplateStatsWindow; onChange: (window: TemplateStatsWindow) => void }) {
+/** The statistics' period. Under the editor's own Statistics heading the label is only announced, not repeated. */
+function StatsWindowSelect({ value, onChange, label = "Statistics" }: { value: TemplateStatsWindow; onChange: (window: TemplateStatsWindow) => void;
+  label?: string }) {
   return (
     <label className="template-stats-window">
-      Statistics
+      {label === "Statistics" ? label : <span className="sr-only">{label}</span>}
       <select value={value} onChange={event => onChange(event.target.value as TemplateStatsWindow)}>
         {TEMPLATE_STATS_WINDOWS.map(window => <option key={window} value={window}>{TEMPLATE_STATS_WINDOW_LABELS[window]}</option>)}
       </select>
@@ -421,7 +429,13 @@ function TemplateFigures({ stats, window }: { stats: TemplateStats | null; windo
 }
 
 type Statistics = { stats: TemplateStats | null; view: TemplateStatsView | null; error: string; window: TemplateStatsWindow;
-  onWindow: (window: TemplateStatsWindow) => void };
+  onWindow: (window: TemplateStatsWindow) => void; onRetry: () => void };
+
+/** Statistics that did not load: the list and the editor work without them, and Retry asks again. */
+function StatsError({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return <p className="err" role="alert">Could not load the statistics: {error.replace(/\.+$/, "")}.{" "}
+    <button type="button" className="text-btn" onClick={onRetry}>Retry</button></p>;
+}
 
 /** The editor's statistics (docs/worker-templates.md#statistics): every metric, for all launches and per template revision. */
 function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Statistics; currentRevision: number }) {
@@ -442,9 +456,9 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
     <section className="template-stats" aria-label="Statistics">
       <header>
         <span>Statistics</span>
-        <StatsWindowSelect value={window} onChange={statistics.onWindow} />
+        <StatsWindowSelect value={window} onChange={statistics.onWindow} label="Statistics period" />
       </header>
-      {error && <p className="err" role="alert">{error}</p>}
+      {error && <StatsError error={error} onRetry={statistics.onRetry} />}
       {!stats && !error && <p className="help-p" role="status">Loading…</p>}
       {stats && stats.tasks === 0 && <p className="help-p">{statsSummary(stats, window)}</p>}
       {stats && stats.tasks > 0 && <>
@@ -461,7 +475,7 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
             </tbody>
           </table>
         </div>
-        <p className="help-p">{stats.open} open, {stats.closed} ended without acceptance. Blocks: {blockSummary(stats)}</p>
+        <p className="help-p">{stats.open} open, {stats.closed} ended without acceptance. {blockSummary(stats)}</p>
         {stats.revisions.some(group => !group.recorded) && (
           <p className="help-p">Earlier launches did not record the template revision they ran; they are shown with the current
             settings.</p>
@@ -471,7 +485,7 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
             or a replacement started from another revision). They count once in All revisions and in no revision row.</p>
         )}
       </>}
-      {view && <p className="help-p">Account usage: {view.accountUsage.reason}</p>}
+      {view && <p className="help-p">Account usage is not shown per template. {view.accountUsage.reason}</p>}
       <p className="help-p">A task counts once, however many of the template's workers had it. Rework is the share of tasks with at
         least one change request, a count up to 3 tasks; time to acceptance runs from when a worker of the template was first
         given the task.</p>
@@ -586,7 +600,7 @@ function advancedCustomized(spec: WorkerTemplateSpec, slug: string | null): bool
 function advancedSummary(spec: WorkerTemplateSpec, slug: string): string {
   const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
   const variables = Object.keys(spec.environment).length;
-  return [slug, spec.seniority, spec.focus.trim(), `up to ${spec.maxConcurrent} at once`, spec.extraFlags.trim() ? "CLI flags" : "",
+  return [slug, seniorityLabel(spec.seniority), spec.focus.trim(), `up to ${spec.maxConcurrent} at once`, spec.extraFlags.trim() ? "CLI flags" : "",
     variables ? plural(variables, "variable") : "", spec.secretNames.length ? plural(spec.secretNames.length, "secret") : ""]
     .filter(Boolean).join(" · ");
 }
@@ -623,13 +637,15 @@ const ADVANCED_CONTROLS: Record<string, string> = { slug: "template-slug", maxCo
  * headings as in Launch agent; the rest in Advanced, open when it holds more than the defaults or an error. A new
  * template's slug follows its name until Human edits it.
  */
-function TemplateEditor({ project, editing, taken, busy, onBusy, statistics, onCancel, onSaved }: {
+function TemplateEditor({ project, editing, taken, busy, onBusy, sheetError, statistics, onCancel, onSaved }: {
   project: Project;
   editing: Editing;
   /** The other templates' slugs in the project. */
   taken: readonly string[];
   busy: boolean;
   onBusy: (busy: boolean) => void;
+  /** The sheet's own error (a failed delete), shown above the form. */
+  sheetError: string;
   /** The saved template's statistics; null for a new one. */
   statistics: Statistics | null;
   onCancel: () => void;
@@ -704,8 +720,8 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, statistics, onC
     onBusy(true);
     setError("");
     try {
-      if (editing.template) await api.updateWorkerTemplate(editing.template.id, { expectedRevision: editing.template.revision, slug, spec: draft });
-      else await api.createWorkerTemplate(project.slug, { slug, spec: draft });
+      if (editing.template) await api.updateWorkerTemplate(editing.template.id, { expectedRevision: editing.template.revision, slug: slug.trim(), spec: draft });
+      else await api.createWorkerTemplate(project.id, { slug: slug.trim(), spec: draft });
       onSaved();
     } catch (failure) {
       const message = String((failure as Error).message || failure);
@@ -721,8 +737,11 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, statistics, onC
     }
   };
 
-  return (
-    <form className="template-editor" aria-label={editing.template ? `Edit ${editing.template.spec.label}` : "New worker template"}
+  // The form scrolls in the sheet's body; Cancel and Save stay in its footer, Save naming the form.
+  return <>
+    <div className="sheet-body">
+    {sheetError && <p className="err" role="alert">{sheetError}</p>}
+    <form id="template-editor-form" className="template-editor" aria-label={editing.template ? `Edit ${editing.template.spec.label}` : "New worker template"}
       onSubmit={event => { event.preventDefault(); if (canSave) void save(); }}>
       <h3 className="template-editor-heading">Template</h3>
       <label className="wide">
@@ -841,7 +860,7 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, statistics, onC
                 <label key={value} className={spec.seniority === value ? "on" : ""}>
                   <input type="radio" className="sr-only" name="template-seniority" value={value} checked={spec.seniority === value}
                     onChange={() => set({ seniority: value as Seniority })} />
-                  {value}
+                  {seniorityLabel(value)}
                 </label>
               ))}
             </div>
@@ -896,11 +915,13 @@ function TemplateEditor({ project, editing, taken, busy, onBusy, statistics, onC
         </div>
       </details>
       {statistics && editing.template && <TemplateStatsDetails statistics={statistics} currentRevision={editing.template.revision} />}
-      {error && <p className="err" role="alert">{error}</p>}
-      <div className="row">
-        <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
-        <button type="submit" className="primary" disabled={!canSave}>{busy ? "Saving…" : "Save template"}</button>
-      </div>
     </form>
-  );
+    </div>
+    <div className="row sheet-foot">
+      {/* Beside Save, in view wherever the form is scrolled: a refused save, or accounts that did not load. */}
+      {error && <p className="sheet-foot-note err" role="alert">{error}</p>}
+      <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>
+      <button type="submit" form="template-editor-form" className="primary" disabled={!canSave}>{busy ? "Saving…" : "Save template"}</button>
+    </div>
+  </>;
 }

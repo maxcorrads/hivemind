@@ -19,7 +19,8 @@ const { TERMINAL_EVENT } = await import('./native-bridge.ts');
 const { resetTerminalHub } = await import('./use-terminal.ts');
 const { CONVERSATION_DEADLINE_MS } = await import('./agent-conversation.ts');
 after(() => window.happyDOM.close());
-beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; accounts = []; });
+beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; accounts = [];
+  changed = async () => {}; removal = null; });
 
 const agent: Agent = { id: 'a1', name: 'Atlas', role: 'brain', seniority: 'senior', focus: 'coord', online: true,
   lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme', identityRevision: 2 };
@@ -28,6 +29,10 @@ const buildMac = '20000000-0000-4000-8000-000000000001';
 let catalog = [{ id: buildMac, label: 'Build Mac', online: true }];
 /** What the server's account catalog answers (the fields a conversation scan takes). */
 let accounts: Array<{ driver: 'claude' | 'codex'; homePath: string; shadowPath: string }> = [];
+/** The panel's onChanged: the app's snapshot refresh after a change. */
+let changed: () => Promise<unknown> = async () => {};
+/** What the server answers to a removal and to the impact asked after it; null answers as a removal that went through. */
+let removal: { remove: () => Response; impact?: () => Response } | null = null;
 const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, profile: { type: 'fixed' },
   work: { task: null, assigned: 0, delegated: 0, toReview: 0 }, currentTask: null,
   inbox: { queued: { atLeast: 2, exact: true }, awaitingReceipt: 1, acknowledgedMessages: 5, lastAcknowledgedAt: null },
@@ -47,11 +52,12 @@ async function mount(response: () => AgentOverview = overview, native = false, p
     if (path === '/api/ui/session') return Response.json({ ok: true });
     if (path.endsWith('/overview')) return Response.json(response());
     if (path.endsWith('/identity')) return Response.json({ agent: response().agent, identityRevision: 3 });
+    if (path.endsWith('/remove-impact') && removal?.impact && calls.some(call => call.path.endsWith('/remove'))) return removal.impact();
     if (path.endsWith('/remove-impact')) return Response.json({ agentId: 'a1', name: 'Atlas',
       cancelled: { count: 1, taskIds: ['t1'] }, unreviewed: { count: 2, taskIds: ['t2', 't3'] },
       terminalSession: null, launch: null, pendingLaunch: false, pendingNativeCleanup: false,
       impactToken: 'a'.repeat(64) });
-    if (path.endsWith('/remove')) return Response.json({ agent: response().agent });
+    if (path.endsWith('/remove')) return removal ? removal.remove() : Response.json({ agent: response().agent });
     if (path.endsWith('/runtime-event')) return Response.json({ event: { kind: (body as { kind: string }).kind } });
     if (path === '/api/ui/hosts') return Response.json({ hosts: catalog });
     if (path === '/api/ui/accounts') return Response.json({ accounts, policies: { codex: 'sequential', claude: 'sequential' }, usage: [] });
@@ -62,7 +68,7 @@ async function mount(response: () => AgentOverview = overview, native = false, p
   let closed = false;
   let tick = 0;
   const render = () => <AgentPanel agentId="a1" agents={[agent]} projects={projects} tick={tick} onClose={() => { closed = true; }}
-    onMessage={() => {}} onClear={() => {}} onResume={() => {}} onOpenTask={() => {}} onOpenThread={() => {}} onChanged={async () => {}} />;
+    onMessage={() => {}} onClear={() => {}} onResume={() => {}} onOpenTask={() => {}} onOpenThread={() => {}} onChanged={() => changed()} />;
   await act(async () => root.render(render()));
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   await settle();
@@ -78,7 +84,16 @@ async function mount(response: () => AgentOverview = overview, native = false, p
   };
   return { host, calls, posted, click, type, settle, closed: () => closed,
     /** The panel's Conversation line, or null when it shows none. */
-    conversation: () => Array.from(host.querySelectorAll('p')).find(item => item.textContent?.startsWith('Conversation:'))?.textContent ?? null,
+    conversation: () => {
+      const key = Array.from(host.querySelectorAll('dt')).find(item => item.textContent === 'Conversation');
+      if (!key) return null;
+      const value = key.nextElementSibling as unknown as HTMLElement;
+      // The main line, with its relative time as <time>, then the ID in brackets.
+      const main = (value.querySelector('.fact-main') ?? value).cloneNode(true) as unknown as HTMLElement;
+      main.querySelectorAll('time').forEach(time => { time.textContent = '<time>'; });
+      const id = value.querySelector('code')?.textContent;
+      return `Conversation: ${main.textContent}${id ? ` [${id}]` : ''}`;
+    },
     /** The conversations-find messages the page posted, in order. */
     finds: () => posted.filter((message): message is Extract<NativeMessage, { type: 'conversations-find' }> => message.type === 'conversations-find'),
     fromApp: async (detail: object) => { await act(async () => window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail }))); },
@@ -92,7 +107,7 @@ async function mount(response: () => AgentOverview = overview, native = false, p
 test('fixed overview shows unknown launch config and saves only changed identity with its revision', async () => {
   const f = await mount();
   try {
-    assert.match(f.host.textContent!, /Software and model: unknown/);
+    assert.match(f.host.textContent!, /Software and modelUnknown/);
     assert.match(f.host.textContent!, /2 queued/);
     assert.match(f.host.textContent!, /2.0 KB returned across 3 calls since server start/);
     assert.equal(f.host.querySelector('button')?.getAttribute('aria-label'), 'Close dialog');
@@ -203,6 +218,79 @@ test('a session replaced under the same name withdraws the panel\'s confirmation
   } finally { await f.cleanup(); }
 });
 
+test('Stop ends only the exact session confirmed, and a confirmation goes stale when another takes its name', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  const listed = (createdAt: number) => f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
+    alive: true, attached: 0, createdAt }] });
+  const kills = () => f.posted.filter(message => message.type === 'terminal-kill');
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await listed(1_000);
+    await f.click('Stop session…');
+    // The session ends and a new one takes its name while Human is asked: the question no longer stands.
+    await listed(2_000);
+    await f.settle();
+    assert.equal(f.host.querySelector('[aria-label="Confirm session stop"]'), null);
+    assert.match(f.host.textContent!, /The session changed while you were asked\. Check it again before stopping it\./);
+    assert.deepEqual(kills(), []);
+
+    await f.click('Stop session…'); await f.click('Confirm stop');
+    const [kill] = kills();
+    assert.ok(kill && kill.type === 'terminal-kill' && 'session' in kill);
+    assert.deepEqual([kill.session, kill.expect], ['hm-acme-atlas', { host: null, createdAt: 2_000 }], 'the broker ends that session or none');
+
+    // Stop before removal is the session ticked, too.
+    await f.fromApp({ type: 'terminal-killed', id: kill.id, session: 'hm-acme-atlas' });
+    await listed(3_000);
+    await f.click('Review removal impact…');
+    const tick = f.host.querySelector('.agent-panel-confirm input[type="checkbox"]') as unknown as HTMLInputElement;
+    await act(async () => tick.click());
+    await listed(4_000);
+    await f.settle();
+    assert.equal((f.host.querySelector('.agent-panel-confirm input[type="checkbox"]') as unknown as HTMLInputElement).checked, false);
+    assert.match(f.host.querySelector('section[aria-label="Remove agent"]')!.textContent!, /The session changed while you were asked/);
+  } finally { await f.cleanup(); }
+});
+
+test('a removal that went through but could not refresh the view says so, and offers Refresh, not another removal', async () => {
+  let refreshes = 0;
+  changed = async () => { refreshes++; if (refreshes === 1) throw new Error('Hivemind Server is restarting'); };
+  const f = await mount();
+  try {
+    await f.click('Review removal impact…');
+    await f.click('Confirm removal');
+    const section = () => f.host.querySelector('section[aria-label="Remove agent"]')!;
+    assert.match(section().textContent!, /Atlas was removed, but the view could not refresh: Hivemind Server is restarting\./);
+    assert.doesNotMatch(f.host.textContent!, /Removal did not complete|Confirm removal/);
+    assert.equal(f.calls.filter(call => call.path.endsWith('/remove')).length, 1);
+    assert.equal(f.closed(), false);
+    await f.click('Refresh');
+    assert.equal(refreshes, 2);
+    assert.equal(f.closed(), true, 'refreshed: the panel closes');
+  } finally { await f.cleanup(); }
+});
+
+test('a removal the server refuses offers another confirmation only on a fresh impact', async () => {
+  removal = { remove: () => Response.json({ error: 'The impact changed since you reviewed it' }, { status: 409 }),
+    impact: () => Response.json({ error: 'Agent not found' }, { status: 404 }) };
+  const f = await mount();
+  try {
+    await f.click('Review removal impact…');
+    await f.click('Confirm removal');
+    const section = () => f.host.querySelector('section[aria-label="Remove agent"]')!;
+    assert.match(section().textContent!, /Removal did not complete: The impact changed since you reviewed it\. Review the removal impact again before removing\./);
+    assert.equal(Array.from(section().querySelectorAll('button')).some(button => button.textContent === 'Confirm removal'), false,
+      'no impact to confirm');
+    removal = { remove: () => Response.json({ error: 'The impact changed since you reviewed it' }, { status: 409 }) };
+    await f.click('Review removal impact…');
+    await f.click('Confirm removal');
+    assert.match(section().textContent!, /Removal did not complete: The impact changed since you reviewed it\. Review the impact below, then confirm again\./);
+    assert.ok(Array.from(section().querySelectorAll('button')).some(button => button.textContent === 'Confirm removal'));
+    assert.equal(f.closed(), false);
+  } finally { await f.cleanup(); }
+});
+
 test('a session on a remote host shows its host, and Stop ends it through the same native kill', async () => {
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
@@ -210,12 +298,12 @@ test('a session on a remote host shows its host, and Stop ends it through the sa
     await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
     await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
       alive: true, attached: 0, createdAt: 0 }] });
-    assert.match(f.host.textContent!, /Session: running · hm-acme-atlas(?! on)/);
+    assert.match(f.host.textContent!, /SessionRunning · hm-acme-atlas(?! on)/);
     assert.equal(f.calls.some(call => call.path === '/api/ui/hosts'), false, 'no host, no catalog asked for, as before hosts');
     await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
       alive: true, attached: 0, createdAt: 0, host: buildMac }] });
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
-    assert.match(f.host.textContent!, /Session: running · hm-acme-atlas on Build Mac/);
+    assert.match(f.host.textContent!, /SessionRunning · hm-acme-atlas on Build Mac/);
     await f.click('Stop session…');
     assert.match(f.host.textContent!, /Stop hm-acme-atlas on Build Mac\? The broker ends the session and whatever runs in it\./);
     await f.click('Confirm stop');
@@ -290,7 +378,7 @@ test('in a browser the panel shows no conversation line: only the apps reach the
   const f = await mount(() => overview({ agent: seated }), false, [acme]);
   try {
     assert.equal(f.conversation(), null);
-    assert.match(f.host.textContent!, /Session: unknown/);
+    assert.match(f.host.textContent!, /SessionUnknown/);
     assert.equal(f.calls.some(call => call.path.includes('conversations')), false, 'nor is the server asked');
   } finally { await f.cleanup(); }
 });
@@ -298,22 +386,33 @@ test('in a browser the panel shows no conversation line: only the apps reach the
 test('the panel shows the conversation and its size, asked once on this Mac where the session runs', async () => {
   const f = await mount(() => overview({ agent: seated }), true, [acme]);
   try {
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     assert.equal(f.finds().length, 0, 'nothing is asked before the broker says where the session runs');
     await f.fromApp(connected);
     await f.fromApp({ type: 'sessions', items: [session] });
     assert.deepEqual(f.finds(), [{ type: 'conversations-find', id: f.finds()[0]!.id,
       agents: [{ id: 'a1', name: 'Atlas', worktree: '/Users/me/acme' }] }], 'this Mac: no host, and only this agent');
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: transcript } });
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2');
+    assert.equal(f.conversation(), 'Conversation: 11.8 MB · last written <time> · claude2 · This Mac [c1a2b3c4-0000-4000-8000-000000000001]');
     assert.equal(f.host.querySelector('code')?.textContent, transcript.id, 'the id stands out, to copy into Resume');
     assert.equal(f.calls.some(call => call.path === '/api/ui/hosts'), false, 'no host, no catalog asked for');
-    // Information only: no control comes with it, and a realtime refresh of the panel does not scan again.
-    assert.deepEqual(Array.from(f.host.querySelectorAll('section[aria-label="Agent status"] button')).map(button => button.textContent), []);
+    // Information only: the one control copies the ID, and a realtime refresh of the panel does not scan again.
+    assert.deepEqual(Array.from(f.host.querySelectorAll('section[aria-label="Agent status"] button')).map(button => button.getAttribute('aria-label')),
+      ['Copy conversation ID']);
+    const copied: string[] = [];
+    const clipboard = Object.getOwnPropertyDescriptor(globalThis.navigator, 'clipboard');
+    Object.defineProperty(globalThis.navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
+    try { await f.click('Copy'); }
+    finally {
+      if (clipboard) Object.defineProperty(globalThis.navigator, 'clipboard', clipboard);
+      else delete (globalThis.navigator as { clipboard?: unknown }).clipboard;
+    }
+    assert.deepEqual(copied, [transcript.id]);
+    assert.ok(Array.from(f.host.querySelectorAll('button')).some(button => button.textContent === 'Copied'));
     await f.refresh(); await f.refresh();
     assert.equal(f.finds().length, 1);
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2');
+    assert.equal(f.conversation(), 'Conversation: 11.8 MB · last written <time> · claude2 · This Mac [c1a2b3c4-0000-4000-8000-000000000001]');
   } finally { await f.cleanup(); }
 });
 
@@ -325,13 +424,13 @@ test('a session on a remote host is asked there, and the line names the host', a
     assert.deepEqual(f.finds().map(find => find.host), [buildMac], 'the host that runs the session, and not this Mac');
     await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: { ...transcript, host: buildMac, size: 5 * 1024 ** 3 } } });
     await f.settle();
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 5.0 GB · claude2 on Build Mac');
+    assert.equal(f.conversation(), 'Conversation: 5.0 GB · last written <time> · claude2 · Build Mac [c1a2b3c4-0000-4000-8000-000000000001]');
     // The session moved to this Mac: its conversation is looked for again, here.
     await f.fromApp({ type: 'sessions', items: [session] });
     assert.deepEqual(f.finds().map(find => find.host), [buildMac, undefined]);
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await f.fromApp({ type: 'conversations-found', id: f.finds()[1]!.id, conversations: { a1: { ...transcript, size: 900 } } });
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 900 B · claude2');
+    assert.equal(f.conversation(), 'Conversation: 900 B · last written <time> · claude2 · This Mac [c1a2b3c4-0000-4000-8000-000000000001]');
   } finally { await f.cleanup(); }
 });
 
@@ -347,10 +446,10 @@ test('an agent with no session is looked for on this Mac and every online host, 
     const [here, there] = f.finds();
     await f.fromApp({ type: 'conversations-found', id: here!.id, conversations: { a1: {
       cli: 'codex', software: 'codex', id: '01a13757-5872-7e90-8bde-22d6bdb43926', cwd: null, at: transcript.at - 1, size: 2048 } } });
-    assert.equal(f.conversation(), 'Conversation: looking…', 'every place answers first');
+    assert.equal(f.conversation(), 'Conversation: Looking…', 'every place answers first');
     await f.fromApp({ type: 'conversations-found', id: there!.id, conversations: { a1: { ...transcript, host: buildMac } } });
     await f.settle();
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2 on Build Mac');
+    assert.equal(f.conversation(), 'Conversation: 11.8 MB · last written <time> · claude2 · Build Mac [c1a2b3c4-0000-4000-8000-000000000001]');
   } finally { await f.cleanup(); }
 });
 
@@ -363,7 +462,7 @@ test('a host that cannot be asked is skipped, and this Mac\'s conversation is sh
     const [here, there] = f.finds();
     await f.fromApp({ type: 'terminal-error', id: there!.id, code: 'internal', message: 'Build Mac is offline', stream: null });
     await f.fromApp({ type: 'conversations-found', id: here!.id, conversations: { a1: { ...transcript, size: 2048 } } });
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 2.0 KB · claude2');
+    assert.equal(f.conversation(), 'Conversation: 2.0 KB · last written <time> · claude2 · This Mac [c1a2b3c4-0000-4000-8000-000000000001]');
   } finally { await f.cleanup(); }
 });
 
@@ -377,23 +476,23 @@ test('no conversation, a chat with no transcript file and a failed lookup each r
       return f.conversation();
     } finally { await f.cleanup(); }
   };
-  assert.equal(await answer(id => ({ type: 'conversations-found', id, conversations: {} })), 'Conversation: unknown');
+  assert.equal(await answer(id => ({ type: 'conversations-found', id, conversations: {} })), 'Conversation: Unknown');
   // Another agent's conversation is not this one's.
-  assert.equal(await answer(id => ({ type: 'conversations-found', id, conversations: { b1: transcript } })), 'Conversation: unknown');
+  assert.equal(await answer(id => ({ type: 'conversations-found', id, conversations: { b1: transcript } })), 'Conversation: Unknown');
   // Cursor keeps a chat in a database: the conversation is known, its size is not.
   assert.equal(await answer(id => ({ type: 'conversations-found', id, conversations: { a1: {
     cli: 'cursor', software: 'agent', id: 'b14326cc-7c9d-455d-8960-ada07cb85589', cwd: null, at: 5 } } })),
-    'Conversation: b14326cc-7c9d-455d-8960-ada07cb85589 · size unknown · agent');
+    'Conversation: Size unknown · last written <time> · agent · This Mac [b14326cc-7c9d-455d-8960-ada07cb85589]');
   assert.equal(await answer(id => ({ type: 'terminal-error', id, code: 'internal',
     message: 'This Hivemind Server cannot read this Mac\'s conversations', stream: null })),
-    'Conversation: unknown · This Hivemind Server cannot read this Mac\'s conversations');
+    'Conversation: Unknown · This Hivemind Server cannot read this Mac\'s conversations');
 });
 
 test('without a broker connection the conversation is unknown and nothing is asked; a removed agent has no line', async () => {
   const f = await mount(() => overview({ agent: seated }), true, [acme]);
   try {
     await f.fromApp({ type: 'terminal-status', tmux: 'unknown', broker: 'unavailable' });
-    assert.equal(f.conversation(), 'Conversation: unknown');
+    assert.equal(f.conversation(), 'Conversation: Unknown');
     await f.fromApp({ type: 'terminal-status', tmux: 'unknown', broker: 'unverified' });
     assert.equal(f.conversation(), null, 'a page that may not use terminals is shown nothing');
     assert.equal(f.finds().length, 0);
@@ -430,7 +529,7 @@ test('a conversation older than the agent\'s session is not that session\'s', as
     await f.fromApp({ type: 'sessions', items: [{ ...session, createdAt: transcript.at + 1 }] });
     await f.settle();
     await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: transcript } });
-    assert.equal(f.conversation(), 'Conversation: unknown · nothing written since its session started');
+    assert.equal(f.conversation(), 'Conversation: Unknown · nothing written since its session started');
   } finally { await f.cleanup(); }
 });
 
@@ -442,21 +541,21 @@ test('when the host of the agent\'s session goes offline its conversation stays 
     await f.settle();
     await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: { ...transcript, host: buildMac } } });
     await f.settle();
-    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2 on Build Mac');
+    assert.equal(f.conversation(), 'Conversation: 11.8 MB · last written <time> · claude2 · Build Mac [c1a2b3c4-0000-4000-8000-000000000001]');
     // The broker lists no session of an offline host: the session's host is still the one asked, and says so.
     await f.fromApp({ type: 'sessions', items: [] });
     await f.settle();
     assert.deepEqual(f.finds().map(find => find.host), [buildMac, buildMac], 'neither this Mac nor anywhere else');
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await f.fromApp({ type: 'terminal-error', id: f.finds()[1]!.id, code: 'internal', message: 'Build Mac is offline', stream: null });
-    assert.equal(f.conversation(), 'Conversation: unknown · Build Mac is offline');
+    assert.equal(f.conversation(), 'Conversation: Unknown · Build Mac is offline');
     // Back online: listed again, and looked for there again.
     await f.fromApp({ type: 'sessions', items: [{ ...session, host: buildMac }] });
     await f.settle();
     assert.deepEqual(f.finds().map(find => find.host), [buildMac, buildMac, buildMac]);
     await f.fromApp({ type: 'conversations-found', id: f.finds()[2]!.id, conversations: { a1: { ...transcript, host: buildMac } } });
     await f.settle();
-    assert.match(f.conversation()!, / on Build Mac$/);
+    assert.match(f.conversation()!, / · Build Mac \[/);
   } finally { await f.cleanup(); }
 });
 
@@ -492,12 +591,12 @@ test('each change of the agent\'s session looks again, and a lookup no longer cu
     await f.fromApp(connected);
     await f.fromApp({ type: 'sessions', items: [session] });
     await answer(10);
-    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+    assert.match(f.conversation()!, /\[c1a2b3c4-/);
     // The same name, created anew.
     await f.fromApp({ type: 'sessions', items: [{ ...session, createdAt: 50 }] });
     await f.settle();
     assert.equal(f.finds().length, 2);
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await answer(60);
     // Another session on this Mac, recorded for Atlas; then the agent joins from it and reports it.
     await f.fromApp({ type: 'sessions', items: [{ ...session, name: 'hm-acme-atlas-2', createdAt: 70 }] });
@@ -512,15 +611,15 @@ test('each change of the agent\'s session looks again, and a lookup no longer cu
     await f.settle();
     assert.equal(f.finds().length, 5);
     await answer(90);
-    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+    assert.match(f.conversation()!, /\[c1a2b3c4-/);
     // Hivemind Server reconnects: the old answer is not shown while the new one is pending.
     await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connecting' });
-    assert.equal(f.conversation(), 'Conversation: unknown');
+    assert.equal(f.conversation(), 'Conversation: Unknown');
     await f.fromApp(connected);
     await f.fromApp({ type: 'sessions', items: [{ ...session, name: 'hm-acme-atlas-2', createdAt: 70, alive: false }] });
     await f.settle();
     assert.equal(f.finds().length, 6);
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     // A realtime refresh that changes nothing of it does not look again.
     await f.refresh();
     assert.equal(f.finds().length, 6);
@@ -535,7 +634,7 @@ test('a reserved worker found unknown is looked for again once its session start
     await f.fromApp({ type: 'sessions', items: [] });
     await f.settle();
     for (const find of f.finds()) await f.fromApp({ type: 'conversations-found', id: find.id, conversations: {} });
-    assert.equal(f.conversation(), 'Conversation: unknown');
+    assert.equal(f.conversation(), 'Conversation: Unknown');
     const asked = f.finds().length;
     // Its launch records its name on the session; then it joins and reports the session.
     await f.fromApp({ type: 'sessions', items: [session] });
@@ -545,7 +644,7 @@ test('a reserved worker found unknown is looked for again once its session start
     await f.refresh();
     assert.equal(f.finds().length, asked + 2);
     await f.fromApp({ type: 'conversations-found', id: f.finds().at(-1)!.id, conversations: { a1: transcript } });
-    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+    assert.match(f.conversation()!, /\[c1a2b3c4-/);
   } finally { await f.cleanup(); }
 });
 
@@ -554,16 +653,16 @@ test('a broker that never lists its sessions leaves the line unknown after a whi
   try {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     await f.fromApp(connected);
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await act(async () => { t.mock.timers.tick(CONVERSATION_DEADLINE_MS - 1); });
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
     await act(async () => { t.mock.timers.tick(1); });
-    assert.equal(f.conversation(), 'Conversation: unknown · Hivemind Server did not list its sessions');
+    assert.equal(f.conversation(), 'Conversation: Unknown · Hivemind Server did not list its sessions');
     assert.equal(f.finds().length, 0);
     t.mock.timers.reset();
     await f.fromApp({ type: 'sessions', items: [session] });
     await f.settle();
     assert.equal(f.finds().length, 1);
-    assert.equal(f.conversation(), 'Conversation: looking…');
+    assert.equal(f.conversation(), 'Conversation: Looking…');
   } finally { t.mock.timers.reset(); await f.cleanup(); }
 });

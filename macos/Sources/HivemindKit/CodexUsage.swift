@@ -44,7 +44,7 @@ public enum CodexUsage {
   /// What a probe writes to `codex app-server`, one JSON object per line (docs/accounts.md, "Findings: Codex"):
   /// `initialize`, `initialized`, then the two requests whose replies the parser reads.
   public static let probeRequests = [
-    #"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_usage_probe","title":"HiveMind usage probe","version":"1"}}}"#,
+    #"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_usage_probe","title":"Hivemind usage probe","version":"1"}}}"#,
     #"{"method":"initialized"}"#,
     #"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#,
     #"{"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}"#,

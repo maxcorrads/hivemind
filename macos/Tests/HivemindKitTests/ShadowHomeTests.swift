@@ -181,7 +181,7 @@ struct ShadowHomeTests {
       try t.folder(t.inShadow("sessions"))
 
       #expect(throws: ShadowHomeError(path: t.inShadow("sessions"),
-                                      message: "`\(t.inShadow("sessions"))` is a real file; HiveMind shares it from `\(t.home)`. Move it away, then launch again.")) {
+                                      message: "`\(t.inShadow("sessions"))` is a real file; Hivemind shares it from `\(t.home)`. Move it away, then launch again.")) {
         try t.materialize()
       }
     }
@@ -214,7 +214,7 @@ struct ShadowHomeTests {
       let before = try snapshot(t)
 
       #expect(throws: ShadowHomeError(path: t.inShadow("config.toml"),
-                                      message: "`\(t.inShadow("config.toml"))` is a real file; HiveMind shares it from `\(t.home)`. Move it away, then launch again.")) {
+                                      message: "`\(t.inShadow("config.toml"))` is a real file; Hivemind shares it from `\(t.home)`. Move it away, then launch again.")) {
         try t.materialize(requireLogin: true)
       }
       #expect(try snapshot(t) == before, "nothing is linked, moved or written in either tree")
@@ -231,7 +231,7 @@ struct ShadowHomeTests {
       try t.file(t.inHome("mystery.txt"))
       try t.file(t.inShadow("mystery.txt"))
       #expect(throws: ShadowHomeError(path: t.inShadow("mystery.txt"),
-                                      message: "Unknown Codex file `mystery.txt` in both homes; HiveMind's shadow layout needs an update.")) {
+                                      message: "Unknown Codex file `mystery.txt` in both homes; Hivemind's shadow layout needs an update.")) {
         try t.materialize()
       }
     }
@@ -274,7 +274,7 @@ struct ShadowHomeTests {
       try t.link(t.inShadow("config.toml"), to: t.outside("elsewhere.toml"))
 
       #expect(throws: ShadowHomeError(path: t.inShadow("config.toml"),
-                                      message: "`\(t.inShadow("config.toml"))` is a real file; HiveMind shares it from `\(t.home)`. Move it away, then launch again.")) {
+                                      message: "`\(t.inShadow("config.toml"))` is a real file; Hivemind shares it from `\(t.home)`. Move it away, then launch again.")) {
         try t.materialize()
       }
     }
@@ -384,7 +384,7 @@ struct ShadowHomeTests {
       try t.folder(t.inShadow("projects"))
 
       #expect(throws: ShadowHomeError(path: t.inShadow("projects"),
-                                      message: "`\(t.inShadow("projects"))` is a real file; HiveMind shares it from `\(t.home)`. Move it away, then launch again.")) {
+                                      message: "`\(t.inShadow("projects"))` is a real file; Hivemind shares it from `\(t.home)`. Move it away, then launch again.")) {
         try t.materialize(layout: .claude)
       }
     }

@@ -94,7 +94,7 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   // In a browser there is no broker to vouch for the session, and no Hivemind Server to ask for a retry.
   await expect(page.getByRole("article", { name: "Disconnected: Quill" }).getByRole("button", { name: "Stop session…" })).toBeDisabled();
   await expect(page.getByRole("article", { name: "Hosts" }).getByRole("button", { name: "Retry" })).toHaveCount(0);
-  await expect(page.getByRole("article", { name: "Hosts" }).getByRole("button", { name: "Show Hosts Log" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "Hosts" }).getByRole("button", { name: "Show host log" })).toHaveCount(0);
   // An agent that is not listening: its mail and session; Wake up, Resume and Open terminal need Hivemind.app's broker.
   const stalled = page.getByRole("article", { name: "Not listening: Atlas" });
   await expect(stalled).toContainText("2 messages queued for Atlas, and no wait in flight.");
@@ -103,6 +103,9 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   // Why, in words under the buttons, not only in a tooltip.
   await expect(stalled.locator(".agent-action-reasons")).toHaveText(
     "Wake up, Open terminal, Resume, Stop session: only in Hivemind.app, which has the terminal broker.");
+  // Each card: its time beside the kind ("Blocked for 15m"), one primary action, the embedded question with Open thread.
+  await expect(page.getByRole("article", { name: /Blocked task/ }).locator(".needs-you-card-top")).toHaveText(/^Blockedfor 1\dm$/);
+  await expect(page.getByRole("article", { name: "Question from Atlas" }).getByRole("button", { name: "Open thread" })).toBeVisible();
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -115,8 +118,11 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(page.getByRole("region", { name: "Question from Atlas" })).toHaveCount(0);
   await expect(entry).toContainText("4");
 
-  await page.getByRole("combobox", { name: /disconnected for/ }).selectOption("12");
+  await page.getByRole("combobox", { name: /disconnected agent's session/ }).selectOption("12");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }]);
+  await expect(page.getByRole("region", { name: "Needs you settings" }).getByRole("status")).toHaveText("Saved.");
+  // The view reloaded after the save still says 6 hours here; the select keeps the value the server took.
+  await expect(page.getByRole("combobox", { name: /disconnected agent's session/ })).toHaveValue("12");
   // Each threshold is saved alone.
   await page.getByRole("combobox", { name: /not listening/ }).selectOption("30");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }, { stalledAfterMs: 30 * 60_000 }]);

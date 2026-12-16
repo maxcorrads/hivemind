@@ -10,7 +10,7 @@ import { api } from "./api.ts";
 import { environmentKey, type FoundConversation, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import type { TerminalHub } from "./use-terminal.ts";
 
-// What Resume same employees and restart recovery (docs/terminal-broker.md#restart-recovery) share: finding each
+// What Resume same agents and restart recovery (docs/terminal-broker.md#restart-recovery) share: finding each
 // employee's last conversation with the account folder that holds it, the card that follows it (its host, its account,
 // the command that reaches its CLI home), why a card cannot resume there, and the command each one runs.
 

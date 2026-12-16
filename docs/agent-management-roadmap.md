@@ -81,7 +81,7 @@ Findings from reading the code at `8f0e583`. File paths are relative to the repo
 
 - The Launch sheet (`web/LaunchSheet.tsx`, about 1000 lines, about 25 `useState`) builds a command plus prompt (`src/shared/launch-prompt.ts`, `src/shared/launch-models.ts`). In the apps it starts the agent in its own tmux session through the broker ([Terminal broker](terminal-broker.md)).
 - Software, model, effort, flags, per-agent model overrides (`tunes`) and environment variables are kept only in the browser's `localStorage` (`hivemind-launch`). The server does not know which CLI or model an agent runs, and a resume from another window uses different settings.
-- Resume is all-or-nothing in the sheet ("Resume same employees" lists every agent). There is no per-agent Resume, Restart or Stop in the roster.
+- Resume is all-or-nothing in the sheet ("Resume same agents" lists every agent). There is no per-agent Resume, Restart or Stop in the roster.
 - A new agent's session is `hm-<project>-new-<n>` until it joins; the Terminals sheet shows it as "Waiting to join" (`web/SessionsSheet.tsx`). The agent reports its session through `HIVEMIND_TMUX_SESSION`, which Codex drops unless its config lists `env_vars` ([Agent connection](agent-connection.md#terminal-session-label)). The fallback maps an unlabelled agent to the one live session the broker recorded for its name (`recordedSession` in `web/use-terminal.ts`).
 - The agent ↔ session logic is spread over `web/use-terminal.ts` (`agentTerminalSession`, `liveSession`, `recordedSession`, `agentLiveSession`), `web/ChannelDesk.tsx` (`hadTerminal` state for the DM's Terminal tab) and `web/SessionsSheet.tsx` (`sessionOwner`, `sessionStatus`).
 

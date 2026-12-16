@@ -4,7 +4,7 @@ An account is one named login of Codex or Claude that a launch of `codex` or `cl
 shell alias that points `CODEX_HOME` or `CLAUDE_CONFIG_DIR` somewhere else. Human orders each driver's accounts and
 picks a policy; a launch or a worker template may pin one. An account may also name the [command](#command) it runs,
 so a CLI wrapper or an alias such as `claude-work` takes part in the policy and the usage like any other account.
-HiveMind keeps paths, the command, order and policy only. It never stores, reads or shows a provider token: login stays
+Hivemind keeps paths, the command, order and policy only. It never stores, reads or shows a provider token: login stays
 a CLI command Human runs once in a terminal.
 
 The design is [#319](https://github.com/maxcorrads/hivemind/issues/319); this page grows with its phases. Phase 0
@@ -31,7 +31,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Account paths | Same shape for both drivers. `homePath` is the shared tree (`""` = the CLI default `~/.codex` / `~/.claude`). `shadowPath` is this account's own directory (`""` = a primary account). The variable is `shadowPath` if set, else `homePath` if set, else not set. A primary with an empty `homePath` sets nothing: `CLAUDE_CONFIG_DIR=~/.claude` set explicitly changes which `.claude.json` and keychain item Claude uses. |
 | Aliases | Keep working. When `software` is in the codex/claude family (`softwareFamily`) but is not exactly `codex`/`claude`, and that driver has accounts, the Launch sheet and the template editor show a warning. Such a launch skips accounts. Since #428 the warning says how to keep the alias and use accounts: set Software to the driver and put the alias in an account's [Command](#command). |
 | Command (#428, 2026-12-15) | An account may name the command it runs. Software stays exactly `codex` or `claude` in the Launch sheet and in templates, and decides the flags and the prompt; the account's command is only the word that runs, with the account's variables as before. It is stored in `agent_accounts.command` (migration v51), `''` for the driver's own. The one place that puts it in a launch is `buildLaunchCommand`, which every launch path calls. |
-| Exhaustion | From usage snapshots only. Spikes 0.2/0.3 found no reliable limit-error source: Claude's `rate_limit` stop is shown next to the snapshot but not used by the policy, and Codex's limit errors cannot be tied to an account without reading the session. HiveMind does not read terminal output. |
+| Exhaustion | From usage snapshots only. Spikes 0.2/0.3 found no reliable limit-error source: Claude's `rate_limit` stop is shown next to the snapshot but not used by the policy, and Codex's limit errors cannot be tied to an account without reading the session. Hivemind does not read terminal output. |
 | Usage storage | SQLite, migration v42 (`agent_account_usage`): one row per account, the last good snapshot and the last attempt ([Stored usage](#stored-usage)). |
 | Balanced with partial data | Accounts without a snapshot are eligible but rank after accounts with one. When no eligible account has a snapshot: round-robin by `lastSelectedAt` (oldest first, `null` first, ties by order), marked stale. |
 | Pin on an exhausted account | The pin wins (it skips the policy). The result carries a warning the UI shows. |
@@ -146,7 +146,7 @@ resolves as it does in a new terminal window.
 
 | Where | With a command `claude-work` / `codex-work` |
 | --- | --- |
-| A launch: the Launch sheet, **Resume same employees**, a template's **Start**, a brain's request, a resume, on this Mac or on a [remote host](remote-hosts.md#accounts) | `HIVEMIND_ROLE='worker' claude-work --model … -- '<prompt>'` |
+| A launch: the Launch sheet, **Resume same agents**, a template's **Start**, a brain's request, a resume, on this Mac or on a [remote host](remote-hosts.md#accounts) | `HIVEMIND_ROLE='worker' claude-work --model … -- '<prompt>'` |
 | The [login command](#logging-in), in the sheet and in every error that names it | `CLAUDE_CONFIG_DIR=<dir> claude-work auth login` |
 | The Codex [usage probe](#usage-probe) | `codex-work app-server` |
 | The same-account check on a [remote host](remote-hosts.md#accounts) | `codex-work app-server` there and here |
@@ -162,7 +162,7 @@ where the account's command replaces Software's. It checks the command again its
 refuses an account whose driver is not Software. The broker receives the command with the account (`account.command`,
 absent for the driver's own) and uses it for the checks and reads above; it never rewrites a launch's command.
 
-**The login the command uses.** HiveMind sets the account's variables and then runs the command. If the command sets
+**The login the command uses.** Hivemind sets the account's variables and then runs the command. If the command sets
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME` itself, its value wins over the account's, and Prepare, the shadow and Claude's
 usage files would look at another folder than the one the session logs in to. Give the account the same folder as its
 `homePath` (or `shadowPath`), or take the variable out of the wrapper and let the account set it.
@@ -207,7 +207,7 @@ For example `mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQ
 cli_auth_credentials_store=file login`. A path with spaces or quotes is single-quoted after its leading `~/`, so the
 shell still expands `~` to `$HOME`, as the broker does later: Claude then finds the keychain item it logged in with.
 `-c cli_auth_credentials_store=file` keeps a Codex shadow's login in its own `auth.json` whatever the shared
-`config.toml` says. A shadow is prepared by HiveMind before its login; a login into an empty folder creates real
+`config.toml` says. A shadow is prepared by Hivemind before its login; a login into an empty folder creates real
 files where the shared links belong.
 
 ## Catalog
@@ -282,12 +282,12 @@ Settings → **Accounts** opens the sheet. It has one section per driver:
 - **Policy**: a Sequential / Balanced control. Each policy has one line saying what it does, as in
   [An account](#an-account).
 - The ordered list: label, home path and shadow path (`default` and `none` when empty), the command when the account
-  names one, **Up**, **Down**, **Edit** and **Remove**. Remove asks first. It says HiveMind forgets the account and
+  names one, **Up**, **Down**, **Edit** and **Remove**. Remove asks first. It says Hivemind forgets the account and
   that its folders and login stay where they are.
 - **Add account**, disabled at 8 accounts: label, home path, shadow path and **Command**, with the path or command
   problem shown under the field. Command is empty for the driver's own; its placeholder reads "empty for claude, or a
   wrapper such as claude-work" ([Command](#command)). Once both paths and the command are valid, the login command for
-  them appears with a **Copy** button and the line "Log in once in a terminal; HiveMind never stores tokens." Editing
+  them appears with a **Copy** button and the line "Log in once in a terminal; Hivemind never stores tokens." Editing
   an account does not show the login command.
 - **Prepare**, in the apps only, on each account: Hivemind Server.app builds a shadow's folder and links before its
   login, and only checks a primary's login
@@ -355,14 +355,14 @@ with a snapshot, and its pick reads "usage unknown". A snapshot older than ten m
 counts as no snapshot.
 
 **Reuse.** The account is chosen when a session is created. A launch that reuses a running session keeps the account
-that session started with. In the Launch sheet, **Resume same employees** gives an account only to employees whose
+that session started with. In the Launch sheet, **Resume same agents** gives an account only to agents whose
 session is not running. A card can choose its own **Software**, so one launch can run both drivers: the sheet then
 shows one select per driver, "Account (Codex)" and "Account (Claude)", resolves each once and gives each new session
 its own driver's account. Each Resume card also has its own **Account**: **Same as above** (the sheet's select for its
-driver) or one account, a pin for that employee alone; the sheet resolves each driver and pin once. While one is running,
+driver) or one account, a pin for that agent alone; the sheet resolves each driver and pin once. While one is running,
 the sheet says "This session keeps the account it started with. Terminate it and launch again to switch." The broker does
 the same for a reused session: it checks no account and writes nothing
-([Launch environment](terminal-broker.md#launch-environment)). A running employee's launch carries no account, so its
+([Launch environment](terminal-broker.md#launch-environment)). A running agent's launch carries no account, so its
 command is Software's own, never an account's [command](#command): if that session ends before the launch reaches the
 app, the new session runs as it would without accounts, and never runs an account's wrapper without the account's
 variables and checks.
@@ -408,7 +408,7 @@ each conversation says:
   links followed) holds it. A shadow's transcripts are its shared tree's, so a conversation in a shared tree is in every
   account on it.
 
-**The card follows it.** The Resume card pins the first of those accounts (the one the employee last ran under when that
+**The card follows it.** The Resume card pins the first of those accounts (the one the agent last ran under when that
 is one of them, else the card's own pin when it is), and its Software becomes the driver's own command, so the launch
 sets that account's folder. The pin is the card's alone and is remembered with it, and so is the account each launch
 from Hivemind.app started under (a launch from the sheet, a template, or restart recovery; not a pin, only the
@@ -438,7 +438,7 @@ offers **Same as above** to clear it. While the catalog is not read, every launc
 When Launch resolves the account it is checked again against the conversation, so an account whose folder changed after
 the card was checked is refused too. A conversation typed by hand, or found by an older Hivemind that did not name its
 accounts, is not checked. [Restart recovery](terminal-broker.md#restart-recovery) resumes the same way: the account the
-session started under stays pinned unless the conversation lives in another account's folder, and an employee whose
+session started under stays pinned unless the conversation lives in another account's folder, and an agent whose
 account cannot be checked is not started.
 
 ## Codex shadow
@@ -505,9 +505,9 @@ items start. Prepare shows the same message on the row, without the prefix.
 | "`<shadow>` does not exist yet. Prepare the account in the Accounts sheet, then log in with `<login command>`." | A launch found no shadow folder. Click **Prepare** on the row, then launch again. |
 | "`<shadow>` must be a folder, not a symlink or a file." | Move that entry out of the way and Prepare, or choose another `shadowPath`. |
 | "`<shadow>` is the shared home itself; a shadow needs a folder of its own." | The shadow leads to the home folder, for example `/Users/<you>/.codex` with an empty `homePath`, or through a symlinked parent folder. The catalog compares the typed paths only, so choose a folder that is not the home. |
-| "`<link>` is a real file; HiveMind shares it from `<home>`. Move it away, then launch again." | A shared name is real in the shadow, or a link to anywhere else; usually a copied home. Move it out of the shadow (to a folder outside both homes if it holds threads), then Prepare or launch again. The home's copy is the one used. |
+| "`<link>` is a real file; Hivemind shares it from `<home>`. Move it away, then launch again." | A shared name is real in the shadow, or a link to anywhere else; usually a copied home. Move it out of the shadow (to a folder outside both homes if it holds threads), then Prepare or launch again. The home's copy is the one used. |
 | "`<path>` should not be here: Codex keeps its databases in `<home>` (CODEX_SQLITE_HOME). Move it away." | A database, a `-wal`/`-shm`/`-journal` file, the lock or `db-backups` is in the shadow (real or a link), usually from a copied home or an earlier run. Move it out of the shadow. |
-| "Unknown Codex file `<name>` in both homes; HiveMind's shadow layout needs an update." | The name is in both trees (in the shadow as a real file or a link) and is in no list. `ShadowLayout.codex` needs it, shared or private: a HiveMind code change. Until then, move the shadow's copy out of the way. |
+| "Unknown Codex file `<name>` in both homes; Hivemind's shadow layout needs an update." | The name is in both trees (in the shadow as a real file or a link) and is in no list. `ShadowLayout.codex` needs it, shared or private: a Hivemind code change. Until then, move the shadow's copy out of the way. |
 | "`<shadow>` has no login yet. Run `<login command>` to log in." | Log in with the row's command, then launch again. |
 | "`<home>/config.toml` sets cli_auth_credentials_store = `<value>`; shadow accounts need `file` (or no setting)." | Remove the line or set it to `file`, as in [Shared config](#shared-config). |
 | "Cannot link `<link>` to `<target>`", "Cannot create `<path>`", "Cannot read `<path>`", each with the system's reason | The Mac user cannot write there, or the volume refuses. Fix the folder's permissions or the volume, then Prepare. |
@@ -676,7 +676,7 @@ A launch that fails here refuses only its own item; the other items start. A sha
 | "Use the real path of `<dir>`: Claude keys its login to the exact folder name." | Set `shadowPath` to the real path shown, then Prepare. A login made under another spelling is not found there. |
 | "`<shadow>/settings.json` has cleanupPeriodDays `<a>` but `<home>/settings.json` has `<b>`. Set the same value: each account cleans the shared transcripts with its own value." | Set the same top-level `cleanupPeriodDays` in both files, or leave it out of both, then Prepare or launch again. |
 | "`<path>` is not a readable JSON object; fix it before launching a shadow account." | Fix that file so its top level is a JSON object, then launch again. |
-| "`<link>` is a real file; HiveMind shares it from `<home>`. Move it away, then launch again." | A shared name (for example `projects` or `history.jsonl`) is real in the shadow, usually from a copied folder. Move it out of the shadow, then Prepare or launch again. The shared tree's copy is the one used. |
+| "`<link>` is a real file; Hivemind shares it from `<home>`. Move it away, then launch again." | A shared name (for example `projects` or `history.jsonl`) is real in the shadow, usually from a copied folder. Move it out of the shadow, then Prepare or launch again. The shared tree's copy is the one used. |
 | "`<shadow>` has no login yet. Run `<login command>` to log in." | Log in with the row's command, then launch again. |
 | "`<file>` sets `<KEY>`, which overrides the account `<label>`. Remove it from that file." (`launches[<i>].account`) | Remove that key from the project's `.claude/settings.json` or `settings.local.json`, then launch again. |
 | "Claude session `<id>` is already open in another process (account `<label>`)." (`launches[<i>].command`) | Close that session where it runs, or start a new session. |
@@ -885,7 +885,7 @@ runners), so none needs a login.
 | Sequential uses account 1 until its window is exhausted, then account 2, and returns to account 1 after the reset. | `src/shared/account-selection.test.ts`: "sequential uses the first account…", "a past reset is not exhausted"; `src/server/accounts-http.test.ts`: "the policy and the exhausted set agree on stored snapshots…" |
 | Balanced picks the account with more remaining percent; equal remaining follows the configured order. | `src/shared/account-selection.test.ts`: "balanced picks the account with the most quota left…", "balanced ties go by order…", "with no snapshots, balanced round-robins…" |
 | A pinned template ignores the policy. | `src/shared/account-selection.test.ts`: "a pin ignores the policy", "a pin on an exhausted account wins…"; `src/server/launcher-channel.test.ts`: "a Codex template launch runs under the policy's account or its pin…"; `web/template-launch.test.tsx`: "in the apps, Start under the template's pinned account…" |
-| Resuming a tmux session does not change `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. | `BrokerAccountTests`: `aReusedSessionKeepsItsAccountAndWritesAndRunsNothing`; `web/launch-sheet-accounts.test.tsx`: "an employee whose session still runs keeps its account…" |
+| Resuming a tmux session does not change `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. | `BrokerAccountTests`: `aReusedSessionKeepsItsAccountAndWritesAndRunsNothing`; `web/launch-sheet-accounts.test.tsx`: "an agent whose session still runs keeps its account…" |
 | The dashboard shows used percent, reset time and countdown, and labels a stale snapshot with its age. | `web/account-usage.test.tsx` (fixed clock): all four tests; `src/server/accounts-http.test.ts` for the stored snapshot both read |
 | Logs and UI snapshots contain no token, `auth.json` body or keychain secret. | `src/server/account-redaction.test.ts` (usage post, Human routes the sheet renders, launches, every table); `AccountRedactionTests` (parsers, a probe round, a refused post, a shadow launch's journal, logs and files); `ClaudeUsageTests.parsedWindowsHoldNoEmailMcpValueOrUuid`, `CodexUsageTests.parsedResultHoldsNoEmail` |
 
@@ -899,7 +899,7 @@ runners), so none needs a login.
 | The broker's checks and reads | `ClaudeLiveSessionsTests`, `CodexThreadLockTests` (a resume through the account's command is checked); `CodexAppServerProbeTests.anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns`; `UsageProbeServiceTests.anAccountIsReadThroughTheCommandItNames`; `RemoteHostLaunchTests.anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs`; `ShadowHomeTests.theLoginHintsRunTheAccountsOwnCommand`; `LauncherServiceTests.anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne` |
 | The editor and the hint | `web/accounts-sheet.test.tsx`: "an account's Command is checked as typed, saved, shown on its row and run by its login command"; `web/worker-templates.test.tsx`: "an alias of a driver with accounts shows a hint…", "a template pinned to an account that names its command previews that command…" |
 | A name or an absolute path, never a relative one | the `invalidCommands` vectors; `src/shared/launch-prompt.test.ts`: "an account runs only its own driver's Software…"; `src/server/accounts-http.test.ts`; `web/accounts-sheet.test.tsx`; `LaunchAccountTests.followsTheSameCommandRulesAsThePage` |
-| Resume and the catalog | `src/shared/accounts.test.ts`: "a conversation's CLI home is reached by the account whose folder it is…"; `web/launch-sheet-accounts.test.tsx`: "Find last conversations resumes a conversation of an account's home under that account…", "a conversation only some accounts reach…", "in the fixed-agent panel Find last conversations sets the Software field…", "a card's own account wins over the sheet's…", "until the catalog loads…", "a catalog that cannot load blocks a launch…", "a pin whose driver has no account left…", "a running employee's launch never names a pinned account's command…" |
+| Resume and the catalog | `src/shared/accounts.test.ts`: "a conversation's CLI home is reached by the account whose folder it is…"; `web/launch-sheet-accounts.test.tsx`: "Find last conversations resumes a conversation of an account's home under that account…", "a conversation only some accounts reach…", "in the fixed-agent panel Find last conversations sets the Software field…", "a card's own account wins over the sheet's…", "until the catalog loads…", "a catalog that cannot load blocks a launch…", "a pin whose driver has no account left…", "a running agent's launch never names a pinned account's command…" |
 
 Manual checks, on the Mac with real logins, after the apps are installed; the fakes cannot prove what the CLIs do:
 
@@ -942,7 +942,7 @@ versions, so each names a literal to search for.
 CLAUDE_CONFIG_DIR string, NFC)>`, or `Claude Code-credentials` with the variable unset.
 
 - No realpath and no trailing-slash trimming: an existing login's item matched the hash of its expanded `~/…` path,
-  and the same path with a trailing `/` names another item. HiveMind must export the exact string the login used
+  and the same path with a trailing `/` names another item. Hivemind must export the exact string the login used
   (absolute, no trailing `/`, not through a symlink, never moved), or the account looks logged out.
 - `CLAUDE_SECURESTORAGE_CONFIG_DIR` (undocumented) overrides the hash input. API-key logins use `Claude Code[-<hash8>]`
   (no `-credentials`) or `primaryApiKey` in `.claude.json`. When the Keychain refuses a write, the login goes to
@@ -995,7 +995,7 @@ A name becomes shared only through an explicit list change.
 
 **Limit errors.** Claude shows `You've hit your session limit · resets 3:45pm` (and weekly, Opus and Sonnet
 variants) or `API Error: Request rejected (429)`; interactive sessions wait and continue on their own. Without
-reading the terminal HiveMind can observe the `StopFailure` hook with matcher `rate_limit` (input `error`,
+reading the terminal Hivemind can observe the `StopFailure` hook with matcher `rate_limit` (input `error`,
 `error_details`, `last_assistant_message`), the `Notification` types `quota_auto_resume_*`, and `used_percentage`
 reaching 100. Whether quota exhaustion and a transient 429 both arrive as `rate_limit` is unverified: treat
 `StopFailure` as suspected and confirm it from the numbers.
@@ -1052,7 +1052,7 @@ calls were unauthenticated 401s. From `~/.codex` only entry names were read.
 The probe sends, with a 20 s timeout:
 
 ```jsonl
-{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_usage_probe","title":"HiveMind usage probe","version":"1"}}}
+{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_usage_probe","title":"Hivemind usage probe","version":"1"}}}
 {"method":"initialized"}
 {"id":2,"method":"account/read","params":{"refreshToken":false}}
 {"id":3,"method":"account/rateLimits/read","params":{"excludeResetCreditDetails":true}}
@@ -1112,7 +1112,7 @@ For the report's fixture the expected parse is plan `subscription`; `codex.prima
 O_RDWR)` without `O_CREAT` (ENOENT: not live); `flock(LOCK_EX|LOCK_NB)` (EWOULDBLOCK: live); unlock and close
 everything. `lsof -t -- <file>` is a read-only alternative. Verified across a shared `thread-writer-locks`: with a
 thread open in process A, process B's `thread/resume` got `-32600 "thread … already has an active writer"`. Codex
-already protects itself (the TUI falls back to a read-only view), so a HiveMind check only makes the refusal clearer.
+already protects itself (the TUI falls back to a read-only view), so a Hivemind check only makes the refusal clearer.
 Resume forms: `codex resume <uuid|name>`, `codex resume --last`, `codex exec resume <uuid|name>`, `codex exec resume
 --last`; `codex fork` makes a new thread and never conflicts.
 

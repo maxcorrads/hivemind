@@ -145,7 +145,7 @@ test("resume name cannot use another agent's token", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("two joins without a token create two employees", () => {
+test("two joins without a token create two agents", () => {
   const { hive, dir } = tempHive();
   const a = hive.identity.join({ role: "brain" });
   const b = hive.identity.join({ role: "worker", seniority: "mid" });

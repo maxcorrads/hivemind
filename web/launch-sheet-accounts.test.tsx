@@ -32,7 +32,7 @@ type Options = {
   resolution?: AccountSelection;
   /** Stored launch settings, as the sheet keeps them in this browser. */
   saved?: Record<string, unknown>;
-  /** Employees beyond the project's own, built from Human's record. */
+  /** Agents beyond the project's own, built from Human's record. */
   extraAgents?: (human: Agent) => Agent[];
   /** What the conversations endpoint answers, instead of reading this machine's transcripts; given the created accounts. */
   conversations?: Record<string, unknown> | ((accounts: { id: string }[]) => Record<string, unknown>);
@@ -300,12 +300,12 @@ test("software without accounts launches as before, with no account attached", a
   assert.equal("account" in launch.launches[0]!, false);
 });
 
-test("an employee whose session still runs keeps its account, and nothing is resolved", async t => {
+test("an agent whose session still runs keeps its account, and nothing is resolved", async t => {
   const f = await fixture(t, true, { extraAgents: human => [{ ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid",
     focus: "frontend", project: "acme", terminalSession: "hm-acme-atlas" }] });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "sessions", items: [{
     name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1 }] } })); });
-  await act(async () => { Array.from(f.host.querySelectorAll("label")).find(item => item.textContent?.trim() === "Resume same employees")!
+  await act(async () => { Array.from(f.host.querySelectorAll("label")).find(item => item.textContent?.trim() === "Resume same agents")!
     .querySelector("input")!.click(); });
   await f.settle();
   assert.match(f.host.textContent!, /This session keeps the account it started with\. Terminate it and launch again to switch\./);
@@ -317,13 +317,13 @@ test("an employee whose session still runs keeps its account, and nothing is res
   assert.deepEqual(f.resolves(), []);
 });
 
-test("with one employee running, only the new sessions take the chosen account", async t => {
+test("with one agent running, only the new sessions take the chosen account", async t => {
   const f = await fixture(t, true, { accounts: [spec(), personal], extraAgents: human => [
     { ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: "frontend", project: "acme", terminalSession: "hm-acme-atlas" },
     { ...human, id: "bea", name: "Bea", role: "worker", seniority: "mid", focus: "frontend", project: "acme" }] });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "sessions", items: [{
     name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1 }] } })); });
-  await act(async () => { Array.from(f.host.querySelectorAll("label")).find(item => item.textContent?.trim() === "Resume same employees")!
+  await act(async () => { Array.from(f.host.querySelectorAll("label")).find(item => item.textContent?.trim() === "Resume same agents")!
     .querySelector("input")!.click(); });
   await f.settle();
   await f.choose("Account", f.accounts[1]!.id);
@@ -395,7 +395,7 @@ test("a Resume card can choose its own software, which brings its own account, m
   assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: null, record: true }, { driver: "claude", accountId: null, record: true }]);
 });
 
-test("Resume gives each new session its own driver's account and command, and leaves a running employee's launch alone", async t => {
+test("Resume gives each new session its own driver's account and command, and leaves a running agent's launch alone", async t => {
   const claudeWrapped = spec({ driver: "claude", label: "Claude work", homePath: "~/.claude-work", command: "claude-work" });
   const f = await fixture(t, true, { accounts: [wrapped, claudeWrapped], extraAgents: human => [
     { ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: "frontend", project: "acme" },
@@ -460,7 +460,7 @@ test("Find last conversations fills each card with its conversation and CLI, and
       bea: { cli: "claude", software: "claude2", id: "d82369bf-ae2a-4505-9cf8-a007d0ede585", cwd: "/Users/me/acme", at: 2 },
     } });
   await f.click("Find last conversations");
-  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 employees\./);
+  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 agents\./);
   assert.match(card(f.host, "Atlas").textContent!, /codex -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
   // The card keeps its conversation's CLI: the Software field changing later never sends it to another CLI.
   await f.setInput("Software", "claude");
@@ -536,7 +536,7 @@ test("a conversation in a folder no account uses names that folder and launches 
   assert.equal(Array.from(f.host.querySelectorAll("button")).find(item => item.textContent?.includes("in background"))!.disabled, true);
 });
 
-test("Resume same employees leaves out employees archived since the last snapshot", async t => {
+test("Resume same agents leaves out agents archived since the last snapshot", async t => {
   const f = await fixture(t, true, { accounts: [spec()], extraAgents: human => [
     { ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: "frontend", project: "acme" },
     { ...human, id: "bea", name: "Bea", role: "worker", seniority: "mid", focus: "frontend", project: "acme", archivedAt: 1 }],
@@ -562,7 +562,7 @@ test("Find last conversations resumes a conversation in an account's folder unde
     conversations: ([, own]) => ({ bea: { cli: "claude", software: "claude-work", id: beaConversation, cwd: "/Users/me/acme", at: 2,
       folder: "~/.claude-work", accounts: [own!.id] } }) });
   await f.click("Find last conversations");
-  assert.match(f.host.textContent!, /Found the last conversation of 1 of 2 employees\./);
+  assert.match(f.host.textContent!, /Found the last conversation of 1 of 2 agents\./);
   // Not the home's own name as Software: Claude itself, under the account that keeps ~/.claude-work.
   const software = Array.from(card(f.host, "Bea").querySelectorAll("label")).find(item => item.firstChild?.textContent?.trim() === "Software")!
     .querySelector("input")!;
@@ -669,7 +669,7 @@ test("a pin whose driver has no account left still shows as removed and refuses 
   assert.deepEqual(f.resolves().length, 1, "nothing more to resolve");
 });
 
-test("a running employee's launch never names a pinned account's command, so a session that ended meanwhile starts without it", async t => {
+test("a running agent's launch never names a pinned account's command, so a session that ended meanwhile starts without it", async t => {
   const f = await fixture(t, true, { accounts: [claudeOwn], saved: { resume: true, software: "claude" }, extraAgents: human => [
     { ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: "frontend", project: "acme", terminalSession: "hm-acme-atlas" },
     { ...human, id: "bea", name: "Bea", role: "worker", seniority: "mid", focus: "frontend", project: "acme" }] });
@@ -678,7 +678,7 @@ test("a running employee's launch never names a pinned account's command, so a s
   await f.settle();
   await f.choose("Account", f.accounts[0]!.id);
   assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' claude /, "Atlas keeps its session: no account, so not its command");
-  assert.equal(cardAccount(f.host, "Atlas"), undefined, "a running employee keeps its account");
+  assert.equal(cardAccount(f.host, "Atlas"), undefined, "a running agent keeps its account");
   assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /);
   await f.click("Start 2 in background");
   const launch = f.launched();

@@ -228,7 +228,7 @@ function shellPath(path: string): string {
 /**
  * The command Human runs once in a terminal to log an account in, with the account's own command when it names one.
  * The shell expands a leading `~/` with `$HOME`, as the broker later does, so Claude's keychain item matches. Never
- * sets `HOME`. Throws when a path or the command is not valid. A shadow's login runs after HiveMind has prepared the
+ * sets `HOME`. Throws when a path or the command is not valid. A shadow's login runs after Hivemind has prepared the
  * shadow (docs/accounts.md#logging-in).
  */
 export function accountLoginCommand(spec: Pick<AccountSpec, "driver" | "homePath" | "shadowPath"> & { command?: string | null }): string {

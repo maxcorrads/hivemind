@@ -3,8 +3,8 @@ import { test } from "node:test";
 import type { Agent } from "../src/shared/types.ts";
 import type { TerminalSessionInfo } from "./native-bridge.ts";
 
-// Where each employee last ran (docs/remote-hosts.md#launch), kept on its Resume card whatever launched it: the host
-// of every employee seen running in its own session, and a new employee's launch once it reports its session. Pure:
+// Where each agent last ran (docs/remote-hosts.md#launch), kept on its Resume card whatever launched it: the host
+// of every agent seen running in its own session, and a new agent's launch once it reports its session. Pure:
 // an in-memory localStorage, no DOM.
 
 const store = new Map<string, string>();
@@ -23,7 +23,7 @@ const session = (name: string, agent: string | null, host?: string): TerminalSes
   ({ name, project: "acme", agent, alive: true, attached: 0, createdAt: 1, ...(host ? { host } : {}) });
 const cards = () => loadLaunchSettings().tunes;
 
-test("an employee seen running leaves its host on its card, in its own session only", () => {
+test("an agent seen running leaves its host on its card, in its own session only", () => {
   store.clear();
   store.set(LAUNCH_STORE, JSON.stringify({ tunes: { Atlas: { software: "claude", model: "", effort: "", conversation: "c1", account: "cw" } } }));
   // Atlas runs on Build Mac; Bea reported Atlas's session as hers, which never makes it hers.
@@ -38,7 +38,7 @@ test("an employee seen running leaves its host on its card, in its own session o
   assert.equal(cards().Atlas!.host, buildMac);
 });
 
-test("a new employee's launch is kept under its session until the employee that joined from it reports it", () => {
+test("a new agent's launch is kept under its session until the agent that joined from it reports it", () => {
   store.clear();
   rememberSessionPlaces({ "hm-acme-new-1": { host: buildMac, account: "cw" } }, NOW);
   adoptPlaces([worker("Atlas")], null, NOW);

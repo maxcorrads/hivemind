@@ -154,7 +154,7 @@ public struct LocalAccountIdentity: AccountIdentityReading {
 extension CodexUsage {
   /// The requests that ask `codex app-server` only which account is logged in.
   static let identityRequests = [
-    #"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_account_check","title":"HiveMind account check","version":"1"}}}"#,
+    #"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"hivemind_account_check","title":"Hivemind account check","version":"1"}}}"#,
     #"{"method":"initialized"}"#,
     #"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#,
   ]

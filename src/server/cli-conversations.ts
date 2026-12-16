@@ -6,7 +6,7 @@ import { CONVERSATION_HOMES_MAX, MAX_CONVERSATION_ACCOUNTS, type CliConversation
   type ConversationHome } from "../shared/cli-conversations.ts";
 
 /**
- * The last conversation each agent had in its CLI, read from the CLIs' own local transcripts, so Resume same employees
+ * The last conversation each agent had in its CLI, read from the CLIs' own local transcripts, so Resume same agents
  * can continue it (docs/terminal-broker.md#resuming-conversations) and the agent panel can show its size
  * (docs/terminal-broker.md#conversation-size). Only the session ID, its folder, its CLI home, the agent name Hivemind
  * wrote in it and the file's size are read; nothing else of a transcript leaves this module. With the account
@@ -39,7 +39,7 @@ const NAME = "([A-Za-z][A-Za-z0-9_-]{0,63})";
 const Q = String.raw`\\*"`;
 /**
  * The agent's own name, wherever it first appears, from what only Hivemind writes there and only for that agent: its
- * launch prompt (src/shared/launch-prompt.ts), `join with role=…, resume=<name>` for Resume same employees or "You are
+ * launch prompt (src/shared/launch-prompt.ts), `join with role=…, resume=<name>` for Resume same agents or "You are
  * the Hivemind worker <name>, reserved" for a reserved worker; else join's answer (`{"name":<name>,"describe":…}`, the
  * first answer of a new agent, src/mcp/index.ts), or whoami's or wait's (`"you":{"name":…}`). A name merely mentioned
  * (`resume=Atlas` in a message about the docs) is none of these. Later names are other agents this one talked about.

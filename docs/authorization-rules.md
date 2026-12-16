@@ -14,8 +14,8 @@ both: the CLI's permissions for what an agent technically can do, the rules for 
 ## Setting the rules
 
 Open **Project settings** (the button beside the project's name in the sidebar), then **Authorization rules** under
-**What agents may do**: the row says how many rules the project has (**Authorization rules · 3 rules**). **Add rule**
-adds a row; each row is one rule:
+**What agents may do**: the row says how many rules the project has (**Authorization rules · 3 rules**). Each catalog
+action is one row, **Ask me** or **Allowed**:
 
 | Action | Meaning |
 | --- | --- |
@@ -23,25 +23,38 @@ adds a row; each row is one rule:
 | **Push to a branch other than the default branch** | Push commits to a feature branch, including the branch of a pull request. The default branch is never covered. |
 | **Open or update a pull request** | Open a pull request, or edit one: its title, description, reviewers, labels, draft state. New commits on it are pushes, so the push rule applies to them as well. |
 | **Deploy to a non-production environment** | Deploy to staging, preview or another environment that is not production. |
-| **Custom rule…** | Your own words, up to 240 characters on one line, for anything else (up to 8). |
 
-Each rule is **Allowed** (the agent goes ahead without asking) or **Ask first** (it asks you every time). Ask first
-is what happens for an action without a rule too; set it to make that explicit, typically in a custom rule ("Ask
-before changing a database migration"). A catalog action takes at most one rule. **Save rules** saves the whole list
-at once. If the rules changed in another window since you opened them, the save is refused and **Reload the rules**
-shows the current ones. The sheet saves to the project it was opened for: if that project is deleted meanwhile, the
-save is refused even when a new project has taken its slug.
+**Allowed** means the agent goes ahead without asking; **Ask me** means it asks you every time, as for an action
+without a rule. The merge's two conditions show under its row while it is Allowed.
+
+Below the actions, **Custom rules** are in your own words, up to 240 characters on one line, for anything else (up to
+8): **Add custom rule** adds one, each with its own **Ask me** / **Allowed** and a trash button to remove it. Write the
+action only ("Change a database migration") and choose with the toggle. A new custom rule starts as Ask me, so words
+alone never allow anything; stored, Ask me is an *Ask first* rule.
+
+**Save rules**, in the sheet's footer, saves the whole list at once; it stays off until something changed, and *Saved.*
+says when it is done. Closing the sheet (Close, Escape or a click beside it) with unsaved changes asks first: **Keep
+editing** or **Discard**. If the rules changed in another window since you opened them, the save is refused and
+**Reload the rules** replaces your changes with the current ones; if the reload fails, your changes stay and you can
+reload again. A failed save says why beside Save rules, in the footer. The sheet saves to the project it was opened
+for: if that project is deleted meanwhile, the save is refused even when a new project has taken its slug.
+
+Saving from the sheet stores every action's row: Ask me is an *Ask first* rule, as for a custom rule. A project whose
+rules were never saved has none, and its agents ask before every such action all the same.
 
 ### When rules overlap
 
 An action goes ahead without asking only when **every rule that covers it allows it**. If any rule that covers it is
-Ask first, or a part of it has no rule that allows it, the agent asks. Ask first always wins:
+Ask me (*Ask first*), or a part of it has no rule that allows it, the agent asks. Asking always wins:
 
 - Pushing new commits to a pull request is both a push and an update of the pull request. With *Open or update a pull
-  request* Allowed and *Push to a branch other than the default branch* Ask first (or missing), the agent may edit the
+  request* Allowed and *Push to a branch other than the default branch* Ask me, the agent may edit the
   pull request but asks before pushing to it.
-- A custom rule works the same way: "Ask before changing a database migration" makes a push that changes a migration
+- A custom rule works the same way: "Change a database migration" set to Ask me makes a push that changes a migration
   an authorization request even when pushes are Allowed.
+- A custom rule cannot allow part of an action set to Ask me: with *Deploy to a non-production environment* Ask me,
+  "Deploy the docs to staging" Allowed still asks. To let agents do part of an action without asking, set the action
+  to Allowed and add custom Ask me rules for what still needs you.
 
 Rules belong to the project: another project's agents never see them, and they are deleted with the project.
 
@@ -95,11 +108,13 @@ rejected, the request the former worker asked closes: it leaves Needs you, its c
 it is refused, so nothing reaches an agent that no longer owns the work. (Should the task come back to that agent in a
 later revision, its open request reopens.)
 
-Hivemind builds the card itself, so every request reads the same: one question, headed **Authorize**, with the
-action and the request (*Merge a pull request: Merge pull request 12 …*), and two options, **Approve** (allow this
+Hivemind builds the card itself, so every request reads the same: the action as a small caption over the request in
+the agent's words (*Merge a pull request* over *Merge pull request 12 …*), and two decisions, **Approve** (allow this
 once, exactly as requested) and **Deny**. Each is one click: the decision goes at once. **Reply in words…** opens a
 field with its own **Send**, to answer in your own words instead, for example "Yes, after the release tag". The card
-says *Needs your decision* until you decide, then shows **Approved**, **Denied** or **Answered in words**.
+says *Needs your decision* until you decide, then shows **Approved** with a check, **Denied** with a cross, or
+**Answered in words**; **Show options** shows the two options again, the chosen one checked. (Agents and the timeline
+see the request as one question headed **Authorize**.)
 
 ### Why a request came
 
@@ -255,11 +270,13 @@ with the revision of the rules in the orders it was last given, deleted with the
 - `src/shared/agent-instructions.unit.test.ts`: the orders' rules section, with and without rules.
 - `src/mcp/questions.test.ts` and `src/mcp/schema-contract.test.ts`: a real MCP client reads the rules and asks for
   an authorization; the advertised schema of `ask_human`.
-- `web/authorization-rules.test.tsx`: the settings sheet on a real hive (adding, conditions, custom rules, removing,
-  a refused save and reload, a save after the project was deleted and its slug reused, a rule drafted from a request,
-  a rule cut from a longer request, asking running agents to reread); `web/question-card.test.tsx`,
-  `web/needs-you.test.tsx` and `web/timeline.test.tsx`: the card (the request isolated from its label, one-click
-  decisions, words, why it came, rules from the card with a crossed save, a lost answer and Undo's own reread offer,
-  a closed request), Needs you (Approve all, the keyboard queue) and the
-  timeline (alike requests apart, Human's words).
-- `tests/browser/authorization-rules.spec.ts`: the sheet in a browser, with accessibility checks.
+- `web/authorization-rules.test.tsx`: the settings sheet on a real hive (a row per action, conditions, custom rules,
+  removing, Save only after a change, every row stored with Ask me as Ask first, a new custom rule that asks first, the
+  confirmation before discarding unsaved changes, a refused save and reload, a failed reload that keeps the changes, a
+  save after the project was deleted and its slug reused, a rule drafted from a request, a rule cut from a longer
+  request, asking running agents to reread); `web/question-card.test.tsx`, `web/needs-you.test.tsx` and
+  `web/timeline.test.tsx`: the card (the request isolated from its label, one-click decisions, words, why it came,
+  rules from the card with a crossed save, a lost answer and Undo's own reread offer, a closed request), Needs you
+  (Approve all, the keyboard queue) and the timeline (alike requests apart, Human's words).
+- `tests/browser/authorization-rules.spec.ts`: the sheet in a browser (the discard confirmation, Save in view in its
+  footer), with accessibility checks.

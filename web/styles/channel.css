@@ -109,14 +109,24 @@
 .stream-card .card-raw { max-height: 16rem; overflow: auto; margin-top: 6px; font-size: 12px; color: var(--ink2); }
 
 /* Question set card (ask_human): a group per question, an option per row, "Other" with its text field, then Submit.
-   An answered or closed card keeps the rows, read-only, with the chosen ones marked. */
+   An answered or closed card is a compact summary (the answers as a header/choice grid), with Show options for every
+   row, read-only: a check and a heavier label mark the chosen ones. An authorization request reads as a small action
+   caption over the agent's request as body text. .embedded is the card inside a Needs you card: no frame, full width. */
 .question-card { max-width: 560px; }
+.question-card.embedded { max-width: none; margin: 0; }
+.question-card.embedded .card-body { padding: 0; }
+.question-card.embedded .card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 12px; }
 .question-card .question { min-width: 0; margin: 12px 0 0; padding: 0; border: 0; }
 .question-card legend { padding: 0; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
 .question-card legend small { margin-left: 6px; font-size: 11.5px; font-weight: 400; color: var(--mute); }
 .question-header { display: inline-block; margin-right: 6px; padding: 1px 6px; border-radius: 5px; background: var(--sunk); font-size: 11.5px; font-weight: 600; color: var(--ink2); }
+.question-caption { display: block; margin-bottom: 2px; font-size: 11.5px; font-weight: 600; color: var(--mute); }
+.question-request { display: block; font-size: 14px; font-weight: 400; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }
+.question-request-block { margin: 10px 0 0; }
+.question-card .question-legend-request { width: 100%; }
 .question-option { display: flex; align-items: flex-start; gap: 8px; margin-top: 6px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; }
 .question-option:hover { background: var(--hover); }
+.question-option strong { font-weight: 600; }
 .question-option.chosen { border-color: var(--accent); background: color-mix(in oklch, var(--accent) 8%, transparent); }
 .question-option input:is([type="radio"], [type="checkbox"]) { flex: none; width: auto; margin: 3px 0 0; accent-color: var(--accent); }
 .question-option > span { display: grid; gap: 1px; min-width: 0; overflow-wrap: anywhere; }
@@ -128,6 +138,11 @@ input.question-other-text { flex: 1; min-width: 0; padding: 4px 8px; border: 1px
 span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre-wrap; }
 .question:disabled .question-option { cursor: default; }
 .question:disabled .question-option:hover:not(.chosen) { background: transparent; }
+/* Read-only rows: no controls; a check (or its empty slot) leads, and only a chosen label is 600. */
+.question.read-only .question-option { align-items: flex-start; }
+.question.read-only .question-option strong { font-weight: 400; color: var(--ink2); }
+.question.read-only .question-option.chosen strong { font-weight: 600; color: var(--ink); }
+.question-mark { flex: none; width: 14px; height: 14px; margin-top: 3px; color: var(--accent); }
 /* On the accent tint the caption takes the stronger ink, so it stays readable in both themes. */
 .question-option.chosen small { color: var(--ink2); }
 .question-error { margin: 10px 0 0; font-size: 12.5px; color: var(--bad-ink); }
@@ -141,8 +156,7 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 .question-card .card-actions small { color: var(--mute); }
 .question-card:focus { outline: none; }
 /* An open authorization request: the request as one line of text, why it came, then one-click decisions. */
-.authorization-request { margin: 10px 0 0; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
-.authorization-why { margin: 4px 0 0; color: var(--mute); }
+.question-card .card-body > .authorization-why { margin: 4px 0 0; color: var(--mute); }
 .authorization-words { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
 .authorization-words input { flex: 1 1 220px; min-width: 0; height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
   background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
@@ -155,18 +169,37 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 .rule-notice-close { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; }
 .reread-prompt { margin: 4px 0 0; color: var(--mute); font-size: 12.5px; }
 .inline-err { margin: 4px 0 0; color: var(--bad-ink); font-size: 12.5px; }
-/* For you keeps the lines a rule shortcut leaves at the top, after the message left the Unread list. */
 /* A custom rule cut from a longer request, in the rules sheet: the whole request, and Human's check. */
 .authorization-cut { display: grid; gap: 6px; font-size: 12.5px; color: var(--ink); }
 .authorization-cut p { margin: 0; font-weight: 500; }
 .authorization-cut blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--warn-ink); color: var(--ink2); overflow-wrap: anywhere; }
-/* The answer in the thread: header, then the chosen labels as chips and any written answer. */
-.question-answer dl { display: grid; gap: 6px; margin: 8px 0 0; }
-.question-answer dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.question-answer dt { font-size: 12.5px; font-weight: 600; color: var(--mute); }
-.question-answer dd { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.answer-chip { padding: 1px 8px; border-radius: 999px; background: color-mix(in oklch, var(--accent) 12%, transparent); font-size: 12.5px; font-weight: 600; color: var(--ink); }
-.answer-other { font-size: 13px; color: var(--ink2); }
+.question-summary { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.question-summary > * { max-width: 100%; }
+.question-summary > p, .question-summary > dl { margin: 0; }
+.question-card .card-meta { margin: 0; font-size: 12.5px; color: var(--mute); }
+.question-card .card-body > .card-meta { margin-top: 10px; }
+.question-summary { margin-top: 10px; }
+.question-summary .question { align-self: stretch; margin-top: 4px; }
+.question-toggle { margin-left: -0.45rem; }
+.question-decision { display: inline-flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--ink); }
+.question-decision > .lucide { color: var(--tone-ink, var(--accent)); }
+.question-decision.ok { --tone-ink: var(--ok-ink); }
+.question-decision.bad { --tone-ink: var(--bad-ink); }
+.question-decision small { font-size: 12px; color: var(--mute); }
+/* A decision chip carries its check or cross in place of the dot. */
+.tone-chip.has-icon::before { display: none; }
+.tone-chip.has-icon { gap: 4px; padding-left: 6px; }
+/* Answers, on the answered card and in the thread: each header beside its choices, in two columns. */
+.answer-grid { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 8px 0 0; }
+.answer-grid > div { display: contents; }
+.answer-grid.single { grid-template-columns: minmax(0, 1fr); }
+.answer-grid dt { font-size: 12.5px; font-weight: 600; line-height: 1.6; color: var(--mute); overflow-wrap: anywhere; }
+.answer-grid dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin: 0; min-width: 0; font-size: 13px; line-height: 1.6;
+  color: var(--ink2); overflow-wrap: anywhere; }
+.answer-pick { display: inline-flex; align-items: center; gap: 4px; font-weight: 600; color: var(--ink); }
+.answer-pick > .lucide { color: var(--accent); }
+.answer-other { color: var(--ink2); }
+.answer-other strong { font-weight: 600; color: var(--ink); }
 
 /* Attachments, reactions and the reply summary. */
 .atts { gap: 6px; margin: 6px 0 0; }

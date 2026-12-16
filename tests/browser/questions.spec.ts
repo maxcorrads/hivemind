@@ -126,9 +126,12 @@ test("Human answers a question set with the keyboard alone, and the card keeps t
     channelId: "room" }]);
   await expect(card.getByRole("button", { name: "Submit answers" })).toHaveCount(0);
   await expect(card.getByRole("textbox")).toHaveCount(0);
+  // A compact summary: each header beside its choices; Show options opens every row, read-only, the chosen ones checked.
+  await expect(card.locator(".answer-grid > div")).toHaveText(["DatabaseSQLite", "ScopeSign-inExportOther: Search can wait"]);
+  await card.getByRole("button", { name: "Show options" }).click();
   await expect(card.locator(".question-option.chosen strong")).toHaveText(["SQLite", "Sign-in", "Export", "Other"]);
-  await expect(database.getByRole("radio", { name: /^SQLite/ })).toBeChecked();
-  await expect(database.getByRole("radio", { name: /^SQLite/ })).toBeDisabled();
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  await expect(card.getByRole("checkbox")).toHaveCount(0);
   await expect(scope.locator(".question-other-text")).toHaveText("Search can wait");
   await page.screenshot({ path: test.info().outputPath("answered.png") });
 });
@@ -148,7 +151,7 @@ test("a pointer answers too, a refusal is shown on the card, and the live event 
     answeredAt: Date.now(), answerMessageId: "a1" });
   state.sockets[0]!.send(JSON.stringify({ type: "question", payload: { seq: 2, message: answered }, streamId: "questions", sequence: 2 }));
   await expect(card.locator(".tone-chip")).toHaveText("Answered");
-  await expect(card.locator(".question-option.chosen strong")).toHaveText(["SQLite", "Other"]);
+  await expect(card.locator(".answer-grid > div")).toHaveText(["DatabaseSQLite", "ScopeOther: Nothing yet"]);
   await expect(card.getByRole("alert")).toHaveCount(0);
 });
 
@@ -190,7 +193,15 @@ for (const [name, question] of states) {
       await expect(page.locator("html")).toHaveClass(scheme === "dark" ? /dark/ : /^(?!.*dark)/);
       await expect(page.getByRole("region", { name: "Questions from Atlas" })).toBeVisible();
       await expectNoAxeViolations(page, `${scheme} ${name} question card`);
-      await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
+      if (name !== "open") {
+        // The read-only rows behind Show options: a check and a heavier label for the chosen ones.
+        const card = page.getByRole("region", { name: "Questions from Atlas" });
+        await card.getByRole("button", { name: "Show options" }).click();
+        await expectNoAxeViolations(page, `${scheme} ${name} question card, options shown`);
+        await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
+        // The same page carries on to the next scheme: the card closes its options again.
+        await card.getByRole("button", { name: "Hide options" }).click();
+      } else await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
     }
   });
 }
@@ -275,17 +286,19 @@ test("a set's files: thumbnails open the viewer and never choose, the arrows cro
   expect(uploads).toEqual(["notes.txt"]);
   expect(state.answers).toEqual([{ answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }], attachmentIds: ["up-1-f-notes"],
     channelId: "room" }]);
-  // Right after the answer, from the hive's reply alone: the set's files and Human's own still open, in one round.
+  // Right after the answer, from the hive's reply alone: Human's files show in the summary, the set's with Show options
+  // (#454), and all of them open, in one round.
   await expect(card.getByRole("list", { name: "Files for your answer" })).toHaveCount(0);
   await expect(card.getByRole("list", { name: "Files in your answer" }).getByRole("button")).toHaveAccessibleName("notes.txt");
+  await card.getByRole("button", { name: "Show options" }).click();
   await database.getByRole("button", { name: "list.png" }).click();
   await expect(page.getByRole("dialog", { name: "list.png" })).toBeVisible();
   await expect(page.getByRole("dialog").locator(".att-viewer-steps small")).toHaveText("3 / 4");
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("dialog", { name: "notes.txt" })).toContainText("Spacing notes");
   await page.keyboard.press("Escape");
-  await expect(database.getByRole("radio", { name: "SQLite", exact: true })).toBeChecked();
-  await expect(postgres).not.toBeChecked();
+  await expect(database.locator(".question-option.chosen")).toHaveCount(1);
+  await expect(database.locator(".question-option.chosen")).toContainText("SQLite");
 });
 
 test("the answered card keeps its files usable, with Human's own, and has no WCAG A/AA axe violations", async ({ page }) => {
@@ -301,7 +314,8 @@ test("the answered card keeps its files usable, with Human's own, and has no WCA
     await page.screenshot({ path: test.info().outputPath(`files-answered-${scheme}.png`) });
   }
   const card = page.getByRole("region", { name: "Questions from Atlas" });
-  // The answered card's controls are off, its files are not.
+  // The answered card has no controls; Show options shows the set's files, and they open.
+  await card.getByRole("button", { name: "Show options" }).click();
   await card.getByRole("button", { name: "cards.png" }).click();
   await expect(page.getByRole("dialog", { name: "cards.png" })).toBeVisible();
   await page.getByRole("dialog").getByRole("button", { name: "Next file" }).click();
@@ -309,5 +323,6 @@ test("the answered card keeps its files usable, with Human's own, and has no WCA
   // Human's text file closes the set's round: the viewer shows its text.
   await expect(page.getByRole("dialog", { name: "notes.txt" })).toContainText("Spacing notes");
   await page.keyboard.press("Escape");
-  await expect(card.getByRole("radio", { name: "SQLite", exact: true })).toBeChecked();
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  await expect(card.locator(".question-option.chosen").first()).toContainText("SQLite");
 });

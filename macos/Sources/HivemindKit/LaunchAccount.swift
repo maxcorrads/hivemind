@@ -4,7 +4,7 @@ import Foundation
 // web: src/shared/accounts.ts, which checks the same path and command rules
 // and builds the same variables; src/shared/account-paths.vectors.json keeps
 // the two in step). The Node server resolves the account from its catalog; the broker
-// only receives the result and never reads the catalog. HiveMind keeps paths
+// only receives the result and never reads the catalog. Hivemind keeps paths
 // only: the login itself stays in the account's directory or the Keychain.
 
 /// The account a launch resolved to. `homePath` is the shared tree ("" =
