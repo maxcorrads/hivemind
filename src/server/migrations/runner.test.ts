@@ -139,11 +139,12 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "agent_account_usage"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
-  // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined.
+  // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
+  // template_statistics the template a reserved worker recorded (none).
   assert.deepEqual(afterAgents.map(({ token_hash: _t, ...row }) => row),
     beforeAgents.map(({ token_hash: _t, ...row }) => ({ ...row, removed_at: null, terminal_session: null, pending_until: null,
       claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
-      identity_revision: 1, seniority_overridden: 0, focus_overridden: 0 })),
+      identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
   assert.equal(after.rows.agent_name_aliases, undefined, "the resume aliases of the removed agent rename are dropped");
@@ -179,7 +180,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     .map(row => [`${row.agent_id}:${row.seq}`, row.acknowledged_at])), receipts, "receipts are backfilled from the delivery ledger");
   const performance = ["idx_threads_channel", "idx_attachments_sha256",
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
-    "idx_messages_thread_author_seq", "idx_messages_unread_cover"];
+    "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee"];
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
     && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !row.name.startsWith("inbox_receipts_"));
   assert.deepEqual(objects(after.schema), objects(before.schema));
@@ -432,6 +433,45 @@ test("agent_account_command upgrades a hive with accounts: each keeps its paths 
   for (const table of ["agent_account_policies", "agent_account_usage", "projects", "worker_templates"]) {
     assert.deepEqual(rest[table], restBefore[table], table);
   }
+});
+
+test("template_statistics adds the worker's recorded template and the indexes statistics read, and keeps every row", t => {
+  const file = temp(t);
+  const hive = open(t, file);
+  const human = hive.identity.getAgent("human");
+  const project = hive.projects.createProject(human, { name: "Indexed", slug: "indexed", worktree: path.dirname(file) });
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
+    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    maxConcurrent: 2, enabled: true } });
+  hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: template.slug, contract: { objective: "Indexed",
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+  hive.db.close();
+  const version = MIGRATIONS.find(m => m.name === "template_statistics")!.version;
+  const rows = (db: DatabaseSync) => Object.fromEntries(["agents", "task_events", "launch_requests"].map(table =>
+    [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
+  // The hive one step before: the same rows, without the column and the indexes.
+  const before = inspect(file, db => {
+    db.exec(`DROP INDEX idx_agents_template; DROP INDEX idx_task_events_assignee; ALTER TABLE agents DROP COLUMN template_snapshot;
+      PRAGMA user_version = ${version - 1};`);
+    return rows(db);
+  });
+  assert.equal(before.task_events!.length, 1);
+  const upgraded = open(t, file);
+  assert.equal(schemaVersion(upgraded.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(upgraded.db), JSON.parse(fixture("main-schema.json")));
+  // Workers reserved before keep their rows, and record no template: statistics show them with the current settings.
+  const after = inspect(file, rows);
+  assert.deepEqual(after.agents, before.agents!.map(row => ({ ...row, template_snapshot: null })));
+  assert.deepEqual([after.task_events, after.launch_requests], [before.task_events, before.launch_requests]);
+  // A template's workers, and the tasks given to them, are searched, not scanned.
+  const plans = inspect(file, db => [
+    "SELECT COUNT(*) FROM agents a WHERE a.template_id = ? AND a.removed_at IS NULL",
+    `SELECT e.task_id FROM agents a CROSS JOIN task_events e ON json_extract(e.envelope,'$.workerId')=+a.id
+      AND json_extract(e.envelope,'$.action.type') IN ('assign','revise') WHERE a.template_id IN (SELECT value FROM json_each(?))`,
+  ].map(sql => JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(sql.includes("json_each") ? '["t"]' : "t"))));
+  assert.match(plans[0]!, /SEARCH a USING (?:COVERING )?INDEX idx_agents_template \(template_id=\?\)/);
+  assert.match(plans[1]!, /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

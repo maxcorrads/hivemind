@@ -186,6 +186,17 @@ html.dark {
 .account-usage-window progress { width: 120px; accent-color: var(--moss); }
 .account-usage-forecast { flex-basis: 100%; opacity: 0.8; }
 .account-hosts { list-style: none; margin: 4px 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+/* Worker template statistics: the window select, the list's one line and the editor's table (docs/worker-templates.md). */
+.sheet label.template-stats-window { flex-direction: row; align-items: center; gap: 8px; }
+.template-stats-window select { width: auto; }
+.template-stats-line { font-variant-numeric: tabular-nums; }
+.template-stats { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 8px; }
+.template-stats > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 600; }
+.template-stats-scroll { overflow-x: auto; }
+.template-stats-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.template-stats-table th, .template-stats-table td { padding: 4px 6px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.template-stats-table th:first-child { text-align: left; font-weight: 500; white-space: normal; }
+.template-stats-table thead th { color: var(--mute); font-weight: 500; }
 
 * { box-sizing: border-box; }
 html, body, #root {

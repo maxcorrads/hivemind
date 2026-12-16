@@ -236,14 +236,21 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));
+  // Statistics per template over a window (docs/worker-templates.md#statistics), from task history and launch records.
+  ui.get('/projects/:id/worker-templates/stats', c => c.json(hive.templateStats.forProject(hive.identity.getAgent('human'),
+    projectRef(c.req.param('id')).id, c.req.query('window') ?? '30d')));
   ui.post('/projects/:id/worker-templates', async c => c.json(hive.workerTemplates.create(hive.identity.getAgent('human'),
     projectRef(c.req.param('id')).id, await requestJson(c.req.raw)), 201));
   ui.put('/worker-templates/:id', async c => c.json(hive.workerTemplates.update(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  // A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers).
+  // A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). The sheet names the
+  // revision it built the command from, so the worker records what it runs (docs/worker-templates.md#statistics).
   ui.post('/worker-templates/:id/reserve', async c => {
     c.header('Cache-Control', 'no-store');
     const body = await requestJson(c.req.raw);
-    return c.json(hive.identity.reserve(hive.identity.getAgent('human'), hive.workerTemplates.get(c.req.param('id')), body.label ?? null), 201);
+    const template = hive.workerTemplates.get(c.req.param('id'));
+    if (body.revision !== undefined && body.revision !== template.revision)
+      throw new HiveError(409, 'Worker template changed: reload it before launching');
+    return c.json(hive.identity.reserve(hive.identity.getAgent('human'), template, body.label ?? null), 201);
   });
   ui.delete('/worker-templates/:id', c => {
     hive.workerTemplates.delete(hive.identity.getAgent('human'), c.req.param('id'), integerArgument(c.req.query('revision') ?? '', 1));

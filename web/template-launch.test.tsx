@@ -201,6 +201,25 @@ test("an exhausted account reserves no worker and says when the first one resets
   assert.doesNotMatch(f.host.textContent!, /gives up after 30 minutes/, "nothing was reserved, so nothing gives up");
 });
 
+test("a template edited after the sheet loaded it reserves nothing; the sheet reloads it, and Start then launches what it shows", async t => {
+  const f = await fixture(t);
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  f.hive.workerTemplates.update(f.hive.identity.getAgent("human"), f.template.id, { expectedRevision: 1, spec: spec({ extraFlags: "--fast" }) });
+  await f.type("Task", "Settings page");
+  await f.click("Start in background");
+  await f.settle();
+  const workers = () => f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id);
+  assert.deepEqual(workers(), [], "the stale launch reserved nothing");
+  assert.equal(f.posted.some(message => message.type === "terminal-launch"), false);
+  assert.match(f.host.textContent!, /The template changed since this sheet loaded it, so nothing was started\./);
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /codex-hm --fast '/, "the preview shows the current settings");
+  await f.click("Start in background");
+  const launch = f.posted.find(message => message.type === "terminal-launch");
+  assert.ok(launch && "launches" in launch);
+  assert.match(launch.launches[0]!.command, /codex-hm --fast '/);
+  assert.equal(workers().length, 1);
+});
+
 test("a variable the account controls disables Start and names the account", async t => {
   const f = await fixture(t, { accounts: [account()], patch: { software: "codex", environment: { CODEX_HOME: "/tmp/elsewhere" }, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });

@@ -3,6 +3,7 @@ import { HiveError, type Agent, type Project } from "../shared/types.ts";
 import { buildLaunchCommand, projectLaunchTools, type LaunchInput } from "../shared/launch-prompt.ts";
 import { terminalSessionName } from "../shared/terminal-session.ts";
 import type { WorkerTemplate } from "../shared/worker-templates.ts";
+import { templateLaunchSnapshot } from "../shared/template-stats.ts";
 import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
 import type { AccountStore } from "./accounts.ts";
 import { launchContext } from "./launch-context.ts";
@@ -178,7 +179,7 @@ export class LauncherQueue {
       this.db.prepare(`INSERT INTO launch_requests (id, project_id, brain_id, template_id, template_snapshot, task_id, job_id, agent_id,
         ticket_hash, state, reason, requested_at, host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`).run(
         input.requestId, input.template.projectId, input.brain.id, input.template.id,
-        JSON.stringify({ id: input.template.id, label: input.template.spec.label }), input.taskId ?? null,
+        templateLaunchSnapshot(input.template), input.taskId ?? null,
         input.jobId ?? null, input.agent.id, hash, input.reason ?? null, at, input.template.spec.hostId ?? null);
       // The ticket is escrowed with a private per-home key, then scrubbed when the command settles.
       this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'launch', 'queued', ?, ?, ?)")
@@ -222,7 +223,7 @@ export class LauncherQueue {
       this.db.prepare(`INSERT INTO launch_requests (id,project_id,brain_id,template_id,template_snapshot,task_id,job_id,
         agent_id,ticket_hash,state,reason,requested_at,launch_kind,host_id) VALUES (?,?,?,?,?,?,?,?,'','approved',?,?,'resume',?)`).run(
         input.requestId, template.projectId, input.brain.id, template.id,
-        JSON.stringify({ id: template.id, label: template.spec.label }), input.taskId, task.jobId ?? null, input.agent.id,
+        templateLaunchSnapshot(template), input.taskId, task.jobId ?? null, input.agent.id,
         "Resume hard-paused task", at, host);
       this.db.prepare("INSERT INTO launcher_commands (id,request_id,kind,state,payload,created_at,updated_at) VALUES (?,?,'launch','queued',?,?,?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ resume: true }), at, at);
@@ -392,7 +393,8 @@ export class LauncherQueue {
     // The account decides the command the worker runs (docs/accounts.md#command); Software stays the template's.
     const built = buildLaunchCommand({ ...input, account });
     const session = workerSession(project.slug, agent.name);
-    this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ? WHERE id = ?").run(session, row.id);
+    this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ?, template_snapshot = ? WHERE id = ?")
+      .run(session, templateLaunchSnapshot(template), row.id);
     this.changed(row.id);
     return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
       project: project.slug, agent: agent.name, title: template.spec.label,

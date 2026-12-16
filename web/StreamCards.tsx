@@ -1,4 +1,4 @@
-import { LEGACY_CLAIM_ACTIONS, type StoredTaskEnvelope } from "../src/shared/tasks.ts";
+import { BLOCK_REASON_LABELS, LEGACY_CLAIM_ACTIONS, type StoredTaskEnvelope } from "../src/shared/tasks.ts";
 
 /** The claim labels serve old threads only: advisory claims were removed and nothing writes these events any more. */
 const TASK_LABELS: Record<string, string> = {
@@ -11,6 +11,7 @@ const isLegacyClaim = (type: string) => (LEGACY_CLAIM_ACTIONS as readonly string
 export function taskEventLabel(envelope: StoredTaskEnvelope): string {
   const action = envelope.action;
   if (action.type === "review") return action.decision === "accepted" ? "Review: accepted" : "Changes requested";
+  if (action.type === "block" && action.reason) return `Blocked · ${BLOCK_REASON_LABELS[action.reason]}`;
   return TASK_LABELS[action.type] ?? action.type.replaceAll("_", " ");
 }
 

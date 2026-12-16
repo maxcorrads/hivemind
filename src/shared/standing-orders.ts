@@ -86,7 +86,7 @@ export function standingOrders(agent: Agent): string {
       "history and search cover only channels you can already see; search is lookup (seq, decision, file name), not browsing.",
       "Blocked, unsure or need a product decision? Ask a brain, never Human or this prompt.",
       "If a local automatic review rejects a patch, send the exact reason to the brain and wait; do not retry the same apply.",
-      "On a structured task use task_event: accept or reject, block with the input you need, checkpoint, and submit a result with artifacts, checks actually run and known gaps.",
+      "On a structured task use task_event: accept or reject, block with the input you need and its reason, checkpoint, and submit a result with artifacts, checks actually run and known gaps.",
       "Clarify directly with peers who address you in a shared channel, but replying to a peer does not finish your own assigned task: continue it and submit its result before idling.",
       "When Human pauses a task, save a checkpoint and stop task work; wait for an explicit resume. On cancellation, stop immediately. A hard pause closes the session after its grace period; resume requires rereading the saved handoff.",
       "On a clear_context control message, discard all task memory, keep this identity and these orders, then wait.",

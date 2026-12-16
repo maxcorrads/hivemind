@@ -3,6 +3,7 @@ import { HiveError, HUMAN_ID, HUMAN_NAME, PRESENCE_IDLE_MS, RESERVATION_MS, type
 import { joinInputSchema, validated } from "../../shared/api-contract.ts";
 import { agentIdentityEditSchema } from '../../shared/agent-management.ts';
 import { canonicalWorktree, resolveJoinProject } from "../../shared/project.ts";
+import { templateLaunchSnapshot } from "../../shared/template-stats.ts";
 import { pickName } from "../names.ts";
 import type { AgentDirectory, Core, MessagePoster, WaiterRegistry } from "./ports.ts";
 import { now, type AgentRow } from "./rows.ts";
@@ -36,12 +37,14 @@ export type JoinInput = {
   claim?: string | null;
 };
 
-/** What reserve() needs of a worker template. */
+/** What reserve() needs of a worker template; the worker records its revision and settings (docs/worker-templates.md#statistics). */
 export type ReservationTemplate = {
   id: string;
   projectId: string;
   slug: string;
-  spec: { enabled: boolean; seniority: Seniority; focus: string; maxConcurrent: number };
+  revision: number;
+  spec: { enabled: boolean; seniority: Seniority; focus: string; maxConcurrent: number; label: string; software: string; model: string;
+    effort: string };
 };
 
 /** A name part from free text: lowercase letters, digits and single dashes, at most 24 characters. */
@@ -438,10 +441,10 @@ export class IdentityService implements AgentDirectory {
       const maxSeq = this.db.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM messages").get() as { n: number };
       this.db.prepare(
         `INSERT INTO agents (id, name, role, seniority, focus, token_hash, online, last_seen_at, created_at, inbox_cursor, project_id,
-           pending_until, claim_hash, template_id, reserved_by_brain_id)
-         VALUES (?, ?, 'worker', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           pending_until, claim_hash, template_id, reserved_by_brain_id, template_snapshot)
+         VALUES (?, ?, 'worker', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, name, template.spec.seniority, template.spec.focus || null, hashToken(newToken()), t, t, maxSeq.n, template.projectId,
-        t + RESERVATION_MS, hashToken(ticket), template.id, actor.role === "brain" ? actor.id : null);
+        t + RESERVATION_MS, hashToken(ticket), template.id, actor.role === "brain" ? actor.id : null, templateLaunchSnapshot(template));
       // Brain-reserved identities see only their task channel until claim; retain legacy Human reservations.
       if (actor.role === "human") for (const ch of channels.channelsOfProject(template.projectId))
         if (ch.type === "public") channels.addMember(ch.id, id);

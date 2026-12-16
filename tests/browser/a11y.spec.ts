@@ -2,6 +2,8 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixtures.ts";
 
 import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
+import type { TemplateStatsMetrics, TemplateStatsView } from "../../src/shared/template-stats.ts";
+import type { WorkerTemplate } from "../../src/shared/worker-templates.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
 const human: Agent = { id: "human", name: "Human", role: "human", seniority: null, focus: null, online: true, lastSeenAt: 1,
@@ -180,4 +182,52 @@ test("a dropped connection shows a Reconnecting banner until the socket is back"
   await expect.poll(() => state.sockets.length, { timeout: 6_000 }).toBe(2);
   await expect(page.getByText(/Reconnecting/)).toHaveCount(0);
   await expect(page.getByRole("img", { name: "Connected" })).toBeVisible();
+});
+
+const template: WorkerTemplate = { id: "tpl-codex", projectId: alpha.id, slug: "codex", revision: 2, createdAt: 1, updatedAt: 1,
+  spec: { label: "Codex", description: "Backend tasks.", software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "",
+    environment: {}, secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
+const metrics = (tasks: number): TemplateStatsMetrics => ({ tasks, accepted: tasks - 1, open: 1, closed: 0, reviewed: tasks - 1,
+  reworked: 1, reworkShare: 1 / tasks, reviewRounds: 1.5, medianAcceptMs: 5_400_000,
+  blocks: { total: 1, perTask: 1 / tasks, estimated: 1, byReason: { authorization: 0, permission: 0, environment: 1, decision: 0, other: 0 } } });
+
+test("worker template statistics: the list's line, the editor's table and the window select have no axe violations", async ({ page }) => {
+  await install(page);
+  const windows: string[] = [];
+  await page.route("**/api/ui/projects/alpha/worker-templates", route => json(route, { templates: [template] }));
+  await page.route("**/api/ui/projects/alpha/worker-templates/stats?*", route => {
+    const window = new URL(route.request().url()).searchParams.get("window") as TemplateStatsView["window"];
+    windows.push(window);
+    const view: TemplateStatsView = { projectId: alpha.id, window, since: window === "all" ? null : 1, computedAt: 2,
+      accountUsage: { available: false, reason: "Not available: Hivemind keeps only the latest usage reading of each account." },
+      templates: [{ templateId: template.id, ...metrics(3), revisions: [
+        { ...metrics(2), revision: 2, recorded: true, software: "codex", model: "gpt-6-sol", effort: "high" },
+        { ...metrics(2), tasks: 1, revision: null, recorded: false, software: "codex", model: "gpt-6-sol", effort: "high" },
+      ], mixed: { ...metrics(2), tasks: 1 } }] };
+    return json(route, view);
+  });
+  await page.route("**/api/ui/accounts", route => json(route, { accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] }));
+  await page.route("**/api/ui/hosts", route => json(route, { hosts: [] }));
+  await page.goto("/#/c/general");
+  await expect(page.getByText("Starting the worker")).toBeVisible();
+  await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
+  await page.getByRole("button", { name: "Worker templates…" }).click();
+  const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
+  await expect(sheet.getByText("3 tasks · 2 accepted · rework 33% · median 1 h 30 min to acceptance · 0.3 blocks per task.")).toBeVisible();
+  // Only the statistics are checked here; the rest of the sheet is older UI.
+  const axe = async (label: string, selectors: string[]) => {
+    const builder = selectors.reduce((scan, selector) => scan.include(selector), new AxeBuilder({ page }))
+      .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"]);
+    expect((await builder.analyze()).violations.map(v => `${label}: ${v.id} ${v.nodes.map(n => n.target.join(" ")).join(", ")}`)).toEqual([]);
+  };
+  await axe("template list statistics", [".template-stats-window", ".template-stats-line"]);
+  await sheet.getByRole("combobox", { name: /^Statistics/ }).selectOption("all");
+  await expect.poll(() => windows.at(-1)).toBe("all");
+  await sheet.getByRole("button", { name: "Edit Codex" }).click();
+  const stats = sheet.getByRole("region", { name: "Statistics" });
+  await expect(stats.getByRole("row", { name: /Revision 2 \(current\)/ })).toBeVisible();
+  await expect(stats.getByRole("row", { name: /Earlier launches · current settings/ })).toBeVisible();
+  await expect(stats.getByRole("row", { name: /Several revisions/ })).toBeVisible();
+  await expect(stats).toContainText("Environment 1 (1 estimated from their text).");
+  await axe("template editor statistics", [".template-stats"]);
 });

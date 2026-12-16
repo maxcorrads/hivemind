@@ -84,7 +84,7 @@ export const AGENT_RULES = [
   { id: "worker.review-rejection", roles: worker, rule: "Local automatic review rejection: send the exact reason to the brain and wait; do not retry the same apply." },
   { id: "worker.clear-context", roles: worker, rule: "On clear_context control: discard task memory, keep identity and orders, wait." },
   { id: "worker.report", roles: worker, rule: "After finishing work, report to the assigning brain, then wait." },
-  { id: "worker.task-events", roles: worker, rule: "task_event accept/reject, block with needed input, checkpoint, result with artifacts, checks actually run and gaps." },
+  { id: "worker.task-events", roles: worker, rule: "task_event accept/reject, block with needed input and reason, checkpoint, result with artifacts, checks actually run and gaps." },
   { id: "worker.peer-clarify", roles: worker, rule: "Clarify directly with peers who address you in a shared channel; replying to a peer does not finish your task; continue and submit its result before idling." },
   { id: "worker.task-bound-worktree", roles: worker, rule: "Task-bound workers create a separate worktree and branch as their first work action after assignment." },
   { id: "worker.task-bound-scope", roles: worker, rule: "A task-bound identity works on one assigned task only; no other or unrelated work." },

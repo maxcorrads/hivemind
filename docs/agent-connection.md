@@ -302,14 +302,14 @@ schema. The schemas are about three quarters of it. The sizes below count each d
 which are for the client; the same test reports their bytes apart (2 263 with no role or for a brain, 1 469 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
-sent lean, and on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project
-bots were removed.
+sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project
+bots were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason` (252 bytes).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | Now (2026-12-15) |
-| --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | 2026-12-15 | Now (2026-12-16) |
+| --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 26 tools, 24 417 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 26 tools, 24 417 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 982 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.
 
@@ -325,6 +325,6 @@ false` and a `pattern` that stands alone. Nothing changes in validation: the MCP
 call against the same zod schemas. A client that validated a UUID against the regex before sending now learns of a bad
 one from the server's answer.
 
-The same test holds a budget per role, about 3% above these sizes. A new tool or a longer definition that passes it
+The same test holds a budget per role, set about 3% above the 2026-12-15 sizes. A new tool or a longer definition that passes it
 fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about
 7 KB): its `action` lists every shape, which models need to form the call.

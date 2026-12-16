@@ -7,7 +7,7 @@ import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, 
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import { api } from "./api.ts";
+import { api, ApiError } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { terminalSessionLaunchProblem } from "./native-bridge.ts";
 import { relativeTime } from "./RelativeTime.tsx";
@@ -94,6 +94,13 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     return () => { active = false; };
   }, []);
 
+  /** The project's templates that can launch, keeping the chosen one while it still can. */
+  const showTemplates = (all: WorkerTemplate[]) => {
+    const usable = all.filter(item => item.spec.enabled);
+    setTemplates(usable);
+    setTemplateId(old => usable.some(item => item.id === old) ? old : usable[0]?.id ?? "");
+  };
+
   useEffect(() => {
     if (!project) return;
     let active = true;
@@ -101,12 +108,8 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     setContext(undefined);
     setError("");
     setWorkspacePath(project.worktree ?? "");
-    api.workerTemplates(project.slug).then(result => {
-      if (!active) return;
-      const usable = result.templates.filter(item => item.spec.enabled);
-      setTemplates(usable);
-      setTemplateId(old => usable.some(item => item.id === old) ? old : usable[0]?.id ?? "");
-    }).catch(failure => { if (active) setError(String(failure.message || failure)); });
+    api.workerTemplates(project.slug).then(result => { if (active) showTemplates(result.templates); })
+      .catch(failure => { if (active) setError(String(failure.message || failure)); });
     return () => { active = false; };
   }, [project?.id]);
 
@@ -161,7 +164,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       const account = await resolveTemplateAccount(template);
       if (!account.ok) throw new Error(account.text);
       reserving = true;
-      const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null);
+      const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null, template.revision);
       const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
       const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
       const hub = terminalHub();
@@ -174,7 +177,20 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       if (result.errors.length) throw new Error(result.errors.map(item => item.message).join("\n"));
       setNotice([`Started ${agent.name}.`, account.text].filter(Boolean).join(" "));
     } catch (failure) {
-      setError(`${String((failure as Error).message || failure)}${reserving ? " A worker already reserved gives up after 30 minutes." : ""}`);
+      const message = String((failure as Error).message || failure);
+      // Edited since the sheet loaded it (docs/worker-templates.md#statistics): nothing was reserved. Show the template
+      // as it is now, so the next Start launches, and records, what the sheet shows.
+      if (failure instanceof ApiError && failure.status === 409 && /Worker template changed/.test(message)) {
+        try {
+          showTemplates((await api.workerTemplates(project.slug)).templates);
+          setNotice("The template changed since this sheet loaded it, so nothing was started. It now shows the current " +
+            "settings: check them and press Start again.");
+        } catch (reload) {
+          setError(`${message}. ${String((reload as Error).message || reload)}`);
+        }
+        return;
+      }
+      setError(`${message}${reserving ? " A worker already reserved gives up after 30 minutes." : ""}`);
     } finally {
       setBusy(false);
     }

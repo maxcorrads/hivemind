@@ -155,7 +155,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "worker.clear-context": [{ where: "orders", phrase: "On a clear_context control message, discard all task memory, keep this identity and these orders, then wait." }],
   "worker.report": [{ where: "orders", phrase: "When a piece of work is done, report to the brain that assigned it, then wait." },
     { where: "launch", phrase: "When a task is done, report to the brain that assigned it." }],
-  "worker.task-events": [{ where: "orders", phrase: "On a structured task use task_event: accept or reject, block with the input you need, checkpoint, and submit a result with artifacts, checks actually run and known gaps." }],
+  "worker.task-events": [{ where: "orders", phrase: "On a structured task use task_event: accept or reject, block with the input you need and its reason, checkpoint, and submit a result with artifacts, checks actually run and known gaps." }],
   "worker.peer-clarify": [{ where: "orders", phrase: "Clarify directly with peers who address you in a shared channel, but replying to a peer does not finish your own assigned task: continue it and submit its result before idling." }],
   "worker.task-bound-worktree": [{ where: "template-orders", phrase: "On receiving your task assignment, create a separate git worktree and branch for that task as your first work action." }],
   "worker.task-bound-scope": [{ where: "template-orders", phrase: "Work only on your assigned task; do not take another task or start unrelated work in this identity." }],

@@ -69,7 +69,9 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path.endsWith('/messages/expand')) return expand;
   if (path.endsWith('/tasks')) return assignTaskSchema;
   if (/\/tasks\/[^/]+\/events$/.test(path)) return taskEventSchema;
-  if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish() }).strict();
+  // `revision`: the template revision the launch was built from (docs/worker-templates.md#statistics).
+  if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish(),
+    revision: z.number().int().positive().safe().optional() }).strict();
   // Only the envelope here: WorkerTemplateStore validates the spec itself, reporting each field's reason.
   if (/^\/api\/ui\/projects\/[^/]+\/worker-templates$/.test(path) || /^\/api\/ui\/worker-templates\/[^/]+$/.test(path)) return workerTemplateEnvelope;
   if (path === '/api/ui/accounts' && method === 'POST') return accountEnvelope;
