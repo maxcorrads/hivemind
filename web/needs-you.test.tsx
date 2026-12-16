@@ -1089,6 +1089,41 @@ test("mounted app: a key held down decides one request, never the next card's; o
   assert.equal(document.activeElement, cards()[cards().indexOf(merges[1]!) + 1], "j repeats");
 });
 
+test("mounted app: a request decided out of its group hands the focus to the card that was next to it, not to another action", async t => {
+  const f = queueSeed();
+  for (const { id } of [f.first, f.second]) f.hive.questions.answer(f.human, id, { answers: [{ selected: ["Approve"] }] });
+  const pause = () => new Promise(resolve => setTimeout(resolve, 5));
+  const ask = async (action: "merge_pull_request" | "push_branch", request: string) => {
+    await pause();
+    return f.hive.questions.ask(f.forge, { authorization: { action, request }, channel: f.importer.channelId, threadId: f.importer.id });
+  };
+  // Asked in this order: a merge, a push, another merge. Shown grouped: both merges under one bar, then the push.
+  const merge1 = await ask("merge_pull_request", "Merge pull request 21 into main");
+  const push = await ask("push_branch", "Push the importer branch");
+  const merge2 = await ask("merge_pull_request", "Merge pull request 22 into main");
+  let release = () => {}, holding = true;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => holding && url.endsWith("/answer") ? held : null);
+  const { desk, cards, key } = queueKeys(ui);
+  const card = (id: string) => desk().querySelector<HTMLElement>(`[data-card="question:${id}"]`)!;
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-batch")), "the view loads");
+  const order = () => cards().map(entry => entry.dataset.card);
+  const shown = order();
+  assert.equal(shown.indexOf(`question:${merge2.id}`), shown.indexOf(`question:${merge1.id}`) + 1, "the merges are together");
+  await act(async () => card(merge1.id).focus());
+  await key("a");
+  // Decided on its card, the first merge leaves the group: the list is back in the order asked while the answer is on its way.
+  assert.equal(order().indexOf(`question:${push.id}`), order().indexOf(`question:${merge1.id}`) + 1);
+  holding = false;
+  release();
+  const answers = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.answers;
+  await ui.until(() => card(merge1.id).querySelector(".question-decision strong")?.textContent === "Approved", "the approval lands");
+  assert.equal(document.activeElement, card(merge2.id), "the focus goes to the merge that was next, not to the push");
+  await key("a");
+  await ui.until(() => answers(merge2.id) !== undefined, "a approves that merge");
+  assert.equal(answers(push.id), undefined, "the push is not approved");
+});
+
 test("mounted app: a decision that lands while Human types elsewhere leaves the focus there, and a field that leaves the view takes no key with it", async t => {
   const f = queueSeed();
   let release = () => {};

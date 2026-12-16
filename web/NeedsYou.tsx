@@ -290,7 +290,8 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
   const apart = (item: NeedsYouQuestion) => { const state = decisions.state.get(item.message.id); return state === "card" || state === "done"; };
   const groups = needsYouGroups({ projects: all }, current);
   const cards: Shared = { agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onRules, onProjectSettings,
-    register: queue.register, onResolved: queue.resolved, onRuleChange: notice => setNotices(list => [notice, ...list]), decisions };
+    register: queue.register, onDeciding: queue.deciding, onResolved: queue.resolved,
+    onRuleChange: notice => setNotices(list => [notice, ...list]), decisions };
   /** The cards of `rows`, in their order, with an Approve all bar over two or more requests of one project about one action. */
   const entries = (rows: ReadonlyArray<{ item: NeedsYouItem; group: ShownProject }>, label: boolean) => {
     const groupOf = new Map(rows.map(row => [row.item.id, row.group]));
@@ -467,15 +468,29 @@ function useQueue() {
     card.focus();
     card.scrollIntoView?.({ block: "nearest" });
   };
+  /** For each card being decided, the card shown after it (before it, when it was the last) when the decision began. */
+  const upcoming = useRef(new Map<string, string>());
   const register: Register = useCallback((id, entry) => {
     keys.current.set(id, entry);
     return () => { if (keys.current.get(id) === entry) keys.current.delete(id); };
   }, []);
-  /** The card `id` was resolved: the next card takes the focus (the one before it when it was the last), if it had it. */
+  /**
+   * A decision on card `id` begins: the card shown next to it now is the one the focus goes to once it is resolved, as
+   * Human saw the list when deciding. Deciding a request on its card takes it out of its Approve all group, which can
+   * put another kind of request after it by the time the answer comes.
+   */
+  const deciding = useCallback((id: string) => {
+    const list = cards(), index = list.findIndex(card => card.dataset.card === id);
+    const next = index < 0 ? undefined : (list[index + 1] ?? list[index - 1])?.dataset.card;
+    if (next) upcoming.current.set(id, next); else upcoming.current.delete(id);
+  }, []);
+  /** The card `id` was resolved: the card next to it when its decision began takes the focus, if it had it. */
   const resolved = useCallback((id: string) => {
     const list = cards(), index = list.findIndex(card => card.dataset.card === id);
+    const planned = upcoming.current.get(id);
+    upcoming.current.delete(id);
     if (index < 0 || !focusFollows(list[index]!)) return;
-    focus(list[index + 1] ?? list[index - 1]);
+    focus((planned ? list.find(card => card.dataset.card === planned) : undefined) ?? list[index + 1] ?? list[index - 1]);
   }, []);
   const focused = (event: { target: EventTarget }) => {
     const target = event.target as Element;
@@ -514,7 +529,7 @@ function useQueue() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return { stream, register, resolved, focused, settle };
+  return { stream, register, deciding, resolved, focused, settle };
 }
 
 /** What every card of the queue takes: its id for the keys, and focus by script only (Tab still goes through its buttons). */
@@ -661,6 +676,7 @@ function RunningOnly({ groups, onOpenTasks }: { groups: NeedsYouProject[] } & Pi
 /** What the cards share: the app's callbacks, the queue's, and the decisions this view sends. */
 type Shared = Pick<Props, "agents" | "projects" | "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent" | "onRules" | "onProjectSettings"> & {
   register: Register;
+  onDeciding: (id: string) => void;
   onResolved: (id: string) => void;
   onRuleChange: (notice: RuleNotice) => void;
   decisions: Decisions;
@@ -693,11 +709,15 @@ function useCardKeys(id: string, register: Register, keys: CardKeys) {
     open: () => latest.current.open?.() }), [id, register]);
 }
 
-function QuestionItem({ id, message: m, since, task, group, project, onOpenThread, register, onResolved, onRuleChange, decisions }:
-  { id: string; message: Message; since: number; task?: QuestionTask } & CardProps) {
+function QuestionItem({ id, message: m, since, task, group, project, onOpenThread, register, onDeciding, onResolved, onRuleChange,
+  decisions }: { id: string; message: Message; since: number; task?: QuestionTask } & CardProps) {
   const kind = m.questionSet?.authorization ? "Authorization" : "Question";
   const decide: MutableRefObject<DecisionKeys | null> = useRef(null);
   const open = () => onOpenThread(m.channelId, m.threadId ?? m.id);
+  const submit = (messageId: string, answers: QuestionChoice[], options?: AnswerOptions) => {
+    onDeciding(id);
+    return decisions.submit(messageId, answers, options);
+  };
   useCardKeys(id, register, { approve: () => decide.current?.approve(), deny: () => decide.current?.deny(), open });
   // The card is embedded (no frame or chip of its own): Submit, or Approve, is this card's one primary action, and Open
   // thread sits beside it.
@@ -705,7 +725,7 @@ function QuestionItem({ id, message: m, since, task, group, project, onOpenThrea
     <CardTop tone="accent" kind={kind} project={project}>{m.authorName} asked <RelativeTime at={since} /></CardTop>
     {task && <TaskLine task={task} onOpenThread={onOpenThread} />}
     <QuestionCard m={m} embedded actions={<button type="button" className="btn" onClick={open}>Open thread</button>}
-      project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={decisions.submit}
+      project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={submit}
       locked={decisions.state.get(m.id) === "batch"} onResolved={() => onResolved(id)} onRuleChange={onRuleChange} />
   </article>;
 }
