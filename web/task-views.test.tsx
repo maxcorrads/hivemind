@@ -6,10 +6,10 @@ import type { JobView } from '../src/shared/jobs.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
 import type { TaskSnapshot } from '../src/shared/tasks.ts';
-import type { Agent, Project } from '../src/shared/types.ts';
+import type { Agent, Channel, Project } from '../src/shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { Composer } from './Composer.tsx';
-import { groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
+import { channelFilterOptions, groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
 import { TaskViews } from './TaskViews.tsx';
 
 const window = new Window({ url: 'http://localhost/' });
@@ -210,6 +210,50 @@ test('a delayed list response cannot show old project cards while the scope chan
   assert.doesNotMatch(view.host.textContent!, /Alpha objective/);
 });
 
+const room = (id: string, name: string, type: Channel['type'] = 'public'): Channel => ({ id, name, type, topic: null, createdBy: 'human',
+  createdAt: 1, memberIds: ['human'], projectId: project.id, project: project.slug });
+
+test('the channel filter lists channels by name, then DMs, archived ones last and marked', () => {
+  const options = channelFilterOptions([room('d', 'Forge', 'dm'), room('z', 'zeta'), room('o', 'ops'), room('a', 'alpha'), room('x', 'Atlas', 'dm')], ['a', 'x']);
+  assert.deepEqual(options.map(option => option.label), ['#ops', '#zeta', '#alpha (archived)', 'Forge', 'Atlas (archived)']);
+  assert.deepEqual(options.map(option => option.id), ['o', 'z', 'a', 'd', 'x']);
+});
+
+test('a project\'s tasks filter by channel: the list reloads for the channel and the choice goes up', async t => {
+  const scopes: Array<[string | null, string | null | undefined]> = [];
+  t.mock.method(api, 'tasks', async (scope: string | null, _cursor?: string | null, channel?: string | null) => {
+    scopes.push([scope, channel]);
+    return page([overview({ ...baseTask, id: channel ?? 'every', contract: { ...baseTask.contract, objective: channel ? `Only ${channel}` : 'Every channel' } })]);
+  });
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => { await act(async () => root.unmount()); host.remove(); });
+  const picked: Array<string | null> = [];
+  const render = (channel: string | null, scope: string | null = 'alpha') => act(async () => root.render(<TaskViews project={scope} channel={channel}
+    channels={[room('general', 'general'), room('ops', 'ops')]} archivedChannelIds={[]} onChannel={value => picked.push(value)}
+    tick={0} projects={[project]} agents={[brain, worker]} traffic={{}} onProject={() => {}} onBack={() => {}} onAll={() => {}}
+    onOpenThread={() => {}} onMessageBrain={() => {}} />));
+  const select = () => host.querySelector<HTMLSelectElement>('.task-channel-filter select')!;
+  await render(null);
+  assert.equal(select().value, '');
+  assert.deepEqual([...select().options].map(option => option.textContent), ['All channels', '#general', '#ops']);
+  assert.match(host.textContent!, /Every channel/);
+  assert.match(host.querySelector('header p')!.textContent!, /across this project/);
+  await act(async () => { select().value = 'ops'; select().dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event); });
+  assert.deepEqual(picked, ['ops'], 'the view asks for the channel; the route holds it');
+  await render('ops');
+  assert.equal(select().value, 'ops');
+  assert.match(host.textContent!, /Only ops/);
+  assert.doesNotMatch(host.textContent!, /Every channel/);
+  assert.equal(host.querySelector('header p')!.textContent, 'Jobs and work in #ops.');
+  await act(async () => { select().value = ''; select().dispatchEvent(new window.Event('change', { bubbles: true }) as unknown as Event); });
+  assert.deepEqual(picked, ['ops', null]);
+  // All tasks spans every project: no channel filter there.
+  await render('ops', null);
+  assert.equal(host.querySelector('.task-channel-filter'), null);
+  assert.deepEqual(scopes, [['alpha', null], ['alpha', 'ops'], [null, null]]);
+});
+
 test('HTTP methods and bodies match task list, detail and control routes', async t => {
   const calls: Array<{ url: string; method: string; body: unknown }> = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {
@@ -219,12 +263,14 @@ test('HTTP methods and bodies match task list, detail and control routes', async
   });
   await api.tasks('all', 'opaque/cursor');
   await api.tasks(null);
+  await api.tasks('alpha', 'next', 'ops room');
   await api.task('task-1');
   await api.controlTask('task-1', { requestId: '8b9e794d-9dfa-42af-ae67-6d84f7c29119', expectedRevision: 2,
     action: { type: 'pause', mode: 'hard' } });
   assert.deepEqual(calls, [
     { url: '/api/ui/tasks?project=all&cursor=opaque%2Fcursor', method: 'GET', body: null },
     { url: '/api/ui/tasks', method: 'GET', body: null },
+    { url: '/api/ui/tasks?project=alpha&channel=ops+room&cursor=next', method: 'GET', body: null },
     { url: '/api/ui/tasks/task-1', method: 'GET', body: null },
     { url: '/api/ui/tasks/task-1/control', method: 'POST', body: {
       requestId: '8b9e794d-9dfa-42af-ae67-6d84f7c29119', expectedRevision: 2, action: { type: 'pause', mode: 'hard' } } },

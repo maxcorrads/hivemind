@@ -3,7 +3,8 @@ import { test } from "node:test";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, Project } from "../src/shared/types.ts";
 import { noticeFor } from "./desktop-notifications.ts";
-import { agentStatusLine, attentionTotal, documentTitle, projectAttention, projectInitials, switcherItems } from "./nav-model.ts";
+import { agentStatusLine, attentionTotal, documentTitle, projectAttention, projectInitials, projectLanding, projectTasks, saveProjectView, saveTaskChannel,
+  switcherItems } from "./nav-model.ts";
 
 const project = (slug: string, name = slug): Project => ({ id: `p-${slug}`, slug, name, worktree: null, createdAt: 0 });
 const channel = (id: string, name: string, slug: string, type: Channel["type"] = "public", memberIds: string[] = []): Channel =>
@@ -87,4 +88,24 @@ test("desktop notices cover mentions and Human DMs only, and leave question sets
   assert.equal(asked({ channelId: "dm-ada" }), null);
   assert.equal(notice("message", message({ recipientIds: ["human"], body: "Answer when you can" }))?.title, "Ada in #general",
     "a plain message to Human is still a notice");
+});
+
+test("a project's Tasks entry opens the channel filter last shown there, per project", t => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => { store.set(key, value); } } });
+  t.after(() => { Reflect.deleteProperty(globalThis, "localStorage"); });
+  assert.deepEqual(projectTasks("alpha"), { kind: "tasks", project: "alpha" }, "All channels until a channel is picked");
+  saveTaskChannel("alpha", "ops");
+  saveTaskChannel("beta", "general");
+  assert.deepEqual(projectTasks("alpha"), { kind: "tasks", project: "alpha", channel: "ops" });
+  assert.deepEqual(projectTasks("beta"), { kind: "tasks", project: "beta", channel: "general" });
+  saveTaskChannel("alpha", null);
+  assert.deepEqual(projectTasks("alpha"), { kind: "tasks", project: "alpha" });
+  assert.deepEqual(projectTasks("beta"), { kind: "tasks", project: "beta", channel: "general" });
+  store.set("hivemind-task-channels", "{broken");
+  assert.deepEqual(projectTasks("beta"), { kind: "tasks", project: "beta" });
+  // A project's last view keeps its filter too.
+  saveProjectView("alpha", { kind: "tasks", project: "alpha", channel: "ops" });
+  assert.deepEqual(projectLanding("alpha", { channels: [] }), { kind: "tasks", project: "alpha", channel: "ops" });
 });

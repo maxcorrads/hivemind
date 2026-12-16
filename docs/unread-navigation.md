@@ -48,7 +48,7 @@ The split navigation/badge buttons retain the active page's accessibility marker
 and work in both the project sidebar and the mobile DM list. The existing
 "New messages" divider, message grouping, long-press toolbar, system rows and
 archived-channel disclosure remain intact.
-A jump also reveals Messages when Tasks was selected,
+A jump also reveals Messages when a DM's Terminal tab was selected,
 without discarding the composer's draft. That tab remains selectable afterwards.
 
 Archived channels do not count. Their unread messages leave the per-channel

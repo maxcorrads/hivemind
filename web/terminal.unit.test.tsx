@@ -4,6 +4,7 @@ import { after, afterEach, beforeEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement, type ReactNode } from "react";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
+import type { UnreadTarget } from "./api.ts";
 import type { NativeMessage, TerminalSessionInfo } from "./native-bridge.ts";
 import type { ScreenFactory, TerminalScreen } from "./TerminalView.tsx";
 
@@ -1001,15 +1002,16 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   const dm: Channel = { id: "dm1", name: "Atlas", type: "dm", topic: null, createdBy: "human", createdAt: 0, memberIds: ["human", "a1"],
     projectId: "p1", project: "acme" };
   const ref = <T,>(current: T) => ({ current });
+  let unreadTarget: UnreadTarget | null = null;
   const render = () => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} projectAgents={[human, atlas]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
     threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
-    onInvite={() => {}}
+    onInvite={() => {}} unreadTarget={unreadTarget}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={() => {}} onBack={() => {}} />;
   const tabs = (host: HTMLElement) => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);
 
   const browser = await mount(render);
-  assert.deepEqual(tabs(browser.host as unknown as HTMLElement), ["Messages", "Tasks"]);
+  assert.deepEqual(tabs(browser.host as unknown as HTMLElement), [], "a channel shows its messages, with no tabs");
   browser.unmount();
 
   installBridge();
@@ -1017,9 +1019,11 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   const host = view.host as unknown as HTMLElement;
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [] });
-  assert.deepEqual(tabs(host), ["Messages", "Tasks"], "no running session, no tab");
+  assert.deepEqual(tabs(host), [], "no running session, no tab");
+  assert.equal(host.querySelector("#channel-panel-messages")?.getAttribute("role"), null, "no tabs, no tab panel");
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas")] });
-  assert.deepEqual(tabs(host), ["Messages", "Tasks", "Terminal"]);
+  assert.deepEqual(tabs(host), ["Messages", "Terminal"]);
+  assert.equal(host.querySelector("#channel-panel-messages")?.getAttribute("role"), "tabpanel");
   const terminalTab = Array.from(host.querySelectorAll("[role=tab]")).find(tab => tab.textContent === "Terminal") as unknown as HTMLButtonElement;
   await act(async () => { terminalTab.click(); });
   assert.equal(terminalTab.getAttribute("aria-selected"), "true");
@@ -1028,12 +1032,21 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
 
   // A broker reconnecting (sessions not known for a moment) keeps the tab and its terminal.
   await fromApp({ type: "terminal-status", tmux: "unknown", broker: "connecting" });
-  assert.deepEqual(tabs(host), ["Messages", "Tasks", "Terminal"], "the list is only unknown");
+  assert.deepEqual(tabs(host), ["Messages", "Terminal"], "the list is only unknown");
   assert.ok(host.querySelector("#channel-panel-terminal .term"));
   await fromApp(connected);
 
+  // A jump to this DM's last unread message reveals Messages; Terminal stays selectable.
+  unreadTarget = { channelId: "dm1", threadId: null, seq: 5 };
+  await view.rerender();
+  assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, false);
+  assert.equal(host.querySelector("#channel-panel-terminal"), null);
+  await act(async () => { (Array.from(host.querySelectorAll("[role=tab]")).find(tab => tab.textContent === "Terminal") as unknown as HTMLButtonElement).click(); });
+  assert.ok(host.querySelector("#channel-panel-terminal"));
+  assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, true);
+
   await fromApp({ type: "sessions", items: [] });
-  assert.deepEqual(tabs(host), ["Messages", "Tasks"], "the session ended");
+  assert.deepEqual(tabs(host), [], "the session ended");
   assert.equal(host.querySelector("#channel-panel-terminal"), null);
 });
 

@@ -140,12 +140,12 @@ test("a DM with an unlabelled agent has a Terminal tab for its recorded session,
   const tabs = () => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { project: "other", agent: "Atlas" })] });
-  assert.deepEqual(tabs(), ["Messages", "Tasks"], "another project's session is not Atlas's");
+  assert.deepEqual(tabs(), [], "another project's session is not Atlas's");
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { agent: "Atlas" })] });
-  assert.deepEqual(tabs(), ["Messages", "Tasks", "Terminal"]);
+  assert.deepEqual(tabs(), ["Messages", "Terminal"]);
   await fromApp({ type: "terminal-status", tmux: "unknown", broker: "connecting" });
-  assert.deepEqual(tabs(), ["Messages", "Tasks", "Terminal"], "the list is only unknown");
+  assert.deepEqual(tabs(), ["Messages", "Terminal"], "the list is only unknown");
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { agent: "Atlas" }), session("hm-acme-atlas-2", { agent: "Atlas" })] });
-  assert.deepEqual(tabs(), ["Messages", "Tasks"], "two sessions for Atlas: ambiguous");
+  assert.deepEqual(tabs(), [], "two sessions for Atlas: ambiguous");
 });

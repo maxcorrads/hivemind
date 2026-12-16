@@ -19,6 +19,10 @@ test("parseHash defaults to #general and reads every route", () => {
   assert.deepEqual(parseHash("#/tasks"), { kind: "tasks", project: null });
   assert.deepEqual(parseHash("#/tasks/all"), { kind: "tasks", project: "all" });
   assert.deepEqual(parseHash("#/tasks/a%20b"), { kind: "tasks", project: "a b" });
+  assert.deepEqual(parseHash("#/tasks/alpha/c/ch%201"), { kind: "tasks", project: "alpha", channel: "ch 1" });
+  assert.deepEqual(parseHash("#/tasks/alpha/c"), { kind: "tasks", project: "alpha" });
+  // The removed channel Tasks tab: its old links open the project's Tasks view filtered to the channel.
+  assert.deepEqual(parseHash("#/c/ch%201/tasks"), { kind: "tasks", project: "", channel: "ch 1" });
   // The removed Decisions view: old links land on the project's For you.
   assert.deepEqual(parseHash("#/decisions/alpha"), { kind: "inbox", project: "alpha", box: "unread" });
   assert.deepEqual(parseHash("#/decisions"), { kind: "inbox", project: "", box: "unread" });
@@ -38,6 +42,7 @@ test("hashFor round-trips through parseHash", () => {
     { kind: "tasks", project: "a b" },
     { kind: "tasks", project: "all" },
     { kind: "tasks", project: null },
+    { kind: "tasks", project: "a b", channel: "ch/1" },
     { kind: "home", project: "a b" },
     { kind: "dms", project: "alpha" },
     { kind: "channel", id: "ch/1", thread: undefined },
@@ -47,6 +52,7 @@ test("hashFor round-trips through parseHash", () => {
   assert.equal(hashFor({ kind: "home", project: "" }), "/home");
   assert.equal(hashFor({ kind: "inbox", project: "alpha" }), "/inbox/alpha");
   assert.equal(hashFor({ kind: "channel", id: "ch", thread: null }), "/c/ch");
+  assert.equal(hashFor({ kind: "tasks", project: null, channel: "ch" }), "/tasks", "a channel filters a project's tasks only");
 });
 
 test("repairSel keeps valid selections and falls back to the first project", () => {
@@ -61,6 +67,17 @@ test("repairSel keeps valid selections and falls back to the first project", () 
   assert.deepEqual(repairSel({ kind: "dms", project: "gone" }, snap), { kind: "dms", project: "alpha" });
   assert.equal(repairSel({ kind: "dms", project: "beta" }, snap), null);
   assert.deepEqual(repairSel({ kind: "channel", id: "gone" }, snap), { kind: "inbox", project: "alpha" });
+});
+
+test("repairSel moves a channel's task filter to the channel's project and lifts it once the channel is gone", () => {
+  const snap = { projects: [project("alpha"), project("beta")], channels: [channel("general"), channel("ops", "beta")] };
+  assert.equal(repairSel({ kind: "tasks", project: "beta", channel: "ops" }, snap), null);
+  assert.deepEqual(repairSel({ kind: "tasks", project: "", channel: "ops" }, snap), { kind: "tasks", project: "beta", channel: "ops" },
+    "an old channel tasks link finds its project");
+  assert.deepEqual(repairSel({ kind: "tasks", project: "alpha", channel: "ops" }, snap), { kind: "tasks", project: "beta", channel: "ops" });
+  assert.deepEqual(repairSel({ kind: "tasks", project: "beta", channel: "gone" }, snap), { kind: "tasks", project: "beta" });
+  assert.deepEqual(repairSel({ kind: "tasks", project: "", channel: "gone" }, snap, "beta"), { kind: "tasks", project: "beta" });
+  assert.deepEqual(repairSel({ kind: "tasks", project: "", channel: "gone" }, { projects: [], channels: [] }), { kind: "tasks", project: "" });
 });
 
 test("repairSel prefers the project last shown in this browser while it exists", () => {

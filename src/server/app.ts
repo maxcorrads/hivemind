@@ -163,10 +163,15 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     c.req.query('limit') ? Number(c.req.query('limit')) : undefined)));
   ui.post('/agents/:id/runtime-event', async c => c.json({ event: hive.management.runtimeEvent(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw)) }));
-  ui.get('/tasks', c => c.json(hive.taskViews.list(hive.identity.getAgent('human'), {
-    projectId: c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined,
-    cursor: c.req.query('cursor'), limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
-  })));
+  ui.get('/tasks', c => {
+    const projectId = c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined;
+    // The project Tasks view's channel filter: a channel id or name, looked up in the project when one is given.
+    const channel = c.req.query('channel');
+    return c.json(hive.taskViews.list(hive.identity.getAgent('human'), {
+      projectId, channelId: channel ? hive.channels.getChannel(channel, projectId).id : undefined,
+      cursor: c.req.query('cursor'), limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+    }));
+  });
   ui.get('/tasks/:id', c => c.json({ item: hive.taskViews.get(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/jobs', c => c.json({ jobs: hive.jobs.list(hive.identity.getAgent('human'),
     c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined) }));

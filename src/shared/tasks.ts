@@ -169,7 +169,7 @@ export type AgentWork = {
   /** Submitted results waiting for this agent's review. */
   toReview: number;
 };
-/** One row of a channel's task list (the Human UI Tasks tab); the thread holds the full snapshot. */
+/** One row of a channel's task list (the Human UI counts a DM's open tasks with it); the thread holds the full snapshot. */
 export type TaskSummary = Pick<TaskSnapshot, 'id' | 'channelId' | 'state' | 'workerName' | 'assignerName' | 'revision' | 'updatedAt'> & {
   objective: string;
 };

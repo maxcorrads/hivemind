@@ -58,7 +58,7 @@ export class TaskStore {
     const agent = this.deps.identity.findAgent(agentId);
     return agent ? agentLabel({ name: agent.name, removedAt: agent.removedAt, archivedAt: agent.archivedAt }) : name;
   }
-  /** The newest 100 tasks of one channel, most recently updated first (Human UI Tasks tab). */
+  /** The newest 100 tasks of one channel, most recently updated first (the Human UI's open-task count in a DM header). */
   listForChannel(actor: Agent, channelRef: string): ChannelTaskPage {
     const channel = this.deps.channels.getChannel(channelRef);
     if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, 'Cannot read this channel');

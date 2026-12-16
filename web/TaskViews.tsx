@@ -1,19 +1,26 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
-import type { AgentTrafficView, Agent, Project } from '../src/shared/types.ts';
+import type { AgentTrafficView, Agent, Channel, Project } from '../src/shared/types.ts';
 import { agentRuntime } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
 import { BackButton } from './MobileNav.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip, TaskStepper } from './TaskCard.tsx';
-import { controlBody, groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
+import { channelFilterOptions, controlBody, groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
 import { useTerminalState } from './use-terminal.ts';
 
 type Pending = { body: TaskControlInput; state: 'sending' | 'unknown'; message: string | null; checked: boolean };
 type Props = {
   project: string | null;
+  /** The channel filter of a project's tasks; null for All channels. */
+  channel?: string | null;
+  /** The project's channels, offered by the channel filter. */
+  channels?: Channel[];
+  /** Marked as archived in the filter. */
+  archivedChannelIds?: string[];
+  onChannel?: (channel: string | null) => void;
   projects: Project[];
   agents: Agent[];
   traffic: Record<string, AgentTrafficView>;
@@ -26,30 +33,39 @@ type Props = {
   onOpenWorker?: (item: TaskOverview) => void;
 };
 
-/** Cross-channel task list. Every card is server-projected, including historical agent/template labels. */
-export function TaskViews({ project, projects, agents, traffic, tick, onProject, onBack, onAll, onOpenThread, onMessageBrain, onOpenWorker }: Props) {
+/**
+ * Cross-channel task list, filtered to one channel on request. Every card is server-projected, including historical
+ * agent/template labels.
+ */
+export function TaskViews({ project, channel = null, channels = [], archivedChannelIds, onChannel, projects, agents, traffic, tick, onProject,
+  onBack, onAll, onOpenThread, onMessageBrain, onOpenWorker }: Props) {
+  // A channel filters a project's tasks only.
+  const filter = project ? channel : null;
+  const scopeKey = JSON.stringify([project, filter]);
   const [page, setPage] = useState<TaskViewsPage | null>(null);
-  const [pageScope, setPageScope] = useState<string | null>(project);
+  const [pageScope, setPageScope] = useState<string>(scopeKey);
   const [loading, setLoading] = useState(true);
   const [olderLoading, setOlderLoading] = useState(false);
   const [error, setError] = useState<{ scope: number; message: string } | null>(null);
   const [pending, setPending] = useState<Record<string, Pending>>({});
   const generation = useRef(0);
   const scopeVersion = useRef(0);
-  const lastScope = useRef(project);
-  if (lastScope.current !== project) { lastScope.current = project; scopeVersion.current++; }
+  const lastScope = useRef(scopeKey);
+  if (lastScope.current !== scopeKey) { lastScope.current = scopeKey; scopeVersion.current++; }
   const terminals = useTerminalState();
   const [terminalSession, setTerminalSession] = useState<string | null>(null);
   const projectName = projects.find(item => item.slug === project)?.name ?? project;
+  const channelOptions = channelFilterOptions(channels, archivedChannelIds);
+  const channelLabel = channelOptions.find(option => option.id === filter)?.label ?? filter;
 
   const load = useCallback(async (cursor: string | null = null) => {
     const scope = scopeVersion.current;
     const ticket = ++generation.current;
     if (cursor) setOlderLoading(true); else setLoading(true);
     try {
-      const result = await api.tasks(project, cursor);
+      const result = await api.tasks(project, cursor, filter);
       if (ticket !== generation.current || scope !== scopeVersion.current) return;
-      setPageScope(project);
+      setPageScope(scopeKey);
       setPage(previous => cursor && previous ? mergeTaskPages(previous, result) : result);
       setError(null);
     } catch (failure) {
@@ -58,7 +74,7 @@ export function TaskViews({ project, projects, agents, traffic, tick, onProject,
     } finally {
       if (ticket === generation.current && scope === scopeVersion.current) { setLoading(false); setOlderLoading(false); }
     }
-  }, [project]);
+  }, [project, filter, scopeKey]);
 
   useEffect(() => {
     setPage(null);
@@ -121,25 +137,33 @@ export function TaskViews({ project, projects, agents, traffic, tick, onProject,
 
   const act = (item: TaskOverview, action: TaskControlInput['action']) =>
     void submit(item.task.id, controlBody(item.task, action, crypto.randomUUID()));
-  const visiblePage = pageScope === project ? page : null;
+  const visiblePage = pageScope === scopeKey ? page : null;
   const visibleError = error?.scope === scopeVersion.current ? error.message : null;
   const groups = visiblePage ? groupTaskViews(visiblePage) : [];
   return <>
     <header className="desk-h task-view-head">
       {project && <BackButton label="Back to project" onBack={onBack} />}
       <div><h1>{project ? `Tasks · ${projectName}` : 'All tasks'}</h1>
-        <p>Jobs and work across {project ? 'this project' : 'all projects'}.</p></div>
+        <p>{filter ? `Jobs and work in ${channelLabel}.` : `Jobs and work across ${project ? 'this project' : 'all projects'}.`}</p></div>
       <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
     </header>
     <div className="stream task-view-stream">
       <nav className="task-scope" aria-label="Task scope">
-        {project ? <button type="button" className="btn" onClick={onAll}>All tasks</button>
-          : projects.map(item => <button type="button" className="btn" key={item.id} onClick={() => onProject(item.slug)}>{item.name}</button>)}
+        {project ? <>
+          <button type="button" className="btn" onClick={onAll}>All tasks</button>
+          {onChannel && <label className="task-channel-filter">Channel
+            <select value={filter ?? ''} onChange={event => onChannel(event.target.value || null)}>
+              <option value="">All channels</option>
+              {channelOptions.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+            </select>
+          </label>}
+        </> : projects.map(item => <button type="button" className="btn" key={item.id} onClick={() => onProject(item.slug)}>{item.name}</button>)}
       </nav>
       {visibleError && <p className="err" role="alert">{visibleError} <button type="button" onClick={() => void load()}>Refresh</button></p>}
-      {(loading || pageScope !== project) && !visiblePage && <p role="status" className="empty">Loading tasks…</p>}
+      {(loading || pageScope !== scopeKey) && !visiblePage && <p role="status" className="empty">Loading tasks…</p>}
       {!loading && !visiblePage && visibleError && <p className="empty">Tasks could not be loaded. Refresh to try again.</p>}
-      {!loading && visiblePage && groups.length === 0 && <p className="empty">No tasks or active jobs in this scope.</p>}
+      {!loading && visiblePage && groups.length === 0 && <p className="empty">
+        {filter ? 'No tasks in this channel yet.' : 'No tasks or active jobs in this scope.'}</p>}
       {groups.map(group => <section className="task-view-group" key={group.job?.id ?? 'ungrouped'}
         aria-label={group.job?.title ?? 'Tasks without a job'}>
         <header className="task-view-group-head">

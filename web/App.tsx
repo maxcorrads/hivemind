@@ -14,7 +14,8 @@ import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
-import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
+import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject, saveTaskChannel,
+  type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
@@ -211,6 +212,11 @@ export function App() {
     if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
   }, [knownProject, selectedProject, sel]);
+  // The channel filter a project's Tasks view shows, while that channel is in the project; its Tasks entry opens it next time.
+  const taskChannel = sel.kind === "tasks" && sel.project && sel.channel &&
+    channels.some(c => c.id === sel.channel && c.project === sel.project) ? sel.channel : null;
+  const shownTaskFilter = sel.kind === "tasks" && sel.project && (taskChannel || !sel.channel) ? sel.project : null;
+  useEffect(() => { if (shownTaskFilter) saveTaskChannel(shownTaskFilter, taskChannel); }, [shownTaskFilter, taskChannel]);
   const attention = snap ? attentionTotal(snap) : 0;
   useEffect(() => { document.title = documentTitle(attention); }, [attention]);
   // The macOS app's menus and Dock badge; inert in a browser.
@@ -319,9 +325,12 @@ export function App() {
             onOlder={search.loadOlderHits}
             onClear={() => search.setQuery("")}
           />
-        ) : sel.kind === "tasks" ? (
+          // An old channel tasks link (project "") shows nothing until repairSel moves it to the channel's project.
+        ) : sel.kind === "tasks" && sel.project === "" ? null : sel.kind === "tasks" ? (
           <TaskViews project={sel.project} projects={projects} agents={snap.agents} traffic={snap.agentTraffic ?? {}}
-            tick={taskTick} onProject={slug => navigate({ kind: 'tasks', project: slug })}
+            channel={taskChannel} channels={channels.filter(c => c.project === sel.project)} archivedChannelIds={snap.archivedChannelIds}
+            onChannel={channel => { if (sel.project) navigate({ kind: 'tasks', project: sel.project, ...(channel ? { channel } : {}) }); }}
+            tick={taskTick} onProject={slug => navigate(projectTasks(slug))}
             onBack={() => navigate({ kind: 'home', project: sel.project ?? selectedProject })}
             onAll={() => navigate({ kind: 'tasks', project: null })}
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}

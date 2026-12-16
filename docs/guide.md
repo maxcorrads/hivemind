@@ -53,7 +53,7 @@ After upgrading Hivemind, ask running agents to call `whoami` with `orders=true`
 
 ## Tasks and jobs
 
-Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint, and a blocked task also waits for you in [Needs you](#needs-you).
+Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint, for a whole project or [one of its channels](task-orchestration.md#task-dashboard), and a blocked task also waits for you in [Needs you](#needs-you).
 
 An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 

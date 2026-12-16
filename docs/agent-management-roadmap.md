@@ -121,7 +121,7 @@ Where the waste is, in code:
 ### Tasks and launching
 
 - Brains split work with `assign_task` (`src/server/tasks.ts`, `src/shared/tasks.ts`), but only to workers Human launched by hand. Task states: `sent`, `delivered`, `accepted`, `blocked`, `result_submitted`, `changes_requested`, `rejected`, `accepted_complete`, `cancelled` (the last only when the worker is removed). There is no pause, no Human cancel and no parent "job" grouping tasks.
-- Tasks are listed only per channel, in the channel's Tasks tab (`web/ChannelDesk.tsx`, `web/TaskCard.tsx`); `agentWork` gives one status line per agent. There is no cross-channel or cross-project task view.
+- Tasks are listed only per channel, in the channel's Tasks tab (`web/ChannelDesk.tsx`, `web/TaskCard.tsx`); `agentWork` gives one status line per agent. There is no cross-channel or cross-project task view. (The Tasks tab was removed later: the project Tasks view of Phase A5 filters by channel.)
 - Only the terminal broker inside Hivemind Server.app can start a terminal. Today it takes requests only from a page in Hivemind.app ([Terminal broker](terminal-broker.md)). The Node server has no terminal API.
 - Hivemind Server.app starts the Node server with a per-start instance secret (`HIVEMIND_INSTANCE_SECRET`, read and deleted by `src/server/instance-proof.ts`; kept by the app in memory and in the `0600` `server.json`). Only Hivemind Server.app and that server know it ([Verifying the server](macos.md#verifying-the-server)).
 - A launch's environment variables and a template's secrets reach a session through a private `0600` file the session reads and deletes (`LaunchSecrets.swift`).
