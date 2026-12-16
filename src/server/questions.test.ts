@@ -5,7 +5,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { QUESTION_LIMITS, type AskHumanInput, type OpenQuestionsPage } from "../shared/questions.ts";
-import type { Agent, AttachmentMeta, Message } from "../shared/types.ts";
+import { WAIT_MAX_BYTES, type Agent, type AttachmentMeta, type Message } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
@@ -273,6 +273,42 @@ test("expand_digest lists as many of a large set's files as fit its budget, coun
   assert.deepEqual(item.recovery, { channel: f.room.id, threadId: asked.id, since: item.seq - 1, limit: 1, meta: false });
   // History, where recovery points, lists them all.
   assert.equal(f.hive.messageQueries.getVisibleMessage(worker, item.seq).attachments!.length, 90);
+});
+
+test("expand_digest bounds the files a set names on its questions and options too, for the largest set an agent may ask", async t => {
+  const f = fixture(t);
+  // Every limit at once: four questions of four options, the longest words, and ten files with the longest names on the
+  // question and on each option. The first question's files are the set's own uploads; the others name them again.
+  const long = (length: number, fill: string) => fill.repeat(length).slice(0, length);
+  const lists: string[][] = [];
+  for (let list = 0; list < 1 + QUESTION_LIMITS.options; list++) {
+    const files: string[] = [];
+    for (let index = 0; index < QUESTION_LIMITS.files; index++)
+      files.push((await upload(f, f.brain.agent, `${list}-${index}-${long(170, "n")}.png`)).id);
+    lists.push(files);
+  }
+  const questions = Array.from({ length: QUESTION_LIMITS.questions }, (_, at) => ({
+    question: long(QUESTION_LIMITS.question, "q"), header: `${long(QUESTION_LIMITS.header - 1, "H")}${at}`, attachmentIds: lists[0]!,
+    options: Array.from({ length: QUESTION_LIMITS.options }, (_, index) => ({ label: `${long(QUESTION_LIMITS.label - 1, "L")}${index}`,
+      description: long(QUESTION_LIMITS.description, "d"), attachmentIds: lists[index + 1]! })) }));
+  const asked = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions });
+  const worker = f.hive.identity.getAgent(f.worker.agent.id);
+  const page = f.hive.messageQueries.expandDigest(worker, { channel: f.room.id, messageIds: [asked.id] });
+  const item = page.messages[0]!;
+  assert.ok(Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: JSON.stringify(page, null, 2) }] })) <= WAIT_MAX_BYTES,
+    "it fits the budget, wrapped as MCP sends it");
+  // None of the message's own files fit beside the set: it counts them and says where to read the whole set.
+  assert.deepEqual([item.attachments, item.attachmentCount], [[], 50]);
+  assert.deepEqual(item.recovery, { channel: f.room.id, threadId: asked.id, since: item.seq - 1, limit: 1, meta: false });
+  // The set keeps every question and option, and the first files it names, in the card's order.
+  const set = item.questionSet!;
+  assert.deepEqual([set.questions.length, set.questions.map(question => question.options.length)], [4, [4, 4, 4, 4]]);
+  const named = set.questions.flatMap(question => [...question.attachments ?? [], ...question.options.flatMap(option => option.attachments ?? [])]);
+  const full = f.hive.messageQueries.getVisibleMessage(worker, item.seq).questionSet!;
+  const all = full.questions.flatMap(question => [...question.attachments ?? [], ...question.options.flatMap(option => option.attachments ?? [])]);
+  assert.equal(all.length, 200, "history names all of them");
+  assert.ok(named.length > 0 && named.length < all.length, `${named.length} named files fit`);
+  assert.deepEqual(named, all.slice(0, named.length));
 });
 
 test("a task thread moved to another channel takes only the files posted in it, and a card loaded before the move cannot answer", async t => {

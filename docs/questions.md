@@ -125,6 +125,9 @@ they were named, with what `fetch_file` needs: `[{ "id": "…", "name": "cards.p
 A question or an option without files has no `attachments`. The set's message itself lists the agent's uploads it
 took, in the card's order. `expand_digest` lists every file of a message that fits its 64 KiB; when they do not all
 fit, it lists the first ones, `attachmentCount` says how many there are and `recovery` reads them all from history.
+When the files the set names on its questions and options do not fit either, with none of the message's own listed,
+those lists keep their first files in the card's order (each question's, then its options') and drop the rest;
+`recovery` reads the whole set.
 
 **Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
 composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question

@@ -1,6 +1,7 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
 import { digestExpansionSchema } from "../../shared/digest.ts";
+import type { QuestionSetView } from "../../shared/questions.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
@@ -284,13 +285,23 @@ export class MessageQueries implements MessageReader {
         // the rest (history lists every file).
         const shown = (count: number): Message => ({ ...full, attachments: files.slice(0, count), attachmentCount: files.length,
           recovery: { channel: ch.id, threadId: full.threadId ?? full.id, since: full.seq - 1, limit: 1, meta: false } });
-        if (!fits(shown(0))) throw tooLarge();
-        let low = 0, high = files.length - 1;
-        while (low < high) {
-          const middle = Math.ceil((low + high) / 2);
-          if (fits(shown(middle))) low = middle; else high = middle - 1;
-        }
-        message = shown(low);
+        /** The most of `count` (all of them not fitting) for which `fits(make(n))`, or null when not even none fits. */
+        const most = (count: number, make: (n: number) => Message): Message | null => {
+          if (!fits(make(0))) return null;
+          let low = 0, high = count - 1;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (fits(make(middle))) low = middle; else high = middle - 1;
+          }
+          return make(low);
+        };
+        // A question set names files on its questions and options too (and Human's answer has its own): with none of
+        // the message's own listed, those lists are cut the same way, in the card's order.
+        const set = full.questionSet, named = set ? setFileCount(set) : 0;
+        const bounded = most(files.length, shown)
+          ?? (set && named ? most(named, count => ({ ...shown(0), questionSet: setWithFiles(set, count) })) : null);
+        if (!bounded) throw tooLarge();
+        message = bounded;
       }
       messages.push(message);
       if (messages.length === 8) break;
@@ -478,4 +489,33 @@ export class MessageQueries implements MessageReader {
     ) as { n: number };
     return row.n;
   }
+}
+
+/** How many file entries a question set lists: on its questions and options, and in Human's answer. */
+function setFileCount(set: QuestionSetView): number {
+  return set.questions.reduce((sum, question) => sum + (question.attachments?.length ?? 0)
+    + question.options.reduce((total, option) => total + (option.attachments?.length ?? 0), 0), 0) + (set.answerAttachments?.length ?? 0);
+}
+
+/**
+ * `set` with only its first `count` file entries, in the card's order: each question's, then its options', then Human's
+ * answer's. A list cut to nothing is left out, as a question or option without files has none.
+ */
+function setWithFiles(set: QuestionSetView, count: number): QuestionSetView {
+  let left = count;
+  const take = (files: AttachmentMeta[] | undefined) => {
+    const kept = (files ?? []).slice(0, left);
+    left -= kept.length;
+    return kept;
+  };
+  const questions = set.questions.map(({ attachments, options, ...question }) => {
+    const own = take(attachments);
+    return { ...question, ...(own.length ? { attachments: own } : {}), options: options.map(({ attachments: files, ...option }) => {
+      const kept = take(files);
+      return { ...option, ...(kept.length ? { attachments: kept } : {}) };
+    }) };
+  });
+  const { answerAttachments, ...rest } = set;
+  const answer = take(answerAttachments);
+  return { ...rest, questions, ...(answer.length ? { answerAttachments: answer } : {}) };
 }
