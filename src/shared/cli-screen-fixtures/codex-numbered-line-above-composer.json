@@ -1,0 +1,19 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "menu.above-composer"
+  },
+  "fixture": 1,
+  "note": "A numbered line of the transcript (\"› 1. …\") above Codex's idle composer and its footer: not a prompt to report, and Wake up types nothing.",
+  "patterns": 2,
+  "screen": [
+    "› 1. fix the build",
+    "",
+    "• Ran npm test",
+    "  └ 42 passed",
+    "",
+    "› Ask Codex to do anything",
+    "",
+    "  100% context left · ? for shortcuts"
+  ]
+}

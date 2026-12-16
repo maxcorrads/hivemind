@@ -696,6 +696,27 @@ struct RemoteHostLaunchTests {
     #expect(r.read(r.state + "/typed-hm-acme-atlas") == "Hivemind: wake up; read your mail")
   }
 
+  @Test func aPromptCheckOfAHostSessionReadsItsPaneThereAndTypesNothing() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    try r.seed(["hm-acme-atlas|1700000000|0|0|acme|Atlas"])
+    await r.h.start()
+    let expect = BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000)
+    try Data("Would you like to run the following command?\n\n  $ make deploy\n\n› 1. Yes, proceed (y)\n  2. No (esc)\n".utf8)
+      .write(to: URL(fileURLWithPath: r.state + "/screen"))
+    #expect(await r.h.broker.checkPrompt(atlas, expect: expect)
+            == .prompt(text: "Would you like to run the following command?\n$ make deploy\n› 1. Yes, proceed (y)\n2. No (esc)",
+                       rule: "prompt.would-you-like"))
+    #expect(r.h.logs.contains { $0.hasPrefix("[broker] prompt check of hm-acme-atlas on Build Mac: prompt (rule prompt.would-you-like") })
+    #expect(r.h.tmux.calls("display-message").isEmpty, "never on this Mac")
+    #expect(r.read(r.state + "/typed-hm-acme-atlas") == nil && r.read(r.state + "/returns-hm-acme-atlas") == nil, "nothing typed")
+    // Another session took the name since: not the one asked about.
+    try FileManager.default.removeItem(atPath: r.state + "/screen")
+    r.h.scheduler.clock = r.h.scheduler.clock.addingTimeInterval(PromptCheck.minInterval)
+    #expect(await r.h.broker.checkPrompt(atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_099_000))
+            == .unknown(rule: "session.changed"))
+  }
+
   @Test func whenAHostCannotBeListedNowItsLastListNeverVouchesForAWakeOrAnExactStop() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }

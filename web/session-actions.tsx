@@ -23,6 +23,8 @@ export const disconnectedPresence: Presence = agent => [agent.online, agent.last
 /** An agent that is not listening is online, and heard from every few minutes: whether it is still online and stalled. */
 export const stalledPresence: Presence = agent => [agent.online, agent.activity?.state ?? null, agent.terminalSession ?? null];
 /** The agent panel: the session the agent reported. */
+/** An agent waiting at a prompt: whether it is still online, in the same session (its activity may change with time alone). */
+export const promptPresence: Presence = agent => [agent.online, agent.terminalSession ?? null];
 export const panelPresence: Presence = agent => [agent.terminalSession ?? null];
 
 /** A task-bound worker (made from a worker template): its session ends with the worker, not on its own. */
@@ -62,10 +64,12 @@ export const sessionKey = (agent: Pick<Agent, "id">, session: ActionSession | nu
  * needs the broker to list that exact session running, and no other live session of its name.
  *
  * `onResume` gets the host to resume on: the session's (null for this Mac), or undefined without a session, so Launch
- * agent uses where the agent last ran.
+ * agent uses where the agent last ran. `stillWaiting`, when given, asks the server right before a stop whether what the
+ * card is about still holds (a reason when not): then nothing is stopped.
  */
 export function useSessionActions(agent: Agent, agents: Agent[], session: ActionSession | null, presence: Presence,
-  onResume: (agent: Agent, host: string | null | undefined) => void, onStopped?: (message: string) => void) {
+  onResume: (agent: Agent, host: string | null | undefined) => void, onStopped?: (message: string) => void,
+  stillWaiting?: () => Promise<string | null>) {
   const terminals = useTerminalState();
   const expected: ExpectedSession | null = session && session.createdAt !== null
     ? { name: session.name, host: session.host?.id ?? null, createdAt: session.createdAt } : null;
@@ -123,6 +127,9 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     const hub = terminalHub();
     if (!hub || !session || !expected) throw new Error("The native terminal broker is unavailable.");
     try { await api.agentRuntimeEvent(agent.id, "stop_requested", session.name); } catch { /* the stop still runs */ }
+    // Right before the kill: what the card is about still holds on the server (an answered prompt, #465).
+    const reason = stillWaiting ? await stillWaiting() : null;
+    if (reason) throw new Error(`${reason}; nothing was stopped`);
     recheck(hub, confirmed, "stopped");
     await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }

@@ -1,0 +1,16 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "composer.box"
+  },
+  "fixture": 1,
+  "note": "Claude Code's input box between its rules, with no footer below.",
+  "patterns": 1,
+  "screen": [
+    "⏺ Done.",
+    "",
+    "────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────"
+  ]
+}

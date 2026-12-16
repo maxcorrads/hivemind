@@ -1,0 +1,24 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.do-you-want",
+    "text": "Bash command\nnpm publish\nDo you want to proceed?\n❯ 1. Yes\n2. Yes, and don't ask again for npm commands\n3. No, and tell Claude what to do differently (esc)"
+  },
+  "fixture": 1,
+  "note": "Claude Code asks permission to run a command.",
+  "patterns": 1,
+  "screen": [
+    "⏺ I will publish the package now.",
+    "",
+    "╭──────────────────────────────────────────────────────────╮",
+    "│ Bash command                                             │",
+    "│                                                          │",
+    "│   npm publish                                            │",
+    "│                                                          │",
+    "│ Do you want to proceed?                                  │",
+    "│ ❯ 1. Yes                                                 │",
+    "│   2. Yes, and don't ask again for npm commands           │",
+    "│   3. No, and tell Claude what to do differently (esc)    │",
+    "╰──────────────────────────────────────────────────────────╯"
+  ]
+}

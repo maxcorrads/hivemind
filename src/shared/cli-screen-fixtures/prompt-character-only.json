@@ -1,0 +1,12 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "composer.unrecognized"
+  },
+  "fixture": 1,
+  "note": "A prompt character with neither a footer nor rules.",
+  "patterns": 1,
+  "screen": [
+    "> "
+  ]
+}

@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
+import { promptHookCommand, withPromptHook } from "../client/claude-settings.ts";
 import { childEnv } from "../test-support/child-process.ts";
 import { remoteHivemindCli, REMOTE_SUPPORT_FOLDER } from "./hosts.ts";
 import { buildLaunchBlock, buildLaunchCommand, buildLaunchPrompt, codexNotifyOverride, shSingleQuote, type LaunchInput } from "./launch-prompt.ts";
@@ -195,7 +196,7 @@ test("Claude starts with the one settings file Hivemind's CLI wrote, tap or not,
     .startsWith(`hivemind_claude_settings="$(hivemind claude-settings full)" && HIVEMIND_ROLE='worker' claude --settings "$hivemind_claude_settings" '`));
 });
 
-test("the launch's own command writes a private settings file with the profile and the tap, which Claude then gets", { timeout: 60_000 }, t => {
+test("the launch's own command writes a private settings file with the profile, the tap and the prompt hook, which Claude then gets", { timeout: 60_000 }, t => {
   const dir = temp(t);
   const home = path.join(dir, "clients");
   const tap = path.join(dir, "tap settings.json");
@@ -213,9 +214,12 @@ test("the launch's own command writes a private settings file with the profile a
     assert.equal(path.dirname(file!), path.join(home, "claude-settings"));
     assert.equal(statSync(file!).mode & 0o777, 0o600);
     assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
+    // Hivemind's Stop hook and its prompt hook, which run the same CLI (docs/agent-connection.md#claude-code-the-stop-hook,
+    // docs/needs-you.md#waiting-at-its-terminal).
     const written = JSON.parse(readFileSync(file!, "utf8")) as { hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> } };
     assert.deepEqual(written, { statusLine: { type: "command", command: "/bin/sh tap status" }, permissions: claudePermissions(profile),
-      hooks: { Stop: [{ hooks: [{ type: "command", command: written.hooks.Stop[0]!.hooks[0]!.command, timeout: 30 }] }] } });
+      hooks: { Stop: [{ hooks: [{ type: "command", command: written.hooks.Stop[0]!.hooks[0]!.command, timeout: 30 }] }],
+        ...withPromptHook({}, promptHookCommand()).hooks as object } });
     assert.match(written.hooks.Stop[0]!.hooks[0]!.command, / 'claude-stop-hook'$/, "and Hivemind's Stop hook");
   }
 });

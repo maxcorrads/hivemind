@@ -9,7 +9,7 @@ import { API_JSON_BYTES, integerArgument,
 import { taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
-import { needsYouSettingsSchema } from "../shared/needs-you.ts";
+import { needsYouSettingsSchema, promptReportSchema } from "../shared/needs-you.ts";
 import { rereadRequestSchema } from "../shared/authorization.ts";
 import { wakeUpRecordSchema } from "../shared/supervision.ts";
 import { uiUsageBatchSchema } from "../shared/ui-usage.ts";
@@ -62,6 +62,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
   if (path === "/api/ui/needs-you/wake-ups" && method === "POST") return wakeUpRecordSchema;
   if (path === "/api/ui/usage" && method === "POST") return uiUsageBatchSchema;
+  if (path === "/api/agent/prompt" && method === "POST") return promptReportSchema;
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules\/reread$/.test(path) && method === "POST") return rereadRequestSchema;
   if (path.endsWith('/api/agent/join')) return join;

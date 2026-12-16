@@ -1,0 +1,17 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "footer.shortcuts"
+  },
+  "fixture": 1,
+  "note": "Claude Code waits at its input box, between two rules, with its footer.",
+  "patterns": 1,
+  "screen": [
+    "⏺ The tests pass.",
+    "",
+    "────────────────────────────────────────────────────────────",
+    "> Try \"write a test for <filepath>\"",
+    "────────────────────────────────────────────────────────────",
+    "  ? for shortcuts"
+  ]
+}

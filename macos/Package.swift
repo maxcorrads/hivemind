@@ -12,7 +12,9 @@ let package = Package(
     .executable(name: "HivemindServer", targets: ["HivemindServerApp"]),
   ],
   targets: [
-    .target(name: "HivemindKit"),
+    // The CLI screen patterns live in src/shared (Resources/cli-screen-patterns.json links there), embedded in the
+    // code so the apps need no resource bundle (CLIScreenPatterns.swift).
+    .target(name: "HivemindKit", resources: [.embedInCode("Resources/cli-screen-patterns.json")]),
     .executableTarget(name: "HivemindApp", dependencies: ["HivemindKit"]),
     .executableTarget(name: "HivemindServerApp", dependencies: ["HivemindKit"]),
     .testTarget(name: "HivemindKitTests", dependencies: ["HivemindKit"]),

@@ -160,6 +160,8 @@ public final class TerminalBroker {
   var cloning: Set<String> = []
   /// Needs you's wakes: the requests seen, and the sessions being woken now (WakeLedger).
   var wakes = WakeLedger()
+  /// Needs you's prompt checks: when each session was last read (PromptCheckLedger).
+  var promptChecks = PromptCheckLedger()
 
   public init(token: BrokerToken, configPath: String, dependencies: Dependencies) {
     self.token = token
@@ -1197,7 +1199,8 @@ public final class BrokerConnection {
       session: session, wake: wake, tmux: tmux, place: place, run: run,
       pause: { if pause > 0 { try? await Task.sleep(for: .milliseconds(Int(pause * 1000))) } },
       now: { [weak broker] in broker?.deps.scheduler.now() ?? Date() },
-      buffer: "hivemind-wake-\(wake.token)")
+      buffer: "hivemind-wake-\(wake.token)",
+      log: { [weak broker] line in broker?.deps.log(line) })
     switch await procedure.perform() {
     case .refused(let why):
       refuse(why)
