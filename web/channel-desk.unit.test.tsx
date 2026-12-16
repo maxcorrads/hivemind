@@ -5,8 +5,8 @@ import { act, createElement, useState } from "react";
 import type { Agent, Channel, Message } from "../src/shared/types.ts";
 import type { ChannelPayload } from "./api.ts";
 
-// The channel desk on its own, against a stubbed API: where Mark unread puts the "New messages" divider, and which shown
-// roots it asks about after a task or job event.
+// The channel desk on its own, against a stubbed API: where Mark unread puts the "New messages" divider, which shown
+// roots it asks about after a task or job event, and a DM header's open-task count.
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, localStorage: window.localStorage, CustomEvent: window.CustomEvent,
@@ -23,6 +23,7 @@ const agent = (name: string, patch: Partial<Agent> = {}): Agent =>
 const human = agent("Human", { role: "human", projectId: null, project: null }), atlas = agent("Atlas");
 const room: Channel = { id: "c1", name: "build", type: "public", topic: null, createdBy: "human", createdAt: 0, memberIds: ["human", "atlas"],
   projectId: "p1", project: "acme" };
+const dm: Channel = { ...room, id: "dm1", name: "Atlas", type: "dm" };
 const message = (seq: number, channelId = room.id): Message => ({ id: `m${seq}`, seq, channelId, threadId: null, authorId: "atlas",
   authorName: "Atlas", authorRole: "brain", body: `Message ${seq}`, kind: "chat", control: null, mentions: [], createdAt: 1_780_000_000_000 + seq });
 const payload = (channel: Channel, count: number): ChannelPayload => ({ channel, threadId: null,
@@ -120,4 +121,29 @@ test("a task or job event asks about every shown root, in batches the server tak
   await act(async () => controls.set({ settledTick: 2 }));
   assert.ok(signals.slice(0, 3).every(signal => signal.aborted));
   await settle();
+});
+
+test("a DM header drops its open-task count when it cannot be read again, not when a newer request replaced it", async () => {
+  let answer: () => Promise<{ items: []; hasMore: false; open: number }> = async () => ({ items: [], hasMore: false, open: 1 });
+  stub("channelTasks", (async () => answer()) as unknown as typeof api.channelTasks);
+  const { host, controls } = await mountDesk(dm, 1, async () => null);
+  const count = () => host.querySelector("button.dm-tasks")?.textContent ?? null;
+  await settle();
+  assert.equal(count(), "1 open task");
+  // The last task closed, and the refresh fails: the header must not keep advertising it.
+  answer = async () => { throw new Error("Server unavailable"); };
+  await act(async () => controls.set({ channelTick: 1 }));
+  await settle();
+  assert.equal(count(), null);
+  // A request a newer one replaced (aborted) leaves the newer answer alone.
+  const slow = deferred<{ items: []; hasMore: false; open: number }>();
+  answer = () => slow.promise;
+  await act(async () => controls.set({ channelTick: 2 }));
+  answer = async () => ({ items: [], hasMore: false, open: 2 });
+  await act(async () => controls.set({ channelTick: 3 }));
+  await settle();
+  assert.equal(count(), "2 open tasks");
+  await act(async () => slow.reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+  await settle();
+  assert.equal(count(), "2 open tasks");
 });
