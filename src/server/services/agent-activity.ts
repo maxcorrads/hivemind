@@ -28,6 +28,8 @@ type Observation = {
   lastIdleWaitAt: number | null;
   lastWorkAt: number | null;
   lastProgressAt: number | null;
+  /** The last time it listened: a wait admitted, or one that ended with its mail. Any other request is not listening. */
+  lastListenAt: number | null;
   queueSince: number | null;
   queued: number;
   current: AgentActivity | null;
@@ -52,7 +54,7 @@ export class AgentActivityService {
     let value = this.observations.get(id);
     if (!value) {
       value = { nextWaitToken: 0, activeWaitToken: null, superseded: false,
-        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null,
+        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, lastListenAt: null,
         queueSince: null, queued: 0, current: null, lastLoggedState: null, publishedWorkAt: null, publishedAt: null };
       this.observations.set(id, value);
     }
@@ -66,6 +68,7 @@ export class AgentActivityService {
     entry.activeWaitToken = token;
     entry.superseded = false;
     entry.lastProgressAt = at;
+    entry.lastListenAt = at;
     this.refresh(id, at);
     return token;
   }
@@ -77,7 +80,7 @@ export class AgentActivityService {
     if (reason === "superseded") entry.superseded = true;
     if (reason === "mail" || reason === "idle") {
       entry.lastProgressAt = at;
-      if (reason === "mail") { entry.lastWorkAt = at; entry.lastIdleWaitAt = null; }
+      if (reason === "mail") { entry.lastWorkAt = at; entry.lastIdleWaitAt = null; entry.lastListenAt = at; }
       else entry.lastIdleWaitAt = at;
     }
     this.refresh(id, at, undefined, reason === "mail" && this.activeNews(entry, at));
@@ -153,6 +156,17 @@ export class AgentActivityService {
     const current = entry.current;
     return { since: current?.state === next.state && current.hint === next.hint ? current.since : at, queued: entry.queued,
       quietSince: Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity) };
+  }
+
+  /**
+   * Whether `agent` listened since `since`, or has nothing left to listen for: a wait in flight or admitted since then,
+   * or no mail queued (read or withdrawn). Another request (reading its identity, posting) leaves an agent that is not
+   * listening off Needs you as `working`, but it has not listened (supervision statistics, docs/supervision.md).
+   */
+  listenedSince(agent: Agent, since: number): boolean {
+    const entry = this.observations.get(agent.id);
+    if (!entry) return false;
+    return entry.queued === 0 || entry.activeWaitToken !== null || (entry.lastListenAt !== null && entry.lastListenAt >= since);
   }
 
   /** Current projection. `queued` may come from a snapshot to avoid rescanning the inbox. */

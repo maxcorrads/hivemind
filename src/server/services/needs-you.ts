@@ -29,7 +29,7 @@ export type NeedsYouDeps = Core & {
   readonly hosts: Pick<HostCatalog, "list" | "known" | "get">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
   /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
-  readonly activity: Pick<AgentActivityService, "stall">;
+  readonly activity: Pick<AgentActivityService, "stall" | "listenedSince">;
   /** The mail queued for a disconnected agent, on its card, as exactly as the inbox can count it. */
   readonly delivery: Pick<DeliveryService, "queuedEstimate">;
   /** Each project's rules in brief: a project without any asks Human for every merge, push and PR. */
@@ -210,8 +210,11 @@ export class NeedsYouService {
     }
     for (const [id, episode] of this.listedEpisodes) {
       if (listed.has(id) || !known[episode.kind]) continue;
+      const outcome = this.episodeOutcome(id, episode.kind, computed);
+      // Off the list but not over: its agent made another request without listening. It ends when the agent listens.
+      if (outcome === null) continue;
       this.listedEpisodes.delete(id);
-      this.leftEpisodes.set(id, { ...episode, at: computed.at, outcome: this.episodeOutcome(id, episode.kind, computed) });
+      this.leftEpisodes.set(id, { ...episode, at: computed.at, outcome });
     }
     const key = JSON.stringify([[...listed.keys()].sort(), known]);
     if (key === this.recorded && !this.leftEpisodes.size) return;
@@ -229,7 +232,8 @@ export class NeedsYouService {
         const interrupted = this.db.prepare("UPDATE needs_you_episodes SET resolved_at = ?, outcome = 'interrupted' WHERE id = ?");
         for (const row of this.db.prepare("SELECT id, kind FROM needs_you_episodes WHERE resolved_at IS NULL").all() as
           { id: string; kind: EpisodeKind }[]) {
-          if (!listed.has(row.id) && known[row.kind]) interrupted.run(computed.at, row.id);
+          // One this server still follows (listed, or off the list while its agent has not listened) is not interrupted.
+          if (!this.listedEpisodes.has(row.id) && known[row.kind]) interrupted.run(computed.at, row.id);
         }
       }, { wait: false });
       this.leftEpisodes.clear();
@@ -242,16 +246,19 @@ export class NeedsYouService {
   /**
    * How an episode this server listed left it (EPISODE_OUTCOMES), from the evidence now: its agent gone (offline,
    * archived, removed) or its host removed; still there under a threshold Human raised; or its problem over. A stall
-   * that ended and began again is another item (another `since`), so a stall with this one's start is the same.
+   * that ended and began again is another item (another `since`), so a stall with this one's start is the same. A
+   * stall is over only once its agent listened (a wait, its mail read): null while it only made other requests, which
+   * take it off Needs you as working, so that a Wake up is not credited with what the agent never did.
    */
-  private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome {
+  private episodeOutcome(id: string, kind: EpisodeKind, computed: Computed): EpisodeOutcome | null {
     const [, owner = "", start = ""] = id.split(":");
     if (kind === "host") return this.deps.hosts.get(owner) ? "resolved" : "gone";
     const agent = this.deps.identity.findAgent(owner);
     if (!agent || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) return "gone";
     if (kind === "stalled") {
       if (!agent.online) return "gone";
-      return String(this.deps.activity.stall(agent, computed.at)?.since) === start ? "threshold" : "resolved";
+      if (String(this.deps.activity.stall(agent, computed.at)?.since) === start) return "threshold";
+      return this.deps.activity.listenedSince(agent, Number(start)) ? "resolved" : null;
     }
     // Disconnected: seen since (it reconnected), still silent but under the threshold now, or its session ended.
     if (String(agent.lastSeenAt) !== start) return "resolved";
