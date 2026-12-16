@@ -65,10 +65,19 @@ export class ChannelService implements ChannelAccess {
     for (const c of channels) this.addMember(c.id, HUMAN_ID);
   }
 
-  addMember(channelId: string, agentId: string) {
-    this.db.prepare(
+  /**
+   * Adds a member; true when that changed the read state. A DM's messages are direct (For you) for its members, so
+   * joining one that already has messages changes For you without a new message: it moves the read revision (see
+   * `ReadState.unreadSummary`), and the caller announces it.
+   */
+  addMember(channelId: string, agentId: string): boolean {
+    const added = this.db.prepare(
       `INSERT OR IGNORE INTO channel_members (channel_id, agent_id) VALUES (?, ?)`,
     ).run(channelId, agentId);
+    if (!added.changes) return false;
+    return Number(this.db.prepare(`UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1
+      AND EXISTS (SELECT 1 FROM channels WHERE id = ? AND type = 'dm') AND EXISTS (SELECT 1 FROM messages WHERE channel_id = ?)`)
+      .run(channelId, channelId).changes) > 0;
   }
 
   /** Channels of a project with their type (join adds a new agent to the ones its role may see). */

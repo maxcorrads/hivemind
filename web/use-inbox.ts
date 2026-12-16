@@ -2,18 +2,21 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem, ActivityPage } from "../src/shared/read-state.ts";
 import type { Message, Project } from "../src/shared/types.ts";
-import { filterReasons, markedByMarkAllRead, mergeActivity, receiveActivity, updateActivity, type ActivityFilter,
-  type ActivityView } from "./activity.ts";
+import { boundActivity, filterReasons, markedByMarkAllRead, mergeActivity, receiveActivity, updateActivity,
+  type ActivityFilter, type ActivityView } from "./activity.ts";
 import { api } from "./api.ts";
 import type { InboxBox, Sel } from "./selection.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
 
-type LoadedPage = ActivityPage & ActivityView & { key: string };
+/** A loaded For you view; `keep` is how many entries it holds at most (see `boundActivity`). */
+type LoadedPage = ActivityPage & ActivityView & { key: string; keep: number };
 
 /** The legacy browser-only "All" log (before the server-backed Activity feed). */
 const LEGACY_MAIL_LOG_KEY = "hivemind-for-you-log";
 /** The most entries the server returns in one Activity page. */
 const ACTIVITY_PAGE_MAX = 200;
+/** The entries one Activity page holds when no limit is asked (the server's default). */
+const ACTIVITY_PAGE = 30;
 
 /**
  * Activity from its newest entry down to `through` (the oldest entry loaded), in pages of at most ACTIVITY_PAGE_MAX:
@@ -21,7 +24,7 @@ const ACTIVITY_PAGE_MAX = 200;
  */
 async function activityThrough(view: ActivityView, through: number, loaded: number, signal: AbortSignal) {
   const pages: ActivityPage[] = [];
-  const limit = Math.min(ACTIVITY_PAGE_MAX, Math.max(30, loaded));
+  const limit = Math.min(ACTIVITY_PAGE_MAX, Math.max(ACTIVITY_PAGE, loaded));
   for (let beforeSeq: number | undefined; ;) {
     const page = await api.activity({ ...view, beforeSeq, limit }, signal);
     pages.push(page);
@@ -53,6 +56,19 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
   const pageRef = useRef(inboxPage);
   pageRef.current = inboxPage;
   const reconnected = useRef(reconnectTick);
+  /**
+   * The `activity` entries received while the view's page loads: one newer than the page is not in it, and before the
+   * first page there is no list to take it in. Null while nothing loads.
+   */
+  const arrived = useRef<ActivityItem[] | null>(null);
+  /**
+   * Whether a page's read flags are this window's read state. A page older than the newest message still is: what came
+   * after it comes as `activity` events (`arrived`). Rejecting it left For you loading for good when a message landed
+   * during its first request, and while agents post steadily nearly every page is older than the newest message.
+   */
+  const readCurrent = (page: ActivityPage, ticket: number) => readFence.current.matches({ ...page, readSeq: Infinity }, ticket);
+  /** The Load older on its way: until it lands, live entries push nothing out, or its page would leave a gap. */
+  const loadingOlder = useRef<object | null>(null);
   const inboxBox: InboxBox = sel.kind === "inbox" && sel.box === "all" ? "all" : "unread";
   const project = sel.kind === "inbox" && projects.some((p) => p.slug === sel.project) ? sel.project : null;
   const view: ActivityView | null = project ? { project, unreadOnly: inboxBox === "unread", reasons: filterReasons(filter) } : null;
@@ -63,6 +79,8 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
 
   useEffect(() => {
     const load = inboxLoad.current.begin();
+    arrived.current = null;
+    loadingOlder.current = null;
     if (!view || !key) { setInboxPage(null); setInboxBusy(false); return; }
     // Unread reloads on every read change, so it always lists what the badge counts.
     // Activity keeps the pages already loaded and merges what the server says of all of them now (read flags, new
@@ -71,6 +89,7 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     reconnected.current = reconnectTick;
     const merge = !view.unreadOnly && !fresh && pageRef.current?.key === key;
     const ticket = readFence.current.ticket();
+    const received: ActivityItem[] = arrived.current = [];
     if (!merge) { setInboxBusy(true); setInboxFailed(null); }
     const timer = window.setTimeout(() => {
       const loaded = merge ? pageRef.current?.items ?? [] : [];
@@ -78,27 +97,37 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
       (through === undefined ? api.activity(view, load.signal).then((page) => [page])
         : activityThrough(view, through, loaded.length, load.signal)).then((pages) => {
         const page = pages[0]!;
-        if (!load.valid() || !pages.every((each) => readFence.current.matches(each, ticket))) return;
+        if (!load.valid() || !pages.every((each) => readCurrent(each, ticket))) return;
         // Entries past the oldest one loaded stay for Load older.
         const items = pages.flatMap((each) => each.items).filter((item) => through === undefined || item.message.seq >= through);
-        setInboxPage((previous) => merge && previous?.key === key
-          ? { ...previous, ...page, items: mergeActivity(previous.items, items), hasMore: previous.hasMore }
-          : { ...page, ...view, key });
+        // What the server committed after reading the page came live meanwhile (a loaded list already took it in).
+        const late = received.filter((item) => item.message.seq > page.readSeq);
+        setInboxPage((previous) => {
+          if (merge && previous?.key === key)
+            return boundActivity({ ...previous, ...page, items: mergeActivity(previous.items, items), hasMore: previous.hasMore });
+          const loaded: LoadedPage = { ...page, ...view, key, keep: Math.max(ACTIVITY_PAGE, page.items.length) };
+          return boundActivity({ ...loaded, items: late.reduce((list, item) => receiveActivity(list, loaded, item), loaded.items) });
+        });
       }).catch((error) => {
         if (!load.valid() || error?.name === "AbortError") return;
         if (!merge) setInboxFailed(key);
         setErr(String(error));
-      }).finally(() => { if (load.valid()) setInboxBusy(false); });
+      }).finally(() => {
+        if (arrived.current === received) arrived.current = null;
+        if (load.valid()) setInboxBusy(false);
+      });
     }, 16);
     return () => { window.clearTimeout(timer); inboxLoad.current.cancel(); };
   }, [key, readTick, reconnectTick]);
 
   /** A realtime For you entry (the server's `activity` event). */
   const receive = useCallback((item: ActivityItem) => {
+    arrived.current?.push(item);
+    const bound = !loadingOlder.current;
     setInboxPage((previous) => {
       if (!previous) return previous;
       const items = receiveActivity(previous.items, previous, item);
-      return items === previous.items ? previous : { ...previous, items };
+      return items === previous.items ? previous : bound ? boundActivity({ ...previous, items }) : { ...previous, items };
     });
   }, []);
 
@@ -133,16 +162,22 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     if (!current || !oldest || inboxBusy) return;
     const load = inboxLoad.current.begin();
     const ticket = readFence.current.ticket();
+    loadingOlder.current = load;
     setInboxBusy(true);
     api.activity({ ...current, beforeSeq: oldest }, load.signal).then((page) => {
-      if (!load.valid() || !readFence.current.matches(page, ticket)) return;
+      if (!load.valid() || !readCurrent(page, ticket)) return;
       if (selRef.current.kind !== "inbox" || selRef.current.project !== current.project) return;
-      setInboxPage((previous) => previous?.key === current.key ? {
-        ...previous, hasMore: page.hasMore,
-        items: [...previous.items, ...page.items.filter((item) => !previous.items.some((x) => x.message.id === item.message.id))],
-      } : previous);
+      setInboxPage((previous) => {
+        if (previous?.key !== current.key) return previous;
+        const items = [...previous.items, ...page.items.filter((item) => !previous.items.some((x) => x.message.id === item.message.id))];
+        // What the Human loaded stays: live entries push the oldest out only past it.
+        return { ...previous, hasMore: page.hasMore, items, keep: Math.max(previous.keep, items.length) };
+      });
     }).catch((error) => { if (load.valid() && error?.name !== "AbortError") setErr(String(error)); })
-      .finally(() => { if (load.valid()) setInboxBusy(false); });
+      .finally(() => {
+        if (loadingOlder.current === load) loadingOlder.current = null;
+        if (load.valid()) setInboxBusy(false);
+      });
   };
 
   /**

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Agent, Channel } from "../src/shared/types.ts";
+import type { Agent } from "../src/shared/types.ts";
 import type { TaskOverview } from "../src/shared/task-views.ts";
 import { AccountsSheet } from "./AccountsSheet.tsx";
 import { api } from "./api.ts";
 import { ChannelDesk } from "./ChannelDesk.tsx";
 import { InviteSheet } from "./ChannelSheets.tsx";
 import { useDesktopNotifications } from "./desktop-notifications.ts";
-import { upsertById } from "./labels.ts";
 import { HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
@@ -201,7 +200,7 @@ export function App() {
    * A channel the Human just opened, created or invited to, as the server answered it: in the snapshot before the
    * view moves there (its `channel` event may come later), without loading the whole snapshot again.
    */
-  const receiveChannel = (channel: Channel) => setSnap((current) => current && { ...current, channels: upsertById(current.channels, channel) });
+  const { receiveChannel } = hive;
 
   const onAgent = async (agent: Agent) => {
     if (agent.id === "human") return;

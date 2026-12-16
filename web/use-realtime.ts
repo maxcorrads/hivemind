@@ -158,8 +158,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         return;
       }
       if (ev.type === "channel") {
-        const ch = ev.payload as Channel;
-        setSnap((s) => (s ? { ...s, channels: upsertById(s.channels, ch) } : s));
+        hive.receiveChannel(ev.payload as Channel);
         return;
       }
       if (ev.type === "queued") {
