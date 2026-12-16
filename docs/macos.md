@@ -492,6 +492,8 @@ before bypassing Gatekeeper.
 
 ## Building from source
 
+To rebuild and replace a running local install in one step (backup, restart, health check), use `npm run deploy:local`; see [Updating a local install](guide.md#updating-a-local-install).
+
 You need Xcode (Swift 6) and the repo's normal Node.js/npm setup
 (`npm ci`). From the repo root:
 
