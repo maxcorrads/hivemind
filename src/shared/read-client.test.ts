@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { ReadSnapshot } from "./read-state.ts";
-import { createReadFence, createReceiptQueue, createReadRefresh, createRequestGate, readFields, type ReadScope } from "./read-client.ts";
+import { createReadCatchUp, createReadFence, createReceiptQueue, createReadRefresh, createRequestGate, readFields, type ReadScope } from "./read-client.ts";
 
 function deferred() {
   let resolve!: () => void;
@@ -116,29 +116,88 @@ test("receipts are serial and capped at 200 while preserving every rendered row"
   assert.equal(clock.tasks.size, 0);
 });
 
-test("changing channel/thread cancels pending/in-flight reads and fences late completions", async (t) => {
+test("changing channel/thread sends what the old pane owed, lets its receipt finish and fences late completions (#479)", async (t) => {
   const clock = scheduler();
-  const calls: Array<{ scope: ReadScope; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];
+  const calls: Array<{ scope: ReadScope; seqs: number[]; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];
   const errors: unknown[] = [];
-  const queue = createReceiptQueue((scope, _seqs, signal) => {
-    const done = deferred(); calls.push({ scope, signal, done }); return done.promise;
+  const queue = createReceiptQueue((scope, seqs, signal) => {
+    const done = deferred(); calls.push({ scope, seqs, signal, done }); return done.promise;
   }, clock.defer, (error) => errors.push(error));
   t.after(queue.dispose);
   queue.update({ channelId: "A", threadId: null }, [1]);
   const lateTimer = [...clock.tasks][0]!;
   queue.update({ channelId: "B", threadId: "thread" }, [20]);
+  assert.deepEqual(calls.map(({ scope, seqs }) => [scope.channelId, seqs]), [["A", [1]]], "A's rendered row goes at once");
   lateTimer();
   assert.equal(clock.tasks.size, 1);
   clock.flush(); await setImmediate();
-  assert.deepEqual(calls[0]!.scope, { channelId: "B", threadId: "thread" });
+  assert.deepEqual(calls[1]!.scope, { channelId: "B", threadId: "thread" });
   queue.update({ channelId: "A", threadId: null }, [1]);
-  assert.equal(calls[0]!.signal.aborted, true);
-  calls[0]!.done.reject(new Error("late"));
+  assert.equal(calls[1]!.signal.aborted, false, "B's receipt in flight finishes: its rows were seen");
+  assert.equal(calls.length, 2, "nothing B rendered is sent twice");
+  calls[1]!.done.reject(new Error("late"));
   clock.flush(); await setImmediate();
-  assert.equal(calls.length, 2);
-  assert.deepEqual(errors, []);
-  calls[1]!.done.resolve(); await setImmediate();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(errors, [], "a left pane's late failure is not this pane's error");
+  calls[2]!.done.resolve(); await setImmediate();
   assert.equal(clock.tasks.size, 0);
+});
+
+test("a pane's rows go at once, live arrivals wait out the gap, and a backlog continues at once (#479)", async (t) => {
+  let now = 1_000;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const sent: number[][] = [];
+  const queue = createReceiptQueue(async (_scope, seqs) => { sent.push(seqs); }, (run, delay) => {
+    const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
+  }, (error) => assert.fail(String(error)), { gapMs: 5_000, now: () => now });
+  t.after(queue.dispose);
+  const fire = async () => { timers.shift()!.run(); await setImmediate(); await setImmediate(); };
+  const scope = { channelId: "A", threadId: null };
+  const rows = Array.from({ length: 450 }, (_, n) => n + 1);
+  queue.update(scope, rows);
+  assert.deepEqual(timers.map((timer) => timer.delay), [0], "a new pane is acknowledged at once");
+  await fire(); await fire(); await fire();
+  assert.deepEqual(sent.map((seqs) => seqs.length), [200, 200, 50], "its backlog does not wait for the gap");
+  now += 1_000;
+  for (const seq of [451, 452, 453]) { rows.push(seq); queue.update(scope, rows); }
+  assert.deepEqual(timers.map((timer) => timer.delay), [4_000], "three live rows wait for one receipt after the gap");
+  now += 4_000; await fire();
+  assert.deepEqual(sent.at(-1), [451, 452, 453]);
+  now += 60_000; rows.push(454); queue.update(scope, rows);
+  assert.deepEqual(timers.map((timer) => timer.delay), [0], "after a quiet spell the next row goes at once");
+});
+
+test("leaving a pane sends what it owes; reset and dispose drop it and abort what is in flight (#479)", async () => {
+  const clock = scheduler();
+  const calls: Array<{ scope: ReadScope; seqs: number[]; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];
+  const queue = createReceiptQueue((scope, seqs, signal) => {
+    const done = deferred(); calls.push({ scope, seqs, signal, done }); return done.promise;
+  }, clock.defer, (error) => assert.fail(String(error)), { gapMs: 5_000 });
+  const scope = { channelId: "A", threadId: null };
+  assert.equal(queue.watches(scope), false);
+  queue.update(scope, [1, 2]);
+  assert.equal(queue.watches(scope), true);
+  assert.equal(queue.watches({ channelId: "A", threadId: "root" }), false);
+  clock.flush(); await setImmediate();
+  queue.update(scope, [1, 2, 3]);
+  queue.leave();
+  assert.equal(queue.watches(scope), false);
+  assert.deepEqual(calls.map((call) => call.seqs), [[1, 2], [3]], "only the row not yet in flight");
+  assert.equal(clock.tasks.size, 0);
+  queue.leave();
+  assert.equal(calls.length, 2, "leaving twice sends nothing more");
+  queue.update(scope, [4]);
+  queue.reset();
+  assert.ok(calls.every((call) => call.signal.aborted), "a reconnect drops the receipts of panes already left");
+  assert.equal(calls.length, 2);
+  queue.update(scope, [5]); clock.flush(); await setImmediate();
+  queue.update({ channelId: "B", threadId: null }, [9]);
+  assert.equal(calls[2]!.signal.aborted, false, "A's receipt in flight goes on after leaving A");
+  queue.dispose();
+  assert.equal(calls.length, 3, "B's row was not due yet");
+  assert.ok(calls.every((call) => call.signal.aborted));
+  assert.equal(clock.tasks.size, 0);
+  assert.equal(queue.watches({ channelId: "B", threadId: null }), false);
 });
 
 test("read errors are surfaced once, no timer retry loop, and a new render can retry", async (t) => {
@@ -172,6 +231,31 @@ test("reset/dispose cancel timers and already-queued promises before sending uns
   await setImmediate();
   assert.equal(sent, 0);
   assert.equal(clock.tasks.size, 0);
+});
+
+test("a window's own receipt answers its read-state event; a newer change or a failed receipt still asks again (#479)", async () => {
+  let accepted = 1;
+  let requests = 0;
+  const catchUp = createReadCatchUp((next) => next.readRevision > accepted, () => { requests++; });
+  const own = deferred();
+  const first = catchUp.track(own.promise.then(() => { accepted = 2; }));
+  catchUp.event(stamp(2));
+  assert.equal(requests, 0, "the receipt's own event waits for its answer");
+  own.resolve(); await first;
+  assert.equal(requests, 0, "the answer carried that read state");
+  const slower = deferred();
+  const second = catchUp.track(slower.promise.then(() => { accepted = 3; }));
+  catchUp.event(stamp(4));
+  slower.resolve(); await second;
+  assert.equal(requests, 1, "another window changed it again meanwhile");
+  catchUp.event(stamp(3));
+  assert.equal(requests, 1, "nothing in flight and nothing newer");
+  const failing = deferred();
+  const third = catchUp.track(failing.promise);
+  catchUp.event(stamp(5));
+  failing.reject(new Error("offline"));
+  await assert.rejects(third);
+  assert.equal(requests, 2);
 });
 
 test("read refresh coalesces bursts and keeps only one active and one trailing request", async (t) => {

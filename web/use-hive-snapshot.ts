@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
-import type { ReadSnapshot } from "../src/shared/read-state.ts";
+import type { ReadSnapshot, ReadStamp } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
-import { createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
+import { createReadCatchUp, createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
 
 /**
@@ -11,6 +11,12 @@ import { api, type Snapshot } from "./api.ts";
  * several messages a second, an unpaced refetch loop kept the one server thread busy and every agent call waited.
  */
 const READ_REFRESH_GAP_MS = 2000;
+/**
+ * The least time between two read receipts of one pane once it caught up. Each receipt answers with the whole read
+ * state, so a burst of messages into the open channel or thread costs one receipt per gap instead of one per message;
+ * leaving the pane sends what it still owes at once.
+ */
+const RECEIPT_GAP_MS = 5000;
 
 /**
  * The hive snapshot plus the read-state fence, refresh and receipt queues that
@@ -30,6 +36,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const archivedAccepted = useRef(0);
   const latestArchivedChannelIds = useRef<Snapshot['archivedChannelIds']>(undefined);
   const readRefresh = useRef<ReturnType<typeof createReadRefresh> | null>(null);
+  const readCatchUp = useRef<ReturnType<typeof createReadCatchUp> | null>(null);
   const channelReads = useRef<ReturnType<typeof createReceiptQueue> | null>(null);
   const threadReads = useRef<ReturnType<typeof createReceiptQueue> | null>(null);
   const [readTick, setReadTick] = useState(0);
@@ -39,7 +46,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const acceptRead = useCallback((next: ReadSnapshot, ticket: number) => {
     if (!readFence.current.accept(next, ticket)) return false;
     setSnap((previous) => previous ? { ...previous, ...readFields(next) } : previous);
-    const version = JSON.stringify([ticket, next.readInstance, next.readRevision, next.readSeq]);
+    // readTick moves when what was read changed, not on every new message: readSeq follows every message in any
+    // project, and For you takes new entries from the realtime `activity` event instead of loading its page again.
+    const version = JSON.stringify([ticket, next.readInstance, next.readRevision]);
     if (readVersion.current !== version) {
       readVersion.current = version;
       setReadTick((value) => value + 1);
@@ -48,8 +57,8 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, []);
 
   useEffect(() => {
-    const later = (run: () => void) => {
-      const timer = window.setTimeout(run, 16);
+    const later = (run: () => void, delayMs = 0) => {
+      const timer = window.setTimeout(run, Math.max(16, delayMs));
       return () => window.clearTimeout(timer);
     };
     const onError = (error: unknown) => setErr(String(error));
@@ -64,12 +73,14 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       const next = await api.readState(signal);
       if (!signal.aborted && !acceptRead(next, ticket) && readFence.current.current(ticket)) refresh.request();
     }, paced, onError);
-    const makeQueue = () => createReceiptQueue(async (scope, seqs, signal) => {
+    const catchUp = createReadCatchUp((stamp) => readFence.current.behind(stamp), () => refresh.request());
+    const makeQueue = () => createReceiptQueue((scope, seqs, signal) => catchUp.track((async () => {
       const ticket = readFence.current.ticket();
       const next = await api.markMessagesSeen(scope.channelId, scope.threadId, seqs, signal);
       if (!signal.aborted && !acceptRead(next, ticket)) refresh.request();
-    }, later, onError);
+    })()), later, onError, { gapMs: RECEIPT_GAP_MS });
     readRefresh.current = refresh;
+    readCatchUp.current = catchUp;
     channelReads.current = makeQueue();
     threadReads.current = makeQueue();
     return () => {
@@ -79,6 +90,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       channelReads.current?.dispose();
       threadReads.current?.dispose();
       readRefresh.current = null;
+      readCatchUp.current = null;
       channelReads.current = null;
       threadReads.current = null;
     };
@@ -110,6 +122,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     setSnap(previous => previous ? { ...previous, archivedChannelIds: next } : previous);
     return true;
   }, []);
+
+  /** A `read-state` event: some window (maybe this one) changed the read state; catch up unless it is already here. */
+  const receiveReadState = useCallback((stamp: ReadStamp) => readCatchUp.current?.event(stamp), []);
 
   /** Full replacement also clears an old worker's work after a task is revised onto a new one. */
   const receiveAgentWork = useCallback((agentWork: Record<string, AgentWork>) => {
@@ -154,7 +169,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   return {
     snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork, receiveNeedsYou,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveReadState,
   };
 }
 

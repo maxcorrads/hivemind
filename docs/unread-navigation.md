@@ -27,8 +27,26 @@ The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
 (per channel), `forYou` (unread For you per channel, only channels that have
 some), `mentionCounts` (For you per project slug, the sum of its channels) and
 `mutedChannelIds`. One walk over the unread rows computes both per-channel
-counts; the For you page then looks only in channels that have For you
-messages.
+counts and finds the newest unread For you messages (the first page of the
+Unread tab); the snapshot lists the channels once.
+
+### When a window fetches the read state
+
+- **Receipts.** The open channel or thread acknowledges the rows it shows: at
+  once when it opens or after a quiet spell, then at most one receipt every 5
+  seconds while messages keep arriving. Each receipt answers with the whole
+  read state. Leaving the pane (another channel or thread, a search) sends what
+  it showed and had not acknowledged yet at once; a reconnect drops it.
+- **New messages.** A root message that lands in the open channel's live view
+  is acknowledged by that receipt, and Human's own messages change no count:
+  neither fetches the read state. Any other message does, paced to one fetch
+  every 2 seconds.
+- **For you** loads its page again only when the read state changed (a
+  receipt, "Mark all read", a mute, an archive, a settled task), not for every
+  new message: new entries arrive live through the `activity` event.
+- **Other windows.** A `read-state` event for this window's own receipt waits
+  for the receipt's answer, which carries that state, instead of fetching it
+  a second time.
 
 ## Mute
 
@@ -117,8 +135,9 @@ The lookup creates no read receipts and does not move a channel's read cursor.
 
 Existing receipt semantics remain: only pages actually committed to the current
 conversation/thread are acknowledged. This is not Mark all read. Other pages,
-unopened threads and later live arrivals remain unread. Requests are cancelled
-or ignored after navigation, including a second badge action or a delayed page.
+unopened threads and later live arrivals remain unread. Loads are cancelled or
+ignored after navigation, including a second badge action or a delayed page;
+the receipts the left pane still owed for rows it showed are sent then.
 
 A pending jump belongs to the navigation intent, not to one HTTP request.
 Reconnect and automatic archive/task refreshes inherit its destination;

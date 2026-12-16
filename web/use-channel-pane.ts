@@ -9,6 +9,9 @@ import type { Sel } from "./selection.ts";
 /** The selected channel's message pane and the journaled GET that reconciles it with live traffic. */
 export function useChannelPane(selRef: MutableRefObject<Sel>, unreadLookup: MutableRefObject<ReturnType<typeof createRequestGate>>) {
   const [pane, setPane] = useState<ChannelPayload | null>(null);
+  /** The pane as last rendered, for live events that ask what it shows. */
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
   const channelStream = useRef<HTMLDivElement>(null);
   const channelLoad = useRef(createRequestGate());
   const channelJumpIntent = useRef<UnreadTarget | null>(null);
@@ -65,7 +68,7 @@ export function useChannelPane(selRef: MutableRefObject<Sel>, unreadLookup: Muta
     }
   }, []);
 
-  return { pane, setPane, channelStream, channelLoad, channelJumpIntent, channelJournal, channelRefreshIntent, loadChannel };
+  return { pane, paneRef, setPane, channelStream, channelLoad, channelJumpIntent, channelJournal, channelRefreshIntent, loadChannel };
 }
 
 export type ChannelPane = ReturnType<typeof useChannelPane>;

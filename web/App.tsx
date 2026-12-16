@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import type { Agent } from "../src/shared/types.ts";
+import type { Agent, Channel } from "../src/shared/types.ts";
 import type { TaskOverview } from "../src/shared/task-views.ts";
 import { AccountsSheet } from "./AccountsSheet.tsx";
 import { api } from "./api.ts";
 import { ChannelDesk } from "./ChannelDesk.tsx";
 import { CreateChannelSheet, InviteSheet } from "./ChannelSheets.tsx";
 import { useDesktopNotifications } from "./desktop-notifications.ts";
+import { upsertById } from "./labels.ts";
 import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
@@ -148,12 +149,18 @@ export function App() {
   const projectAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
   const { inboxBox, inboxItems, inboxPage, inboxBusy } = inbox;
 
+  /**
+   * A channel the Human just opened, created or invited to, as the server answered it: in the snapshot before the
+   * view moves there (its `channel` event may come later), without loading the whole snapshot again.
+   */
+  const receiveChannel = (channel: Channel) => setSnap((current) => current && { ...current, channels: upsertById(current.channels, channel) });
+
   const onAgent = async (agent: Agent) => {
     if (agent.id === "human") return;
     try {
       const { channel } = await api.openDm(agent.name);
       dms.reopenDm(channel.id);
-      await refreshSnap();
+      receiveChannel(channel);
       navigate({ kind: "channel", id: channel.id });
     } catch (error) {
       setErr(String((error as Error)?.message || error));
@@ -164,7 +171,7 @@ export function App() {
     try {
       const { channel } = await api.openDm(brainName);
       dms.reopenDm(channel.id);
-      await refreshSnap();
+      receiveChannel(channel);
       const thread = `#/c/${encodeURIComponent(task.channelId)}/t/${encodeURIComponent(task.id)}`;
       setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${task.id}](${thread})` });
       navigate({ kind: 'channel', id: channel.id });
@@ -407,7 +414,7 @@ export function App() {
         <CreateChannelSheet form={channelSheets} agents={snap.agents}
           defaultProject={activeChannel?.project ?? snap?.projects[0]?.slug}
           onCreated={async (channel) => {
-            await refreshSnap();
+            receiveChannel(channel);
             go({ kind: "channel", id: channel.id });
           }}
           setErr={setErr} />
@@ -415,8 +422,8 @@ export function App() {
 
       {channelSheets.inviteOpen && activeChannel && (
         <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents}
-          onInvited={async () => {
-            await refreshSnap();
+          onInvited={async (channel) => {
+            receiveChannel(channel);
             if (sel.kind === "channel") await channelPane.loadChannel(sel.id);
           }}
           setErr={setErr} />

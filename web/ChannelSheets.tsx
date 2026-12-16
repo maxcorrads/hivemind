@@ -96,7 +96,7 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
   form: ChannelSheets;
   channel: Channel;
   agents: Agent[];
-  onInvited: () => Promise<void>;
+  onInvited: (channel: Channel) => Promise<void>;
   setErr: (error: string) => void;
 }) {
   const { inviteNames, setInviteNames, setInviteOpen } = form;
@@ -109,10 +109,10 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
           e.preventDefault();
           api
             .invite(channel.id, inviteNames)
-            .then(async () => {
+            .then(async ({ channel: invited }) => {
               setInviteOpen(false);
               setInviteNames([]);
-              await onInvited();
+              await onInvited(invited);
             })
             .catch((ex) => setErr(String(ex.message || ex)));
         }}

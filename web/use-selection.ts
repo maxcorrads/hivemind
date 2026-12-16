@@ -34,8 +34,9 @@ export function useSelection() {
 export type Selection = ReturnType<typeof useSelection>;
 
 /**
- * Moving to another channel, thread or inbox box cancels the loads and read
- * receipts that belonged to the previous one before the new selection commits.
+ * Moving to another channel, thread or inbox box cancels the loads that belonged
+ * to the previous one before the new selection commits, and sends the read
+ * receipts its panes still owed for rows they rendered (they were seen).
  */
 export function useChangeSelection(
   { selRef, threadIdRef, setSel, setThreadId, unreadLookup }: Selection,
@@ -62,7 +63,7 @@ export function useChangeSelection(
       channelLoad.current.cancel();
       channelJournal.current = null;
       channelRefreshIntent.current = null;
-      channelReads.current?.reset();
+      channelReads.current?.leave();
     }
     if (priorChannel !== nextChannel || threadIdRef.current !== nextThread) {
       if (channelJumpIntent.current) {
@@ -73,7 +74,7 @@ export function useChangeSelection(
       threadJumpIntent.current = null;
       threadLoad.current.cancel();
       setThreadView(null);
-      threadReads.current?.reset();
+      threadReads.current?.leave();
     }
     const previousKey = previous.kind === "inbox" ? `${previous.project}/${previous.box ?? "unread"}` : null;
     const nextKey = next.kind === "inbox" ? `${next.project}/${next.box ?? "unread"}` : null;

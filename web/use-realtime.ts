@@ -3,7 +3,7 @@ import type { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem, ReadStamp } from "../src/shared/read-state.ts";
 import type { AgentWork, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { NeedsYouSummary } from "../src/shared/needs-you.ts";
-import type { Agent, Channel, InboxStatus, Message, Thread } from "../src/shared/types.ts";
+import { HUMAN_ID, type Agent, type Channel, type InboxStatus, type Message, type Thread } from "../src/shared/types.ts";
 import { connectWs, type Snapshot } from "./api.ts";
 import { applyChannelMessage, recordChannelMessage, recordChannelThread } from "./channel-state.ts";
 import { createThrottle, createUpdateBatch } from "./coalesce.ts";
@@ -22,9 +22,9 @@ const SNAP_BATCH_MS = 50;
 const TICK_MS = 250;
 
 /**
- * Loads the first snapshot and dispatches every WebSocket event into the
- * snapshot, panes, read state and view ticks. A `hello` (reconnect) or
- * `project` event drops every in-flight read and reloads from scratch. Bursts
+ * Dispatches every WebSocket event into the snapshot, panes, read state and
+ * view ticks. Each `hello` (the first connection, a reconnect) or `project`
+ * event drops every in-flight read and loads the snapshot from scratch. Bursts
  * of roster events and refetch ticks are coalesced (leading and trailing edge).
  */
 export function useRealtime({ selection, hive, channel, thread, inboxLoad, changeSelection, reopenDm, onActivity,
@@ -45,8 +45,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
 }) {
   const { selRef, threadIdRef, viewingThread } = selection;
   const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
-    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou } = hive;
-  const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
+    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveReadState } = hive;
+  const { paneRef, setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
   const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
   const [live, setLive] = useState(false);
   const [channelTick, setChannelTick] = useState(0);
@@ -71,7 +71,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   }, [refreshSnap]);
 
   useEffect(() => {
-    refreshSnap().catch((e) => { if (e?.name !== "AbortError") setErr(String(e.message || e)); });
+    // No snapshot here: the socket's first `hello` loads it (and every pane), once per connection.
     const snapUpdates = createUpdateBatch<Snapshot | null>(setSnap, SNAP_BATCH_MS);
     const channelTicks = createThrottle(() => setChannelTick(t => t + 1), TICK_MS);
     const settledTicks = createThrottle(() => setSettledTick(t => t + 1), TICK_MS);
@@ -94,11 +94,19 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === "message") {
         const msg = ev.payload as Message;
+        // A root the open channel shows live is acknowledged by that pane's receipt, which answers with the read
+        // state, and Human's own messages change no count: a read state from before either still holds. Any other
+        // message makes older read states stale and asks for the read state again.
+        const pane = paneRef.current;
+        const shownLive = msg.threadId === null && pane?.channel.id === msg.channelId && pane.historyThrough === undefined
+          && Boolean(channelReads.current?.watches({ channelId: msg.channelId, threadId: null })) && !isReadingHistory(channelStream.current);
         recordChannelMessage(channelJournal.current, msg);
         setPane((p) => applyChannelMessage(p && isReadingHistory(channelStream.current) ? holdLivePane(p) : p, msg));
         onThreadMessage(msg);
-        readFence.current.observe(msg.seq);
-        readRefresh.current?.request();
+        if (msg.authorId !== HUMAN_ID && !shownLive) {
+          readFence.current.observe(msg.seq);
+          readRefresh.current?.request();
+        }
         reopenDm(msg.channelId);
         return;
       }
@@ -168,8 +176,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         return;
       }
       if (ev.type === 'read-state') {
-        // Another window read, marked unread or muted: catch up unless this window already has that state.
-        if (readFence.current.behind(ev.payload as ReadStamp)) readRefresh.current?.request();
+        // A window read, marked unread or muted: catch up unless this window has (or is receiving) that state.
+        receiveReadState(ev.payload as ReadStamp);
         return;
       }
       // A task or job that ends or reopens settles or unsettles task threads, here or in sibling channels, without a
