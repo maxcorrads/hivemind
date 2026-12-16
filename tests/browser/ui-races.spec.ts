@@ -1581,7 +1581,7 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   await page.goto("/#/c/a");
   // Launch agent is in the sidebar (no longer also in Settings).
   for (const title of ["Launch agent"]) {
-    await page.locator("aside.rail .launch-cta").click();
+    await page.locator("aside.rail > .launch-cta").click();
     const modal = page.locator(".modal"), sheet = modal.locator(".sheet");
     await expect(sheet).toBeVisible();
     const bounds = await sheet.boundingBox();
