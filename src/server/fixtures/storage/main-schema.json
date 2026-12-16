@@ -211,6 +211,12 @@
  },
  {
   "type": "index",
+  "name": "idx_question_sets_escalated",
+  "tbl": "question_sets",
+  "sql": "CREATE INDEX idx_question_sets_escalated ON question_sets(escalated_at) WHERE escalated_at IS NOT NULL"
+ },
+ {
+  "type": "index",
   "name": "idx_question_sets_open",
   "tbl": "question_sets",
   "sql": "CREATE INDEX idx_question_sets_open ON question_sets(asker_id, message_id) WHERE answered_at IS NULL"

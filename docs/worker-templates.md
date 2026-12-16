@@ -180,6 +180,10 @@ settings**; when the template was deleted too, it cannot resume from here.
   **Use the recorded settings** to go back. The choice holds only for the record it was made on: when the record or the
   template changes, the card starts from the recorded settings again. A worker resumed with the current settings runs
   that revision from then on: the server records it, so its next resume starts there.
+- **Checked again right before the launch.** The sheet reads the records once more when you launch: when another
+  window resumed the worker meanwhile, or its template changed, nothing launches. The card shows what it would resume
+  with now ("Fix was resumed elsewhere or its template changed since this sheet read its settings: check them, then
+  launch again."), and a choice of the template's current settings made on the old record no longer holds.
 - **Permissions.** The profile is exactly the one its session ran with, a profile a brain's relaunch widened included.
   A resume is yours, so the project's permission maximum, which limits only what brains do on their own, does not cap
   it, even when you lowered the maximum since. The template's current settings run its current profile.

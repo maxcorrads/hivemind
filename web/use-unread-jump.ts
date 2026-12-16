@@ -28,7 +28,12 @@ export function useUnreadJump({ selection, channel, thread, go, clearSearch, ref
     try {
       const { target: next } = await api.lastUnread(channelId, request.signal, forYou);
       if (!request.valid() || selRef.current !== from) return;
-      if (!next) { setErr('No unread messages remain in this conversation.'); await refreshSnap(); return; }
+      if (!next) {
+        // A For you lookup that finds none says only that: other unread messages may remain.
+        setErr(forYou ? 'No unread messages for you remain in this conversation.' : 'No unread messages remain in this conversation.');
+        await refreshSnap();
+        return;
+      }
       if (next.channelId !== channelId || !Number.isSafeInteger(next.seq) || next.seq < 1 || next.seq >= Number.MAX_SAFE_INTEGER)
         throw new Error('Invalid unread destination. Refresh and try again.');
       clearSearch();

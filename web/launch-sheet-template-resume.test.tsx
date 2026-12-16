@@ -150,8 +150,13 @@ test("a template worker's card waits for its settings, starts from them, switche
   assert.deepEqual(Array.from(account.options).map(option => option.textContent), ["As it ran (Codex work)", "Auto", "Codex work"],
     "its template's account then, which Auto can set aside");
 
+  assert.match(f.card().textContent!, /Permissions: Development, as its worker template's launch decided\./);
+
   await f.click("Use the template's current settings");
   assert.match(f.card().textContent!, /Resumes with Codex's current settings \(revision 2\): codex, Full permissions\./);
+  assert.match(f.card().textContent!, /Permissions: Full, as its worker template's current settings set them\./,
+    "the template's current profile, not its last launch's");
+  assert.doesNotMatch(f.card().textContent!, /as its worker template's launch decided/);
   assert.ok(f.preview().includes(CODEX_FULL), f.preview());
   assert.match(f.preview(), /gpt-6-terra/);
   assert.doesNotMatch(f.preview(), /--search/);
@@ -182,6 +187,32 @@ test("a template worker's card waits for its settings, starts from them, switche
     permissionProfile: "full", accountId: null }, "what started: its next resume starts there");
   assert.equal(f.hive.workerOrchestration.sessionProfile(f.worker), "full", "and whoami tells it so");
   await f.until(() => !/changed since it started/.test(f.card().textContent!), "the card reads the record again");
+});
+
+test("settings another window changed while the sheet was open are not launched: the card shows the new ones to check first", async t => {
+  const f = await fixture(t);
+  await f.until(() => /Permissions: Development, as its worker template's launch decided\./.test(f.card()?.textContent ?? ""), "its recorded launch's");
+  await f.until(() => f.button("Start in background")?.disabled === false, "it can start");
+  // Another window resumes it with the template made Read-only meanwhile, and that session ends.
+  const human = f.hive.identity.getAgent("human");
+  const template = f.hive.workerTemplates.get(f.worker.templateId!);
+  f.hive.workerTemplates.update(human, template.id, { expectedRevision: template.revision, spec: { ...template.spec, permissionProfile: "read-only" } });
+  f.hive.workerOrchestration.recordResume(human, f.worker.id, { revision: template.revision + 1, software: "codex", model: "gpt-6-terra",
+    effort: "high", extraFlags: "", permissionProfile: "read-only", accountId: null });
+
+  await f.click("Start in background");
+  await f.until(() => /was resumed elsewhere or its template changed since this sheet read its settings: check them, then launch again\./
+    .test(f.host.textContent!), "it says why");
+  assert.equal(f.posted.some(message => message.type === "terminal-launch"), false, "never the Development it showed before");
+  await f.until(() => /Permissions: Read-only, as its worker template's launch decided\./.test(f.card().textContent!), "the card shows the newer record");
+  assert.ok(f.preview().includes("-s read-only"), f.preview());
+
+  await f.click("Start in background");
+  await f.until(() => f.posted.some(message => message.type === "terminal-launch"), "Human launches what the card shows");
+  const launch = f.posted.find(message => message.type === "terminal-launch");
+  assert.ok(launch && launch.type === "terminal-launch");
+  assert.equal(launch.launches[0]!.profile, "read-only");
+  assert.ok(launch.launches[0]!.command.includes("-s read-only"));
 });
 
 test("a running template worker's card needs its settings too: its launch starts it again if its session ended", async t => {

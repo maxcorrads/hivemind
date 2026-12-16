@@ -553,9 +553,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         workspacePath: path, account: kept ? null : pinnedAccount(seatSoftware, pin), permissionProfile: profile,
         environmentFor: (seatKey) => seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey),
       });
-      // A recorded profile is its template launch's: the card offers no pick of its own, as for a task-bound worker.
+      // A recorded profile is its template launch's, or its template's current one once Human chose those settings: the
+      // card offers no pick of its own, as for a task-bound worker.
       return { ...seat, agent, hive, host: onHost, profile, profileKnown: known !== null, worker, recorded: recordedProfile !== null,
-        text: seat.ok ? seat.text : "", plan, above };
+        current: plan?.state === "ready" && plan.plan.current, text: seat.ok ? seat.text : "", plan, above };
     });
   }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, hosts, hostId, hostPick, hostsKnown, terminals, agents, accounts, accountPins, profiles, permissionsView, recordedLaunches, useCurrent]);
 
@@ -819,15 +820,19 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // launch recorded one (#482).
   type Seat = ProfiledSeat & { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
     build: (account: LaunchAccount | null, profile?: TemplatePermissionProfile) => LaunchCommand;
-    /** A template worker's: the settings it resumes with, and what its command runs of them, for the server to record. */
-    resumed?: { agentId: string; settings: TemplateLaunchSettings; seat: SeatSettings } };
+    /**
+     * A template worker's: the settings it resumes with, what its command runs of them, for the server to record, and the
+     * record and template they were read from (recordKey), checked again right before the launch.
+     */
+    resumed?: { agentId: string; settings: TemplateLaunchSettings; seat: SeatSettings; key: string } };
   const seats: Seat[] = resume
     ? (canLaunchAll ? resumeBlocks.flatMap((b) => {
         if (!b.ok) return [];
         const driver = accountDriverForSoftware(b.software);
         return [{ software: b.software, kept: running.has(b.agent.id), name: b.agent.name, pin: driver ? cardPin(b.agent.name, driver) : "",
           profile: b.profile, worker: b.worker, build: b.build,
-          ...(planSettings(b.plan) ? { resumed: { agentId: b.agent.id, settings: planSettings(b.plan)!, seat: b.settings } } : {}),
+          ...(b.plan?.state === "ready" && b.plan.plan.settings
+            ? { resumed: { agentId: b.agent.id, settings: b.plan.plan.settings, seat: b.settings, key: b.plan.key } } : {}),
           launch: {
             project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
             title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
@@ -947,7 +952,30 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             throw new Error(`Cannot check the permissions right before the launch (${String((error as Error).message || error)}): try again.`);
           }
         };
+        /**
+         * The template workers among `indices` whose latest launch or template changed since the sheet read them (another
+         * window resumed one, or its template was edited): the sheet shows what they would resume with now, and nothing
+         * launches until Human has checked it (docs/worker-templates.md#resuming-a-template-worker).
+         */
+        const plansNow = async (indices: readonly number[]) => {
+          const planned = indices.filter((index) => seats[index]!.resumed);
+          if (!planned.length) return;
+          let records: RecordedLaunchesView;
+          try {
+            records = await api.recordedLaunches();
+          } catch (error) {
+            throw new Error(`Cannot check the settings it was running with right before the launch (${String((error as Error).message || error)}): try again.`);
+          }
+          const changed = planned.filter((index) => recordKey(records.workers[seats[index]!.resumed!.agentId]) !== seats[index]!.resumed!.key)
+            .map((index) => seats[index]!.name ?? "A worker");
+          if (!changed.length) return;
+          if (mounted.current) setRecordedLaunches((old) => ({ ...old, view: records, error: null, loading: false }));
+          throw new Error(changed.length === 1
+            ? `${changed[0]} was resumed elsewhere or its template changed since this sheet read its settings: check them, then launch again.`
+            : `${changed.join(", ")} were resumed elsewhere or their templates changed since this sheet read their settings: check them, then launch again.`);
+        };
         const view = await permissionsNow();
+        await plansNow(seats.map((_, index) => index));
         const launched = seats.map((seat) => profileNow(seat, view));
         // Only new sessions take an account, their own driver's and pin's: a running employee's session keeps the one it
         // started with, and its launch carries none. A new session's command is built again under the account the
@@ -965,6 +993,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         // against the server's permissions once more right before.
         const result = await launchWithClone(hub, launches, openInTerminal, cloneFlow.ui, {
           rebuild: async (indices) => {
+            await plansNow(indices);
             const again = await permissionsNow();
             return indices.map((index) => {
               const seat = seats[index]!, launch = launches[index]!;
@@ -1530,8 +1559,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                     )}
                     {!kept && (block.worker !== null || block.recorded) && block.profileKnown && (
                       <p className="help-p">
-                        Permissions: {PERMISSION_PROFILE_LABELS[block.profile]}, as its worker template's launch decided. Launch agent
-                        never changes a task-bound worker's; its brain can relaunch it with others.
+                        Permissions: {PERMISSION_PROFILE_LABELS[block.profile]}, as {block.current ? "its worker template's current settings set them"
+                          : "its worker template's launch decided"}. Launch agent never changes a task-bound worker's; its brain can relaunch it
+                        with others.
                       </p>
                     )}
                     {!kept && !permissionProfileApplied(softwareFamily(block.software), block.profile) && (
