@@ -89,8 +89,13 @@ class SocketFixture {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
-  constructor(readonly url: string) { SocketFixture.instances.push(this); }
-  close() { this.onclose?.(); }
+  closed = false;
+  // Like serve.ts, the server greets every connection with `hello`, which loads the snapshot.
+  constructor(readonly url: string) {
+    SocketFixture.instances.push(this);
+    queueMicrotask(() => { if (!this.closed) { this.onopen?.(); this.emit("hello", null); } });
+  }
+  close() { this.closed = true; this.onclose?.(); }
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }
 
@@ -127,16 +132,15 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
     for (let i = 0; i < tries && !ready(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     assert.ok(ready(), what);
   };
-  /** The live connection drops and comes back: a new socket, greeted by the server. */
+  /** The live connection drops and comes back: a new socket, whose hello loads everything again. */
   const reconnect = async () => {
     const sockets = SocketFixture.instances.length;
     await act(async () => SocketFixture.instances.at(-1)!.close());
     await until(() => SocketFixture.instances.length > sockets, "the app connects again", 400);
-    await act(async () => SocketFixture.instances.at(-1)!.emit("hello", undefined));
     await settle();
   };
   const deliver = async () => {
-    await act(async () => { for (const payload of pending.splice(0)) SocketFixture.instances[0]!.emit("needs-you", payload); });
+    await act(async () => { for (const payload of pending.splice(0)) SocketFixture.instances.at(-1)!.emit("needs-you", payload); });
     await settle();
   };
   const show = async (state: "visible" | "hidden") => {
