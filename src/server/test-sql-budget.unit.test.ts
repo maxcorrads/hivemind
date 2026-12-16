@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 // (add one to test-fixtures.ts if needed). When you remove raw SQL from tests,
 // lower RAW_SQL_BUDGET to the new count printed by the failure message so the
 // budget keeps ratcheting down. Never raise it.
-const RAW_SQL_BUDGET = 25; // was 372 before #159
+const RAW_SQL_BUDGET = 23; // was 372 before #159
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const RAW_SQL = /\.db\.(?:prepare|exec)\(/g;
