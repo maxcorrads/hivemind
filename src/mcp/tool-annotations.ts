@@ -27,7 +27,7 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   search: READS,
   history: READS,
   expand_digest: READS,
-  // Without requestId every call posts another message.
+  // Without requestId every call posts another message, and uploads its file again.
   send: writes(),
   // Without requestId every call posts another question set.
   ask_human: writes(),
@@ -54,7 +54,6 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   invite: writes(),
   // Tells a worker to discard its task memory; every call sends the order again.
   clear_context: writes({ destructive: true }),
-  attach: writes(),
   // Writes the file into .hivemind-inbox of the workspace, at the same path every time.
   fetch_file: writes({ repeatable: true }),
   react: writes({ repeatable: true }),

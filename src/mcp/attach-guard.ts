@@ -4,15 +4,18 @@ import path from "node:path";
 import { hiveHome } from "../server/paths.ts";
 
 /**
- * Credential stores under the home directory that `attach` never uploads (#218). A prompt-injected agent
- * could otherwise post them to a channel, and from there they may leave the machine.
- * Everything outside this denylist stays attachable.
+ * Credential stores under the home directory that a file sent with MCP `send` or `hivemind send --file` never comes
+ * from (#218). A prompt-injected agent could otherwise post them to a channel, and from there they may leave the
+ * machine. Everything outside this denylist stays attachable.
  */
 const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".config/gcloud", ".hivemind", ".kube", ".docker", ".azure",
   ".config/gh", ".password-store"];
 const SENSITIVE_HOME_FILES = [".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass"];
-/** File names that hold secrets wherever they live: dotenv files and private keys (SSH `id_*` without `.pub`, PEM/PKCS). */
-const SENSITIVE_NAMES = [/^\.env(?:\..*)?$/i, /^id_[a-z0-9_-]+$/i, /\.(?:pem|key|p12|pfx|jks|keystore|ppk)$/i];
+/**
+ * File names that hold secrets wherever they live: dotenv files (every `.env*`, `.envrc` and `.env-local` included, as
+ * send's file parameter says) and private keys (SSH `id_*` without `.pub`, PEM/PKCS).
+ */
+const SENSITIVE_NAMES = [/^\.env/i, /^id_[a-z0-9_-]+$/i, /\.(?:pem|key|p12|pfx|jks|keystore|ppk)$/i];
 
 export type AttachRoots = { home: string; hiveHome: string };
 
@@ -53,7 +56,7 @@ export function attachablePath(filePath: string, roots: AttachRoots = { home: ho
   if (!existsSync(given)) throw new Error(`File not found: ${filePath}`);
   const real = realpathSync.native(given);
   const reason = sensitiveReason(given, roots) ?? sensitiveReason(real, roots);
-  if (reason) throw new Error(`attach refused ${filePath}: ${reason}. Credential stores, dotenv files and private keys are never uploaded; ask Human if this file must be shared.`);
+  if (reason) throw new Error(`upload refused ${filePath}: ${reason}. Credential stores, dotenv files and private keys are never uploaded; ask Human if this file must be shared.`);
   if (!statSync(real).isFile()) throw new Error(`Not a regular file: ${filePath}`);
   return real;
 }

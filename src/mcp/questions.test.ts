@@ -184,11 +184,11 @@ test("real MCP: an agent shows files it attached on a question set, and Human's 
       args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
       env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_TOKEN: brain.token, HIVEMIND_ROLE: "brain",
         HIVEMIND_HOME: path.join(dir, "identities"), HIVEMIND_URL: base }), stderr: "pipe" }));
-    // attach posts each file in the task thread and returns its id, which ask_human takes.
+    // send posts each file in the task thread and returns its id, which ask_human takes.
     const mockups: AttachmentMeta[] = [];
     for (const name of ["cards.png", "list.png"]) {
       writeFileSync(path.join(dir, name), `pixels of ${name}`);
-      const sent = await call<{ attachments: AttachmentMeta[] }>("attach", { path: path.join(dir, name), channel: "work", threadId: task.id });
+      const sent = await call<{ attachments: AttachmentMeta[] }>("send", { file: path.join(dir, name), channel: "work", threadId: task.id });
       assert.deepEqual(sent.attachments.map(file => [file.name, file.mime]), [[name, "image/png"]]);
       mockups.push(sent.attachments[0]!);
     }
@@ -198,7 +198,7 @@ test("real MCP: an agent shows files it attached on a question set, and Human's 
     // The MCP process checks the bounds; the server checks that each file may show there.
     assert.match(await refused("ask_human", { questions: [{ ...layout, attachmentIds: Array.from({ length: 11 }, () => crypto.randomUUID()) }],
       channel: "work", threadId: task.id }), /Input validation error/);
-    assert.match(await refused("ask_human", { questions: [layout], channel: "general" }), /is not in this conversation: attach it here first/);
+    assert.match(await refused("ask_human", { questions: [layout], channel: "general" }), /is not in this conversation: send it here first/);
     const asked = await call<AskHumanResult>("ask_human", { questions: [layout], channel: "work", threadId: task.id });
 
     // Human's card has each option's files; Human uploads a file and answers with it.

@@ -26,11 +26,12 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (26 628, 26 628 and
- * 18 400, after relaunch_worker, the block reason and ask_human; 26 900, 26 900 and 18 672 with ask_human's authorization
- * marker), so a new tool or a longer definition raises it on purpose, not unnoticed.
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (24 183, 24 183 and
+ * 16 546, after the slimming of #471: attach merged into send, shorter texts, no safe-integer bounds; the budgets were
+ * 27 450, 27 450 and 18 950 before it; 24 429, 24 429 and 16 792 with ask_human's file fields of #457), so a new tool
+ * or a longer definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 27_450, brain: 27_450, worker: 18_950 } as const;
+const BUDGET = { 'no role': 24_850, brain: 24_850, worker: 17_000 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

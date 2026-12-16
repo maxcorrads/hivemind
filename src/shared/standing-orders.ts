@@ -78,7 +78,7 @@ export function standingOrders(agent: Agent,
       "Give each question a header of at most 12 characters and 2 to 4 distinct options, each with a label and a one-line description. Set multiSelect only when several options may apply together.",
       "The answer arrives once through wait, as a reply in the same thread with the chosen labels in questionAnswer. Until then the history of that thread shows the set as open: do not ask it again.",
       "Retry ask_human only with the same requestId and the same questions: it returns the set already posted and its status.",
-      "To show files, post each with attach in the channel or thread you ask in, then pass the ids from its result as attachmentIds of a question or an option, at most 10 each.",
+      "To show files, post each with send's file in the channel or thread you ask in, then pass the ids from its result as attachmentIds of a question or an option, at most 10 each.",
       "Human may answer with files: they are the attachments of the reply, which fetch_file downloads by id.",
     ]),
     section("Authority", [
@@ -99,7 +99,7 @@ export function standingOrders(agent: Agent,
     section("Failures and retries", [
       "A validation rejection did not commit: correct it (e.g. a rejected reference) before a new operation.",
       "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history or get_task first.",
-      "Retry send/attach only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first. Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event.",
+      "Retry send only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first. Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event.",
       "A transport response never proves a task is complete. If recovery is blocked, report the actual error to the coordinator instead of silently waiting; that is not idle polling.",
     ]),
     section("Structured tasks", [

@@ -195,7 +195,7 @@ test("a set shows files on its questions and options: the asking agent's uploads
   const f = fixture(t);
   const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.room.id, body: "Pick a layout for settings" });
   const cards = await upload(f, f.brain.agent, "cards.png"), list = await upload(f, f.brain.agent, "list.webm", "video/webm");
-  // The worker posted a screenshot in the thread, as attach does: a file of the conversation.
+  // The worker posted a screenshot in the thread, as send with a file does: a file of the conversation.
   const shot = await upload(f, f.worker.agent, "error.png");
   const posted = f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, threadId: root.id, body: "", attachmentIds: [shot.id] });
   markInboxRead(f.hive);
@@ -337,7 +337,7 @@ test("a set's files are refused, and nothing written, unless they exist and the 
     ["an unknown file", option([crypto.randomUUID()]), 404, /^File [0-9a-f-]{36} not found$/],
     ["another agent's upload", option([theirs.id]), 403, /is not yours to show/],
     ["another project's upload", option([strangers.id]), 403, /is not yours to show/],
-    ["a file posted in another channel", option([general.id]), 403, /is not in this conversation: attach it here first/],
+    ["a file posted in another channel", option([general.id]), 403, /is not in this conversation: send it here first/],
     ["a file of another project", option([foreign.id]), 403, /is not in this conversation/],
     ["eleven files on an option", option(many), 400, /^Invalid request field: questions\.0\.options\.0\.attachmentIds/],
     ["eleven files on a question", { questions: [{ ...database, attachmentIds: many }], channel: f.room.id }, 400, /^Invalid request field: questions\.0\.attachmentIds/],

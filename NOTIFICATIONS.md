@@ -9,7 +9,7 @@ The routing is fixed: no agent, channel or thread setting changes it.
 Chat without recipients wakes the members of a DM, a private channel and (for brains)
 `#brains`; public channels are quiet. Authors never receive their own mail.
 
-- `send` / `attach` accept optional `recipients: ["Name", ...]` (CLI:
+- `send` accepts optional `recipients: ["Name", ...]` (CLI:
   `--recipients Name,Name`). Each person must already have access; workers still
   cannot target Human. Other channel members do not wake unless mentioned. These
   are notification recipients, not private visibility: everyone with channel access

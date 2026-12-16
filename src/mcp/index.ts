@@ -1,8 +1,7 @@
 import { jobEventSchema } from '../shared/jobs.ts';
-import { attachmentIdsSchema, cursorSchema, limitSchema, memberNamesSchema, messageBodySchema, nameSchema, normalizeChannelReference, referenceSchema, senioritySchema, sequenceSchema } from "../shared/api-contract.ts";
+import { cursorSchema, limitSchema, memberNamesSchema, nameSchema, normalizeChannelReference, referenceSchema, senioritySchema, sequenceSchema } from "../shared/api-contract.ts";
 import type { HandoffList } from '../shared/handoffs.ts';
 import { sendOperation } from "../client/send-operation.ts";
-import { requestIdSchema } from "../shared/mutation.ts";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { EmptyResultSchema } from "@modelcontextprotocol/sdk/types.js";
@@ -22,10 +21,10 @@ import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '
 import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
+import { sendToolSchema } from "./send-input.ts";
 import { inboxFolder } from "./inbox-folder.ts";
 import { leanToolList } from "./lean-schema.ts";
 import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
-import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, joinNext, type ToolName } from "./tool-text.ts";
 import { TOOL_ANNOTATIONS } from "./tool-annotations.ts";
@@ -276,28 +275,21 @@ export async function startMcp() {
       { ...args, channel: normalizeChannelReference(args.channel) }, token())),
   );
 
+  // One tool posts text, a local file or both (./send-input.ts says what it refuses before contacting the hive).
   server.registerTool(
     "send",
-    { ...declared("send"), inputSchema: {
-      body: messageBodySchema,
-      requestId: requestIdSchema.optional(),
-      channel: referenceSchema.optional(),
-      to: nameSchema.optional(),
-      threadId: z.string().uuid().optional(),
-      attachmentIds: attachmentIdsSchema.optional(),
-      recipients: memberNamesSchema.min(1).optional().describe(PARAM_DESCRIPTIONS.recipients),
-      eventType: z.enum(MESSAGE_EVENT_TYPES).optional().describe(PARAM_DESCRIPTIONS.eventType),
-      traceId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.traceId),
-      causeMessageId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.causeMessageId),
-    } },
-    async ({ body, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+    { ...declared("send"), inputSchema: sendToolSchema },
+    async ({ body, file, mime, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+      // Refuses credential stores, dotenv files and private keys, following symlinks (#218), before contacting the hive.
+      const upload = file === undefined ? undefined : { path: attachablePath(file), name: path.basename(path.resolve(file)) };
       let channelId = channel ? normalizeChannelReference(channel) : channel;
       if (to) {
         const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());
         channelId = dm.channel.id;
       }
       if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId }, token(), requestId));
+      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, attachmentIds, eventType, recipients, traceId,
+        causeMessageId, ...(upload ? { file: { ...upload, mime: mime ?? guessMime(upload.name) } } : {}) }, token(), requestId));
     },
   );
 
@@ -447,37 +439,6 @@ export async function startMcp() {
       return text(await agentRequest("POST", "/api/agent/clear-context", { name: agent }, token()));
     },
   ));
-
-  server.registerTool(
-    "attach",
-    { ...declared("attach"), inputSchema: {
-      path: z.string(),
-      requestId: requestIdSchema.optional(),
-      body: messageBodySchema.optional(),
-      channel: referenceSchema.optional(),
-      to: nameSchema.optional(),
-      threadId: z.string().uuid().optional(),
-      mime: z.string().optional(),
-      eventType: z.enum(MESSAGE_EVENT_TYPES).optional(),
-      recipients: memberNamesSchema.min(1).optional(),
-      traceId: z.string().uuid().optional(),
-      causeMessageId: z.string().uuid().optional(),
-    } },
-    async ({ path: filePath, body, channel, to, threadId, mime, eventType, recipients, traceId, causeMessageId, requestId }) => {
-      // Refuses credential stores, dotenv files and private keys, following symlinks (#218).
-      const resolved = attachablePath(filePath);
-      const name = path.basename(path.resolve(filePath));
-      const guessed = mime ?? guessMime(name);
-      let channelId = channel ? normalizeChannelReference(channel) : channel;
-      if (to) {
-        const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());
-        channelId = dm.channel.id;
-      }
-      if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, eventType, recipients, traceId, causeMessageId,
-        file: { path: resolved, name, mime: guessed } }, token(), requestId));
-    },
-  );
 
   server.registerTool(
     "fetch_file",

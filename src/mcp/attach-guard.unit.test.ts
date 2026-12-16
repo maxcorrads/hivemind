@@ -15,7 +15,7 @@ function fixture(t: TestContext) {
   return { home, work, hive, file, roots: { home, hiveHome: hive } };
 }
 
-test("attach allows ordinary files and returns their real path", t => {
+test("a file upload allows ordinary files and returns their real path", t => {
   const f = fixture(t);
   const report = f.file(path.join(f.work, "report.md"));
   assert.equal(attachablePath(report, f.roots), report);
@@ -27,23 +27,24 @@ test("attach allows ordinary files and returns their real path", t => {
   assert.throws(() => attachablePath(f.work, f.roots), /Not a regular file/);
 });
 
-test("attach refuses credential stores, dotenv files and private keys", t => {
+test("a file upload refuses credential stores, dotenv files and private keys", t => {
   const f = fixture(t);
   const blocked = [
     path.join(f.home, ".ssh", "config"), path.join(f.home, ".aws", "credentials"), path.join(f.home, ".gnupg", "pubring.kbx"),
     path.join(f.home, ".config", "gcloud", "credentials.db"), path.join(f.home, ".hivemind", "hive.db"), path.join(f.home, ".netrc"),
-    path.join(f.hive, "hive.db"), path.join(f.work, ".env"), path.join(f.work, ".env.local"), path.join(f.work, "id_ed25519"),
+    path.join(f.hive, "hive.db"), path.join(f.work, ".env"), path.join(f.work, ".env.local"), path.join(f.work, ".envrc"), path.join(f.work, ".env-prod"),
+    path.join(f.work, ".ENV_backup"), path.join(f.work, "id_ed25519"),
     path.join(f.work, "server.pem"), path.join(f.work, "tls.key"), path.join(f.work, "cert.p12"),
   ];
   for (const target of blocked) {
     f.file(target);
-    assert.throws(() => attachablePath(target, f.roots), /attach refused .*never uploaded/, target);
+    assert.throws(() => attachablePath(target, f.roots), /upload refused .*never uploaded/, target);
   }
   // Case variants of a protected directory are the same directory on case-insensitive file systems.
-  assert.throws(() => attachablePath(path.join(f.home, ".ssh", "config").replace(".ssh", ".SSH"), f.roots), /attach refused|File not found/);
+  assert.throws(() => attachablePath(path.join(f.home, ".ssh", "config").replace(".ssh", ".SSH"), f.roots), /upload refused|File not found/);
 });
 
-test("attach refuses deploy backups of the data directory", t => {
+test("a file upload refuses deploy backups of the data directory", t => {
   const f = fixture(t);
   const blocked = [
     path.join(f.work, "hive-backup-1.2.3-abc1234-20261216T100000", "hive.db"),

@@ -4,10 +4,11 @@ import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import { SEND_RETENTION_MS } from "../shared/mutation.ts";
+import { ATTACHMENTS_MAX } from "../shared/api-contract.ts";
 import { Storage } from "../server/storage.ts";
 
 export const LOCAL_SEND_LIMIT = 10_000;
-const idsSchema = z.array(z.string().uuid()).max(4);
+const idsSchema = z.array(z.string().uuid()).max(ATTACHMENTS_MAX);
 type Row = { hash: string; ids: string; created: number; owner: number | null; nonce: string | null };
 function ownerAlive(pid: number): boolean {
   try { process.kill(pid, 0); return true; }

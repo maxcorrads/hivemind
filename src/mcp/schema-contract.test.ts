@@ -12,6 +12,7 @@ import { startServer } from "../server/serve.ts";
 import { countTables } from "../server/test-fixtures.ts";
 import { childEnv } from "../test-support/child-process.ts";
 import { BODY_MAX } from "../shared/types.ts";
+import { PARAM_DESCRIPTIONS } from "./tool-text.ts";
 
 function textResult(result: CallToolResult): Record<string, unknown> {
   assert.notEqual(result.isError, true, JSON.stringify(result));
@@ -71,12 +72,11 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       channels: [[], { unread: "boolean" }],
       search: [["q"], { q: "string", channel: "string", limit: "integer", before: "integer" }],
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
-      send: [["body"], { requestId: "string", body: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
+      send: [[], { requestId: "string", body: "string", file: "string", mime: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       create_channel: [["name"], { name: "string", type: "string", topic: "string", members: "array" }],
       set_thread_status: [["threadId", "status"], { threadId: "string", status: "string" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
       clear_context: [["agent"], { agent: "string" }],
-      attach: [["path"], { requestId: "string", path: "string", body: "string", channel: "string", to: "string", threadId: "string", mime: "string", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       fetch_file: [[], { id: "string", seq: "integer", index: "integer" }],
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
@@ -120,8 +120,12 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["create_channel", "type", ["public", "private"]],
       ["set_thread_status", "status", ["open", "in_progress", "blocked", "done"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
-      ["attach", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
+    // send's file carries its refusals in the schema a client receives, and send stays a plain object (#471).
+    const send = tools.find(entry => entry.name === "send")!.inputSchema;
+    assert.equal((send.properties!.file as { description?: string }).description, PARAM_DESCRIPTIONS.file);
+    assert.match(PARAM_DESCRIPTIONS.file, /\.env\* files and private keys are refused/);
+    assert.ok(!Object.hasOwn(send, "additionalProperties"), "a loose object's permissive additionalProperties is not sent");
     const authorization = (tools.find(entry => entry.name === "ask_human")!.inputSchema.properties!.authorization as
       { properties: Record<string, Record<string, unknown>>; required: string[] });
     assert.deepEqual(authorization.properties.action!.enum,
@@ -167,6 +171,14 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     const requiredChoice = await call("send", { body: "no destination" });
     assert.equal(requiredChoice.isError, true);
     assert.match(JSON.stringify(requiredChoice.content), /Provide channel or to/);
+    // body and file are each optional, but a message needs one of them.
+    const empty = await call("send", { channel: "schema-room" });
+    assert.equal(empty.isError, true);
+    assert.match(JSON.stringify(empty.content), /Provide body or file/);
+    // attach's path is refused by name, not dropped with the text posted alone.
+    const oldPath = await call("send", { channel: "schema-room", body: "with the old name", path: "report.txt" });
+    assert.equal(oldPath.isError, true);
+    assert.match(JSON.stringify(oldPath.content), /send takes the local file to upload as file, not path/);
   });
 
   await t.test("existing-task request requires taskId and expectedRevision together", async () => {
@@ -199,7 +211,12 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["create_channel", { name: "x", members: [42] }],
     ["set_thread_status", { threadId: "x", status: "unknown" }], ["set_thread_status", { status: "open" }],
     ["invite", { channel: "general", members: "Atlas" }], ["clear_context", { agent: null }],
-    ["attach", { path: null }], ["attach", { path: "not-read", body: 0 }],
+    ["send", { channel: "general", file: null }], ["send", { channel: "general", file: "not-read", body: 0 }],
+    // An empty file, attach's old path, a mime without a file and a fifth file are refused before a DM or an upload.
+    ["send", { channel: "general", file: "", body: "x" }], ["send", { to: "Nobody", body: "x", path: "report.txt" }],
+    ["send", { channel: "general", body: "x", mime: "text/plain" }], ["send", { channel: "general", file: "x", mime: "" }],
+    ["send", { to: "Nobody", file: "not-read", attachmentIds: ["00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002", "00000000-0000-4000-8000-000000000003", "00000000-0000-4000-8000-000000000004"] }],
     ["fetch_file", { id: null }], ["fetch_file", { seq: "1" }], ["fetch_file", { index: null }],
     ["react", { seq: "1", emoji: "✅" }], ["react", { seq: 1, emoji: [] }],
     ["ack_delivery", {}], ["ack_delivery", { deliveryId: "not-a-delivery-uuid" }],

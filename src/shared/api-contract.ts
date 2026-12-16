@@ -25,7 +25,9 @@ export function normalizeChannelReference(reference: string): string {
   return value.startsWith("#") ? value.slice(1) : value;
 }
 export const memberNamesSchema = z.array(nameSchema).max(32);
-export const attachmentIdsSchema = z.array(z.string().uuid()).max(4);
+/** The most files one message carries, uploaded in the same send or already stored. */
+export const ATTACHMENTS_MAX = 4;
+export const attachmentIdsSchema = z.array(z.string().uuid()).max(ATTACHMENTS_MAX);
 export const messageBodySchema = z.string().max(BODY_MAX).refine(value =>
   new TextEncoder().encode(value).length <= BODY_MAX * 4, "Message exceeds UTF-8 budget");
 export const joinInputSchema = z.object({
