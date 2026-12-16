@@ -112,7 +112,7 @@ the request stays queued and is tried again on each poll, so it starts once the 
 
 The account also decides the command the worker runs. An account that names its [command](accounts.md#command), for
 example a wrapper script `claude-work`, runs it in place of the template's Software, with Software's flags and the
-template's variables as they are; this holds for **Start**, a brain's request and a resume alike. The editor's and the
+template's variables as they are; this holds for **Start**, a brain's request and a relaunch alike. The editor's and the
 sheet's command preview show the pinned account's command; without a pin they show Software's own and name the
 accounts that would run another. A template whose Software is itself an alias (`claude-work`) keeps launching, without
 an account, and its editor says how to move the alias into an account
@@ -129,6 +129,81 @@ account without a read yet is never used up. A worker of a Claude template that 
 account's usage: its session gets Hivemind's status-line tap, which shows the account's own status line but not one set
 in the project's `.claude/settings.json` or `.claude/settings.local.json`
 ([Claude status-line tap](accounts.md#claude-status-line-tap)).
+
+## Resuming a template worker
+
+A worker started from a template resumes **with the settings it was running with**: its template's Software, model,
+effort, CLI flags and account as its latest launch ran them, and the permission profile its session ran with. This holds
+wherever the apps resume it: [restart recovery](terminal-broker.md#restart-recovery), **Launch agent → Resume same
+employees** and an agent's **Resume…** (Needs you, the agent panel). The Launch sheet's own Software, model, flags and
+Account are for brains, fixed workers and new launches; a template worker never takes them in place of its own, and a
+resume never guesses: what cannot be established waits for you, with the reason.
+
+**What is recorded.** The worker's latest launch is the newest of three records:
+
+- a launch from the [queue](#brain-requests) that Hivemind Server.app confirmed it started (its launch command
+  acknowledged as launched, whatever closed the session since): `launch_requests.template_snapshot`, written at
+  dispatch, with the profile the session was handed out with (`launched_profile`). A launch dispatched but never
+  acknowledged, or called off before it was, never ran and counts for nothing;
+- a resume from the apps: once Hivemind Server.app created its session, the app sends what it started with to
+  `POST /api/ui/agents/:id/resumed-launch` (Human only; `revision`, `software`, `model`, `effort`, `extraFlags`,
+  `permissionProfile`, `accountId`), kept in `agents.resumed_launch` (migration 71). A session found running was not
+  started by that resume and is not recorded;
+- its reservation (`agents.template_snapshot`), for a worker Human started **From a template…**, which has no launch
+  request.
+
+`whoami`, the worker's standing orders and `fetch_file` read the profile of that latest launch, and so does a brain's
+[relaunch](#the-projects-maximum-and-relaunches) when it compares profiles: after a resume with other settings the
+server and the worker agree on what it may do. `GET /api/ui/agents/recorded-launches` (Human only, read-only) returns,
+by agent id, each joined or reserved worker's `templateId`, `label`, `recorded` (the fields that record holds, `at` and
+`source`: `launch`, `resume` or `reservation`; `null` when nothing is known) and `current` (the template now, `null`
+once deleted).
+
+**Older records.** Snapshots kept less before this release: Hivemind 0.11.0 and earlier recorded only the template's
+id and label on a launch request, and nothing on the worker; later releases also the revision, Software, model and
+effort, without the CLI flags, profile or account. Each field is taken from its own source only: a snapshot's own
+fields, the session's profile when its launch request recorded one, and, when the snapshot names the template's
+current revision, the missing fields of that revision, which are the same. Nothing is taken from another revision.
+When the settings cannot be rebuilt in full, the card says so ("Its launch did not record every setting it ran with,
+with Full permissions, so they cannot be rebuilt.") and resumes only once you choose **Use the template's current
+settings**; when the template was deleted too, it cannot resume from here.
+
+**The card.**
+
+- It says what the worker resumes with: "Resumes with the settings it was running with: Codex, revision 3, codex,
+  Development permissions." A profile its CLI does not get says so ("Read-only permissions (not applied to agent)").
+  The card's Software, model and effort show them (in an agent's **Resume…**, the Software, model, effort and extra
+  flags fields at the top start from them, and stay out of the sheet's own saved settings), and the command preview has
+  its CLI flags and profile. A model or effort changed on the card still wins, and is what the server records.
+- The card's CLI is the settings' CLI. A Software of another kind left on the card from before is cleared; one typed
+  there is refused ("It resumes with its template settings' CLI, codex: clear this card's Software."). A conversation
+  of another CLI is not continued: **Find last conversations** does not fill it in, and a card that has one says to
+  clear it.
+- **Account.** Its empty choice is the settings' account ("As it ran (Codex work)", **Auto** for none), and **Auto**
+  sets a pinned account aside, a removed one too. When **Find last conversations** finds the conversation in that
+  account's folder, the card keeps it; only when that account does not hold the conversation does the card pin the one
+  that does ([Resuming a conversation](accounts.md#resuming-a-conversation)).
+- **The template changed since.** When the template's current revision is not the one it ran, the card says so,
+  "Codex changed since it started (revision 3, now 5).", and offers **Use the template's current settings**, then
+  **Use the recorded settings** to go back. The choice holds only for the record it was made on: when the record or the
+  template changes, the card starts from the recorded settings again. A worker resumed with the current settings runs
+  that revision from then on: the server records it, so its next resume starts there.
+- **Permissions.** The profile is exactly the one its session ran with, a profile a brain's relaunch widened included.
+  A resume is yours, so the project's permission maximum, which limits only what brains do on their own, does not cap
+  it, even when you lowered the maximum since. The template's current settings run its current profile.
+- **Until it is read.** The card waits ("Reading the settings it was running with…"), and so does a card whose session
+  still runs, since its launch starts it again if that session ends first. If the record cannot be read, or has no
+  entry for the worker, the card says why, with **Retry**, and does not launch. A worker that joins while the sheet is
+  open is read then.
+
+Restart recovery shows the same lines and the same choice for each worker, reads the record once for each offer, keeps
+**Resume N agents** off while it reads, and launches exactly what it showed: a record that changes afterwards is not
+read again behind your back. A worker whose record could not be read, or cannot run, does not start and stays offered,
+with **Retry**; a new offer starts from the recorded settings again.
+
+The apps' resume is the same launch as any employee's: its environment variables are the ones the Launch sheet keeps
+for its Software ([Launch environment](terminal-broker.md#launch-environment)), not the template's, and it carries no
+template secrets. A launch from the queue, **From a template…** and a relaunch carry the template's.
 
 ## Statistics
 
@@ -163,7 +238,8 @@ from what it said it needed, by a conservative keyword match (for example "permi
 permissions, "approval" or "sign-off" Human authorization, "not installed" or "VPN" environment, "which approach" or
 "should we" a decision); a block that matches none is `other`. The editor says how many reasons were estimated.
 
-**Revisions.** Each worker records what it runs: the template's id, label, revision, Software, model and effort. A
+**Revisions.** Each worker records what it runs: the template's id, label, revision, Software, model and effort (and,
+from this release, its CLI flags, permission profile and account, which [resumes](#resuming-a-template-worker) read). A
 reserved worker records them in `agents.template_snapshot`, whoever started it; a brain's launch also records them in
 `launch_requests.template_snapshot`, at request and again at dispatch, as Human may edit the template while the launch
 waits, and statistics use what Hivemind Server.app actually started. **From a template…** sends the revision it built
@@ -437,6 +513,10 @@ there, and the confirmation says so. A validation error names the field and the 
 | `PUT /api/ui/worker-templates/:id` | `{expectedRevision, slug?, spec}` | the template |
 | `DELETE /api/ui/worker-templates/:id?revision=N` | | `{ok: true}` |
 | `GET /api/ui/projects/:project/worker-templates/stats?window=30d` | | [statistics](#statistics) of every template of the project |
+
+`GET /api/ui/agents/recorded-launches` returns what each worker started from a template last ran, and
+`POST /api/ui/agents/:id/resumed-launch` records what a resume from the apps started it with
+([Resuming a template worker](#resuming-a-template-worker)).
 
 `POST /api/ui/worker-templates/:id/reserve` with `{label?, revision?}` reserves a worker from the template and returns
 `{agent, ticket}` (`201`), or `409` when `revision` is no longer the template's; see
