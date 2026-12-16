@@ -206,6 +206,9 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   heartbeat.unref();
   const stopMaintenance = startMaintenance(hive, { retentionDays: retention });
   const stopSearchBackfill = startSearchIndexBackfill(hive);
+  // An injected Hive belongs to its caller, who keeps SQLite's own checkpoints (tests); a served one checkpoints
+  // its WAL on a worker thread, not inside the commits of message sends.
+  if (!opts.hive) hive.walCheckpoints.start();
   const listen = (target: Server, wanted: number, announce: (actual: number) => void) => new Promise<number>((resolve, reject) => {
     target.once("error", reject);
     target.listen(wanted, "127.0.0.1", () => {
@@ -244,6 +247,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();
     stopSearchBackfill();
+    // Its connection must close before the hive's: the last one to close checkpoints and removes the WAL.
+    const checkpointerStopped = opts.hive ? Promise.resolve() : hive.walCheckpoints.stop();
     for (const [type, forward] of forwarders) hive.bus.off(type, forward);
     hive.delivery.cancelWaits();
     for (const ws of clients) ws.close(1001, "server shutdown");
@@ -257,17 +262,23 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
         reject(new Error("Shutdown drain deadline exceeded; connections terminated"));
       }, grace);
     });
-    const drained = Promise.allSettled([httpClosed, wsClosed]).then(results => {
-      stopTiming();
-      // An injected Hive belongs to its caller and may be reused by another server.
-      if (!opts.hive) hive.close();
+    // The deadline bounds the connections' drain only. The hive closes once they are closed and the checkpoint
+    // worker's connection too, and the home stays locked until then, deadline or not: no other server or
+    // `hivemind gc --compact` takes it while this one still has the database open.
+    const network = Promise.allSettled([httpClosed, wsClosed]).then(results => {
       const failed = results.find(result => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     });
-    // Also when the drain deadline wins the race: the drain may finish after the lock is free.
-    shutdownTask = Promise.race([drained, deadline]).finally(() => {
-      clearTimeout(timer);
+    const drained = Promise.race([network, deadline]).finally(() => clearTimeout(timer));
+    const closed = Promise.allSettled([httpClosed, wsClosed, checkpointerStopped]).then(() => {
+      stopTiming();
+      // An injected Hive belongs to its caller and may be reused by another server.
+      if (!opts.hive) hive.close();
+    });
+    shutdownTask = Promise.allSettled([drained, closed]).then(results => {
       try { stopTiming(); } finally { lock.release(); }
+      const failed = results.find(result => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
     });
     return shutdownTask;
   };

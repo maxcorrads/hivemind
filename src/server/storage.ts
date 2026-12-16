@@ -13,7 +13,8 @@ import type { Diagnostics } from "./diagnostics.ts";
  *   SQLite's RESERVED lock up front, so read-then-write sequences (claims,
  *   idempotency checks, outbox leases) cannot interleave with another process
  *   and never fail with SQLITE_BUSY on lock upgrade. Pass `{ immediate: false }`
- *   for a read-only snapshot (BEGIN DEFERRED).
+ *   for a read-only snapshot (BEGIN DEFERRED), `{ exclusive: true }` to keep every other connection out, readers
+ *   included, until it commits (BEGIN EXCLUSIVE: offline maintenance such as `hivemind gc --compact`).
  * - Nested calls open a SAVEPOINT and ignore `immediate`: the outermost call
  *   decides the lock. A nested failure rolls back only its own savepoint (and
  *   discards the effects it scheduled); the caller may catch it and continue.
@@ -32,7 +33,14 @@ import type { Diagnostics } from "./diagnostics.ts";
  *   busy timeout is restored before the effects run. Nested calls ignore it.
  * - The depth counter is the source of truth for nesting.
  */
-export type TransactionOptions = { immediate?: boolean; wait?: boolean };
+export type TransactionOptions = { immediate?: boolean; wait?: boolean; exclusive?: boolean };
+
+/** `PRAGMA optimize`'s default mask: analyze the tables that need it, within a row limit. */
+const OPTIMIZE_MASK = 0xfffe;
+/** Its debugging bit: list each ANALYZE it would run, run none. */
+const OPTIMIZE_LIST_ONLY = 0x1;
+/** Rows per index `PRAGMA optimize` reads when it analyzes a table (SQLITE_DEFAULT_OPTIMIZE_LIMIT). */
+export const OPTIMIZE_ANALYSIS_LIMIT = 2000;
 
 export class Storage {
   private static readonly handles = new WeakMap<DatabaseSync, Storage>();
@@ -63,10 +71,10 @@ export class Storage {
 
   /**
    * Times every statement on this connection (docs/diagnostics.md) until the returned function is called.
-   * BEGIN, COMMIT and PRAGMA optimize name the code that called transaction or optimize, not Storage.
+   * BEGIN, COMMIT, PRAGMA optimize and ANALYZE name the code that called transaction, optimize or analyze, not Storage.
    */
   instrument(diagnostics: Diagnostics): () => void {
-    return diagnostics.instrument(this.db, [Storage.prototype.transaction, Storage.prototype.optimize]);
+    return diagnostics.instrument(this.db, [Storage.prototype.transaction, Storage.prototype.optimize, Storage.prototype.analyze]);
   }
 
   /**
@@ -90,10 +98,40 @@ export class Storage {
     }
   }
 
-  /** Lets SQLite refresh the planner statistics it considers stale (cheap; run periodically, never inside a transaction). */
-  optimize(): void {
+  /**
+   * Refreshes the planner statistics SQLite considers stale, as `PRAGMA optimize` does, except those of `skip`.
+   * PRAGMA optimize analyzes a table whose index has no statistics or whose size changed tenfold since; even within
+   * its row limit, that blocked for 1.4-10 s for the messages of a copy of a real hive. Here its debugging mode lists
+   * those tables without analyzing anything, and each one not skipped is analyzed with the row limit PRAGMA optimize
+   * applies. Never inside a transaction.
+   */
+  optimize(skip: readonly string[] = []): void {
     if (this.depth > 0) throw new Error("PRAGMA optimize must run outside a transaction");
-    this.db.exec("PRAGMA optimize");
+    const planned = this.db.prepare(`PRAGMA optimize(${OPTIMIZE_MASK | OPTIMIZE_LIST_ONLY})`).all()
+      .map(row => String(Object.values(row)[0]));
+    const tables = planned.flatMap(step => {
+      const match = /^ANALYZE "((?:[^"]|"")+)"\."((?:[^"]|"")+)"$/.exec(step);
+      if (!match) throw new Error(`PRAGMA optimize planned an unexpected step: ${step}`);
+      return match[1] === "main" ? [match[2]!.replaceAll('""', '"')] : [];
+    });
+    this.analyze(tables.filter(table => !skip.includes(table)), OPTIMIZE_ANALYSIS_LIMIT);
+  }
+
+  /**
+   * Refreshes the planner statistics of `tables` from at most `limit` rows per index (`PRAGMA analysis_limit`),
+   * whether or not SQLite considers them stale. Only for small tables: ANALYZE blocks the connection while it reads.
+   */
+  analyze(tables: readonly string[], limit: number): void {
+    if (this.depth > 0) throw new Error("ANALYZE must run outside a transaction");
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("analyze needs a positive row limit");
+    if (tables.length === 0) return;
+    const previous = Number((this.db.prepare("PRAGMA analysis_limit").get() as { analysis_limit: number }).analysis_limit);
+    this.db.exec(`PRAGMA analysis_limit = ${limit}`);
+    try {
+      for (const table of tables) this.db.exec(`ANALYZE "${table.replaceAll('"', '""')}"`);
+    } finally {
+      this.db.exec(`PRAGMA analysis_limit = ${previous}`);
+    }
   }
 
   transaction<T>(work: () => T, options: TransactionOptions = {}): T {
@@ -108,7 +146,8 @@ export class Storage {
     let result: T;
     try {
       // BEGIN stays outside the inner try: a rejected BEGIN must not roll back anyone else's transaction.
-      this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}` : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
+      this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}`
+        : options.exclusive ? "BEGIN EXCLUSIVE" : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
       this.depth = depth + 1;
       try {
         result = work();
