@@ -168,7 +168,7 @@ export function JobList({ jobs, baselines, showBrain, onOpenThread }: {
           {changes.isNew ? <span className="tone-chip accent">New</span> : changes.any ? <span className="tone-chip accent">Updated</span> : null}
         </div>
         <p className="job-status-meta">
-          {jobProgress(job)}{job.state === "paused" ? " · paused" : ""}{showBrain ? ` · ${job.brain.name}` : ""}
+          {jobProgress(job)}{showBrain ? ` · ${job.brain.name}` : ""}
           {finished && <strong className="job-status-since">
             {" "}· {finished}{changes.more ? " (and more)" : ""} since you {changes.isNew ? "opened it" : "last looked"}</strong>}
         </p>

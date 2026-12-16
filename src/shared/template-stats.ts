@@ -17,7 +17,7 @@ export const TEMPLATE_STATS_WINDOW_LABELS: Record<TemplateStatsWindow, string> =
 
 /**
  * What a worker ran of its template: kept as JSON in `launch_requests.template_snapshot` (a brain's launch, at request
- * and again at dispatch; a hard resume) and `agents.template_snapshot` (any reservation, so a worker Human starts with
+ * and again at dispatch; a relaunch) and `agents.template_snapshot` (any reservation, so a worker Human starts with
  * From a template…, which has no launch request, records it too). Launches and reservations before statistics kept
  * only the id and label, or nothing; before resumes read them (docs/worker-templates.md#resuming-a-template-worker),
  * no CLI flags, permission profile or account.
@@ -90,7 +90,7 @@ export type TemplateStats = TemplateStatsMetrics & {
   /** The tasks whose workers all ran one revision, newest revision first; the group that recorded none last. */
   revisions: TemplateRevisionStats[];
   /**
-   * The tasks whose workers ran more than one revision (a hard resume after an edit, or a replacement started from
+   * The tasks whose workers ran more than one revision (a relaunch after an edit, or a replacement started from
    * another revision): their outcome belongs to no single revision, so they count here and in no revision row. Null when none.
    */
   mixed: TemplateStatsMetrics | null;

@@ -1,6 +1,6 @@
 # README screenshots
 
-These PNGs show the actual Hivemind web UI with an entirely synthetic project, conversations, tasks, worker templates, and terminal output. They are product illustrations, not records of real agent work or model benchmark results.
+These PNGs show the actual Hivemind web UI with an entirely synthetic project, conversations, tasks, worker templates and their statistics, and terminal output. They are product illustrations, not records of real agent work or model benchmark results.
 
 Regenerate from a checkout with dependencies and Playwright Chromium installed:
 

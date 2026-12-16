@@ -8,7 +8,7 @@ import type { JobStatusService } from './job-status.ts';
 
 type Row = { id: string; project_id: string; brain_id: string; origin_message_id: string | null;
   title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number;
-  /** The revision and time at which the job last became done or cancelled; null while it is active or paused. */
+  /** The revision and time at which the job last became done or cancelled; null while it is active. */
   finished_revision: number | null; finished_at: number | null;
   /** The finish Human saw (docs/needs-you.md#finished-jobs). */
   seen_revision: number | null };

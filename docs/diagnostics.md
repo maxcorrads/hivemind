@@ -98,7 +98,7 @@ hivemind stall: event loop blocked 1840 ms (process CPU 1795 ms) during activity
 
 Each request is named by its method and route pattern (`GET /api/ui/snapshot`,
 `POST /api/agent/wait`), never its path or query, which carry ids and search terms. The
-server's timers are named too: `presence sweep`, `launch queue sweep`, `hard pause sweep`,
+server's timers are named too: `presence sweep`, `launch queue sweep`,
 `activity sweep` (every 15 seconds), `needs-you refresh` and `maintenance`. The name
 carries across a request's awaits. A stall lists up to three names, likeliest first: a
 sweep or request whose synchronous part took half the stall or more, then the one that ran

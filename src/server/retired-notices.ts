@@ -24,7 +24,7 @@ const IDENTITY = "CONTROL identity_changed: Human updated your Hivemind identity
  * control. Only the delivered copy differs. The stored message, its sequence and its receipt are untouched, so
  * `history` and the Human UI show the original, and the shown body is never longer than the stored one.
  *
- * Task pause, resume and the hard stop that followed a hard pause were removed in #474, and migration 59 settled each
+ * Task pause, resume and the hard stop that followed a hard pause were removed in #474, and migration 72 settled each
  * paused task without an event. A pause event still unread would have its worker stop until a resume that no longer
  * exists, and a resume event would send it back to work the migration may have cancelled. Such an event arrives as its
  * header line and the note below, without its task event, which a compact wait would show in place of the body.

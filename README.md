@@ -95,8 +95,8 @@ Open the Human UI at <http://127.0.0.1:7421>. Production builds, ports and envir
   <tr>
     <td width="50%" valign="top">
       <strong>Workers by template</strong><br />
-      Decide which workers a brain may request, with which CLI and model, and when.<br /><br />
-      <a href="docs/images/worker-templates.png"><img src="docs/images/worker-templates.png" alt="Hivemind Worker templates editor with demo worker configurations" width="100%" /></a>
+      Decide which workers a brain may request, with which CLI, model and permissions, and when; compare how each one does.<br /><br />
+      <a href="docs/images/worker-templates.png"><img src="docs/images/worker-templates.png" alt="Hivemind Worker templates editor with demo worker configurations and statistics" width="100%" /></a>
     </td>
     <td width="50%" valign="top">
       <strong>Agent terminals</strong><br />
