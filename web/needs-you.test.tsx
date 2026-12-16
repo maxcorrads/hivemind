@@ -1134,8 +1134,7 @@ test("mounted app: a blocked card says why, with the matching fix, a reply to it
   });
   await ui.click("Send", card("Write the docs"));
   await ui.until(() => /Sent to .* in the task thread/.test(card("Write the docs").textContent!), "the reply is sent");
-  const sent = f.hive.messageQueries.loadMessagesByIds([String(findRow(f.hive, "messages", { body: "Use npm ci instead, it is allowed" }, "id")!.id)],
-    f.human.id)[0]!;
+  const sent = f.hive.messageQueries.loadMessagesByIds([String(findRow(f.hive, "messages", { body: "Use npm ci instead, it is allowed" }, "id")!.id)])[0]!;
   assert.deepEqual([sent.channelId, sent.threadId, sent.recipientIds], [f.docs.channelId, f.docs.id, [f.quill.id]]);
   assert.equal(f.hive.delivery.isFor(f.quill, sent), true, "it wakes the worker");
 });
@@ -1380,7 +1379,7 @@ test("mounted app: an answer sent from Needs you carries Human's files, in order
   const set = f.hive.messageQueries.getMessageById(f.asked.id).questionSet!;
   assert.deepEqual(set.answerAttachments!.map(file => file.name), ["plan.txt", "screen.png"]);
   // The reply the brain receives carries them, in the order Human attached them.
-  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.brain.id)[0]!;
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!])[0]!;
   assert.deepEqual(answer.attachments!.map(file => file.name), ["plan.txt", "screen.png"]);
   assert.deepEqual(answer.attachments!.map(file => file.id), set.answerAttachments!.map(file => file.id));
 });
@@ -1400,7 +1399,7 @@ test("mounted app: a card or Approve all loaded before its thread moved decides 
   const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const moved = f.hive.channels.createChannel(f.brain, { name: "replacement", type: "private", memberNames: [replacement.name] });
   f.hive.messages.moveTaskThread(f.importer.id, f.importer.channelId, moved.id);
-  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id], f.human.id)[0]!.questionSet!.status, "open");
+  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id])[0]!.questionSet!.status, "open");
   const decisions = () => listRows(f.hive, "messages", { where: { event_type: "decision" } }).length;
 
   await ui.click("Approve", card(pushes[0]!.id));

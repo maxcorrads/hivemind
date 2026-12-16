@@ -286,7 +286,7 @@ test("a task thread moved to another channel takes only the files posted in it, 
   const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
   const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private", memberNames: [replacement.name] });
   f.hive.messages.moveTaskThread(root.id, f.room.id, moved.id);
-  const set = f.hive.messageQueries.loadMessagesByIds([asked.id], replacement.id)[0]!;
+  const set = f.hive.messageQueries.loadMessagesByIds([asked.id])[0]!;
   assert.equal(set.channelId, moved.id);
   assert.equal(set.questionSet!.status, "open");
   // Readers of the new channel see neither the left-behind file nor its metadata, and cannot download it.

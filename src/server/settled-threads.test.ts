@@ -78,7 +78,7 @@ test("a settled task root leaves the New messages divider and the channel's bold
   const f = fixture(t);
   const task = f.assign();
   f.readAllBut(task.id, [{ id: task.id }]);
-  assert.equal(f.hive.reads.firstUnreadSeq(f.human, f.channel.id), f.hive.messageQueries.loadMessagesByIds([task.id], f.human.id)[0]!.seq);
+  assert.equal(f.hive.reads.firstUnreadSeq(f.human, f.channel.id), f.hive.messageQueries.loadMessagesByIds([task.id])[0]!.seq);
   f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
     action: { type: "cancel", reason: "Not needed" } });
   assert.equal(f.hive.tasks.get(f.human, task.id).state, "cancelled");

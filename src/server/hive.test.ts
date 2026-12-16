@@ -435,14 +435,14 @@ test("For you hides mentions once they are read", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("hasReaction is true for the acting agent even without decorate actor", () => {
+test("hasReaction is true for the acting agent; a message's reactions are counts only", () => {
   const { hive, dir } = tempHive();
   const human = hive.identity.getAgent("human");
   const brain = hive.identity.join({ role: "brain" });
   const msg = hive.messages.postMessage(brain.agent, { channel: "brains", body: "ping @Human" });
   hive.messages.toggleReaction(human, msg.seq, "👍");
   const raw = hive.messageQueries.getMessageBySeq(msg.seq);
-  assert.equal(raw.reactions?.some((r) => r.emoji === "👍" && r.mine), false);
+  assert.deepEqual(raw.reactions, [{ emoji: "👍", count: 1 }]);
   assert.equal(hive.messageQueries.hasReaction(human.id, msg.id, "👍"), true);
   hive.messages.toggleReaction(human, msg.seq, "👍");
   assert.equal(hive.messageQueries.hasReaction(human.id, msg.id, "👍"), false);
