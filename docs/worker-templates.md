@@ -172,7 +172,7 @@ the profile's `permissions`:
 
 - Read-only and Development use the `dontAsk` mode: a tool that no allow rule covers is refused at once instead of
   asked. Both allow `Read`, `Glob`, `Grep` and Hivemind's own tools (`mcp__hivemind`), and deny the file tools in
-  `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.hivemind` and `~/Library/Application Support/Hivemind`.
+  `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.hivemind`, `~/.hivemind-backups` and `~/Library/Application Support/Hivemind`.
 - Read-only also denies `Bash`, `Edit`, `Write` and `NotebookEdit`. It has no shell at all: a rule for a command cannot
   tell reading from writing (`git diff --output=<file>` writes a file), and a deny rule outweighs every allow rule, so
   an allow rule of yours for a command (`Bash(make *)`) does not run either. A Read-only worker reads the repository

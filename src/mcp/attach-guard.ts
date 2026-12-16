@@ -35,10 +35,11 @@ function sensitiveReason(target: string, roots: AttachRoots): string | undefined
   }
   for (const hive of new Set([roots.hiveHome, canonical(roots.hiveHome), ...homes.map(h => path.join(h, ".hivemind"))])) {
     if (within(target, hive)) return "it is inside the Hivemind data directory";
-    // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder; it holds the same private data.
-    const parent = path.dirname(hive), prefix = `${path.basename(hive).toLowerCase()}-backup-`;
+    // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder, and the daily backups go
+    // to `<name>-backups` (docs/storage-and-backup.md#automatic-backups); both hold the same private data.
+    const parent = path.dirname(hive), name = path.basename(hive).toLowerCase();
     const rel = path.relative(parent.toLowerCase(), target.toLowerCase()).split(path.sep)[0] ?? "";
-    if (rel.startsWith(prefix)) return "it is inside a Hivemind data backup directory";
+    if (rel.startsWith(`${name}-backup-`) || rel === `${name}-backups`) return "it is inside a Hivemind data backup directory";
   }
   return undefined;
 }

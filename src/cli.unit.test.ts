@@ -9,6 +9,7 @@ import { arg, argRest, codexMcpConfig, isCliEntrypoint, MCP_STARTUP_TIMEOUT_SEC,
 import { BODY_MAX } from "./shared/types.ts";
 import { InstanceLockError, acquireInstanceLock } from "./server/instance-lock.ts";
 import { applyMigrations, LATEST_VERSION } from "./server/migrations/index.ts";
+import { canBackUp } from "./server/backup.ts";
 
 // Every command runs in-process against a mocked fetch; HIVEMIND_HOME is a
 // throwaway directory so send journals and gc never touch a real hive.
@@ -454,6 +455,20 @@ test("gc collects unreferenced files in the local hive", async (t) => {
   const { out } = harness(t);
   await runCli(["gc"]);
   assert.deepEqual(out, ["gc attachments=0 blobs=0"]);
+});
+
+test("backup needs no token and copies the local hive next to it", { skip: canBackUp ? false : "no node:sqlite backup()" }, async (t) => {
+  const { out } = harness(t);
+  await runCli(["gc"]);
+  delete process.env.HIVEMIND_TOKEN;
+  const to = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-backups-"));
+  t.after(() => { rmSync(to, { recursive: true, force: true }); process.exitCode = undefined; });
+  await runCli(["backup", "--to", to, "--json"]);
+  const result = JSON.parse(out.at(-1)!) as { status: string; folder: string };
+  assert.equal(result.status, "ok");
+  assert.equal(path.dirname(result.folder), to);
+  assert.equal(process.exitCode, 0);
+  await assert.rejects(runCli(["backup", "--keep"]), /--keep takes a whole number/);
 });
 
 test("gc does not upgrade the schema under a running older server", async (t) => {

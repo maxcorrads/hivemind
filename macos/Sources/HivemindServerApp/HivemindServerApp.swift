@@ -41,6 +41,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.needsYouNotifier.install()
     model.needsYou.start()
     model.sessionReport.serverChanged()
+    model.backups.start()
   }
 
   /// hivemind-server://start from Hivemind.app's connect screen, and
@@ -68,6 +69,7 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.usage.stop()
     model.needsYou.stop()
     model.sessionReport.stop()
+    model.backups.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild else {
@@ -102,6 +104,7 @@ private struct ServerMenu: View {
     if let detail = status.detail { Text(detail) }
     Text(model.terminalsStatus.title)
     if let hosts = model.hosts.summary { Text(hosts) }
+    ForEach(model.backupLines, id: \.self) { Text($0) }
     Divider()
     Button("Open Hivemind") { model.openHivemind() }
       .keyboardShortcut("o")
@@ -124,6 +127,7 @@ private struct ServerMenu: View {
         .disabled(model.usesDefaultDataFolder)
       Divider()
       Button("Show in Finder") { model.showDataFolder() }
+      Button("Show Backups in Finder") { model.showBackups() }
     }
     Button("Show Logs") { model.showLogs() }
       .keyboardShortcut("l")

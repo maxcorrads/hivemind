@@ -37,6 +37,7 @@ function help() {
   hivemind fetch --id ATT_ID [--out DIR]
   hivemind react --seq N --emoji 👍 [--remove]
   hivemind gc
+  hivemind backup [--to FOLDER] [--keep 7] [--quiet MINUTES] [--json]
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
@@ -243,6 +244,15 @@ export async function runCli(argv: string[]): Promise<void> {
     const res = await fetch(`${hiveUrl()}/api/health`);
     if (!res.ok) throw new Error(`server not healthy (${res.status})`);
     console.log(`ok ${hiveUrl()}`);
+    return;
+  }
+
+  if (cmd === "backup") {
+    // A consistent copy of HIVEMIND_HOME's database and small config files (docs/storage-and-backup.md#automatic-backups);
+    // Hivemind Server.app runs it once a day. It opens the database read-only and never takes the server's lock.
+    const { backupCommand } = await import("./server/backup.ts");
+    const { hiveHome } = await import("./server/paths.ts");
+    process.exitCode = await backupCommand(argv.slice(1), { home: hiveHome(), out: line => console.log(line) });
     return;
   }
 

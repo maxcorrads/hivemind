@@ -177,6 +177,15 @@ public final class ServerAppController {
   /// Whether quitting has to wait for a child to exit.
   public var hasChild: Bool { state.pid != nil }
 
+  /// True while the server is up and ready.
+  public var isRunning: Bool {
+    if case .running = state { return true }
+    return false
+  }
+
+  /// A line from another part of the app (the daily backup) in the server log, next to the server's own.
+  public func appendLog(_ line: String) { log.append(line) }
+
   /// Runs `work` once the server is reachable, or at once if waiting makes no
   /// sense (it failed, e.g. something else holds the port). A user stop drops it.
   public func whenReady(_ work: @escaping @MainActor (ServerEndpoint) -> Void) {

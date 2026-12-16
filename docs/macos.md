@@ -29,7 +29,7 @@ listens on, and the last error line when there is one. From the menu you can:
 - Set the **port** (default `7420`) and the **data folder** (default
   `~/.hivemind`, passed to the server as `HIVEMIND_HOME`). Changing either
   restarts a running server on the new setting; a server you stopped stays
-  stopped.
+  stopped. **Data Folder → Show Backups in Finder** opens the daily backups.
 - **Show Logs** opens the server log in Console.
 - **Launch at Login** registers the app as a login item. When macOS wants you
   to approve it, the item reads "(needs approval)" and the app opens
@@ -47,6 +47,14 @@ for permission on the first one; a refusal is respected. Clicking one opens
 Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
 are still open, the app sends the server the terminal broker's session list
 whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)).
+
+Once a day, while its server runs, the app backs up the data folder into a
+private folder next to it (`~/.hivemind-backups`), preferring a moment when the
+hive is quiet, and keeps the last 7. A status line shows **Last backup: Today
+at 03:12** (or **Backing up…**), with **Backup failed: …** under it until the
+next one succeeds; each result is also a `[backup]` line in the server log. See
+[Automatic backups](storage-and-backup.md#automatic-backups) and, to go back
+to one, [Restoring an automatic backup](storage-and-backup.md#restoring-an-automatic-backup).
 
 A second status line, **Terminals: …**, shows the [terminal broker](terminal-broker.md):
 how many Hivemind tmux sessions run and how many are open in Hivemind.app, or
@@ -415,6 +423,7 @@ server about hosts.
 | What | Where |
 | --- | --- |
 | Server data (messages, uploads, `server.lock`) | `~/.hivemind/`, or the data folder chosen in the menu |
+| Daily backups ([automatic backups](storage-and-backup.md#automatic-backups)) | `~/.hivemind-backups/` (`0700`), or `<data folder>-backups/`: one folder per backup, the last 7 |
 | Discovery file | `~/Library/Application Support/Hivemind/server.json` (`0600`, in a `0700` folder) |
 | Server log | `~/Library/Logs/Hivemind/server.log`, rotated at 5 MB with 3 old files kept |
 | Terminal broker log | `~/Library/Logs/Hivemind/broker.log` |
@@ -437,7 +446,8 @@ preferences. Nothing reads them any more; you can delete them.
 
 Backup and restore of the data folder work the same as for any other server:
 see [Storage, backup and restore](storage-and-backup.md). Stop the server from
-the menu before copying the folder.
+the menu before copying the folder. The daily backups hold the database and the
+data folder's small config files, not the attachment files.
 
 ### Discovery file
 

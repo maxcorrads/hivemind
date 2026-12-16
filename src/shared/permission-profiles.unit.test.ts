@@ -34,7 +34,7 @@ test("Claude's permissions: nothing asks below Full, Hivemind's tools are always
   for (const permissions of [readOnly, development]) {
     assert.ok(permissions.allow!.includes("mcp__hivemind"), "the worker can always join and report");
     assert.ok(permissions.allow!.includes("Read"));
-    for (const folder of ["~/.ssh", "~/.aws", "~/.gnupg", "~/.hivemind", "~/Library/Application Support/Hivemind"])
+    for (const folder of ["~/.ssh", "~/.aws", "~/.gnupg", "~/.hivemind", "~/.hivemind-backups", "~/Library/Application Support/Hivemind"])
       assert.ok(permissions.deny!.includes(`Read(${folder}/**)`), `${folder} is kept from the file tools`);
   }
   for (const tool of ["Edit", "Write", "NotebookEdit"]) {

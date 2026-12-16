@@ -43,11 +43,13 @@ test("attach refuses credential stores, dotenv files and private keys", t => {
   assert.throws(() => attachablePath(path.join(f.home, ".ssh", "config").replace(".ssh", ".SSH"), f.roots), /attach refused|File not found/);
 });
 
-test("attach refuses deploy backups of the data directory", t => {
+test("attach refuses deploy and daily backups of the data directory", t => {
   const f = fixture(t);
   const blocked = [
     path.join(f.work, "hive-backup-1.2.3-abc1234-20261216T100000", "hive.db"),
     path.join(f.home, ".hivemind-backup-1.2.3-abc1234-20261216T100000", "attachments", "blob"),
+    path.join(f.work, "hive-backups", "2026-12-16T03-12-45Z", "hive.db"),
+    path.join(f.home, ".hivemind-backups", "2026-12-16T03-12-45Z", "backup.json"),
   ];
   for (const target of blocked) {
     mkdirSync(path.dirname(target), { recursive: true });
