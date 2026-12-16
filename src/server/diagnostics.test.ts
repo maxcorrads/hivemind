@@ -370,8 +370,10 @@ test("a transaction's statements name the code that opened it, from the sources 
       function nested() { storage.transaction(() => createTable()); }
       function openTransaction() { storage.transaction(() => nested()); }
       function tidyUp() { storage.optimize(); }
+      function refresh() { storage.analyze(["items"], 100); }
       openTransaction();
       tidyUp();
+      refresh();
       undo();
       db.close();
       return lines;
@@ -382,13 +384,16 @@ test("a transaction's statements name the code that opened it, from the sources 
   for (const [module, file] of [[entry, "callers.ts"], [bundle, "callers.mjs"]] as const) {
     const { run } = await import(pathToFileURL(module).href) as { run: () => string[] };
     const callers = Object.fromEntries(run().map(line => {
-      const [, sql, caller] = line.match(/ ms "(.+?)" at (.+?) \(/)!;
+      const [, prepare = "", sql, caller] = line.match(/ ms (prepare )?"(.+?)" at (.+?) \(/)!;
       assert.ok(line.includes(`(${file}:`), line);
-      return [sql, caller];
+      return [prepare + sql, caller];
     }));
     assert.deepEqual(callers, {
       "BEGIN IMMEDIATE": "openTransaction", "SAVEPOINT storage_1": "nested", "CREATE TABLE items (id INTEGER PRIMARY KEY)": "createTable",
-      "RELEASE storage_1": "nested", "COMMIT": "openTransaction", "PRAGMA optimize": "tidyUp",
+      "RELEASE storage_1": "nested", "COMMIT": "openTransaction",
+      "prepare PRAGMA optimize(65535)": "tidyUp", "PRAGMA optimize(65535)": "tidyUp",
+      "prepare PRAGMA analysis_limit": "refresh", "PRAGMA analysis_limit": "refresh", "PRAGMA analysis_limit = 100": "refresh",
+      'ANALYZE "items"': "refresh", "PRAGMA analysis_limit = 0": "refresh",
     }, file);
   }
 });

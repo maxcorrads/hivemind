@@ -267,7 +267,7 @@ export class Diagnostics {
 
   /**
    * Times every statement `db` prepares from now on, and `db.exec`; the returned function undoes it.
-   * `boundaries` are functions that run statements on their caller's behalf (Storage's transaction): a statement
+   * `boundaries` are functions that run statements on their caller's behalf (Storage's transaction, optimize and analyze): a statement
    * they run themselves names their caller. Passed as functions, not names, which a bundler can rename.
    */
   instrument(db: DatabaseSync, boundaries: readonly Function[] = []): () => void {
@@ -372,8 +372,8 @@ export class Diagnostics {
     const key = kind === "prepare" ? `\u0001${sql}` : sql;
     const ranked = this.rankedBySql.get(key);
     if (!slow && ranked && ms <= ranked.maxMs) return;
-    // Storage runs only exec scripts (BEGIN, COMMIT, PRAGMA optimize) on its callers' behalf.
-    const caller = callerOf(skip, kind === "exec" ? this.boundaries : []);
+    // Storage runs statements on its callers' behalf: BEGIN and COMMIT, PRAGMA optimize and the ANALYZE it plans.
+    const caller = callerOf(skip, this.boundaries);
     // The whole shape tells statements apart; the logged label can be cut short.
     const shape = sqlShape(sql);
     const identity = kind === "prepare" ? `prepare ${shape}` : shape;
@@ -552,10 +552,14 @@ export function heartbeatMs(stallMs: number): number {
  */
 export function callerOf(skip: Function, boundaries: readonly Function[] = []): string {
   let frames = framesBelow(skip);
-  for (const boundary of boundaries) {
-    const below = framesBelow(boundary);
-    // The boundary called the timed function itself when what runs below the two is the same.
-    if (below.length && frames.length > 1 && frames.slice(1).every((line, i) => line === below[i])) { frames = below; break; }
+  // A boundary can run another (optimize runs analyze): each step names the caller of the one that ran the statement.
+  for (let step = 0, found = true; found && step < boundaries.length; step++) {
+    found = false;
+    for (const boundary of boundaries) {
+      const below = framesBelow(boundary);
+      // The boundary called the timed function itself when what runs below the two is the same.
+      if (below.length && frames.length > 1 && frames.slice(1).every((line, i) => line === below[i])) { frames = below; found = true; break; }
+    }
   }
   for (const line of frames) {
     const frame = /^\s*at (?:(.+?) \()?(.+?):(\d+):\d+\)?$/.exec(line);

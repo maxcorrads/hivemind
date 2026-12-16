@@ -190,7 +190,7 @@ export class IdentityService implements AgentDirectory {
   listAgents(viewer?: Agent): Agent[] {
     type Joined = AgentRow & { project_slug: string | null };
     const scoped = viewer && viewer.role !== "human";
-    // Both OR arms have indexes. Without idx_agents_role SQLite scans all projects.
+    // Both OR arms have indexes (idx_agents_live, idx_agents_project_role). Without them SQLite scans all projects.
     const rows = this.db.prepare(`
       SELECT a.*, p.slug AS project_slug FROM agents a
       LEFT JOIN projects p ON p.id = a.project_id

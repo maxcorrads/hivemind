@@ -72,7 +72,8 @@ test("50,000 unrelated agents and 2,000 channels do not enter scoped hydration; 
   observed.restore();
   const explain = plan(hive, rosterCall);
   assert.match(explain, /MULTI-INDEX OR/);
-  assert.match(explain, /SEARCH a USING INDEX idx_agents_role/);
+  // idx_agents_live (#478) holds only the live agents' roles; idx_agents_role serves the same arm without it.
+  assert.match(explain, /SEARCH a USING INDEX idx_agents_(?:live|role) \(role=\?\)/);
   assert.match(explain, /SEARCH a USING INDEX idx_agents_project_role/);
   assert.doesNotMatch(explain, /SCAN a\b/);
   assert.ok(expectedAgents.every((a) => a.role === "human" || (a.projectId === project.id && a.project === project.slug)));
