@@ -36,11 +36,19 @@ export type LaunchContext = {
    * with a permission profile runs `claude-settings` with it (docs/worker-templates.md#permissions).
    */
   hivemindCli?: string;
+  /**
+   * Set on a remote host (docs/remote-hosts.md#launch): a Codex launch passes hivemindMcp on its command line
+   * (codexMcpOverrides), as Claude does. The host's `config.toml` is not relied on: its block names a runtime version that
+   * a later install removes, and a home Hivemind does not know (an alias's `CODEX_HOME`) never gets it rewritten.
+   */
+  codexMcpFlags?: boolean;
 };
 
 export type LaunchInput = {
   hivemindMcp?: LaunchContext["hivemindMcp"];
   hivemindCli?: LaunchContext["hivemindCli"];
+  /** Codex gets hivemindMcp on its command line (LaunchContext.codexMcpFlags). */
+  codexMcpFlags?: boolean;
   /**
    * A worker template's permission profile (docs/worker-templates.md#permissions). Read-only, Development and Full
    * are translated into the CLI's own settings; `unmanaged`, null or missing passes nothing.
@@ -86,10 +94,54 @@ export function shSingleQuote(value: string): string {
 
 /** Resolve the Hivemind MCP for the seat's own project, including multi-project resume. */
 export function projectLaunchTools(context: LaunchContext | undefined,
-  project: { id: string; slug: string } | undefined): Pick<LaunchInput, "hivemindMcp" | "hivemindCli"> {
+  project: { id: string; slug: string } | undefined): Pick<LaunchInput, "hivemindMcp" | "hivemindCli" | "codexMcpFlags"> {
   const matches = project && context?.project?.id === project.id && context.project.slug === project.slug;
   if (!matches) throw new Error("Hivemind connection is unavailable or still loading");
-  return { hivemindMcp: context!.hivemindMcp, ...(context!.hivemindCli ? { hivemindCli: context!.hivemindCli } : {}) };
+  return { hivemindMcp: context!.hivemindMcp, ...(context!.hivemindCli ? { hivemindCli: context!.hivemindCli } : {}),
+    ...(context!.codexMcpFlags ? { codexMcpFlags: true } : {}) };
+}
+
+/** Tool timeout for the Hivemind MCP server: high enough that a sleeping `wait` is not killed (docs/agent-connection.md). */
+export const MCP_TOOL_TIMEOUT_SEC = 28800;
+
+/**
+ * How long Codex waits for the Hivemind MCP server to start, in place of its 10 s default: a checkout starts it
+ * through tsx, which is slow while many agents start at once (docs/agent-connection.md).
+ */
+export const MCP_STARTUP_TIMEOUT_SEC = 60;
+
+/** The variables Codex hands the Hivemind MCP server, beyond its fixed set (docs/agent-connection.md). */
+export const CODEX_MCP_ENV_VARS = ["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"] as const;
+
+/** A TOML basic string: JSON's escapes, plus DEL, which JSON leaves as it is and TOML refuses. */
+function tomlString(value: string): string {
+  return JSON.stringify(value).replace(/\x7f/g, "\\u007F");
+}
+
+/**
+ * Codex's `-c` overrides that give it `mcp` as its `hivemind` MCP server for one launch, whatever the home's
+ * `config.toml` has: what `hivemind mcp-config --codex` writes (command, args, env, env_vars and both timeouts), the
+ * server enabled, and its working folder `cwd` when the launch has one (Codex's default is its own, the same folder),
+ * so a `cwd` left in the home does not win. Codex merges `-c` into the table key by key and cannot remove one: a `url`
+ * or `bearer_token_env_var` there (Hivemind never writes either) still makes Codex refuse the server. Each value is
+ * TOML, each override one single-quoted word, before any subcommand.
+ */
+export function codexMcpOverrides(mcp: LaunchContext["hivemindMcp"], cwd?: string | null): string {
+  const set = (key: string, value: string) => "-c " + shSingleQuote(`mcp_servers.hivemind.${key}=${value}`);
+  const env = Object.entries(mcp.env).map(([name, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`MCP variable ${name} cannot be passed to Codex`);
+    return set(`env.${name}`, tomlString(value));
+  });
+  return [
+    set("command", tomlString(mcp.command)),
+    set("args", `[${mcp.args.map(tomlString).join(", ")}]`),
+    ...env,
+    set("env_vars", `[${CODEX_MCP_ENV_VARS.map(tomlString).join(", ")}]`),
+    set("startup_timeout_sec", String(MCP_STARTUP_TIMEOUT_SEC)),
+    set("tool_timeout_sec", String(MCP_TOOL_TIMEOUT_SEC)),
+    set("enabled", "true"),
+    ...(cwd ? [set("cwd", tomlString(cwd))] : []),
+  ].join(" ");
 }
 
 export function effectiveSoftware(raw: string): string {
@@ -411,6 +463,9 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
     profileSettings ? profileSettings.flag : software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
     profile ? permissionProfileFlags(family, profile) : "",
     buildModelFlags(software, input.model, input.effort),
+    // Before the extra flags, which may end the options with `--`.
+    input.hivemindMcp && input.codexMcpFlags && family === "codex"
+      ? codexMcpOverrides(input.hivemindMcp, launchCwd(input)) : "",
     extraFlags,
     // Codex's `resume` is a subcommand: after the options, right before the prompt.
     conversation ? conversationArgs(software, conversation) : "",
@@ -438,8 +493,13 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   // Codex passes it to the MCP subprocess through env_vars; Claude receives it in its per-launch binding above.
   const invoke = (profileSettings ? `${profileSettings.prepare} && ` : "") +
     `HIVEMIND_ROLE=${shSingleQuote(input.role)} ` + [executable, flags, promptArg].filter(Boolean).join(" ");
+  return { cwd: launchCwd(input), command: invoke };
+}
+
+/** The folder a launch starts in: its workspace when the cd toggle is on, else none. */
+function launchCwd(input: Pick<LaunchInput, "workspacePath" | "cdWorktree">): string | null {
   const tree = sanitizeWorkspacePath(input.workspacePath);
-  return { cwd: input.cdWorktree && tree ? tree : null, command: invoke };
+  return input.cdWorktree && tree ? tree : null;
 }
 
 /**

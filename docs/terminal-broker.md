@@ -880,6 +880,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `project-clone-cancel` | `id` | Stops that clone; its own answer follows. |
 | `host-retry` | `id`?, `host` | [Needs you](needs-you.md)'s Retry of one host: the broker's `host.retry`; answered with `host-retried`. A page of an unverified server is answered `unauthorized`. |
 | `terminal-wake` | `id`?, `session`, `expect`: `{host, createdAt}` (`host` null for this Mac), `project`, `agent`, `text`, `token`, `issuedAt` | [Needs you](needs-you.md#wake-up)'s Wake up, one click: the broker's `wake`; answered with `terminal-woken`. The page makes a new `token` and `issuedAt` for each click, and waits 75 s for the answer before calling the outcome unknown. A message with anything off in it is dropped whole. At most 1 per second per window. A page of an unverified server is answered `unauthorized`. |
+| `terminal-copy` | `text`: 1 byte to 1 MiB of UTF-8 | A copy tmux made in an in-app terminal, which the app puts on the Mac's clipboard ([Copying](#copying)). The page sends it only right after the user's copy gesture in that view. Never relayed to the broker and never answered; from a page of an unverified server it is dropped. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -925,6 +926,65 @@ that is `unverified`, or a session list without the session, replaces them.
 This is the page's behavior in both apps (`web/use-terminal.ts`, handler
 `lost`; `web/TerminalView.tsx`); `BrokerClient` reconnects the broker by itself
 ([Clients](#clients)).
+
+### Copying
+
+A drag in an in-app terminal is a tmux selection (tmux runs with `mouse on`).
+Letting go of the button copies it to the Mac's clipboard, for a session on this
+Mac and on a [remote host](remote-hosts.md#sessions-and-terminals) alike:
+
+- **tmux sends its copy to its clients.** tmux copies the selection into its
+  paste buffer and, since `set-clipboard` is `external` and the client's
+  terminal is `xterm-256color` (terminal feature `xterm*:clipboard`), also
+  writes it as OSC 52, `ESC ] 52 ; ; <base64> BEL`, to every client showing
+  the pane: the in-app terminal the user dragged in, but also another window or
+  Terminal.app on the same session. Both settings are tmux's defaults, so
+  Hivemind's config sets neither, and a running Hivemind tmux server already
+  has them. On a remote host the sequence comes back through the `ssh -tt`
+  attach.
+- **tmux is not what keeps the clipboard safe.** With `set-clipboard external`
+  tmux drops an OSC 52 that a program prints in a pane, but that is all. Any
+  process that reaches tmux's socket, a program in a pane included (it has it
+  in `$TMUX`), can send one to the clients with `tmux set-buffer -w`. DCS
+  passthrough (`ESC P tmux; … ESC \`) can carry a raw one to the client: tmux
+  3.3 and later pass it only with `allow-passthrough` on, which is off by
+  default and Hivemind's config leaves off, while older tmux passes it always.
+  And a remote host's output reaches the page before its tmux even starts.
+  `TmuxClipboardTests` runs the real tmux with Hivemind's config and two
+  clients attached in PTYs as the broker attaches them, wherever tmux is
+  installed: tmux drops a pane's own OSC 52, sends a drag's copy to both
+  clients, and sends one for `set-buffer -w`.
+- **Only right after your own copy gesture in that view.** So each in-app
+  terminal takes an OSC 52 only within 3 seconds (`COPY_GESTURE_MS`) after the
+  user's own copy gesture in it, and only the first one: a mouse-up that ends a
+  drag, or a double or triple click (tmux copies a word or a line 0.3 s
+  later), begun in the terminal with the main button, or a key other than a
+  modifier alone while it has focus (tmux's copy mode takes keys too). Every
+  other OSC 52 is dropped: a copy made in another view of the session, one
+  nobody asked for, a second one. What remains is one write within those 3
+  seconds after your own action in that view, by whatever can send the client
+  an OSC 52 then (above), such as a program in the session you are typing in.
+- **The page takes a set, never a query.** xterm.js has no OSC 52 handler of
+  its own; `web/terminal-clipboard.ts` adds one. It takes a set whose
+  selection is empty (as tmux sends it) or any of `c`, `p`, `q`, `s` and `0`–`7`,
+  and whose data is base64 of 1 byte to 1 MiB of UTF-8 text. It never answers a
+  query (`?`), so nothing can read the clipboard through a terminal. Malformed
+  data, text that is not UTF-8, and a larger copy (dropped whole, never cut)
+  change nothing and do not use up the gesture. xterm never shows the sequence.
+  When a stream is lost, the view writes CAN (`0x18`) to its screen before it
+  reconnects: a sequence the stream cut short is dropped, rather than ended by
+  tmux's redraw (which starts with `ESC`) and copied half.
+- **The app writes the clipboard.** WebKit lets a page write the clipboard only
+  during a user gesture, and tmux's copy arrives after the mouse-up, so the page
+  sends `terminal-copy` and Hivemind.app puts the text on the general pasteboard.
+  The app checks its type and size again. It passes the same
+  [trust gate](macos.md#verifying-the-server) as every terminal message, so a
+  page of an unverified server cannot write the clipboard. In a browser, which
+  shows no in-app terminal, the page would use `navigator.clipboard.writeText`
+  and ignore a refusal.
+- **Option+drag** makes a selection in xterm.js itself, copied with **⌘C**. It
+  is also how to select while the program in the pane takes the mouse (mouse
+  reporting): a plain drag then goes to the program, and tmux copies nothing.
 
 ### Flow control to the page
 
@@ -1067,6 +1127,13 @@ that terminals are off in this window and offers no button.
   `accountUuid`, to compare) and of `codex app-server`'s replies, and posts
   fixed error messages, never a
   command's output ([What never appears](accounts.md#what-never-appears)).
+- **The clipboard is written, never read.** A page that may use terminals can
+  put text on the clipboard (`terminal-copy`, at most 1 MiB). The in-app
+  terminal sends one only for an OSC 52 that arrives within 3 seconds after the
+  user's own copy gesture in that view, once per gesture, since tmux passes on
+  copies from other views and from anything that reaches its socket
+  ([Copying](#copying)). Nothing gives the page, or a program in a session, the
+  clipboard's contents.
 - **The user's tmux is never touched.** Everything goes to `-L hivemind` with
   Hivemind's own config, and only `hm-*` sessions are listed.
 - **Bounded everything**: line sizes, launches, one tmux command, streams,

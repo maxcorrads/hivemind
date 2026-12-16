@@ -6,6 +6,7 @@ import { test } from "node:test";
 import { parseChoiceId, selectedChoiceId } from "./launch-models.ts";
 import { launchEnvironmentNameProblem } from './launch-environment.ts';
 import { workerTemplateSpecSchema } from './worker-templates.ts';
+import { remoteHivemindMcp } from "./hosts.ts";
 import {
   ADOPT_UNTRUSTED,
   buildLaunchBlock,
@@ -13,8 +14,13 @@ import {
   buildLaunchCommand,
   buildLaunchPrompt,
   CLAUDE_SETTINGS_FLAG,
+  CODEX_MCP_ENV_VARS,
+  codexMcpOverrides,
   codexSessionTitle,
   commandWordProblem,
+  MCP_STARTUP_TIMEOUT_SEC,
+  MCP_TOOL_TIMEOUT_SEC,
+  projectLaunchTools,
   sanitizeExtraFlags,
   sanitizeModel,
   sanitizeSoftware,
@@ -182,6 +188,72 @@ test("Claude launch requests eager loading only for Hivemind without changing pe
   for (const software of ["codex", "agent", "gemini"]) {
     assert.doesNotMatch(buildLaunchBlock({ ...base, software, hivemindMcp: binding }), /alwaysLoad|--mcp-config/);
   }
+});
+
+test("a Codex launch on a host passes the Hivemind MCP as -c overrides before resume, in zsh and bash", () => {
+  const mcp = remoteHivemindMcp("1.2.3");
+  const conversation = "01a134f5-af77-7400-8dbf-bff4550d64dd";
+  const expected = [
+    `mcp_servers.hivemind.command="/bin/sh"`,
+    `mcp_servers.hivemind.args=[${mcp.args.map(arg => JSON.stringify(arg)).join(", ")}]`,
+    `mcp_servers.hivemind.env.HIVEMIND_URL="http://127.0.0.1:7422"`,
+    `mcp_servers.hivemind.env.HIVEMIND_TOKEN=""`,
+    `mcp_servers.hivemind.env_vars=["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"]`,
+    `mcp_servers.hivemind.startup_timeout_sec=${MCP_STARTUP_TIMEOUT_SEC}`,
+    `mcp_servers.hivemind.tool_timeout_sec=${MCP_TOOL_TIMEOUT_SEC}`,
+    `mcp_servers.hivemind.enabled=true`,
+  ].flatMap(value => ["-c", value]);
+  const shells = process.platform === "darwin" ? [["zsh", "-f"], ["/bin/bash", "-f"]] : [["/bin/bash", "-f"]];
+  for (const software of ["codex", "codex-work"]) {
+    for (const role of ["brain", "worker"] as const) {
+      const input = { ...base, software, role, seniority: "senior" as const, effort: "xhigh", cdWorktree: false, conversation, hivemindMcp: mcp, codexMcpFlags: true };
+      const block = buildLaunchBlock(input);
+      // Capture argv using a shell function, never launch the real model.
+      const capture = `function ${software}() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
+      for (const [shell, ...args] of shells) {
+        const result = spawnSync(shell!, args, { input: capture + block, encoding: "utf8", env: childEnv(process.env) });
+        assert.equal(result.status, 0, result.stderr);
+        assert.deepEqual(JSON.parse(result.stdout),
+          ["-c", "model_reasoning_effort=xhigh", ...expected, "resume", conversation, buildLaunchPrompt(input)], `${software} ${shell}`);
+      }
+    }
+  }
+  // The launch's folder becomes the server's cwd, so one left in the home does not win; the overrides come before
+  // extra flags, which may end the options with `--`.
+  const inFolder = { ...base, software: "codex", extraFlags: "--search --", hivemindMcp: mcp, codexMcpFlags: true };
+  const command = buildLaunchCommand(inFolder).command;
+  assert.ok(command.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' --search -- `), command);
+  assert.equal(buildLaunchCommand(inFolder).cwd, "/tmp/hive-work");
+  // An account's own command runs with Codex's overrides: Software decides the flags (docs/accounts.md#command). A
+  // permission profile's flags come first and keep their own key; the overrides still precede the subcommand.
+  const account = { driver: "codex", command: "/opt/tools/codex-work" };
+  const wrapped = buildLaunchCommand({ ...inFolder, extraFlags: "", conversation, account, role: "worker",
+    seniority: "senior", permissionProfile: "development" }).command;
+  assert.ok(wrapped.startsWith("HIVEMIND_ROLE='worker' /opt/tools/codex-work -s workspace-write "), wrapped);
+  assert.ok(wrapped.includes(` -c mcp_servers.hivemind.default_tools_approval_mode=approve -c 'mcp_servers.hivemind.command="/bin/sh"' `), wrapped);
+  assert.ok(wrapped.includes(` -c 'mcp_servers.hivemind.cwd="/tmp/hive-work"' resume ${conversation} `), wrapped);
+  // This Mac's launches keep the home's config.toml; no other CLI gets Codex's overrides.
+  assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp }), /mcp_servers/);
+  assert.doesNotMatch(buildLaunchBlock({ ...base, hivemindMcp: mcp, account }), /mcp_servers/);
+  assert.doesNotMatch(buildLaunchBlock({ ...base, codexMcpFlags: true }), /mcp_servers/);
+  for (const software of ["claude", "agent", "gemini"]) {
+    assert.doesNotMatch(buildLaunchBlock({ ...base, software, hivemindMcp: mcp, codexMcpFlags: true }), /mcp_servers\.hivemind/);
+  }
+});
+
+test("codexMcpOverrides writes TOML strings and refuses a variable name TOML cannot carry bare", () => {
+  const flags = codexMcpOverrides({ command: "/x/it's\x7f", args: ["a\"b\\c"], env: { HIVEMIND_URL: "http://h" } });
+  assert.ok(flags.includes(`-c 'mcp_servers.hivemind.command="/x/it'\\''s\\u007F"'`), flags);
+  assert.ok(flags.includes(`-c 'mcp_servers.hivemind.args=["a\\"b\\\\c"]'`), flags);
+  assert.ok(flags.includes(`mcp_servers.hivemind.env_vars=[${CODEX_MCP_ENV_VARS.map(name => `"${name}"`).join(", ")}]`));
+  assert.throws(() => codexMcpOverrides({ command: "c", args: [], env: { "A.B": "x" } }), /cannot be passed to Codex/);
+});
+
+test("projectLaunchTools carries a host's Codex overrides, and nothing for this Mac", () => {
+  const project = { id: "p1", slug: "alpha" };
+  const context = { project, hivemindMcp: remoteHivemindMcp("1.2.3") };
+  assert.equal(projectLaunchTools({ ...context, codexMcpFlags: true }, project).codexMcpFlags, true);
+  assert.equal("codexMcpFlags" in projectLaunchTools(context, project), false);
 });
 
 test("exactly claude passes --settings only when the broker sets HIVEMIND_CLAUDE_SETTINGS, in zsh and bash", () => {

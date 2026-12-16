@@ -16,6 +16,7 @@ import {
 import { mkdirSync, readFileSync, realpathSync } from "node:fs";
 import type { Agent, Channel, Message, WaitResult } from "./shared/types.ts";
 import { parseJoinArgs } from "./shared/join-args.ts";
+import { CODEX_MCP_ENV_VARS, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC } from "./shared/launch-prompt.ts";
 import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
@@ -528,14 +529,7 @@ export function mcpLauncher(compiled = runningCompiled, root = packageRoot()): {
     : { command: "npx", args: ["tsx", resolve(root, "src/cli.ts"), "mcp"] };
 }
 
-/** Tool timeout for the Hivemind MCP server: high enough that a sleeping `wait` is not killed (docs/agent-connection.md). */
-export const MCP_TOOL_TIMEOUT_SEC = 28800;
-
-/**
- * How long Codex waits for the Hivemind MCP server to start, in place of its 10 s default: a checkout starts it
- * through tsx, which is slow while many agents start at once (docs/agent-connection.md).
- */
-export const MCP_STARTUP_TIMEOUT_SEC = 60;
+export { MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC };
 
 /**
  * `mcp-config --codex`: the `[mcp_servers.hivemind]` block for Codex's config.toml. Codex hands a stdio MCP server
@@ -554,7 +548,7 @@ export function codexMcpConfig(url = hiveUrl(), compiled = runningCompiled, root
     `startup_timeout_sec = ${MCP_STARTUP_TIMEOUT_SEC}`,
     `tool_timeout_sec = ${MCP_TOOL_TIMEOUT_SEC}`,
     "# Passes the generated agent role and native session label to the MCP process when present.",
-    `env_vars = ["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"]`,
+    `env_vars = [${CODEX_MCP_ENV_VARS.map(str).join(", ")}]`,
     "",
     "[mcp_servers.hivemind.env]",
     `HIVEMIND_URL = ${str(url)}`,

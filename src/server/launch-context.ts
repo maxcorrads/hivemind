@@ -22,7 +22,8 @@ function localOrigin(url: string): URL {
  * What a launch of `project` needs from this server: its Hivemind MCP, and the shell words that run this Hivemind's CLI
  * in the launch's session (a Claude launch with a permission profile writes its settings file with it,
  * docs/worker-templates.md#permissions). With `host` (a remote host's id, docs/remote-hosts.md#launch), both are the
- * host's remote runtime of this version, the MCP on the remote agent port.
+ * host's remote runtime of this version, the MCP on the remote agent port, and a Codex launch gets that MCP on its
+ * command line (codexMcpFlags).
  */
 export function launchContext(
   home: string,
@@ -46,5 +47,7 @@ export function launchContext(
         HIVEMIND_TOKEN: "",
       },
     },
+    // A host's config.toml may name a removed runtime, or be one Hivemind never wrote (docs/remote-hosts.md#launch).
+    ...(host ? { codexMcpFlags: true } : {}),
   };
 }

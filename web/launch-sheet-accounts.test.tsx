@@ -10,6 +10,7 @@ import { createApp } from "../src/server/app.ts";
 import type { Agent } from "../src/shared/types.ts";
 import type { AccountSpec } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
+import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { NativeMessage } from "./native-bridge.ts";
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
@@ -41,6 +42,8 @@ type Options = {
   accountsFail?: boolean;
   /** The fixed-agent panel: resume exactly this agent. */
   resumeAgentId?: string;
+  /** Hivemind Server.app's remote hosts (docs/remote-hosts.md#hosts). */
+  hosts?: HostCatalogEntry[];
 };
 
 async function fixture(t: TestContext, native: boolean, options: Options = {}) {
@@ -52,6 +55,7 @@ async function fixture(t: TestContext, native: boolean, options: Options = {}) {
   const human = hive.identity.getAgent("human");
   const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
   const accounts = (options.accounts ?? [spec()]).map(account => hive.accounts.create(human, account));
+  if (options.hosts) hive.hosts.replace({ hosts: options.hosts });
   // Every resolve request the sheet sends, as its body.
   const resolves: unknown[] = [];
   let catalogFailures = options.catalog && "fail" in options.catalog ? options.catalog.fail : 0;
@@ -203,6 +207,47 @@ test("a pinned account's command shows in the preview, and an account without on
     "no command of its own: the launch is as before the field");
   assert.match(f.host.textContent!, /Account: Personal · usage unknown/);
   assert.doesNotMatch(f.host.textContent!, /· runs /);
+});
+
+test("a Codex launch on a host gets the Hivemind MCP on its command line, under an account's command too; this Mac's does not", async t => {
+  // docs/remote-hosts.md#remote-runtime: a host's config.toml may name a removed runtime, or be one Hivemind never wrote.
+  const buildMac = "20000000-0000-4000-8000-000000000001";
+  const f = await fixture(t, true, { accounts: [wrapped], hosts: [{ id: buildMac, label: "Build Mac", online: true }],
+    saved: { software: "codex", host: buildMac } });
+  const envHint = () => f.host.querySelector(".launch-codex-env");
+  const overrides = /^HIVEMIND_ROLE='brain' codex-work -c 'mcp_servers\.hivemind\.command="\/bin\/sh"' -c 'mcp_servers\.hivemind\.args=\["-c", /;
+  await f.choose("Account", f.accounts[0]!.id);
+  assert.equal(envHint(), null, "the command passes env_vars, so the sheet asks for nothing in config.toml");
+  await f.click("Start in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  const [item] = launch.launches;
+  assert.equal(item!.host, buildMac);
+  assert.match(item!.command, overrides);
+  assert.match(item!.command, / -c 'mcp_servers\.hivemind\.env_vars=\["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"\]' /);
+  assert.match(item!.command, / -c 'mcp_servers\.hivemind\.cwd="\/Users\/me\/acme"' '/, "the server starts in the launch's folder");
+
+  await f.choose("Host", "");
+  assert.ok(envHint(), "this Mac's Codex reads its home's config.toml");
+  assert.doesNotMatch(preview(f.host), /mcp_servers\.hivemind/);
+});
+
+test("Resume gives the Codex overrides to each card that resumes on a host, whatever the sheet's Host", async t => {
+  // docs/remote-hosts.md#launch: Atlas last ran on this Mac; Bea has no known place, so it takes the sheet's Host.
+  const buildMac = "20000000-0000-4000-8000-000000000001";
+  const f = await fixture(t, true, { accounts: [spec()], extraAgents: workers, hosts: [{ id: buildMac, label: "Build Mac", online: true }],
+    saved: { resume: true, software: "codex", host: buildMac, tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", host: "" } } } });
+  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' codex -c 'mcp_servers\.hivemind\.command="\/bin\/sh"' /);
+  assert.doesNotMatch(card(f.host, "Atlas").textContent!, /mcp_servers\.hivemind/);
+  assert.ok(f.host.querySelector(".launch-codex-env"), "Atlas resumes on this Mac, whose config.toml must list env_vars");
+  await f.click("Start 2 in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  const atlas = launch.launches.find(item => item.agent === "Atlas")!, bea = launch.launches.find(item => item.agent === "Bea")!;
+  assert.equal(bea.host, buildMac);
+  assert.match(bea.command, / -c 'mcp_servers\.hivemind\.enabled=true' /);
+  assert.equal(atlas.host, undefined);
+  assert.doesNotMatch(atlas.command, /mcp_servers\.hivemind/);
 });
 
 test("a command that is not one plain word never launches: the sheet shows why", async t => {
