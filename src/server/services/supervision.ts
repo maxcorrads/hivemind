@@ -1,7 +1,7 @@
 import { authorizationOutcome } from "../../shared/authorization.ts";
 import type { QuestionChoice } from "../../shared/questions.ts";
 import {
-  ALLOWED_BY_RULE_UNAVAILABLE, APPROVED_BY_BRAIN_UNAVAILABLE, SUPERVISION_KINDS, SUPERVISION_WINDOW_DAYS, SUPERVISION_WINDOWS,
+  ALLOWED_BY_RULE_UNAVAILABLE, SUPERVISION_KINDS, SUPERVISION_WINDOW_DAYS, SUPERVISION_WINDOWS,
   STATUS_CHECK_MAX_CHARS, WAKE_UP_EFFECT_MS, WAKE_UP_OUTCOMES, isStatusCheck, percentile, type EpisodeKind, type EpisodeOutcome,
   type SupervisionKind, type SupervisionMetrics, type SupervisionStats, type SupervisionView, type Timing, type WakeUpOutcome,
 } from "../../shared/supervision.ts";
@@ -50,7 +50,8 @@ function emptyTally(): Tally {
   return {
     resolution: Object.fromEntries(SUPERVISION_KINDS.map(kind => [kind, { appeared: 0, waiting: 0, untimed: 0, byYou: [] as number[],
       otherwise: [] as number[] }])) as Tally["resolution"],
-    authorizations: { asked: 0, approved: 0, denied: 0, inWords: 0, waiting: 0, closed: 0 },
+    authorizations: { asked: 0, approved: 0, denied: 0, inWords: 0, waiting: 0, closed: 0,
+      brain: { asked: 0, approved: 0, denied: 0, waiting: 0, escalated: 0 } },
     questions: { asked: 0, answered: 0, waiting: 0, closed: 0 },
     statusChecks: { messages: 0, statusChecks: 0, share: null },
     tasks: { tasks: 0, reviewed: 0, reworked: 0, reworkShare: null, blocks: { total: 0, estimated: 0, byReason: emptyBlockStats().byReason } },
@@ -125,40 +126,61 @@ export class SupervisionStatistics {
         computedAt: now, overall: stats(null),
         projects: projects.map(project => ({ project: { id: project.id, slug: project.slug, name: project.name }, stats: stats(project.id) })),
         episodesSince: first.at === null ? null : Number(first.at),
-        unavailable: { allowedByRule: ALLOWED_BY_RULE_UNAVAILABLE, approvedByBrain: APPROVED_BY_BRAIN_UNAVAILABLE },
+        unavailable: { allowedByRule: ALLOWED_BY_RULE_UNAVAILABLE },
       };
     }, { immediate: false });
   }
 
   /**
    * Question sets and authorization requests asked since `start`: answered by Human (with the time it took), still
-   * waiting (an answer can reach the agent), or closed unanswered.
+   * waiting (an answer can reach the agent), or closed unanswered. Each decision is its author's (the answer's message):
+   * an authorization request the rules left to a brain (`approver_id`) that the brain decided, or that still waits for
+   * it, never reached Needs you, so it counts among the brains' figures and not in the time to resolution. One that
+   * escalated is Human's from then on, timed from its escalation; one Human decided before the brain did, from when it
+   * was asked.
    */
   private questions(start: number, tally: Count): void {
     const rows = this.db.prepare(`SELECT q.created_at AS createdAt, q.answered_at AS answeredAt, q.answer, c.project_id AS projectId,
-        q.authorization IS NOT NULL AS authorization,
+        q.authorization IS NOT NULL AS authorization, q.approver_id IS NOT NULL AS leftToBrain, q.escalated_at AS escalatedAt,
+        am.author_id AS answeredBy,
         CASE WHEN q.answered_at IS NULL AND a.id IS NOT NULL AND ${REACHABLE} THEN 1 ELSE 0 END AS waiting
       FROM question_sets q CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN agents a ON a.id = q.asker_id
+        LEFT JOIN agents a ON a.id = q.asker_id LEFT JOIN messages am ON am.id = q.answer_message_id
       WHERE q.created_at >= ?`).all(start) as Array<{ createdAt: number; answeredAt: number | null; answer: string | null;
-        projectId: string | null; authorization: number; waiting: number }>;
+        projectId: string | null; authorization: number; leftToBrain: number; escalatedAt: number | null; answeredBy: string | null;
+        waiting: number }>;
     for (const row of rows) {
       const kind: SupervisionKind = row.authorization ? "authorization" : "question";
       const answers = row.answer === null ? null : JSON.parse(row.answer) as QuestionChoice[];
-      const fate: Fate = row.answeredAt !== null ? { by: "byYou", ms: Number(row.answeredAt) - Number(row.createdAt) }
+      // A brain's decision is posted by that brain; Human's by Human.
+      const byBrain = answers !== null && row.answeredBy !== null && row.answeredBy !== HUMAN_ID;
+      // Left to a brain and neither escalated nor decided by Human: it is the brain's, and never reached Needs you.
+      const withBrain = Boolean(row.leftToBrain) && row.escalatedAt === null && (answers === null || byBrain);
+      const reached = row.escalatedAt ?? row.createdAt;
+      const fate: Fate = row.answeredAt !== null ? { by: "byYou", ms: Number(row.answeredAt) - Number(reached) }
         : row.waiting ? "waiting" : "untimed";
       tally(row.projectId, Number(row.createdAt), entry => {
-        appeared(entry, kind, fate);
         if (kind === "question") {
+          appeared(entry, kind, fate);
           entry.questions.asked++;
           if (answers) entry.questions.answered++; else if (row.waiting) entry.questions.waiting++; else entry.questions.closed++;
           return;
         }
+        const brain = entry.authorizations.brain;
         entry.authorizations.asked++;
-        if (!answers) { if (row.waiting) entry.authorizations.waiting++; else entry.authorizations.closed++; return; }
+        if (row.leftToBrain) brain.asked++;
+        if (row.escalatedAt !== null) brain.escalated++;
+        if (!withBrain) appeared(entry, kind, fate);
+        if (!answers) {
+          if (!row.waiting) entry.authorizations.closed++;
+          else if (withBrain) brain.waiting++;
+          else entry.authorizations.waiting++;
+          return;
+        }
         const outcome = authorizationOutcome(answers[0]!);
-        if (outcome === "approved") entry.authorizations.approved++;
-        else if (outcome === "denied") entry.authorizations.denied++;
+        const decided = byBrain ? brain : entry.authorizations;
+        if (outcome === "approved") decided.approved++;
+        else if (outcome === "denied") decided.denied++;
         else entry.authorizations.inWords++;
       });
     }

@@ -6,6 +6,7 @@ import path from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { BRAIN_APPROVAL_TIMEOUT_MS } from "../shared/authorization.ts";
 import { DEFAULT_STALLED_AFTER_MS } from "../shared/needs-you.ts";
 import { WAKE_UP_REPORT_MAX_AGE_MS, type SupervisionMetrics, type SupervisionView } from "../shared/supervision.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
@@ -103,16 +104,79 @@ test("questions and authorization requests: asked, answered by Human with the ti
     "answered by Human, waiting, and closed unanswered (counted, not timed)");
   assert.deepEqual(result.overall["90d"].resolution.question, { appeared: 4, waiting: 1, byYou: timed(2, 3 * HOUR, 4 * HOUR), otherwise: none,
     untimed: 1 });
-  assert.deepEqual(alpha["7d"].authorizations, { asked: 4, approved: 1, denied: 1, inWords: 1, waiting: 1, closed: 0 });
+  const brains = { asked: 0, approved: 0, denied: 0, waiting: 0, escalated: 0 };
+  assert.deepEqual(alpha["7d"].authorizations, { asked: 4, approved: 1, denied: 1, inWords: 1, waiting: 1, closed: 0, brain: brains });
   assert.deepEqual(alpha["7d"].resolution.authorization, { appeared: 4, waiting: 1, byYou: timed(3, 20 * MINUTE, 30 * MINUTE), otherwise: none,
     untimed: 0 });
   assert.deepEqual(beta["90d"].authorizations.asked, 0);
   // Human cancels the worker's task: its open request closes, unanswered.
   f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
     action: { type: "cancel", reason: "Not needed" } });
-  assert.deepEqual(f.scope(f.view(now), "alpha")["7d"].authorizations, { asked: 4, approved: 1, denied: 1, inWords: 1, waiting: 0, closed: 1 });
+  assert.deepEqual(f.scope(f.view(now), "alpha")["7d"].authorizations, { asked: 4, approved: 1, denied: 1, inWords: 1, waiting: 0, closed: 1,
+    brain: brains });
+  assert.deepEqual(Object.keys(result.unavailable), ["allowedByRule"], "a brain's decisions are counted, not unavailable");
   assert.deepEqual(result.unavailable.allowedByRule.startsWith("Not recorded"), true);
-  assert.deepEqual(result.unavailable.approvedByBrain.startsWith("Not available"), true);
+});
+
+test("each authorization decision counts for whoever made it: the brain the rules left it to, or Human once it escalated", t => {
+  const f = fixture(t), now = Date.now();
+  f.hive.authorization.update(f.human, f.alpha.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "brain" }] });
+  const task = f.assign(f.brainA, f.workerA, "Ship the importer");
+  f.event(f.workerA, task, { type: "accept" });
+  const brain = () => f.hive.identity.getAgent(f.brainA.id);
+  const ask = (request: string) => f.hive.questions.ask(f.workerA, { authorization: { action: "push_branch", request },
+    channel: task.channelId, threadId: task.id }).id;
+  const times = (id: string, times: { created_at: number; escalated_at?: number; answered_at?: number }) =>
+    updateRows(f.hive, "question_sets", times, { message_id: id });
+  /** Sends a request to Human as the sweep does once its brain's time is up. */
+  const escalate = (id: string) => assert.equal(f.hive.questions.escalate(Date.now() + BRAIN_APPROVAL_TIMEOUT_MS, id), 1);
+  const approve = { answers: [{ selected: ["Approve"] }] };
+
+  // The brain approves one and denies another (asked 10 days ago): its own decisions, never in Needs you.
+  const approved = ask("Push the importer branch");
+  f.hive.questions.decide(brain(), approved, { decision: "approve", reason: "The branch is the task's" });
+  times(approved, { created_at: now - DAY, answered_at: now - DAY + 2 * MINUTE });
+  const denied = ask("Force-push the importer branch");
+  f.hive.questions.decide(brain(), denied, { decision: "deny" });
+  times(denied, { created_at: now - 10 * DAY, answered_at: now - 10 * DAY + MINUTE });
+  // One still waits for the brain: not Human's to wait on.
+  const withBrain = ask("Push the fixtures branch");
+  times(withBrain, { created_at: now - HOUR });
+  // One escalates and Human approves it: timed from the escalation, not from when it was asked.
+  const escalated = ask("Push the migration branch");
+  escalate(escalated);
+  f.hive.questions.answer(f.human, escalated, approve);
+  times(escalated, { created_at: now - DAY, escalated_at: now - DAY + 10 * MINUTE, answered_at: now - DAY + 40 * MINUTE });
+  // One escalates and waits for Human.
+  const waiting = ask("Push the docs branch");
+  escalate(waiting);
+  times(waiting, { created_at: now - HOUR, escalated_at: now - 50 * MINUTE });
+  // Human approves one before the brain decides: Human's, timed from when it was asked.
+  const early = ask("Push the release branch");
+  f.hive.questions.answer(f.human, early, approve);
+  times(early, { created_at: now - DAY, answered_at: now - DAY + 30 * MINUTE });
+  assert.equal(f.hive.messageQueries.getMessageById(approved).questionSet!.approver?.decided?.reason, "The branch is the task's");
+
+  const alpha = f.scope(f.view(now), "alpha");
+  assert.deepEqual(windows(alpha, m => m.authorizations), {
+    "7d": { asked: 5, approved: 2, denied: 0, inWords: 0, waiting: 1, closed: 0,
+      brain: { asked: 5, approved: 1, denied: 0, waiting: 1, escalated: 2 } },
+    "30d": { asked: 6, approved: 2, denied: 0, inWords: 0, waiting: 1, closed: 0,
+      brain: { asked: 6, approved: 1, denied: 1, waiting: 1, escalated: 2 } },
+    "90d": { asked: 6, approved: 2, denied: 0, inWords: 0, waiting: 1, closed: 0,
+      brain: { asked: 6, approved: 1, denied: 1, waiting: 1, escalated: 2 } } });
+  assert.deepEqual(alpha["30d"].resolution.authorization, { appeared: 3, waiting: 1, byYou: timed(2, 30 * MINUTE), otherwise: none,
+    untimed: 0 }, "only what reached Human: the brain's decisions and the request it still holds are not in Needs you");
+  assert.deepEqual(f.view(now).overall["30d"].authorizations, alpha["30d"].authorizations);
+
+  // The task is cancelled: both open requests close unanswered, the brain's as Human's.
+  f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
+    action: { type: "cancel", reason: "Not needed" } });
+  const closed = f.scope(f.view(now), "alpha")["30d"];
+  assert.deepEqual(closed.authorizations, { asked: 6, approved: 2, denied: 0, inWords: 0, waiting: 0, closed: 2,
+    brain: { asked: 6, approved: 1, denied: 1, waiting: 0, escalated: 2 } });
+  assert.deepEqual(closed.resolution.authorization, { appeared: 3, waiting: 0, byYou: timed(2, 30 * MINUTE), otherwise: none, untimed: 1 },
+    "the escalated one closed unanswered; the one the brain held never reached Needs you");
 });
 
 test("blocks by reason, and how long a blocked task waited: a block while blocked starts nothing", t => {

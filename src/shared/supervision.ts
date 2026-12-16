@@ -68,8 +68,8 @@ export type ResolutionStats = {
   waiting: number;
   /**
    * Resolved by an action of Human's that Hivemind records, timed to it: an answer to a question or authorization
-   * request, a pause or cancellation of a blocked task, a Wake up whose line was sent at most WAKE_UP_EFFECT_MS before
-   * the agent listened again.
+   * request (from when it escalated, for one the rules left to a brain), a cancellation of a blocked task (or, in history
+   * from before #474, its pause), a Wake up whose line was sent at most WAKE_UP_EFFECT_MS before the agent listened again.
    */
   byYou: Timing;
   /**
@@ -85,17 +85,41 @@ export type ResolutionStats = {
   untimed: number;
 };
 
-/** Authorization requests asked in the window, and what became of them. */
+/**
+ * Authorization requests asked in the window, and what became of them, by who decided each. `asked` is Human's
+ * decisions (`approved`, `denied`, `inWords`), `waiting`, `closed`, and the brains' decisions and waits
+ * (`brain.approved`, `brain.denied`, `brain.waiting`).
+ */
 export type AuthorizationStats = {
   asked: number;
-  /** Answered by Human: approved, denied or answered in words. */
+  /**
+   * Decided by Human: approved, denied or answered in words. A request the rules left to a brain counts here when Human
+   * decided it: once it escalated, or before that brain did.
+   */
   approved: number;
   denied: number;
   inWords: number;
-  /** Still waiting for Human. */
+  /** Still waiting for Human: asked of Human, or escalated to Human from a brain. */
   waiting: number;
   /** Closed unanswered: the agent left, or its task went to another agent or ended. */
   closed: number;
+  brain: BrainApprovalStats;
+};
+
+/**
+ * The authorization requests of the window that the rules left to the brain that assigned the task (Brain approves,
+ * docs/authorization-rules.md). Those the brain decided never reached Needs you: they are not in the time to resolution.
+ */
+export type BrainApprovalStats = {
+  /** Left to a brain when asked. */
+  asked: number;
+  /** Decided by that brain. */
+  approved: number;
+  denied: number;
+  /** Still waiting for that brain: neither decided nor escalated. */
+  waiting: number;
+  /** Went to Human, as the brain did not decide in time or was offline: Human's figures count them from then on. */
+  escalated: number;
 };
 
 /** Multiple-choice question sets (not authorization requests) asked in the window. */
@@ -164,12 +188,11 @@ export type SupervisionView = {
   /** When Needs you listed its first recorded episode (not listening, disconnected, host); null before the first. */
   episodesSince: number | null;
   /** What Hivemind does not record, and why. */
-  unavailable: { allowedByRule: string; approvedByBrain: string };
+  unavailable: { allowedByRule: string };
 };
 
 export const ALLOWED_BY_RULE_UNAVAILABLE = "Not recorded: an agent that a rule allows goes ahead without asking, so Hivemind " +
   "sees no request and no decision to count.";
-export const APPROVED_BY_BRAIN_UNAVAILABLE = "Not available: only Human decides authorization requests in this version.";
 
 /** Human records what one click of Wake up came to (`POST /api/ui/needs-you/wake-ups`). */
 export const wakeUpRecordSchema = z.object({
