@@ -134,7 +134,8 @@ test("keyboard only: Tab reaches the actions of a message with only reactions, a
   const tools = row.getByRole("toolbar", { name: "Message actions" });
   await expect(row.locator(".react")).toHaveText("👍1");
   await expect(tools).toBeHidden();
-  await page.getByRole("tab", { name: /^Messages/ }).focus();
+  // A channel has no Messages / Tasks tabs any more: start from the header's last action, just before the stream.
+  await page.locator("main").getByRole("button", { name: "Archive" }).focus();
   for (let presses = 0; presses < 10 && !await row.evaluate(el => el === document.activeElement); presses++)
     await page.keyboard.press("Tab");
   await expect(row).toBeFocused();

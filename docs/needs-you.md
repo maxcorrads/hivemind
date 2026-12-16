@@ -220,7 +220,7 @@ job is closed or its thread opened.
 
 A [job](task-orchestration.md) groups the tasks of one Human request. Once every task of it is finished, the job is
 **done** (at least one task was accepted) or **cancelled** (none was), and Needs you tells you so instead of you having
-to ask: the job is listed under **Finished** until you close it or open its thread.
+to ask: the job is listed under **Finished** until you open its thread.
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
@@ -799,7 +799,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   held key that decides one request only, a decision landing while Human types elsewhere and a field that leaves the
   view, Approve all bound to the requests it shows and never deciding a request a card decides, and requests loaded
   with Show more under the same bar and keys while the list moves; the Finished group (not counted, the outcome and its
-  links, Close job, a finish marked seen only once its thread is shown, whether opened by Open thread, its address or a
+  links, a finish marked seen only once its thread is shown, whether opened by Open thread, its address or a
   result link, a lost answer reported and marked again, a finish that came while its thread was open left for the next
   opening).
 - `web/question-card.test.tsx`: one-click Approve and Deny, Reply in words, why a request came, Approve and always
@@ -809,7 +809,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   waiting at its terminal, with the prompt's words), its live count, both
   thresholds, a hive with no project, the keyboard queue and one-click decisions on authorization requests, an open
   job and a brain's DM summary, a long DM kept at its newest message while the summary opens and a message arrives
-  live, a finished job (Close job, Open thread and the mark once the thread is shown), and accessibility checks.
+  live, a finished job (Open thread and the mark once the thread is shown), and accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns
   what waits, each new item once, what waited before the sessions and hosts were known, resolved ones withdrawn, a cut
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding, a

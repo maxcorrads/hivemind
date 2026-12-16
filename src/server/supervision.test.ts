@@ -700,7 +700,7 @@ test("the statistics are Human's, over HTTP too, and read through their indexes"
   assert.match(plan("FROM question_sets q CROSS JOIN"), /SEARCH q USING INDEX idx_question_sets_created/);
   assert.match(plan("AS needed\n      FROM task_events e"), /SCAN e USING INDEX idx_task_events_block/);
   assert.match(plan("rowid > ?"), /SEARCH task_events USING INDEX task_event_task \(task_id=\? AND rowid>\?\)/);
-  assert.match(plan("idx_task_updated_page"), /SEARCH t USING INDEX idx_task_updated_page/);
+  assert.match(plan("idx_task_updated_page"), /SEARCH t USING (?:COVERING )?INDEX idx_task_updated_page/);
   assert.match(plan("INDEXED BY idx_task_events_review"), /SEARCH task_events USING (?:COVERING )?INDEX idx_task_events_review/);
   assert.match(plan("m.author_id = 'human'"), /SEARCH m USING INDEX idx_messages_human_chat/);
   assert.match(plan("FROM channel_members WHERE channel_id"), /SEARCH channel_members USING (?:COVERING )?INDEX[^\n]*\(channel_id=\?/);

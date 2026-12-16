@@ -206,10 +206,10 @@ export const promptCheckResultsSchema = z.object({
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
 
 /**
- * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, not closed by Human, and its finish not seen yet.
+ * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, and its finish not seen yet.
  * It waits for nothing, so it is not counted; it is listed apart, under Finished, and notified once like every item.
  * Its id names the finish (`done:<job id>:<the job's revision when it finished>`): a job that is reopened and finishes
- * again is a new item. `job.revision` is the job's current revision, which Close job is fenced by.
+ * again is a new item. `job.revision` is the job's current revision.
  */
 export type NeedsYouDone = {
   kind: "done"; id: string; since: number;

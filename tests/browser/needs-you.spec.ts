@@ -98,18 +98,18 @@ async function install(page: Page, dmMessages: Message[] = []) {
     return json(route, { ok: true });
   });
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
-  await page.route("**/api/ui/channels/*/messages*", route => json(route, {
-    ...(route.request().url().includes("/channels/dm-atlas/") ? { channel: dm, messages: dmMessages } : { channel: room, messages: [] }),
-    threadId: null,
-    hasOlder: false, hasNewer: false, replyCounts: {}, snapshotSeq: 0, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload));
   await page.route("**/api/ui/questions/*/answer", route => {
     state.answers.push(route.request().postDataJSON());
     return json(route, { message: { ...question, questionSet: { ...question.questionSet!, status: "answered", answers: [{ selected: ["Hold"] }],
       answeredAt: Date.now(), answerMessageId: "a1" } }, answer: { ...question, id: "a1", seq: 3 } });
   });
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
+  // One route for every channel's messages: the brain's DM with its messages, the room with the question's thread.
   await page.route("**/api/ui/channels/*/messages*", route => {
-    const threadId = new URL(route.request().url()).searchParams.get("threadId");
+    const url = new URL(route.request().url());
+    if (url.pathname.includes("/channels/dm-atlas/")) return json(route, { channel: dm, threadId: null, messages: dmMessages,
+      hasOlder: false, hasNewer: false, replyCounts: {}, snapshotSeq: 0, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload);
+    const threadId = url.searchParams.get("threadId");
     return json(route, { channel: room, threadId, messages: threadId === "q1" ? [question] : [], hasOlder: false, hasNewer: false,
       replyCounts: {}, snapshotSeq: 2, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload);
   });
@@ -192,14 +192,13 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await page.getByRole("combobox", { name: /not listening/ }).selectOption("30");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }, { stalledAfterMs: 30 * 60_000 }]);
 
-  // Close job closes it at the revision the card shows; Open thread opens the request's thread, and once it is shown the
-  // finish is marked seen, at the revision it finished at.
-  await done.getByRole("button", { name: "Close job" }).click();
-  await expect.poll(() => state.jobs).toEqual([["/api/ui/jobs/j1/close", { expectedRevision: 8 }]]);
+  // A finished job has no Close job since #475. Open thread opens the request's thread, and once it is shown the finish
+  // is marked seen, at the revision it finished at.
+  await expect(done.getByRole("button", { name: "Close job" })).toHaveCount(0);
   await done.getByRole("button", { name: "Open thread" }).click();
   await expect(page).toHaveURL(/#\/c\/room\/t\/q1$/);
   await expect(page.getByRole("log", { name: "Thread replies" })).toBeVisible();
-  await expect.poll(() => state.jobs.at(-1)).toEqual(["/api/ui/jobs/j1/seen", { finishedRevision: 7 }]);
+  await expect.poll(() => state.jobs).toEqual([["/api/ui/jobs/j1/seen", { finishedRevision: 7 }]]);
 });
 
 test("Needs you is reachable with no project, for a host problem", async ({ page }) => {

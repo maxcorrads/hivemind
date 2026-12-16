@@ -290,7 +290,17 @@ async function mountFiltered(t: TestContext) {
     onOpenThread={() => {}} onMessageBrain={() => {}} />));
   await render(null);
   const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === label);
-  return { host, render, button };
+  /** Human cancels the task: the form opens, takes a reason and confirms. */
+  const cancel = async () => {
+    await act(async () => button('Cancel task')!.click());
+    const field = host.querySelector<HTMLTextAreaElement>('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'No longer needed');
+      field.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event);
+    });
+    await act(async () => button('Confirm cancellation')!.click());
+  };
+  return { host, render, button, cancel };
 }
 
 test('a failed control checked while the channel filter changes ends as an unknown outcome, not a send that never ends', async t => {
@@ -300,14 +310,14 @@ test('a failed control checked while the channel filter changes ends as an unkno
   t.mock.method(api, 'task', async () => checked);
   t.mock.method(api, 'controlTask', async () => { throw new Error('connection lost'); });
   const view = await mountFiltered(t);
-  await act(async () => view.button('Pause soft')!.click());
+  await view.cancel();
   assert.match(view.host.textContent!, /Sending task control/);
   await view.render('ops');
   await act(async () => { answer({ item: overview() }); await checked; });
   await view.render(null);
   assert.doesNotMatch(view.host.textContent!, /Sending task control/);
   assert.match(view.host.textContent!, /Outcome unknown: connection lost/);
-  assert.equal(view.button('Pause soft')?.disabled, true, 'the controls wait for Check status');
+  assert.equal(view.button('Cancel task')?.disabled, true, 'the controls wait for Check status');
   assert.equal(view.button('Check status')?.disabled, false);
 });
 
