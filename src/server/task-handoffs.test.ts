@@ -185,7 +185,7 @@ test('resume discovery pages unfinished authorized tasks and cannot enumerate ot
   assert.throws(() => f.hive.tasks.handoff(beta, all[0]!), /Cannot read/);
 });
 
-test('checkpoint events remain recoverable inside bounded compact delivery; clear remains an instruction', async t => {
+test('checkpoint events remain recoverable inside bounded compact delivery', async t => {
   const f = fixture(t), task = f.assign().task;
   f.event(task.id, f.worker.agent, { type: 'accept' });
   const checkpoint = f.event(task.id, f.worker.agent, { type: 'checkpoint', checkpoint: data() });
@@ -196,9 +196,5 @@ test('checkpoint events remain recoverable inside bounded compact delivery; clea
   assert.equal(entry?.taskEvent?.action.type, 'checkpoint');
   f.hive.delivery.acknowledgeInbox(f.brain.agent, sessionId, mail.delivery!.id);
   assert.equal(f.hive.tasks.handoff(f.brain.agent, task.id).checkpoint?.messageId, checkpoint.message.id);
-  const control = f.hive.messages.clearContext(f.brain.agent, f.worker.agent.name);
-  assert.match(control.body, /save a checkpoint/);
-  assert.match(control.body, /has not erased host context or stopped execution/);
-  assert.match(control.body, /Do not clear automatically/);
   assert.equal(f.hive.tasks.get(f.worker.agent, task.id).state, 'accepted');
 });

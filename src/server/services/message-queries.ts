@@ -1,15 +1,11 @@
 import type { SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
-import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
-  FILES_PER_MESSAGE,
-  WAIT_MAX_BYTES,
   HiveError,
   type Agent,
   type AttachmentMeta,
-  type DigestExpansionResult,
   type Message,
   type ReactionCount,
   type Role,
@@ -226,55 +222,6 @@ export class MessageQueries implements MessageReader {
         after: hasNewer ? newest : undefined,
       },
     };
-  }
-
-  /** Expand an immutable set of digest IDs; this never reads or mutates receipt state. */
-  expandDigest(actor: Agent, raw: unknown): DigestExpansionResult {
-    if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only agents expand inbox digests");
-    const parsed = digestExpansionSchema.safeParse(raw);
-    if (!parsed.success) throw new HiveError(400, "Invalid digest reference: " + parsed.error.issues.map(i => i.message).join("; "));
-    const { channel, messageIds, afterSeq = 0 } = parsed.data;
-    const ch = this.deps.channels.getChannel(channel, actor.projectId);
-    if (!this.deps.channels.canSeeChannel(actor, ch)) throw new HiveError(403, "Cannot read this channel");
-    const headers = this.db.prepare(`SELECT id, seq, channel_id, length(CAST(body AS BLOB)) AS body_bytes,
-      COALESCE((SELECT length(CAST(envelope AS BLOB)) FROM task_events WHERE message_id = messages.id), 0) AS metadata_bytes FROM messages
-      WHERE id IN (SELECT value FROM json_each(?)) ORDER BY seq`).all(JSON.stringify(messageIds)) as
-        { id: string; seq: number; channel_id: string; body_bytes: number; metadata_bytes: number }[];
-    // Validate the entire selection before emitting any content, including past pages.
-    if (headers.length !== messageIds.length || headers.some(m => m.channel_id !== ch.id))
-      throw new HiveError(404, "Digest messages are missing or outside this channel");
-    if (afterSeq !== 0 && !headers.some(m => m.seq === afterSeq))
-      throw new HiveError(400, "afterSeq must be a sequence from this digest");
-    const pending = headers.filter(m => m.seq > afterSeq);
-    const messages: Message[] = [];
-    const result = (items: Message[]): DigestExpansionResult => ({ messages: items,
-      hasMore: items.length < pending.length,
-      nextAfterSeq: items.length < pending.length ? items.at(-1)!.seq : null });
-    for (const header of pending) {
-      // No reaction rosters or file bytes; hydrate one selected original at a time.
-      // Legacy oversized originals are rejected before loading their content.
-      const tooLarge = () => new HiveError(413, "Original exceeds expansion byte limit. Use history with " +
-        JSON.stringify({ channel: ch.id, threadId: header.id, since: header.seq - 1, limit: 1, meta: false }));
-      if (header.body_bytes + header.metadata_bytes > WAIT_MAX_BYTES) {
-        if (!messages.length) throw tooLarge();
-        break;
-      }
-      const row = this.db.prepare("SELECT *, CAST(body AS BLOB) AS body FROM messages WHERE id = ?").get(header.id) as MessageRow;
-      const message = this.mapMessage(row);
-      message.attachments = this.db.prepare("SELECT id, name, mime, bytes FROM attachments WHERE message_id = ? ORDER BY id LIMIT ?")
-        .all(header.id, FILES_PER_MESSAGE) as AttachmentMeta[];
-      const candidate = result([...messages, message]);
-      const pretty = JSON.stringify(candidate, null, 2);
-      const bytes = Math.max(Buffer.byteLength(pretty),
-        Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text: pretty }] })));
-      if (bytes > WAIT_MAX_BYTES) {
-        if (!messages.length) throw tooLarge();
-        break;
-      }
-      messages.push(message);
-      if (messages.length === 8) break;
-    }
-    return result(messages);
   }
 
   searchMessages(

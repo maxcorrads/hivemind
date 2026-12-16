@@ -60,9 +60,6 @@ exist, and an explicit history expansion reference. A full handoff is capped at
 limits. References never grant file access. Later **unsaved** work may exist even
 when no newer message is stored. Age is wall-clock age clamped at zero, not a lease.
 
-`clear_context` now explicitly asks the worker to save relevant checkpoints where
-possible before following the request. It remains a message, not a host-runtime
-reset or cancellation API; it must not be triggered automatically after results.
 A crashed process can only recover the latest *saved* report. Inspect actual work
 and evidence before acting, especially after reassignment or a later decision.
 

@@ -13,7 +13,7 @@ import { countRows } from '../server/test-fixtures.ts';
 import { childEnv } from '../test-support/child-process.ts';
 
 // Real stdio MCP against a real server: merged tools, #name references and the attach denylist (#218).
-test('real MCP: merged timeline, #name on invite/attach, legacy executionId and the attach denylist', { timeout: 20_000 }, async t => {
+test('real MCP: #name on invite/attach, legacy executionId and the attach denylist', { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'mcp-merged-'))), hive = new Hive(path.join(dir, 'hive.db'));
   const server = startServer({ hive, port: 0 });
@@ -65,13 +65,6 @@ test('real MCP: merged timeline, #name on invite/attach, legacy executionId and 
     // Older clients may still pass executionId: the tool schema no longer has it and the call still succeeds.
     const legacy = await call('send', { channel: '#merged-room', body: 'legacy', executionId: 'execution-old' });
     assert.equal(hive.messageQueries.getMessageById(legacy.id).channelId, room.id);
-
-    const task = hive.tasks.assign(brain.agent, { requestId: 'merged-task', worker: worker.agent.name, channel: room.id,
-      contract: { objective: 'Timeline', scope: [], nonGoals: [], acceptanceCriteria: ['Done'], evidenceSeqs: [], dependencies: [] } }).task;
-    const timeline = await call('get_task_timeline', { taskId: task.id });
-    assert.ok(Array.isArray(timeline.timeline.events));
-    const exported = await call('get_task_timeline', { taskId: task.id, export: true });
-    assert.equal(exported.fixture.mode, 'fake-only');
   } finally {
     try { await client.close(); await transport?.close(); }
     finally { await server.shutdown(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); }

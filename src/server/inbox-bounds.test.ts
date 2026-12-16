@@ -23,7 +23,7 @@ function fixture(t: TestContext, role: "brain" | "worker" = "brain") {
   const sessionId = hive.delivery.openInboxSession(reader.agent, crypto.randomUUID());
   const bulk = (n: number, body = "ordinary", channel = dm.id, kind = "chat", mentions: string[] = []) => {
     return seedMessages(hive, Array.from({ length: n }, () => ({ channelId: channel, authorId: writer.agent.id, body,
-      kind, control: kind === "control" ? "clear_context" : null, mentions })));
+      kind, control: null, mentions })));
   };
   const wait = (compact = true) => hive.delivery.wait(reader.agent, 1, undefined, { sessionId, compact });
   const ack = (result: WaitResult) => hive.delivery.acknowledgeInbox(reader.agent, sessionId, result.delivery!.id);
@@ -425,7 +425,7 @@ test("thread reply fallback recovers the exact original, even with newer replies
   const root = f.hive.messages.postMessage(f.writer.agent, { channel: f.dm.id, body: "root" });
   const reply = f.hive.messages.postMessage(f.writer.agent, { channel: f.dm.id, threadId: root.id, body: "reply" });
   const original = "😀".repeat(BODY_MAX);
-  updateRows(f.hive, "messages", { body: original, kind: "control", control: "clear_context" }, { seq: reply.seq });
+  updateRows(f.hive, "messages", { body: original, kind: "control" }, { seq: reply.seq });
   f.hive.messages.postMessage(f.writer.agent, { channel: f.dm.id, threadId: root.id, body: "later reply" });
   const page = await f.wait(); bounded(page);
   const item = page.control.find(m => m.seq === reply.seq)!;

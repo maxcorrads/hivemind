@@ -22,6 +22,9 @@ import path from "node:path";
 import { Hive } from "./src/server/hive.ts";
 import { startServer } from "./src/server/serve.ts";
 const hive = new Hive(path.join(process.env.UI_TEST_HOME, "hive.db"));
+// A second public channel for the navigation checks: channels are no longer created over HTTP (#473).
+const [project] = hive.projects.listProjects();
+if (project) hive.channels.createChannel(hive.identity.getAgent("human"), { name: "second", type: "public", project: project.slug });
 const service = startServer({ hive, port: 0 });
 console.log(JSON.stringify({ port: await service.ready }));
 let closing = false;
@@ -160,7 +163,7 @@ async def forward_thread_history(pw, browser):
 async def delayed_navigation(pw, browser):
     async with fixture(pw, browser) as (page, base, call, post, reads, go, errors):
         await post('@Human NEVER DISPLAYED A')
-        room = (await call('POST', '/api/ui/channels', {'name': 'second', 'type': 'public', 'project': 'chapter'}))['channel']
+        room = next(c for c in (await call('GET', '/api/ui/snapshot'))['channels'] if c['name'] == 'second')
         await post('@Human DISPLAYED B', channel=room['id'])
         captured, release = asyncio.Event(), asyncio.Event()
         async def block(route):

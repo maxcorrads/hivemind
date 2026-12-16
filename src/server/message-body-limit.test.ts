@@ -99,9 +99,9 @@ test("long progress bodies are still digested to an excerpt; the full originals 
   assert.equal(digest.body, undefined);
   assert.ok(digest.excerpt!.length <= 80);
   assert.ok(waitWireBytes(result) < 8 * 1024, "a digest wake does not carry the long bodies");
-  const expanded = f.hive.messageQueries.expandDigest(f.brain.agent, digest.expand);
-  assert.deepEqual(expanded.messages.map(m => m.body), [root.body, ...bodies]);
-  const history = f.hive.messageQueries.listMessages(f.brain.agent, f.dm.id, { threadId: root.id });
+  const { channel, threadId, since } = digest.history!;
+  const history = f.hive.messageQueries.listMessages(f.brain.agent, channel, { threadId, afterSeq: since });
+  assert.deepEqual(history.messages.map(m => m.body), [root.body, ...bodies]);
   assert.deepEqual(history.messages.filter(m => sent.some(s => s.id === m.id)).map(m => m.body), bodies);
   const hits = f.hive.messageQueries.searchMessages(f.brain.agent, { q: "second" });
   assert.ok(hits.hits.some(hit => hit.seq === sent[1]!.seq));

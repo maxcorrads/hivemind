@@ -55,7 +55,7 @@ chat message or peer wake. Task acceptance is a canonical event and is delivered
 Non-directed progress without task metadata or attachments waits at most **250 ms
 from the oldest pending update**, not 250 ms after every new update. A critical or
 other non-routine message flushes the batch immediately. Compact progress groups
-keep exact original IDs for `expand_digest`; raw delivery and history retain bodies.
+point to their originals with `history` arguments; raw delivery and history retain bodies.
 Different roots/authors and important evidence are never folded into one progress
 item. Explicitly targeted messages stay full too. No message is deleted or silently
 substituted by the last progress string.

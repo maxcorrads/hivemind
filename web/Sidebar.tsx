@@ -17,7 +17,7 @@ import type { ProjectSheets } from "./use-sheets.ts";
 type AgentActions = {
   onAgent: (agent: Agent) => void;
   onOpenPanel: (agent: Agent) => void;
-  onAskAgent: (name: string, kind: "clear" | "remove") => void;
+  onAskRemove: (name: string) => void;
 };
 
 /**
@@ -27,7 +27,7 @@ type AgentActions = {
  * connection state. Settings sits at the foot of the project rail, or in the top bar.
  */
 export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearchNow, onLaunch, selectedProject,
-  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, needsYou = 0, onUnread,
+  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, dms, agentActions, agentWork, needsYou = 0, onUnread,
   resizable, threadOpen }: {
   snap: Snapshot;
   sel: Sel;
@@ -43,7 +43,6 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
   onProjectSwitcher: () => void;
   inboxBox: InboxBox;
   projectSheets: ProjectSheets;
-  onNewChannel: (project: string) => void;
   dms: DmNav;
   agentActions: AgentActions;
   agentWork: Record<string, AgentWork>;
@@ -127,7 +126,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
         {project && (
           <ProjectSection key={project.id} project={project} snap={snap} sel={sel} go={go} unified={unified} tools={tools} find={find}
             onProjectSwitcher={onProjectSwitcher}
-            onSettings={() => projectSheets.editProject(project)} inboxBox={inboxBox} onNewChannel={onNewChannel}
+            onSettings={() => projectSheets.editProject(project)} inboxBox={inboxBox}
             dms={dms} agentActions={agentActions} onLaunch={onLaunch} onUnread={onUnread}
             agentWork={agentWork} needsYou={needsYou} />
         )}
@@ -191,7 +190,7 @@ function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Pro
   );
 }
 
-function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, onNewChannel, dms,
+function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, dms,
   agentActions, onLaunch, agentWork, needsYou, onUnread }: {
   project: Project;
   snap: Snapshot;
@@ -205,7 +204,6 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   onProjectSwitcher: () => void;
   onSettings: () => void;
   inboxBox: InboxBox;
-  onNewChannel: (project: string) => void;
   dms: DmNav;
   agentActions: AgentActions;
   onLaunch: (project: string) => void;
@@ -326,15 +324,6 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
       <div className="group">
         <div className="group-h">
           <span>Channels</span>
-          <button
-            type="button"
-            className="plus"
-            onClick={() => onNewChannel(project.slug)}
-            title="New channel"
-            aria-label={`New channel in ${project.name}`}
-          >
-            <Plus size={14} aria-hidden="true" />
-          </button>
         </div>
         {activeChannels.map(channelRow)}
         {archivedChannels.length > 0 && (
@@ -411,8 +400,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
           work={agentWork}
           onOpen={agentActions.onAgent}
           onPanel={agentActions.onOpenPanel}
-          onAskClear={(name) => agentActions.onAskAgent(name, "clear")}
-          onAskRemove={(name) => agentActions.onAskAgent(name, "remove")}
+          onAskRemove={agentActions.onAskRemove}
         />
       </div>
     </div>

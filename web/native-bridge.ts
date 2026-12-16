@@ -61,7 +61,6 @@ export function badgeSync(post: (message: NativeMessage) => boolean = message =>
 export type NativeCommandHandlers = {
   jump: () => void;
   forYou: () => void;
-  newChannel: () => void;
   settings: () => void;
   toggleTheme: () => void;
   navigate: (sel: Sel) => void;
@@ -74,7 +73,6 @@ export function runNativeCommand(detail: unknown, handlers: NativeCommandHandler
   switch (command) {
     case "jump": handlers.jump(); return true;
     case "for-you": handlers.forYou(); return true;
-    case "new-channel": handlers.newChannel(); return true;
     case "settings": handlers.settings(); return true;
     case "toggle-theme": handlers.toggleTheme(); return true;
     case "navigate":

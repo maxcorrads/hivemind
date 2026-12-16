@@ -233,11 +233,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });
   });
   ui.get('/channels/:id/tasks', c => c.json(hive.tasks.listForChannel(hive.identity.getAgent('human'), c.req.param('id'))));
-  ui.post("/channels", async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ channel: hive.channels.createChannel(hive.identity.getAgent('human'), { name: String(body.name ?? ''), type: body.type ?? 'public',
-      topic: body.topic, memberNames: body.memberNames, project: body.project ?? null }) });
-  });
   ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
   // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
@@ -338,10 +333,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const thread = hive.messages.setThreadStatus(hive.identity.getAgent('human'), c.req.param('id'), body.status ?? null);
     return c.json({ thread: threadResponseSchema.parse(thread) });
   });
-  ui.post('/clear-context', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ message: hive.messages.clearContext(hive.identity.getAgent('human'), String(body.name ?? '')) });
-  });
   ui.post('/channels/:id/invite', async c => {
     const body = await requestJson(c.req.raw);
     const names = Array.isArray(body.names) ? body.names.map(String) : [String(body.name ?? '')];
@@ -385,8 +376,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     if (!token) throw new HiveError(401, 'Missing token. Join first.');
     let me = hive.identity.agentByToken(token);
     if (me.role !== 'brain' && me.role !== 'worker') throw new HiveError(403, 'Only brains and workers use the agent API');
-    if (me.role !== 'brain' && c.req.method === 'POST' && (c.req.path === '/api/agent/tasks' || c.req.path === '/api/agent/channels' ||
-      c.req.path.endsWith('/invite') || c.req.path.endsWith('/clear-context'))) throw new HiveError(403, 'This mutation requires a brain');
+    if (me.role !== 'brain' && c.req.method === 'POST' && c.req.path.endsWith('/invite')) throw new HiveError(403, 'This mutation requires a brain');
     await validateRequest(c.req.raw);
     me = hive.identity.agentByToken(token);
     hive.identity.touch(me.id, true); c.set('me', me); c.set('token', token);
@@ -424,7 +414,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
   agent.get('/agents', c => c.json({ agents: hive.workerOrchestration.roster(c.get('me')).map(agent => { const { createdAt: _c, terminalSession: _t, ...a } = agent; return { ...a, activity: hive.activity.forAgent(agent) }; }) }));
-  agent.post('/jobs/events', async c => c.json({ job: hive.jobs.event(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/worker-templates', c => c.json(hive.workerOrchestration.templates(c.get('me'))));
   agent.post('/workers/request', async c => c.json(hive.workerOrchestration.request(c.get('me'), await requestJson(c.req.raw))));
   // The transcript lookup is asynchronous: the session key is read again before anything is closed (docs/api-boundaries.md).
@@ -453,20 +442,12 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       threads: meta ? hive.messageQueries.threadsInChannel(ch.id, windowRoots(listed.messages, threadId)).map(thread => threadResponseSchema.parse(thread)) : undefined,
       replyCounts: meta ? hive.messageQueries.replyCounts(ch.id, windowRoots(listed.messages, threadId)) : undefined });
   });
-  agent.post('/channels', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ channel: hive.channels.createChannel(c.get('me'), { name: String(body.name ?? ''), type: body.type ?? 'public', topic: body.topic, memberNames: body.memberNames }) });
-  });
   agent.post('/channels/:id/messages', async c => c.json(sendAgentMessage(
     hive, c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/messages/:seq', c => c.json({ message: hive.messageQueries.getVisibleMessage(c.get('me'), Number(c.req.param('seq'))) }));
-  agent.post('/messages/expand', async c => c.json(hive.messageQueries.expandDigest(c.get('me'), await requestJson(c.req.raw))));
   agent.post('/questions', async c => c.json(hive.questions.ask(c.get('me'), await requestJson(c.req.raw))));
-  agent.post('/tasks', async c => c.json(hive.tasks.assign(c.get('me'), await requestJson(c.req.raw))));
   agent.get('/handoffs', c => c.json(hive.tasks.handoffs(c.get('me'), c.req.query('beforeTask'))));
   agent.get('/tasks/:id/handoff', c => c.json(hive.tasks.handoff(c.get('me'), c.req.param('id'))));
-  agent.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(c.get('me'), c.req.param('id')) }));
-  agent.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(c.get('me'), c.req.param('id')) }));
   agent.get('/tasks/:id', c => c.json({ task: hive.tasks.view(c.get('me'), c.req.param('id')) }));
   agent.post('/tasks/:id/events', async c => c.json(hive.tasks.event(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.post('/files', async c => {
@@ -494,10 +475,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const body = await requestJson(c.req.raw);
     const names = Array.isArray(body.names) ? body.names.map(String) : [String(body.name ?? body.member ?? '')];
     return c.json({ channel: hive.channels.invite(c.get('me'), c.req.param('id'), names.filter(Boolean)) });
-  });
-  agent.post('/clear-context', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ message: hive.messages.clearContext(c.get('me'), String(body.name ?? body.agent ?? '')) });
   });
   agent.post('/wait', async c => {
     const me = c.get('me'), body = await requestJson(c.req.raw);

@@ -467,7 +467,6 @@ struct BridgeTests {
     #expect(BridgeCommand.jump.javaScript ==
       #"window.dispatchEvent(new CustomEvent("hivemind:native", {detail: {"command":"jump"}}));"#)
     #expect(BridgeCommand.forYou.name == "for-you")
-    #expect(BridgeCommand.newChannel.name == "new-channel")
     #expect(BridgeCommand.toggleTheme.name == "toggle-theme")
     #expect(BridgeCommand.settings.name == "settings")
     #expect(BridgeCommand.navigate(hash: "#/c/x\"</script>").javaScript ==

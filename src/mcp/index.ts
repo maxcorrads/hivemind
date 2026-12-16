@@ -1,4 +1,3 @@
-import { jobEventSchema } from '../shared/jobs.ts';
 import { attachmentIdsSchema, cursorSchema, limitSchema, memberNamesSchema, messageBodySchema, nameSchema, normalizeChannelReference, referenceSchema, senioritySchema, sequenceSchema } from "../shared/api-contract.ts";
 import type { HandoffList } from '../shared/handoffs.ts';
 import { sendOperation } from "../client/send-operation.ts";
@@ -16,8 +15,7 @@ import { waitHasMail, waitUntilMail } from "./wait-loop.ts";
 import { createWaitView } from "./wait-view.ts";
 import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSession, cursorIdleSocketPath, cursorStopHookConfigured,
   startCursorIdleServer } from "./cursor-idle.ts";
-import { digestExpansionSchema } from "../shared/digest.ts";
-import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
+import { taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
 import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
@@ -270,13 +268,6 @@ export async function startMcp() {
   );
 
   server.registerTool(
-    "expand_digest",
-    { ...declared("expand_digest"), inputSchema: digestExpansionSchema.shape },
-    async (args) => text(await agentRequest("POST", "/api/agent/messages/expand",
-      { ...args, channel: normalizeChannelReference(args.channel) }, token())),
-  );
-
-  server.registerTool(
     "send",
     { ...declared("send"), inputSchema: {
       body: messageBodySchema,
@@ -301,7 +292,7 @@ export async function startMcp() {
     },
   );
 
-  // The whole strict schema, as for assign_task: a field the tool does not take (a body, a recipient) is refused, not
+  // The whole strict schema, not its shape: a field the tool does not take (a body, a recipient) is refused, not
   // dropped with the card posted without it.
   server.registerTool("ask_human",
     { ...declared("ask_human"), inputSchema: askHumanSchema },
@@ -318,14 +309,6 @@ export async function startMcp() {
       }
     });
 
-  // The whole strict schema, not its shape: a field that no longer exists (the removed `room`) is refused here as
-  // it is over HTTP, instead of being dropped and the rest assigned as ordinary work.
-  brainTools.push(server.registerTool("assign_task",
-    { ...declared("assign_task"), inputSchema: assignTaskSchema },
-    async args => text(await agentRequest('POST', '/api/agent/tasks',
-      { ...args, channel: args.channel ? normalizeChannelReference(args.channel) : undefined }, token()))));
-  brainTools.push(server.registerTool("job_event", { ...declared("job_event"), inputSchema: jobEventSchema.shape },
-    async args => text(await agentRequest('POST', '/api/agent/jobs/events', args, token()))));
   brainTools.push(server.registerTool("worker_templates", { ...declared("worker_templates"), inputSchema: {} },
     async () => text(await agentRequest('GET', '/api/agent/worker-templates', undefined, token()))));
   brainTools.push(server.registerTool("request_worker", { ...declared("request_worker"), inputSchema: requestWorkerSchema.shape },
@@ -344,10 +327,6 @@ export async function startMcp() {
   server.registerTool("get_task",
     { ...declared("get_task"), inputSchema: { taskId: z.string().uuid() } },
     async ({ taskId }) => text(await agentRequest('GET', `/api/agent/tasks/${taskId}`, undefined, token())));
-  server.registerTool("get_task_timeline",
-    { ...declared("get_task_timeline"), inputSchema: { taskId: z.string().uuid(), export: z.boolean().optional() } },
-    async ({ taskId, export: fixture }) => text(await agentRequest('GET',
-      `/api/agent/tasks/${taskId}/timeline${fixture ? '/export' : ''}`, undefined, token())));
   server.registerTool("task_event",
     { ...declared("task_event"), inputSchema: { taskId: z.string().uuid(), ...taskEventSchema.shape } },
     async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/events`, args, token())));
@@ -391,26 +370,6 @@ export async function startMcp() {
     },
   );
 
-  brainTools.push(server.registerTool(
-    "create_channel",
-    { ...declared("create_channel"), inputSchema: {
-      name: nameSchema,
-      type: z.enum(["public", "private"]).optional(),
-      topic: z.string().optional(),
-      members: memberNamesSchema.optional(),
-    } },
-    async ({ name, type, topic, members }) => {
-      return text(
-        await agentRequest(
-          "POST",
-          "/api/agent/channels",
-          { name, type: type ?? "public", topic, memberNames: members },
-          token(),
-        ),
-      );
-    },
-  ));
-
   server.registerTool(
     "set_thread_status",
     { ...declared("set_thread_status"), inputSchema: {
@@ -437,14 +396,6 @@ export async function startMcp() {
           token(),
         ),
       );
-    },
-  ));
-
-  brainTools.push(server.registerTool(
-    "clear_context",
-    { ...declared("clear_context"), inputSchema: { agent: z.string() } },
-    async ({ agent }) => {
-      return text(await agentRequest("POST", "/api/agent/clear-context", { name: agent }, token()));
     },
   ));
 

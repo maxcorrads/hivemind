@@ -1,12 +1,12 @@
-import { jobEventSchema, closeJobSchema } from '../shared/jobs.ts';
+import { closeJobSchema } from '../shared/jobs.ts';
 import { taskControlSchema } from '../shared/task-control.ts';
 import { agentIdentityEditSchema, agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
 import { z } from "zod";
 import { readLimitedJson } from "./ingress.ts";
-import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
+import { API_JSON_BYTES, integerArgument,
   joinInputSchema, memberNamesSchema, nameSchema, reactionInputSchema, referenceSchema, sendInputSchema,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
-import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
+import { taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
 import { needsYouSettingsSchema } from "../shared/needs-you.ts";
@@ -15,8 +15,8 @@ import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
 
 const empty = z.object({}).strict();
-const destination = z.object({ name: nameSchema.optional(), to: nameSchema.optional(),
-  agent: nameSchema.optional() }).strict().refine(v => [v.name, v.to, v.agent].filter(Boolean).length === 1);
+const destination = z.object({ name: nameSchema.optional(), to: nameSchema.optional() }).strict()
+  .refine(v => [v.name, v.to].filter(Boolean).length === 1);
 const invite = z.object({ names: memberNamesSchema.optional(), name: nameSchema.optional(), member: nameSchema.optional() })
   .strict().refine(v => [v.names, v.name, v.member].filter(v => v !== undefined).length === 1);
 const project = z.object({ name: z.string().trim().min(1).max(160), slug: z.string().min(1).max(32).optional(),
@@ -25,8 +25,6 @@ const read = z.object({ channelId: referenceSchema, threadId: z.string().uuid().
   messageSeqs: z.array(sequenceSchema).max(200).optional(), seq: sequenceSchema.optional() }).strict()
   .refine(v => (v.messageSeqs !== undefined) !== (v.seq !== undefined));
 const unread = z.object({ channelId: referenceSchema, fromSeq: sequenceSchema }).strict();
-const expand = z.object({ channel: referenceSchema, messageIds: z.array(z.string().uuid()).max(100).min(1),
-  afterSeq: cursorSchema.optional() }).strict();
 const wait = z.object({ sessionId: z.string().uuid().optional(), compact: z.boolean().optional(), timeoutMs: waitDurationSchema.optional() }).strict();
 const join = joinInputSchema.extend({ resume: nameSchema.nullish() });
 
@@ -50,7 +48,6 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/remove$/.test(path) && method === 'POST') return agentRemoveSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
-  if (path === "/api/agent/jobs/events" && method === "POST") return jobEventSchema;
   if (/^\/api\/ui\/jobs\/[^/]+\/close$/.test(path) && method === "POST") return closeJobSchema;
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;
   if (path === "/api/agent/workers/request" && method === "POST") return requestWorkerSchema;
@@ -63,9 +60,8 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
-  if (path.endsWith('/channels')) return channelInputSchema;
   if (/\/messages\/[^/]+\/reactions$/.test(path)) return reactionInputSchema;
-  if (/\/(?:dms|clear-context)$/.test(path)) return destination;
+  if (path.endsWith('/dms')) return destination;
   if (/\/channels\/[^/]+\/invite$/.test(path)) return invite;
   if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
@@ -78,8 +74,6 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/agent/wait') return wait;
   if (path === '/api/agent/inbox/session') return z.object({ sessionId: z.string().uuid() }).strict();
   if (path === '/api/agent/inbox/ack') return z.object({ sessionId: z.string().uuid(), deliveryId: z.string().uuid() }).strict();
-  if (path.endsWith('/messages/expand')) return expand;
-  if (path.endsWith('/tasks')) return assignTaskSchema;
   if (/\/tasks\/[^/]+\/events$/.test(path)) return taskEventSchema;
   // `revision`: the template revision the launch was built from (docs/worker-templates.md#statistics).
   if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish(),
@@ -96,7 +90,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   return undefined;
 }
 /** Agent coordination routes where older clients may still send the removed `executionId` (#211, #218). */
-const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/messages|tasks(?:\/[^/]+\/events)?)$/;
+const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/messages|tasks\/[^/]+\/events)$/;
 /** Older agent clients may still send executionId: it is dropped unvalidated, never stored or forwarded. */
 function withoutLegacyFields(pathname: string, value: unknown): unknown {
   if (!LEGACY_EXECUTION_ID.test(pathname) || !value || typeof value !== 'object' || Array.isArray(value)) return value;
@@ -132,8 +126,9 @@ export async function validateRequest(request: Request): Promise<void> {
     const values = searchParams.getAll(key);
     if (values.length > 1 || values.some(value => !['0','1'].includes(value))) throw new HiveError(400, `Invalid ${key}`);
   }
-  const seq = /\/messages\/([^/]+)(?:\/reactions)?$/.exec(pathname)?.[1];
-  if (seq && seq !== 'expand') integerArgument(seq, 1);
+  // The sequence of GET /messages/:seq and POST /messages/:seq/reactions; any other path there is no route (404).
+  const seq = (request.method === 'GET' ? /\/messages\/([^/]+)$/ : /\/messages\/([^/]+)\/reactions$/).exec(pathname)?.[1];
+  if (seq) integerArgument(seq, 1);
   if (searchParams.has('beforeTask')) validated(z.string().uuid(), searchParams.get('beforeTask'));
   if (searchParams.has('threadId')) validated(z.string().uuid(), searchParams.get('threadId'));
   if (searchParams.has('q')) validated(z.string().max(4000), searchParams.get('q'));

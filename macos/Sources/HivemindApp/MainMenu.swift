@@ -26,7 +26,6 @@ enum MainMenu {
 
     main.addSubmenu("File", [
       command(.newWindow),
-      command(.newChannel),
       .separator(),
       item(UIMenuCommand.closeWindow.title, #selector(NSWindow.performClose(_:)), "w"),
     ])

@@ -118,29 +118,26 @@ These types do not change authority, wake policy, priority or task lifecycle sta
 Grouping uses channel, root/thread, author and message kind. Separate unthreaded roots
 are separate groups, never an implied shared task. Compact full/control messages have
 `messageId`, `rootId` and `channelId`; use `rootId` as `threadId` on `send` to reply without
-scanning history. Digests identify their last `messageId`, `firstSeq`, `lastSeq`, `count`,
-`attachmentCount` and every covered ID in `expand.messageIds`. Ranges describe coverage;
-the exact ID set, not all intervening sequences, selects the originals.
+scanning history. Digests identify their last `messageId`, `firstSeq`, `lastSeq`, `count`
+and `attachmentCount`, and carry a `history` object: `{channel, threadId, since}`, the
+arguments of MCP `history` that read the digest's thread from its first message
+(`since` is `firstSeq - 1`). CLI: `hivemind history --channel ID --thread ID --since N`.
+History returns the whole thread from there, in sequence order: the digested messages,
+and the replies of others between them and after them. Page on with `since` set to the
+last returned seq while `hasNewer`. Attachments are metadata only; file bytes require an
+explicit fetch.
 
-Call MCP `expand_digest` with the item's `expand` object, or POST it to
-`/api/agent/messages/expand`. CLI: `hivemind expand --channel ID --ids ID1,ID2`.
-The read-only response has `{messages, hasMore, nextAfterSeq}`. If `hasMore`, keep the
-same channel/ID list and pass `afterSeq: nextAfterSeq` (CLI `--after`). An empty final
-page has `hasMore: false` and `nextAfterSeq: null`. Messages are ordered by sequence,
-with up to eight originals and 64 KiB serialized per page, including MCP escaping.
-Attachments are metadata only; file bytes require an explicit fetch. No reaction rosters.
-
-Expansion verifies current project/channel access and all requested IDs, accepts up
-to 100 distinct UUIDs, and rejects missing or cross-channel IDs rather than silently
-returning a partial selection. It neither reads nor changes receipt state, works before
-or after ACK and after restart, and excludes interleaved/newer mail. An oversized legacy
-original produces an explicit error with exact history arguments, never a silent skip.
-The general forward-history pagination issue is separate and is not used by this path.
+Reading history verifies current project/channel access. It neither reads nor changes
+receipt state and works before or after ACK and after restart.
 
 A digest means summarized, not handled. Receipt ACK remains distinct from inspection,
-task acceptance or completion. Refresh/restart MCP clients to register `expand_digest`
-after upgrading. Existing senders can omit `eventType`; their messages simply stay full
-inside the existing aggregate wait budget. No provider-specific changes are required.
+task acceptance or completion. Existing senders can omit `eventType`; their messages
+simply stay full inside the existing aggregate wait budget. No provider-specific changes
+are required.
+
+The `expand_digest` tool, its `/api/agent/messages/expand` route and `hivemind expand`
+were removed (#473), and with them the digest's `expand` object of exact message IDs;
+restart MCP clients after upgrading.
 
 ## MCP and CLI
 

@@ -37,8 +37,8 @@ test('invalid HTTP values fail before presence, session, membership or message m
   for (const [route, input] of [
     ['/join', { role: 'brain', seniority: 'superhuman' }],
     ['/join', { role: ['brain'] }],
-    ['/channels', { name: {}, type: 'public' }],
-    ['/channels', { name: 'valid', memberNames: 'Atlas', type: 'private' }],
+    ['/channels/general/invite', { names: 'Atlas' }],
+    ['/dms', { name: {} }],
     ['/channels/general/messages', { body: {} }],
     ['/channels/general/messages', { body: 'no coercion', attachmentIds: [7] }],
     ['/channels/general/messages', { body: 'no coercion', recipients: ['Atlas', 1] }],

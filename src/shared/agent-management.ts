@@ -17,6 +17,7 @@ export const agentRuntimeEventSchema = z.object({
   session: z.string().min(1).max(100),
 }).strict();
 
+/** `context_cleared` is history only: the removed clear_context tool (#473) recorded it, and nothing writes it now. */
 export type AgentLifecycleKind = 'joined' | 'resumed' | 'superseded' | 'offline' | 'stalled' |
   'session_ended' | 'context_cleared' | 'identity_edited' | 'removed' | 'archived' |
   'stop_requested' | 'stop_observed';

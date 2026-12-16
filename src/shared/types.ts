@@ -31,7 +31,7 @@ export const IMAGE_PREVIEW_MAX_BYTES = 1_500_000;
 export const FILES_PER_MESSAGE = 4;
 export const DELIVERY_INSTRUCTIONS = "When wait returns delivery.id, call ack_delivery with that exact ID before acting. It confirms receipt, not acceptance or completion of a task. On redelivery, check existing work before repeating side effects. Never acknowledge mail you did not receive.";
 /** Returned with every wait result, so it stays a short pointer to the standing orders. */
-export const WAIT_NEXT = "Call ack_delivery with delivery.id before acting. A digest is summarized, not handled: read it with expand_digest. Reply with channelId as channel and rootId as threadId. Then call wait again and output no text; keep awaiting any running host cell instead of ending the turn, even with an empty final response. Follow standing orders for explicit stops and interruptions.";
+export const WAIT_NEXT = "Call ack_delivery with delivery.id before acting. A digest is summarized, not handled: read it with history using its history object. Reply with channelId as channel and rootId as threadId. Then call wait again and output no text; keep awaiting any running host cell instead of ending the turn, even with an empty final response. Follow standing orders for explicit stops and interruptions.";
 
 export const REACTION_EMOJIS = ["👍", "👎", "👀", "🚩", "✅", "❓"] as const;
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
@@ -49,7 +49,6 @@ export type MessageKind = "chat" | "system" | "control";
 /** Sender-declared routing semantics, not authority or task lifecycle state. */
 export const MESSAGE_EVENT_TYPES = ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"] as const;
 export type MessageEventType = typeof MESSAGE_EVENT_TYPES[number];
-export type ControlAction = "clear_context";
 /** Where a message came from, as message provenance records it: Hivemind itself (Human UI, agents). Telegram and
  * project bots were removed, and their migrations rewrote the provenance of their messages to "hive". */
 export type MessageSource = "hive";
@@ -175,7 +174,9 @@ export type Message = {
   authorRole: Role;
   body: string;
   kind: MessageKind;
-  control: ControlAction | null;
+  /** Null on every message written now. A control message stored before clear_context was removed (#473) may still
+   * read "clear_context"; an agent receives it as a notice that needs no action (src/server/retired-notices.ts). */
+  control: "clear_context" | null;
   eventType?: MessageEventType;
   mentions: string[];
   createdAt: number;
@@ -206,7 +207,6 @@ export type WaitControlItem = {
   channelId: string;
   seq: number;
   from: string;
-  action: ControlAction;
   body: string;
   recovery?: Message["recovery"];
 };
@@ -233,15 +233,12 @@ export type WaitMailItem = {
   firstSeq?: number;
   lastSeq?: number;
   attachmentCount: number;
-  /** Exact immutable selection; expand_digest never advances or confirms the inbox. */
-  expand?: DigestExpansionRequest;
+  /** A digest's originals: the arguments of history that read them from the first one, in its thread. */
+  history?: { channel: string; threadId: string; since: number };
   threadId?: string | null;
   attachments?: AttachmentMeta[];
   recovery?: Message["recovery"];
 };
-
-export type DigestExpansionRequest = { channel: string; messageIds: string[]; afterSeq?: number };
-export type DigestExpansionResult = { messages: Message[]; hasMore: boolean; nextAfterSeq: number | null };
 
 export type WaitYou = Pick<Agent, "name" | "role" | "seniority" | "focus" | "online" | "project">;
 

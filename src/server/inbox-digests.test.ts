@@ -6,8 +6,8 @@ import path from "node:path";
 import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
 import { waitWireBytes } from "./wait-format.ts";
-import { markInboxRead, markLegacyStorage, updateRows } from "./test-fixtures.ts";
-import { WAIT_MAX_BYTES, type DigestExpansionResult, type Message, type WaitResult } from "../shared/types.ts";
+import { markInboxRead, markLegacyStorage } from "./test-fixtures.ts";
+import { WAIT_MAX_BYTES, type Message, type WaitResult } from "../shared/types.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digests-"));
@@ -30,10 +30,15 @@ function fixture(t: TestContext) {
   };
 }
 
-function bounded(result: WaitResult | DigestExpansionResult) {
+function bounded(result: WaitResult) {
   const text = JSON.stringify(result, null, 2);
   assert.ok(Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }] })) <= WAIT_MAX_BYTES);
-  if ("idle" in result) assert.ok(waitWireBytes(result) <= WAIT_MAX_BYTES);
+  assert.ok(waitWireBytes(result) <= WAIT_MAX_BYTES);
+}
+
+/** What the history tool returns for a digest's history object. */
+function readHistory(f: ReturnType<typeof fixture>, history: NonNullable<NonNullable<WaitResult["mail"]>[number]["history"]>, since = history.since) {
+  return f.hive.messageQueries.listMessages(f.brain.agent, history.channel, { threadId: history.threadId, afterSeq: since, limit: 20 });
 }
 
 test("blockers, questions, actions and untyped legacy messages stay full after later progress", async t => {
@@ -49,12 +54,12 @@ test("blockers, questions, actions and untyped legacy messages stay full after l
     assert.equal(item.eventType, message.eventType);
     assert.equal(item.messageId, message.id);
     assert.equal(item.rootId, message.id);
-    assert.equal(item.expand, undefined);
+    assert.equal(item.history, undefined);
   }
   assert.match(result.next, /summarized, not handled/);
 });
 
-test("digests separate roots and authors and include exact IDs, sequence bounds and root references", async t => {
+test("digests separate roots and authors and include sequence bounds, root references and the history that reads them", async t => {
   const f = fixture(t);
   const roots = [f.send("Task A progress", "progress"), f.send("Task B progress", "progress")];
   const expected = roots.map(root => [root, f.send("Update", "progress", root.id), f.send("Thanks", "progress", root.id)]);
@@ -70,8 +75,8 @@ test("digests separate roots and authors and include exact IDs, sequence bounds 
     assert.equal(digest.lastSeq, messages.at(-1)!.seq);
     assert.equal(digest.messageId, messages.at(-1)!.id);
     assert.equal(digest.attachmentCount, 0);
-    assert.deepEqual(digest.expand, { channel: f.dm.id, messageIds: messages.map(m => m.id) });
-    assert.deepEqual(f.hive.messageQueries.expandDigest(f.brain.agent, digest.expand).messages.map(m => m.id), messages.map(m => m.id));
+    assert.deepEqual(digest.history, { channel: f.dm.id, threadId: messages[0].id, since: messages[0].seq - 1 });
+    assert.deepEqual(readHistory(f, digest.history!).messages.map(m => m.id), messages.map(m => m.id));
   }
   const roomEntries = result.mail!.filter(m => m.rootId === roomRoot.id);
   assert.equal(roomEntries.length, 2);
@@ -86,72 +91,54 @@ test("a first-message compact result can start a reply without a history scan", 
   const reply = f.hive.messages.postMessage(f.brain.agent, { channel: item.channelId, threadId: item.rootId, body: "Here is the clarification" });
   assert.equal(item.messageId, root.id);
   assert.equal(reply.threadId, root.id);
-  const control = f.hive.messages.clearContext(f.brain.agent, f.worker.agent.name);
+  const control = f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, kind: "control",
+    body: "CONTROL identity_changed: call whoami with orders=true now." });
   const workerSession = f.hive.delivery.openInboxSession(f.worker.agent, crypto.randomUUID());
   const workerMail = await f.hive.delivery.wait(f.worker.agent, 1, undefined, { compact: true, sessionId: workerSession });
   const compactControl = workerMail.control.find(m => m.seq === control.seq)!;
   assert.ok("messageId" in compactControl);
   assert.equal(compactControl.messageId, control.id);
   assert.equal(compactControl.channelId, control.channelId);
+  // The body says what the notice asks; no control action is implied since clear_context was removed (#473).
+  assert.equal("action" in compactControl, false);
 });
 
-test("exact digest expansion paginates after ACK and restart without including interleaved or newer mail", async t => {
+test("a digest's history pages through its thread from the first digested message, after ACK and restart, acknowledging nothing", async t => {
   const f = fixture(t);
   const root = f.send("Step zero", "progress");
-  const expected = [root];
+  const expected = [root], thread = [root];
   for (let i = 1; i < 35; i++) {
-    f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, threadId: root.id, body: "Interleaved instruction" });
-    expected.push(f.send(`Step ${i}`, "progress", root.id));
+    thread.push(f.hive.messages.postMessage(f.brain.agent, { channel: f.dm.id, threadId: root.id, body: "Interleaved instruction" }));
+    const step = f.send(`Step ${i}`, "progress", root.id);
+    expected.push(step); thread.push(step);
   }
   f.other();
   const batch = await f.wait(); bounded(batch);
   const digest = batch.mail!.find(m => m.rootId === root.id)!;
   assert.equal(digest.count, expected.length);
+  assert.deepEqual(digest.history, { channel: f.dm.id, threadId: root.id, since: root.seq - 1 });
   const pending = f.hive.inbox.status(f.brain.agent.id);
-  const first = f.hive.messageQueries.expandDigest(f.brain.agent, digest.expand); bounded(first);
-  assert.equal(first.hasMore, true);
-  assert.equal(first.messages.length, 8);
-  assert.deepEqual(f.hive.inbox.status(f.brain.agent.id), pending, "Expansion must not ACK");
+  const first = readHistory(f, digest.history!);
+  assert.equal(first.hasNewer, true);
+  assert.equal(first.messages.length, 20);
+  assert.deepEqual(f.hive.inbox.status(f.brain.agent.id), pending, "Reading history must not ACK");
   f.hive.delivery.acknowledgeInbox(f.brain.agent, f.sessionId, batch.delivery!.id);
   const acked = f.hive.inbox.status(f.brain.agent.id);
-  f.send("Later update", "progress", root.id);
+  const later = f.send("Later update", "progress", root.id);
   f.reopen();
   const seen = [...first.messages];
   let page = first;
-  while (page.hasMore) {
-    page = f.hive.messageQueries.expandDigest(f.brain.agent, { ...digest.expand!, afterSeq: page.nextAfterSeq });
-    bounded(page); seen.push(...page.messages);
+  while (page.hasNewer) {
+    page = readHistory(f, digest.history!, page.cursors.after);
+    seen.push(...page.messages);
   }
-  assert.equal(page.nextAfterSeq, null);
-  assert.deepEqual(seen.map(m => m.id), expected.map(m => m.id));
+  // The whole thread, in order: every digested message, the brain's own replies between them and what came later.
+  assert.deepEqual(seen.map(m => m.id), [...thread, later].map(m => m.id));
+  assert.deepEqual(seen.filter(m => expected.some(e => e.id === m.id)).map(m => m.id), expected.map(m => m.id));
   assert.deepEqual(f.hive.inbox.status(f.brain.agent.id), acked);
-  assert.deepEqual(f.hive.messageQueries.expandDigest(f.brain.agent, { ...digest.expand!, afterSeq: expected.at(-1)!.seq }),
-    { messages: [], hasMore: false, nextAfterSeq: null });
 });
 
-test("expansion rejects invisible, mixed-channel, missing and invalid references without altering receipts", async t => {
-  const f = fixture(t);
-  const message = f.send("Selected", "progress");
-  const other = f.other();
-  const batch = await f.wait();
-  const reference = { channel: f.dm.id, messageIds: [message.id] };
-  const before = f.hive.inbox.status(f.brain.agent.id);
-  const outsider = f.hive.identity.join({ role: "worker", seniority: "mid" });
-  assert.throws(() => f.hive.messageQueries.expandDigest(outsider.agent, reference), /Cannot read/);
-  assert.throws(() => f.hive.messageQueries.expandDigest(f.brain.agent, { ...reference, messageIds: [message.id, other.id] }), /outside this channel/);
-  assert.throws(() => f.hive.messageQueries.expandDigest(f.brain.agent, { ...reference, messageIds: [crypto.randomUUID()] }), /missing/);
-  for (const change of [{ messageIds: [] }, { messageIds: [message.id, message.id] }, { messageIds: ["not-an-id"] },
-    { messageIds: Array.from({ length: 101 }, () => crypto.randomUUID()) }, { afterSeq: -1 }, { afterSeq: NaN },
-    { afterSeq: message.seq + 1000 }, { extra: true }])
-    assert.throws(() => f.hive.messageQueries.expandDigest(f.brain.agent, { ...reference, ...change }));
-  f.hive.projects.createProject(f.hive.identity.getAgent("human"), { name: "Isolated", slug: "isolated" });
-  const outside = f.hive.identity.join({ role: "brain", project: "isolated" });
-  assert.throws(() => f.hive.messageQueries.expandDigest(outside.agent, reference), /Channel not found/);
-  assert.deepEqual(f.hive.inbox.status(f.brain.agent.id), before);
-  assert.equal(f.hive.inbox.pending(f.brain.agent.id)!.id, batch.delivery!.id);
-});
-
-test("attachment-bearing progress stays full and expansion returns metadata without file contents", async t => {
+test("attachment-bearing progress stays full and history returns metadata without file contents", async t => {
   const f = fixture(t);
   const file = await f.hive.files.createFileFromBytes(f.worker.agent, { name: "evidence.txt", mime: "text/plain", bytes: new TextEncoder().encode("private fixture file bytes") });
   const original = f.hive.messages.postMessage(f.worker.agent, { channel: f.dm.id, body: "Evidence", eventType: "progress", attachmentIds: [file.id] });
@@ -160,12 +147,12 @@ test("attachment-bearing progress stays full and expansion returns metadata with
   const item = batch.mail!.find(m => m.seq === original.seq)!;
   assert.equal(item.body, "Evidence"); assert.equal(item.attachmentCount, 1);
   assert.equal(item.attachments![0].id, file.id);
-  const expanded = f.hive.messageQueries.expandDigest(f.brain.agent, { channel: f.dm.id, messageIds: [original.id] });
-  assert.equal(expanded.messages[0].attachments![0].id, file.id);
-  assert.equal(JSON.stringify(expanded).includes("private fixture file bytes"), false);
+  const read = f.hive.messageQueries.listMessages(f.brain.agent, f.dm.id, { threadId: original.id });
+  assert.equal(read.messages[0].attachments![0].id, file.id);
+  assert.equal(JSON.stringify(read).includes("private fixture file bytes"), false);
 });
 
-test("HTTP send validates event types and exposes read-only exact expansion", async t => {
+test("HTTP send validates event types; the removed expansion route is gone", async t => {
   const f = fixture(t); const app = createApp(f.hive);
   const post = (url: string, body: unknown, token = f.worker.token) => app.request(url, { method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
@@ -173,15 +160,14 @@ test("HTTP send validates event types and exposes read-only exact expansion", as
   for (const eventType of ["progress", "blocker", "question", "action_required"]) {
     const response = await post(url, { body: "Payload", eventType }); assert.equal(response.status, 200);
     const sent = await response.json() as { id: string; seq: number };
-    const expanded = await post("/api/agent/messages/expand", { channel: f.dm.id, messageIds: [sent.id] }, f.brain.token);
-    assert.equal(expanded.status, 200);
-    assert.equal(((await expanded.json()) as DigestExpansionResult).messages[0].eventType, eventType);
+    assert.equal(f.hive.messageQueries.getVisibleMessage(f.brain.agent, sent.seq).eventType, eventType);
+    assert.equal((await post("/api/agent/messages/expand", { channel: f.dm.id, messageIds: [sent.id] }, f.brain.token)).status, 404);
   }
   for (const eventType of ["execute", "control", null, 123, {}])
     assert.equal((await post(url, { body: "Invalid", eventType })).status, 400);
 });
 
-test("digest references and expanded Unicode/control-character bodies fit the existing byte budget", async t => {
+test("digests of Unicode/control-character bodies fit the existing byte budget and history reads their originals", async t => {
   const f = fixture(t);
   const originals: Message[] = [];
   const root = f.send("Root", "progress");
@@ -190,27 +176,14 @@ test("digest references and expanded Unicode/control-character bodies fit the ex
   let received = 0;
   while (received < originals.length + 2) {
     const batch = await f.wait(); bounded(batch);
-    for (const item of batch.mail ?? []) if (item.expand) {
-      let afterSeq: number | undefined;
-      const recovered: string[] = [];
-      do {
-        const page = f.hive.messageQueries.expandDigest(f.brain.agent, { ...item.expand, ...(afterSeq === undefined ? {} : { afterSeq }) });
-        bounded(page);
-        for (const message of page.messages) {
-          assert.equal(message.body, f.hive.messageQueries.getVisibleMessage(f.brain.agent, message.seq).body);
-          recovered.push(message.id);
-        }
-        afterSeq = page.nextAfterSeq ?? undefined;
-      } while (afterSeq !== undefined);
-      assert.deepEqual(recovered, item.expand.messageIds);
+    for (const item of batch.mail ?? []) if (item.history) {
+      const read = readHistory(f, item.history).messages;
+      assert.equal(read[0]!.seq, item.firstSeq);
+      for (const message of read) assert.equal(message.body, f.hive.messageQueries.getVisibleMessage(f.brain.agent, message.seq).body);
     }
     received += batch.delivery!.messageSeqs.length;
     f.hive.delivery.acknowledgeInbox(f.brain.agent, f.sessionId, batch.delivery!.id);
   }
-  // Exercise expansion's own byte boundary, independent of wait's smaller batch.
-  const refs = { channel: f.dm.id, messageIds: originals.map(m => m.id) };
-  const page = f.hive.messageQueries.expandDigest(f.brain.agent, refs); bounded(page);
-  assert.equal(page.hasMore, true); assert.ok(page.messages.length < 8);
 });
 
 test("an existing schema migrates without classifying legacy messages or breaking receipt replay", async t => {
@@ -223,20 +196,4 @@ test("an existing schema migrates without classifying legacy messages or breakin
   assert.equal(replay.delivery!.id, batch.delivery!.id);
   assert.equal(replay.mail!.find(m => m.seq === message.seq)!.body, message.body);
   assert.equal(replay.mail!.find(m => m.seq === message.seq)!.eventType, undefined);
-});
-
-test("oversized legacy originals fail explicitly without skipping them or changing inbox state", async t => {
-  const f = fixture(t);
-  const first = f.send("Small original", "progress");
-  const large = f.send("Legacy original", "progress", first.id);
-  updateRows(f.hive, "messages", { body: "x".repeat(WAIT_MAX_BYTES + 1) }, { id: large.id });
-  const reference = { channel: f.dm.id, messageIds: [first.id, large.id] };
-  const before = f.hive.inbox.status(f.brain.agent.id);
-  const page = f.hive.messageQueries.expandDigest(f.brain.agent, reference); bounded(page);
-  assert.equal(page.hasMore, true);
-  assert.deepEqual(page.messages.map(m => m.id), [first.id]);
-  assert.equal(page.nextAfterSeq, first.seq);
-  assert.throws(() => f.hive.messageQueries.expandDigest(f.brain.agent, { ...reference, afterSeq: page.nextAfterSeq }),
-    error => error instanceof Error && error.message.includes("Use history") && error.message.includes(large.id));
-  assert.deepEqual(f.hive.inbox.status(f.brain.agent.id), before);
 });

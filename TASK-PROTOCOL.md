@@ -6,13 +6,19 @@ Existing `send`, replies, attachments and free-form thread status continue to wo
 
 ## Contract and identity
 
-A brain calls `assign_task` with a worker name and a compact contract: objective,
-scope, non-goals, acceptance criteria, dependency task IDs, optional **relative**
-worktree/branch references, and evidence sequence numbers. Empty lists are explicit;
-at least one acceptance criterion is required. No repository contents are copied.
-By default this creates a root in the brain/worker DM; an explicit existing channel
-can be used if both participants already have access. This allows a shared task
-channel to change workers without moving a thread or silently inviting anyone.
+A brain calls `request_worker` with a worker template and a compact contract:
+objective, scope, non-goals, acceptance criteria, dependency task IDs, optional
+**relative** worktree/branch references, and evidence sequence numbers. Empty lists are
+explicit; at least one acceptance criterion is required. No repository contents are
+copied. Hivemind reserves a task-bound worker from the template, opens a private task
+channel for the brain and that worker, and assigns the task there as the channel's root
+message ([worker templates](docs/worker-templates.md)). A later `revise` can hand the task
+to another worker who already has access to that channel, without moving a thread or
+silently inviting anyone.
+
+The `assign_task` tool, which assigned a task to a worker already in the project, was
+removed (#473) with `POST /api/agent/tasks` and `hivemind task assign`. Tasks assigned
+with it keep their threads, state and history.
 
 The root message UUID is the canonical task ID. Assignment, actor, role, worker IDs,
 revision and contract version are produced by the authenticated server, not parsed
@@ -105,18 +111,18 @@ recovery instead of silent truncation. File references are not file contents.
 
 ## Interfaces and compact examples
 
-MCP: `assign_task`, `get_task`, `task_event`, `get_handoffs` (with `taskId` for one full handoff). Worker `checkpoint` events preserve task state while publishing a versioned handoff; see [task handoffs](docs/task-handoffs.md). Restart MCP clients after upgrading.
-HTTP: `POST /api/agent/tasks`, `GET /api/agent/tasks/:id`,
+MCP: `request_worker`, `get_task`, `task_event`, `get_handoffs` (with `taskId` for one full handoff). Worker `checkpoint` events preserve task state while publishing a versioned handoff; see [task handoffs](docs/task-handoffs.md). Restart MCP clients after upgrading.
+HTTP: `POST /api/agent/workers/request`, `GET /api/agent/tasks/:id`,
 `POST /api/agent/tasks/:id/events`. Events appear as normal thread messages.
 The thread UI shows the current contract, transport receipt, lifecycle and review,
 with live updates and reload recovery; task transitions remain agent operations.
 
-Assignment (optional `channel` omitted for the ordinary worker DM):
+Assignment, through `request_worker` (`requestId` is a UUID, `template` a template slug or id):
 
 ```json
 {
-  "requestId": "parser-assignment-1",
-  "worker": "WorkerName",
+  "requestId": "6f1c2d3e-4b5a-4c7d-8e9f-0a1b2c3d4e5f",
+  "template": "implementer",
   "contract": {
     "objective": "Handle empty input in the parser",
     "scope": ["Parser and regression test"],
@@ -162,7 +168,6 @@ The assigning brain replaces the worker or contract with `revise`:
 CLI equivalents accept the same JSON (without `taskId`, which is a path argument):
 
 ```sh
-hivemind task assign --input assignment.json
 hivemind task get --id TASK_ID
 hivemind task event --id TASK_ID --input event.json
 ```

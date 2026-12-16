@@ -23,7 +23,7 @@ export const CURSOR_HOOK_TIMEOUT_SEC = 86_400;
 export const CURSOR_HOOK_WAIT_MS = (CURSOR_HOOK_TIMEOUT_SEC - 600) * 1000;
 
 /** What a Cursor session in hook mode does after handling mail. */
-export const CURSOR_HOOK_NEXT = "Call ack_delivery with delivery.id before acting. A digest is summarized, not handled: read it with expand_digest. " +
+export const CURSOR_HOOK_NEXT = "Call ack_delivery with delivery.id before acting. A digest is summarized, not handled: read it with history using its history object. " +
   "Reply with channelId as channel and rootId as threadId. " +
   "Then end your turn without calling wait and output no text: Hivemind wakes this session with the next mail. " +
   "Follow standing orders for explicit stops and interruptions.";
