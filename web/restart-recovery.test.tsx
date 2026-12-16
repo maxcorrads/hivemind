@@ -221,6 +221,22 @@ test("a row's Resume starts that agent alone where it ran, and the others stay o
   assert.deepEqual(f.of("recovery-dismiss")[0]!.sessions, ["hm-acme-atlas"], "Bea still is");
 });
 
+test("Resume 1 agent resumes the one checked and stops offering those left unchecked", async t => {
+  const f = await fixture(t, { work: { atlas: holding("Settings page") } });
+  const items = [lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" }), lost("hm-acme-eve", "Eve")];
+  await offer(f, items);
+  await f.until(() => f.dialog(), "the offer shows");
+  assert.equal(f.checkbox("Atlas")?.checked, true);
+  assert.equal(f.checkbox("Eve")?.checked, false, "an idle worker is left unchecked");
+  await f.click("Resume 1 agent");
+  await f.until(() => f.of("terminal-launch").length === 1, "Atlas starts");
+  const launch = f.of("terminal-launch")[0]!;
+  assert.deepEqual(launch.launches.map(item => item.agent), ["Atlas"]);
+  await f.event({ type: "terminal-launched", id: launch.id, names: ["hm-acme-atlas"], created: ["hm-acme-atlas"], errors: [] });
+  await f.until(() => f.of("recovery-dismiss").length === 1, "the offer is dismissed");
+  assert.deepEqual(f.of("recovery-dismiss")[0]!.sessions, ["hm-acme-atlas", "hm-acme-eve"], "Eve, left unchecked, too");
+});
+
 test("Don't resume stops offering every lost session, and launches nothing", async t => {
   const f = await fixture(t);
   const items = [lost("hm-acme-atlas", "Atlas"), lost("hm-acme-bea", "Bea", { host: buildMac.id }), lost("hm-other-zed", "Zed", { project: "other" })];
