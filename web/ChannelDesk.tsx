@@ -96,14 +96,22 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   markUnreadRef.current = onMarkUnread;
   const reopenThreadRef = useRef(onReopenThread);
   reopenThreadRef.current = onReopenThread;
-  // Stable across renders so memoized rows keep their props: the divider moves here at once, the server follows.
-  // The divider moves at once, then to where the server puts it: a settled task's root does not count as unread.
+  const divider = useRef(firstUnreadSeq);
+  divider.current = firstUnreadSeq;
+  /** The latest Mark unread: only its answer places the divider, as a later one supersedes an earlier one. */
+  const marking = useRef(0);
+  // Stable across renders so memoized rows keep their props. The divider moves here at once, then to where the server
+  // puts it (a settled task's root does not count as unread), or back to where it was when the server refused.
   const markUnread = useCallback((m: Message) => {
+    const mark = ++marking.current, before = divider.current;
     const place = (seq: number | null) =>
       setPane((current) => current?.channel.id === m.channelId ? { ...current, firstUnreadSeq: seq } : current);
     place(m.seq);
-    markUnreadRef.current(m.channelId, m.seq).then((first) => { if (first !== undefined) place(first); })
-      .catch((error) => setErr(String(error)));
+    markUnreadRef.current(m.channelId, m.seq).then((first) => { if (mark === marking.current && first !== undefined) place(first); })
+      .catch((error) => {
+        if (mark === marking.current) place(before);
+        setErr(String(error));
+      });
   }, [setPane, setErr]);
   const onThread = useCallback((m: Message, button: HTMLElement) => {
     const stream = channelStream.current;

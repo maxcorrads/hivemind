@@ -450,8 +450,10 @@ export function App() {
             setErr={setErr} onMarkUnread={async (channelId, seq) => {
               const ticket = hive.readFence.current.ticket();
               const next = await api.markUnread(channelId, seq);
-              if (!hive.acceptRead(next, ticket)) hive.readRefresh.current?.request();
-              return next.firstUnreadSeq;
+              if (hive.acceptRead(next, ticket)) return next.firstUnreadSeq;
+              // An answer older than the read state already shown places no divider either.
+              hive.readRefresh.current?.request();
+              return undefined;
             }}
             onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} onMessagesShown={onMessagesShown} />
         )}
