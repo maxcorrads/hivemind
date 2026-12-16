@@ -81,7 +81,6 @@ public struct LauncherCommand: Codable, Equatable, Sendable {
   public let session: String
   public let cwd: String?
   public let command: String?
-  public let environment: [String: String]?
   /// The template launch's resolved account (BrokerLaunch.account). Absent
   /// on the wire and in the digest when nil, so a journal entry written
   /// before accounts still matches its command.
@@ -93,21 +92,97 @@ public struct LauncherCommand: Codable, Equatable, Sendable {
   /// it, only that exact session on `host` (nil: this Mac) is killed, never another that took its name since; without it
   /// (an older launch, or one whose time could not be read), the session of that name. Absent when nil.
   public let createdAt: Int64?
+  /// The digest a release before #475 gave this command, when its payload has what that release read and this one
+  /// does not: a template's `environment`, or the account's `shadowPath`. The server hands out a command it dispatched
+  /// before the upgrade unchanged, so the journal entry that release wrote for it still matches (`execute`). Never
+  /// encoded; nil for any command a server of this release builds.
+  public private(set) var legacyDigest: String?
+
+  private enum CodingKeys: String, CodingKey {
+    case id, kind, requestId, templateId, project, agent, title, session, cwd, command, account, host, createdAt
+  }
 
   public init(id: String, kind: Kind, requestId: String? = nil, templateId: String? = nil,
               project: String? = nil, agent: String? = nil, title: String? = nil,
-              session: String, cwd: String? = nil, command: String? = nil,
-              environment: [String: String]? = nil, account: LaunchAccount? = nil, host: String? = nil, createdAt: Int64? = nil) {
+              session: String, cwd: String? = nil, command: String? = nil, account: LaunchAccount? = nil, host: String? = nil,
+              createdAt: Int64? = nil) {
     self.id = id; self.kind = kind; self.requestId = requestId; self.templateId = templateId
     self.project = project; self.agent = agent; self.title = title; self.session = session
-    self.cwd = cwd; self.command = command; self.environment = environment; self.account = account; self.host = host
+    self.cwd = cwd; self.command = command; self.account = account; self.host = host
     self.createdAt = createdAt
   }
 
-  public var digest: String {
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(id: try c.decode(String.self, forKey: .id), kind: try c.decode(Kind.self, forKey: .kind),
+              requestId: try c.decodeIfPresent(String.self, forKey: .requestId),
+              templateId: try c.decodeIfPresent(String.self, forKey: .templateId),
+              project: try c.decodeIfPresent(String.self, forKey: .project), agent: try c.decodeIfPresent(String.self, forKey: .agent),
+              title: try c.decodeIfPresent(String.self, forKey: .title), session: try c.decode(String.self, forKey: .session),
+              cwd: try c.decodeIfPresent(String.self, forKey: .cwd), command: try c.decodeIfPresent(String.self, forKey: .command),
+              account: try c.decodeIfPresent(LaunchAccount.self, forKey: .account), host: try c.decodeIfPresent(String.self, forKey: .host),
+              createdAt: try c.decodeIfPresent(Int64.self, forKey: .createdAt))
+    let legacy = try LegacyFields(from: decoder)
+    if legacy.environment != nil || legacy.account?.shadowPath != nil {
+      legacyDigest = Self.digest(of: LegacyShape(command: self, environment: legacy.environment, account: legacy.account))
+    }
+  }
+
+  public var digest: String { Self.digest(of: self) }
+
+  private static func digest(of value: some Encodable) -> String {
     let encoder = JSONEncoder()
     encoder.outputFormatting = [.sortedKeys]
-    return Hex32.encode(SHA256.hash(data: try! encoder.encode(self)))
+    return Hex32.encode(SHA256.hash(data: try! encoder.encode(value)))
+  }
+
+  /// What a release before #475 read of a command and this one does not, as the payload has it.
+  private struct LegacyFields: Decodable {
+    struct Account: Decodable {
+      let homePath: String
+      let shadowPath: String?
+    }
+    let environment: [String: String]?
+    let account: Account?
+  }
+
+  /// A command as a release before #475 encoded it for its digest: `environment` when there was one, and the
+  /// account with the `homePath` and `shadowPath` it was sent with (a legacy account always had `shadowPath`).
+  private struct LegacyShape: Encodable {
+    let command: LauncherCommand
+    let environment: [String: String]?
+    let account: LegacyFields.Account?
+
+    private enum Keys: String, CodingKey {
+      case id, kind, requestId, templateId, project, agent, title, session, cwd, command, environment, account, host, createdAt
+    }
+    private enum AccountKeys: String, CodingKey { case id, driver, label, homePath, shadowPath, command }
+
+    func encode(to encoder: any Encoder) throws {
+      var c = encoder.container(keyedBy: Keys.self)
+      try c.encode(command.id, forKey: .id)
+      try c.encode(command.kind, forKey: .kind)
+      try c.encodeIfPresent(command.requestId, forKey: .requestId)
+      try c.encodeIfPresent(command.templateId, forKey: .templateId)
+      try c.encodeIfPresent(command.project, forKey: .project)
+      try c.encodeIfPresent(command.agent, forKey: .agent)
+      try c.encodeIfPresent(command.title, forKey: .title)
+      try c.encode(command.session, forKey: .session)
+      try c.encodeIfPresent(command.cwd, forKey: .cwd)
+      try c.encodeIfPresent(command.command, forKey: .command)
+      try c.encodeIfPresent(environment, forKey: .environment)
+      if let launch = command.account {
+        var a = c.nestedContainer(keyedBy: AccountKeys.self, forKey: .account)
+        try a.encode(launch.id, forKey: .id)
+        try a.encode(launch.driver, forKey: .driver)
+        try a.encode(launch.label, forKey: .label)
+        try a.encode(account?.homePath ?? launch.homePath, forKey: .homePath)
+        try a.encode(account?.shadowPath ?? "", forKey: .shadowPath)
+        if !launch.command.isEmpty { try a.encode(launch.command, forKey: .command) }
+      }
+      try c.encodeIfPresent(command.host, forKey: .host)
+      try c.encodeIfPresent(command.createdAt, forKey: .createdAt)
+    }
   }
 }
 
@@ -274,12 +349,15 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
     guard UUID(uuidString: command.id) != nil, let session = SessionName(command.session) else {
       return .failed("invalid launcher command id or session")
     }
-    let digest = command.digest
+    var digest = command.digest
     if let saved = try journal.read(command.id) {
-      guard saved.digest == digest, saved.session == session.rawValue, saved.kind == command.kind else {
+      // A command dispatched before #475 matches the entry that release wrote under its own digest.
+      guard saved.digest == digest || saved.digest == command.legacyDigest, saved.session == session.rawValue,
+            saved.kind == command.kind else {
         return .failed("launcher command id was reused with different content")
       }
       if let result = saved.result { return result }
+      digest = saved.digest
       let sessions = try await broker.sessions()
       let owner = sessions.first { $0.name == session }
       let exists = owner?.alive == true
@@ -304,7 +382,6 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
     if command.kind == .launch {
       guard let project = command.project, let agent = command.agent, let title = command.title,
             let cwd = command.cwd, let text = command.command,
-            let template = command.templateId.flatMap(TemplateID.init),
             BrokerLaunch.isProjectSlug(project), SessionName(project: project, agent: agent) == session else {
         return .failed("invalid launcher launch fields")
       }
@@ -314,10 +391,8 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
       } else {
         let launch: BrokerLaunch
         do {
-          let environment = try command.environment.map { try LaunchEnvironment($0) }
           launch = try BrokerLaunch(project: project, agent: agent, title: title, cwd: cwd, command: text,
-                                    session: session, environment: environment, template: template, account: command.account,
-                                    host: command.host)
+                                    session: session, account: command.account, host: command.host)
         } catch { return .failed("invalid launcher launch fields") }
         try Task.checkCancellation()
         try journal.write(.init(digest: digest, session: session.rawValue, kind: .launch), id: command.id)

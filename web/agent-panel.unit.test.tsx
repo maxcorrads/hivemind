@@ -23,19 +23,19 @@ beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [
   changed = async () => {}; removal = null; lifecycleGate = null; });
 
 const agent: Agent = { id: 'a1', name: 'Atlas', role: 'brain', seniority: 'senior', focus: 'coord', online: true,
-  lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme', identityRevision: 2 };
+  lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme' };
 const buildMac = '20000000-0000-4000-8000-000000000001';
 /** What the server's host catalog answers. */
 let catalog = [{ id: buildMac, label: 'Build Mac', online: true }];
 /** Holds each lifecycle request (stop_requested, stop_observed) until it settles, when a test sets it. */
 let lifecycleGate: ((kind: string) => Promise<void>) | null = null;
 /** What the server's account catalog answers (the fields a conversation scan takes). */
-let accounts: Array<{ driver: 'claude' | 'codex'; homePath: string; shadowPath: string }> = [];
+let accounts: Array<{ driver: 'claude' | 'codex'; homePath: string }> = [];
 /** The panel's onChanged: the app's snapshot refresh after a change. */
 let changed: () => Promise<unknown> = async () => {};
 /** What the server answers to a removal and to the impact asked after it; null answers as a removal that went through. */
 let removal: { remove: () => Response; impact?: () => Response } | null = null;
-const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, profile: { type: 'fixed' },
+const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, profile: { type: 'fixed' },
   work: { task: null, assigned: 0, delegated: 0, toReview: 0 }, currentTask: null,
   inbox: { queued: { atLeast: 2, exact: true }, awaitingReceipt: 1, acknowledgedMessages: 5, lastAcknowledgedAt: null },
   traffic: { since: 100, bytes: 2048, calls: 3, routes: {} }, lifecycle: [], ...patch });
@@ -53,7 +53,6 @@ async function mount(response: () => AgentOverview = overview, native = false, p
     calls.push({ path, method, body });
     if (path === '/api/ui/session') return Response.json({ ok: true });
     if (path.endsWith('/overview')) return Response.json(response());
-    if (path.endsWith('/identity')) return Response.json({ agent: response().agent, identityRevision: 3 });
     if (path.endsWith('/remove-impact') && removal?.impact && calls.some(call => call.path.endsWith('/remove'))) return removal.impact();
     if (path.endsWith('/remove-impact')) return Response.json({ agentId: 'a1', name: 'Atlas',
       cancelled: { count: 1, taskIds: ['t1'] }, unreviewed: { count: 2, taskIds: ['t2', 't3'] },
@@ -81,13 +80,7 @@ async function mount(response: () => AgentOverview = overview, native = false, p
     const button = Array.from(host.querySelectorAll('button')).find(item => item.textContent?.trim() === label);
     assert.ok(button, label); await act(async () => button.click()); await settle();
   };
-  const type = async (label: string, value: string) => {
-    const input = Array.from(host.querySelectorAll('label')).find(item => item.firstChild?.textContent?.trim() === label)?.querySelector('input');
-    assert.ok(input, label);
-    await act(async () => { Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(input, value);
-      input.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event); });
-  };
-  return { host, calls, posted, click, type, settle, closed: () => closed,
+  return { host, calls, posted, click, settle, closed: () => closed,
     /** The panel's Conversation line, or null when it shows none. */
     conversation: () => {
       const key = Array.from(host.querySelectorAll('dt')).find(item => item.textContent === 'Conversation');
@@ -109,16 +102,16 @@ async function mount(response: () => AgentOverview = overview, native = false, p
   } };
 }
 
-test('fixed overview shows unknown launch config and saves only changed identity with its revision', async () => {
+test('fixed overview shows unknown launch config and the focus, which it does not edit', async () => {
   const f = await mount();
   try {
     assert.match(f.host.textContent!, /Software and modelUnknown/);
     assert.match(f.host.textContent!, /2 queued/);
     assert.match(f.host.textContent!, /2.0 KB returned across 3 calls since server start/);
+    assert.match(f.host.textContent!, /Focuscoord/, 'the stored focus, in the overview');
     assert.equal(f.host.querySelector('button')?.getAttribute('aria-label'), 'Close dialog');
-    await f.type('Focus', 'planning'); await f.click('Save identity');
-    assert.deepEqual(f.calls.find(call => call.path.endsWith('/identity')),
-      { path: '/api/ui/agents/a1/identity', method: 'PATCH', body: { expectedRevision: 2, focus: 'planning' } });
+    assert.equal(f.host.querySelector('input'), null, 'no identity form');
+    assert.ok(!Array.from(f.host.querySelectorAll('button')).some(button => /identity/i.test(button.textContent ?? '')));
   } finally { await f.cleanup(); }
 });
 
@@ -135,28 +128,11 @@ test('remove previews exact task impact and sends the preview token on confirmat
   } finally { await f.cleanup(); }
 });
 
-test('a realtime identity revision change blocks stale edits until the saved values are reloaded', async () => {
-  let latest = overview();
-  const f = await mount(() => latest);
-  try {
-    await f.type('Focus', 'planning');
-    latest = overview({ agent: { ...agent, focus: 'review', identityRevision: 3 }, identityRevision: 3 });
-    await f.refresh();
-    assert.match(f.host.textContent!, /Current saved focus: review/);
-    await f.click('Save identity');
-    assert.equal(f.calls.some(call => call.path.endsWith('/identity')), false);
-    await f.click('Reload saved values');
-    await f.type('Focus', 'planning'); await f.click('Save identity');
-    assert.deepEqual(f.calls.find(call => call.path.endsWith('/identity'))?.body,
-      { expectedRevision: 3, focus: 'planning' });
-  } finally { await f.cleanup(); }
-});
-
-test('a worker panel offers identity edits only: the capability card went with worker matching', async () => {
+test('a worker panel offers no identity or capability edits: the capability card went with worker matching', async () => {
   const worker = { ...agent, role: 'worker' as const };
   const f = await mount(() => overview({ agent: worker }));
   try {
-    assert.match(f.host.textContent!, /Identity/);
+    assert.doesNotMatch(f.host.textContent!, /Save identity/);
     assert.doesNotMatch(f.host.textContent!, /Capabilit|Enabled for routing/);
     assert.ok(!f.calls.some(call => call.path.endsWith('/capability')));
   } finally { await f.cleanup(); }
@@ -715,7 +691,8 @@ test('without a broker connection the conversation is unknown and nothing is ask
 });
 
 test('the catalog\'s account homes go with the lookup, read where the conversation is', async () => {
-  accounts = [{ driver: 'claude', homePath: '~/accounts/claude', shadowPath: '~/accounts/claude-work' }, { driver: 'codex', homePath: '', shadowPath: '' }];
+  accounts = [{ driver: 'claude', homePath: '~/accounts/claude' }, { driver: 'claude', homePath: '~/accounts/claude-work' },
+    { driver: 'codex', homePath: '' }];
   const f = await mount(() => overview({ agent: seated }), true, [acme]);
   try {
     await f.fromApp(connected);

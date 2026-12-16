@@ -14,10 +14,9 @@ test("the unread cover index keeps the messages and lets the unread walk stay in
   assert.deepEqual(db.prepare("SELECT * FROM messages ORDER BY seq").all(), before);
   // ReadState.counts: the unread messages of the visible channels, per channel.
   const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT m.channel_id, COUNT(*) FROM messages m
-    LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
     LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
-    WHERE m.channel_id IN (?, ?) AND m.author_id != ? AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL
-    GROUP BY m.channel_id`).all("human", "human", "general", "brains", "human");
+    WHERE m.channel_id IN (?, ?) AND m.author_id != ? AND seen.message_id IS NULL
+    GROUP BY m.channel_id`).all("human", "general", "brains", "human");
   assert.match(JSON.stringify(plan), /COVERING INDEX idx_messages_unread_cover/);
   assert.deepEqual(applyMigrations(db, { target: version }), []);
 });

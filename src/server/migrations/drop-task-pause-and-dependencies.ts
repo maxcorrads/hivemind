@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { hasColumn } from "./schema.ts";
 
 type Row = { id: string; snapshot: string; job_id: string | null };
 type Pause = { mode?: unknown; requestId?: unknown; previousState?: unknown; stopRequestedAt?: unknown; closedAt?: unknown; resumeRequestId?: unknown };
@@ -83,7 +84,9 @@ export function dropTaskPauseAndDependencies(db: DatabaseSync): void {
 
   for (const { id } of db.prepare("SELECT id FROM jobs WHERE state = 'paused'").all() as { id: string }[]) jobs.add(id);
   const states = db.prepare("SELECT json_extract(snapshot,'$.state') AS state FROM task_records WHERE job_id = ?");
-  const sync = db.prepare("UPDATE jobs SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ? AND closed_at IS NULL");
+  // A legacy rerun on jobs that drop_unused_configuration already reshaped has no closed job to skip.
+  const sync = db.prepare(`UPDATE jobs SET state = ?, revision = revision + 1, updated_at = ? WHERE id = ?${
+    hasColumn(db, "jobs", "closed_at") ? " AND closed_at IS NULL" : ""}`);
   for (const id of jobs) {
     const all = (states.all(id) as { state: string }[]).map(row => row.state);
     sync.run(all.some(state => !FINISHED.includes(state)) || !all.length ? "active"

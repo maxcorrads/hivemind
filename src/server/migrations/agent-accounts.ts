@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { hasColumn } from './schema.ts';
 
 /**
  * The named Codex and Claude accounts (docs/accounts.md): each account's login directories, its place in its driver's
@@ -18,7 +19,6 @@ export function agentAccounts(db: DatabaseSync): void {
     updated_at INTEGER NOT NULL
   );
   CREATE UNIQUE INDEX IF NOT EXISTS agent_accounts_driver_label ON agent_accounts(driver, label);
-  CREATE UNIQUE INDEX IF NOT EXISTS agent_accounts_shadow ON agent_accounts(shadow_path) WHERE shadow_path <> '';
   CREATE INDEX IF NOT EXISTS agent_accounts_driver_position ON agent_accounts(driver, position);
   CREATE TABLE IF NOT EXISTS agent_account_policies (
     driver TEXT PRIMARY KEY CHECK (driver IN ('codex','claude')),
@@ -26,4 +26,8 @@ export function agentAccounts(db: DatabaseSync): void {
     revision INTEGER NOT NULL DEFAULT 1,
     updated_at INTEGER NOT NULL
   );`);
+  // A legacy rerun on a catalog that drop_unused_configuration already reshaped has no shadow path to index.
+  if (hasColumn(db, 'agent_accounts', 'shadow_path')) {
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS agent_accounts_shadow ON agent_accounts(shadow_path) WHERE shadow_path <> ''");
+  }
 }

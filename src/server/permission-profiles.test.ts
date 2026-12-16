@@ -29,8 +29,8 @@ const CODEX_MCP = "-c mcp_servers.hivemind.default_tools_approval_mode=approve";
 const codexTools = (profile: string) => `${CODEX_MCP} -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
 const CODEX_DEVELOPMENT = `-s workspace-write -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${codexTools("development")}`;
 const spec = (software: string, permissionProfile?: TemplatePermissionProfile, patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
-  label: `${software} worker`, description: "Implement a task", software, model: "", effort: "", extraFlags: "", environment: {},
-  secretNames: [], seniority: "mid", focus: "", maxConcurrent: 2, enabled: true, ...(permissionProfile ? { permissionProfile } : {}), ...patch });
+  label: `${software} worker`, description: "Implement a task", software, model: "", effort: "", extraFlags: "",
+  seniority: "mid", focus: "", maxConcurrent: 2, enabled: true, ...(permissionProfile ? { permissionProfile } : {}), ...patch });
 const contract = (objective = "Build a settings view") => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["View works"],
   evidenceSeqs: [] });
 const status = (code: number, message?: RegExp) => (error: unknown) =>
@@ -414,7 +414,7 @@ test("a relaunch continues only a conversation of this session, in the project, 
   assert.match((await relaunched("cursor", found("cursor", "agent", { cwd: null }), "full")).command, /cursor-agent --force --resume 0199a213/);
 
   // Under an account, only that account's home holds the conversation, and the launch keeps that account.
-  const work = f.hive.accounts.create(f.human, { driver: "claude", label: "Work", homePath: path.join(cliHome(), ".claude-work"), shadowPath: "" });
+  const work = f.hive.accounts.create(f.human, { driver: "claude", label: "Work", homePath: path.join(cliHome(), ".claude-work") });
   const kept = await relaunched("claude", found("claude", "claude-work"));
   assert.match(kept.command, /--resume 0199a213/);
   assert.equal(kept.account?.id, work.id);
@@ -455,7 +455,7 @@ test("a template moved to another host is not relaunched there automatically: it
   const second = f.blocked("codex");
   const request = await f.relaunch(second.worker, "development");
   f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 3, spec: spec("codex", "read-only", { maxConcurrent: 4, hostId: host.id,
-    environment: { TARGET: "elsewhere" } }) });
+    focus: "elsewhere" }) });
   f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
   assert.equal(f.hive.launcherQueue.next(URL), null);
   assert.match(f.hive.launcherQueue.get(request.request.id).error!, /the template now runs on another host; ask Human/);

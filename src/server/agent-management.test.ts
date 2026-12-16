@@ -12,7 +12,7 @@ import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
 const spec = (seniority: 'junior' | 'mid' | 'senior', focus: string): WorkerTemplateSpec => ({
   label: `${seniority} Codex`, description: 'Task worker', software: 'codex2', model: '', effort: '', extraFlags: '',
-  environment: {}, secretNames: [], seniority, focus, maxConcurrent: 2, enabled: true,
+  seniority, focus, maxConcurrent: 2, enabled: true,
 });
 const contract = { objective: 'Implement panel', scope: [], nonGoals: [], acceptanceCriteria: ['Works'],
   evidenceSeqs: [] };
@@ -33,43 +33,34 @@ function fixture(t: TestContext) {
   return { hive, app, human, project, brain, worker, call };
 }
 
-test('Human identity edit changes focus and seniority, keeps the assigned name and fences stale saves', async t => {
+test('the overview shows an agent and its task; its identity is not edited, and a resume keeps the stored one', async t => {
   const f = fixture(t), id = f.worker.agent.id, name = f.worker.agent.name;
   const task = f.hive.tasks.assign(f.brain.agent, { requestId: randomUUID(), worker: name, contract }).task;
-  const renamed = await f.call('PATCH', `/api/ui/agents/${id}/identity`, { expectedRevision: 1, name: 'PanelWorker' });
-  assert.equal(renamed.status, 400, 'a name is not an identity field');
-  assert.equal(f.hive.identity.getAgent(id).name, name);
-  const edited = await f.call('PATCH', `/api/ui/agents/${id}/identity`,
-    { expectedRevision: 1, seniority: 'senior', focus: 'identity work' });
-  assert.equal(edited.status, 200, JSON.stringify(edited.json));
-  assert.equal(edited.json.agent.name, name);
-  assert.equal(edited.json.identityRevision, 2);
-  assert.throws(() => f.hive.identity.editIdentity(f.human, id, { expectedRevision: 1, focus: 'stale' }), status(409));
-  assert.throws(() => f.hive.identity.editIdentity(f.brain.agent, id, { expectedRevision: 2, focus: 'forbidden' }), status(403));
+  const edit = await f.app.request(`/api/ui/agents/${id}/identity`, { method: 'PATCH', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expectedRevision: 1, seniority: 'senior' }) });
+  assert.equal(edit.status, 404, 'Human no longer edits an agent identity');
   const overview = await f.call('GET', `/api/ui/agents/${id}/overview`);
   assert.equal(overview.status, 200, JSON.stringify(overview.json));
   assert.equal(overview.json.profile.type, 'fixed');
   assert.equal(overview.json.currentTask.task.id, task.id);
-  assert.ok(overview.json.lifecycle.some((event: { kind: string }) => event.kind === 'identity_edited'));
+  assert.equal('identityRevision' in overview.json, false);
   const resumed = f.hive.identity.join({ role: 'worker', resumeName: name.toUpperCase(), seniority: 'junior' });
   assert.equal(resumed.agent.id, id, 'resume matches the name without case');
   assert.equal(resumed.agent.name, name);
-  assert.equal(resumed.agent.seniority, 'senior', 'old launch arguments cannot reset Human seniority');
-  assert.equal(resumed.agent.focus, 'identity work');
+  assert.equal(resumed.agent.seniority, 'mid', 'old launch arguments cannot reset the stored seniority');
   assert.throws(() => f.hive.identity.agentByToken(f.worker.token), status(401));
 });
 
-test('Human edits to a pending worker survive stale launch claim fields', t => {
+test('a pending worker keeps its template identity over stale launch claim fields', t => {
   const f = fixture(t);
   const template = f.hive.workerTemplates.create(f.human, f.project.id, { slug: 'first', spec: spec('junior', 'initial') });
   const pending = f.hive.identity.reserve(f.brain.agent, template);
-  f.hive.identity.editIdentity(f.human, pending.agent.id, { expectedRevision: 1, seniority: 'senior', focus: 'human focus' });
   const claimed = f.hive.identity.join({ role: 'worker', claim: pending.ticket, project: f.project.slug,
-    seniority: 'junior', focus: 'stale prompt' });
+    seniority: 'senior', focus: 'stale prompt' });
   assert.equal(claimed.agent.id, pending.agent.id);
   assert.equal(claimed.agent.name, pending.agent.name);
-  assert.equal(claimed.agent.seniority, 'senior');
-  assert.equal(claimed.agent.focus, 'human focus');
+  assert.equal(claimed.agent.seniority, 'junior');
+  assert.equal(claimed.agent.focus, 'initial');
 });
 
 test('remove impact changes with a launch and closes task-bound work, job and native session', t => {
@@ -119,7 +110,6 @@ test('management HTTP routes reject agent Bearer tokens and validate Human obser
   const f = fixture(t), id = f.worker.agent.id;
   for (const [method, path, body] of [
     ['GET', `/api/ui/agents/${id}/overview`],
-    ['PATCH', `/api/ui/agents/${id}/identity`, { expectedRevision: 1, focus: 'no' }],
     ['GET', `/api/ui/agents/${id}/remove-impact`],
     ['GET', `/api/ui/agents/${id}/lifecycle`],
     ['POST', `/api/ui/agents/${id}/runtime-event`, { kind: 'stop_observed', session: 'hm-panel-old-alias' }],

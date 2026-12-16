@@ -53,32 +53,29 @@ const settledTask = (root: string) => sql`EXISTS (SELECT 1 FROM task_records t I
     AND (t.job_id IS NULL OR EXISTS (SELECT 1 FROM jobs j WHERE j.id = t.job_id AND j.state IN (${ENDED_JOB}))))`;
 
 /**
- * The single unread predicate, over `m` with the reader's cursor `r`, receipt `seen` and the channel's archive `a`
- * joined (see `scope`): someone else's message after the cursor, without a receipt, in a channel that is not
+ * The single unread predicate, over `m` with the reader's receipt `seen` and the channel's archive `a` joined (see
+ * `scope`): someone else's message without a receipt (read cursors went in #475), in a channel that is not
  * archived, and not in a settled task thread. There only a message that names the reader, or one that asks something
  * and is not the task's own lifecycle event (its result, review or cancellation), still counts. The channel counts
  * (bold and dot), For you, the Unread tab, "Mark all read", Activity's read flags, the jump to the latest unread and
  * the "New messages" divider all use it. Never NULL, so it and its negation always disagree.
  */
-const unread = (actorId: string) => sql`m.author_id != ${actorId} AND m.seq > COALESCE(r.last_read_seq, 0)
+const unread = (actorId: string) => sql`m.author_id != ${actorId}
   AND seen.message_id IS NULL AND a.channel_id IS NULL
   AND (NOT ${settledTask("COALESCE(m.thread_id, m.id)")} OR ${names(actorId)}
     OR (${asks} AND NOT EXISTS (SELECT 1 FROM task_events te WHERE te.message_id = m.id)))`;
 
 /**
- * The visible channels' messages with the reader's cursor, archive state and receipts. Channels first, so each
- * channel's messages are read from its cursor on (`idx_messages_unread_cover`, which carries every column the
- * predicates ask).
+ * The visible channels' messages with their archive state and the reader's receipts. Channels first, so each
+ * channel's messages are read through `idx_messages_unread_cover`, which carries every column the predicates ask.
  */
-const scope = (actorId: string, channelIds: readonly string[], fromCursor = true) => sql`FROM channels c
-  LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+const scope = (actorId: string, channelIds: readonly string[]) => sql`FROM channels c
   LEFT JOIN channel_archives a ON a.channel_id = c.id
   JOIN messages m ON m.channel_id = c.id
-    ${fromCursor ? raw("AND m.seq > COALESCE(r.last_read_seq, 0)") : raw("")}
   LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
   WHERE c.id IN (${inList(channelIds)})`;
 
-/** Explicit seen-message receipts complement, but never reinterpret, legacy reads. */
+/** Read state is explicit seen-message receipts (`message_reads`): a message is read once its receipt exists. */
 export class ReadState {
   private readonly instance = randomUUID();
   constructor(private readonly db: DatabaseSync) {}
@@ -143,7 +140,7 @@ export class ReadState {
     const where = filters.reduce((all, filter) => sql`${all} AND ${filter}`, raw(""));
     const reasons = options.reasons?.length ? sql` AND reason IN (${inList(options.reasons)})` : raw("");
     return sql`SELECT * FROM (SELECT m.id, m.seq, m.channel_id, m.thread_id, c.project_id, ${this.reason(actorId, !unreadOnly)} AS reason
-      ${scope(actorId, channelIds, unreadOnly)} ${where}) WHERE reason IS NOT NULL${reasons}`;
+      ${scope(actorId, channelIds)} ${where}) WHERE reason IS NOT NULL${reasons}`;
   }
 
   /**
@@ -159,7 +156,6 @@ export class ReadState {
     const rows = this.all<FeedRow>(sql`SELECT f.id, f.channel_id, f.reason, NOT (${unread(actorId)}) AS read
       FROM (${this.forYou(actorId, channelIds, options)} ORDER BY seq DESC LIMIT ${cap + 1}) f
         JOIN messages m ON m.id = f.id JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
         LEFT JOIN channel_archives a ON a.channel_id = c.id
         LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
       ORDER BY f.seq DESC`);
@@ -223,7 +219,6 @@ export class ReadState {
   openQuestionCounts(actorId: string, channelIds: string[], reachable: string) {
     const rows = this.all<{ id: string; n: number }>(sql`SELECT c.project_id AS id, COUNT(*) AS n FROM question_sets q
         CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
         LEFT JOIN channel_archives a ON a.channel_id = c.id
         LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
       WHERE q.answered_at IS NULL AND c.id IN (${inList(channelIds)})

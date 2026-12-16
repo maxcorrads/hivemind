@@ -58,7 +58,7 @@ private func change(_ record: inout SessionRecord, _ body: (inout SessionRecord)
     // Atlas resumed through the broker, whatever its session's name: recorded at once, with its account and the
     // permission profile its command was built with (docs/worker-templates.md#launch-agent).
     let launch = try BrokerLaunch(project: "acme", agent: "atlas", title: "Acme - Atlas", cwd: "/Users/me/acme", command: "claude",
-                                  account: LaunchAccount(id: "acc-2", driver: .claude, label: "Work", homePath: "", shadowPath: ""),
+                                  account: LaunchAccount(id: "acc-2", driver: .claude, label: "Work", homePath: ""),
                                   profile: .readOnly)
     let resumed = SessionName("hm-acme-new-1")!
     #expect(change(&record) { $0.started(resumed, launch: launch, createdAt: 9) })
@@ -170,7 +170,7 @@ struct BrokerRecoveryTests {
   @Test func afterARestartTheLostSessionsAreListedPushedAndDismissed() async throws {
     let folder = try temporaryFolder()
     defer { try? FileManager.default.removeItem(at: folder) }
-    let account = LaunchAccount(id: "acc-1", driver: .claude, label: "Work", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "acc-1", driver: .claude, label: "Work", homePath: "")
 
     // First run: three agents start through the broker, one of them under an account; Bea is killed on purpose.
     let first = harness(folder)

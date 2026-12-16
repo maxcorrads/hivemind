@@ -13,7 +13,7 @@ import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { toLaunchAccount } from "../shared/accounts.ts";
 
 // Redaction (phase 5, #325): fake secrets planted in fake homes and payloads never reach an HTTP answer, a log line or a
-// stored row. The usage parsers, the Server.app probe and the broker's shadow launches run in Swift
+// stored row. The usage parsers, the Server.app probe and the broker's account launches run in Swift
 // (macos/Tests/HivemindKitTests/AccountRedactionTests.swift); here the server gets the usage post, the Human routes and the
 // launches around them. Fake values only.
 
@@ -30,16 +30,16 @@ const PLANTED = [ANTHROPIC_KEY, ACCESS_TOKEN, REFRESH_TOKEN, CREDENTIALS, EMAIL,
 
 /** Fake homes with the files a login leaves behind: auth.json, .credentials.json and a .claude.json with mcpServers. */
 function plantHomes(dir: string) {
-  const home = path.join(dir, "home"), codexShadow = path.join(home, ".codex-personal"), claudeShadow = path.join(home, ".claude-work");
+  const home = path.join(dir, "home"), codexHome = path.join(home, ".codex-personal"), claudeHome = path.join(home, ".claude-work");
   const plant = (file: string, body: unknown) => {
     mkdirSync(path.dirname(file), { recursive: true });
     writeFileSync(file, JSON.stringify(body), { mode: 0o600 });
   };
-  plant(path.join(codexShadow, "auth.json"), { auth_mode: "chatgpt", tokens: { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN } });
-  plant(path.join(claudeShadow, ".credentials.json"), { claudeAiOauth: { accessToken: ANTHROPIC_KEY, refreshToken: CREDENTIALS } });
-  plant(path.join(claudeShadow, ".claude.json"), { oauthAccount: { accountUuid: ACCOUNT_UUID, emailAddress: EMAIL },
+  plant(path.join(codexHome, "auth.json"), { auth_mode: "chatgpt", tokens: { access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN } });
+  plant(path.join(claudeHome, ".credentials.json"), { claudeAiOauth: { accessToken: ANTHROPIC_KEY, refreshToken: CREDENTIALS } });
+  plant(path.join(claudeHome, ".claude.json"), { oauthAccount: { accountUuid: ACCOUNT_UUID, emailAddress: EMAIL },
     mcpServers: { fake: { command: "fake-mcp", env: { API_TOKEN: MCP_VALUE } } } });
-  return { codexShadow, claudeShadow };
+  return { codexHome, claudeHome };
 }
 
 function fixture(t: TestContext) {
@@ -69,12 +69,12 @@ function fixture(t: TestContext) {
 }
 
 const templateSpec = (software: string, accountId: string): WorkerTemplateSpec => ({ label: "Worker", description: "Task work",
-  software, model: "gpt-6-sol", effort: "high", extraFlags: "", environment: { TASK_ENV: "safe" }, secretNames: [],
+  software, model: "gpt-6-sol", effort: "high", extraFlags: "",
   seniority: "mid", focus: "tasks", maxConcurrent: 2, enabled: true, accountId });
 
-test("planted secrets reach no answer, log line or stored row: usage post, Human routes, shadow launches", async t => {
+test("planted secrets reach no answer, log line or stored row: usage post, Human routes, account launches", async t => {
   const f = fixture(t);
-  const { codexShadow, claudeShadow } = plantHomes(f.dir);
+  const { codexHome, claudeHome } = plantHomes(f.dir);
   const answers: string[] = [];
   const answer = async (response: Response) => {
     const text = await response.text();
@@ -82,9 +82,9 @@ test("planted secrets reach no answer, log line or stored row: usage post, Human
     return { status: response.status, body: JSON.parse(text) as Record<string, any> };
   };
 
-  const work = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex work", homePath: "", shadowPath: "" });
-  const personal = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex personal", homePath: "", shadowPath: codexShadow });
-  const claude = f.hive.accounts.create(f.human, { driver: "claude", label: "Claude work", homePath: "", shadowPath: claudeShadow });
+  const work = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex work", homePath: "" });
+  const personal = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex personal", homePath: codexHome });
+  const claude = f.hive.accounts.create(f.human, { driver: "claude", label: "Claude work", homePath: claudeHome });
 
   // Payloads a broken probe could send: a planted value under an unknown key, inside a window, or in an oversized error.
   const snapshot = (accountId: string, patch: Record<string, unknown> = {}) => ({ accountId, capturedAt: Date.now(), source: "codex",
@@ -118,7 +118,7 @@ test("planted secrets reach no answer, log line or stored row: usage post, Human
   assert.equal(resolved.status, 200);
   assert.equal(resolved.body.selection.kind, "account");
 
-  // A launch pinned to each shadow: the broker's command carries the account's own variables and nothing else.
+  // A launch pinned to each account: the broker's command carries the account's own path and nothing else.
   for (const [software, account, slug] of [["codex", personal, "codex-personal"], ["claude", claude, "claude-work"]] as const) {
     const template = f.hive.workerTemplates.create(f.human, f.project.id, { slug, spec: templateSpec(software, account.id) });
     const { agent, ticket } = f.hive.identity.reserve(f.human, template, "task");

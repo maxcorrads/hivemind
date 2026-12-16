@@ -10,7 +10,7 @@ import type { AccountSpec, UsageSnapshot } from "../shared/accounts.ts";
 // Account usage (phase 5, #325): the latest good snapshot per account, kept across failed reads. In-process only.
 
 const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({
-  driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "", ...patch,
+  driver: "codex", label: "Codex work", homePath: "~/.codex-work", ...patch,
 });
 
 const refused = (status: number, message?: RegExp) => (error: unknown) =>

@@ -25,7 +25,8 @@ function fixture(t: TestContext) {
     post: (body = "@Human question", threadId: string | null = null, actor: Agent = brain, channel = room.id) =>
       hive.messages.postMessage(actor, { channel, body, threadId }),
     reopen: () => { hive.db.close(); hive = new Hive(dbPath); },
-    legacy: () => {
+    /** Reopens the hive as a database from before read receipts, with the channel read cursors of `reads` (seq by channel). */
+    legacy: (reads: Record<string, number> = {}) => {
       hive.db.close();
       const db = new DatabaseSync(dbPath);
       // Remove only this new schema to create an actual pre-feature database.
@@ -34,6 +35,8 @@ function fixture(t: TestContext) {
       }
       db.exec("DROP TABLE message_reads; DROP TABLE ui_read_revision");
       markLegacyStorage(db);
+      const cursor = db.prepare("INSERT INTO reads (agent_id, channel_id, last_read_seq) VALUES ('human', ?, ?)");
+      for (const [channel, seq] of Object.entries(reads)) cursor.run(channel, seq);
       db.close();
       hive = new Hive(dbPath);
     },
@@ -54,7 +57,7 @@ test('last unread finds ordinary roots and old-thread replies, excluding self an
   assert.deepEqual(f.hive.reads.readSnapshot(f.human), before); assert.equal(f.receipts(), receipts);
   f.hive.reads.markMessagesRead(f.human, f.room.id, [reply.seq], root.id);
   assert.deepEqual(f.hive.reads.latestUnread(f.human, f.room.id), { channelId: f.room.id, seq: root.seq, threadId: null });
-  f.hive.reads.markRead(f.human, f.room.id, root.seq);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, [root.seq]);
   assert.equal(f.hive.reads.latestUnread(f.human, f.room.id), null);
   assert.ok(self.seq > seen.seq);
 });
@@ -173,12 +176,15 @@ test("receipts acknowledge exact rendered rows, not hidden gaps or a later arriv
   assertIds(f.hive.reads.mentionInbox(f.human).messages, [later]);
 });
 
-test("legacy channel read-through remains valid after a real old-schema upgrade and restart", (t) => {
+test("a legacy channel read cursor becomes receipts in a real old-schema upgrade, and stays read after a restart", (t) => {
   const f = fixture(t);
   const root = f.post();
   const reply = f.post("@Human legacy read reply", root.id);
-  f.hive.reads.markRead(f.human, f.room.id, reply.seq);
-  f.legacy();
+  const unread = f.post("@Human past the cursor");
+  f.legacy({ [f.room.id]: reply.seq });
+  assert.equal(f.hive.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'reads'").get(), undefined, "the cursor table is gone");
+  assertIds(f.hive.reads.mentionInbox(f.human).messages, [unread]);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, [unread.seq]);
   assert.deepEqual(f.hive.reads.mentionInbox(f.human).messages, []);
   assert.equal(f.hive.reads.unreadCounts(f.human)[f.room.id], 0);
   const later = f.post("@Human new reply", root.id);
@@ -192,7 +198,7 @@ test("legacy channel read-through remains valid after a real old-schema upgrade 
   assert.deepEqual(after.mentions, []);
 });
 
-test("replayed and out-of-order receipts are idempotent without moving a read cursor", (t) => {
+test("replayed and out-of-order receipts are idempotent", (t) => {
   const f = fixture(t);
   const first = f.post();
   const second = f.post();
@@ -203,7 +209,6 @@ test("replayed and out-of-order receipts are idempotent without moving a read cu
   assertIds(f.hive.reads.mentionInbox(f.human).messages, [first]);
   f.hive.reads.markMessagesRead(f.human, f.room.id, [first.seq]);
   assert.deepEqual(f.hive.reads.mentionInbox(f.human).messages, []);
-  assert.deepEqual(f.hive.reads.readsFor(f.human), {});
 });
 
 test("invalid/mixed-scope receipts fail atomically and do not change the read revision", (t) => {
@@ -548,14 +553,12 @@ test("the channel page reports its first unread root, and mark-unread reopens ro
   assert.equal((await response.json() as ReadSnapshot).unread[f.room.id], 2);
   assert.equal((await page()).firstUnreadSeq, second.seq);
 
-  // A lowered legacy cursor keeps the replies it covered read: only roots from the message on reopen.
+  // Replies keep their read state: only roots from the message on reopen.
   f.hive.reads.markMessagesRead(f.human, f.room.id, [second.seq, third.seq]);
-  f.hive.reads.markRead(f.human, f.room.id, third.seq);
   const lateReply = f.post("late reply", first.id);
   f.hive.reads.markMessagesRead(f.human, f.room.id, [lateReply.seq], first.id);
   f.hive.reads.markUnreadFrom(f.human, f.room.id, first.seq);
   assert.equal(f.hive.reads.unreadCounts(f.human)[f.room.id], 3);
-  assert.equal(f.hive.reads.readsFor(f.human)[f.room.id], first.seq - 1);
 
   assert.equal((await unread({ channelId: f.room.id, fromSeq: reply.seq })).status, 400, "replies are not roots");
   assert.equal((await unread({ channelId: f.room.id, fromSeq: 0 })).status, 400);
@@ -615,13 +618,13 @@ test("Human's read changes are announced with their stamp, after commit; agents'
   const root = f.post("a root"), mention = f.post();
   f.hive.reads.markMessagesRead(f.human, f.room.id, [root.seq]);
   f.hive.reads.markUnreadFrom(f.human, f.room.id, root.seq);
-  f.hive.reads.markRead(f.human, f.room.id, mention.seq);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, [mention.seq]);
   f.hive.reads.markMentionsSeen(f.human, f.first.id);
   f.hive.reads.setMuted(f.human, f.room.id, true);
   const now = f.hive.reads.readSnapshot(f.human);
   assert.deepEqual(events.at(-1), { readInstance: now.readInstance, readRevision: now.readRevision, readSeq: now.readSeq });
   f.hive.reads.markMessagesRead(f.brain, f.room.id, [root.seq]);
-  f.hive.reads.markRead(f.brain, f.room.id, mention.seq);
+  f.hive.reads.markMessagesRead(f.brain, f.room.id, [mention.seq]);
   assert.equal(events.length, 5);
   for (let i = 1; i < events.length; i++) assert.ok(events[i]!.readRevision >= events[i - 1]!.readRevision);
 });

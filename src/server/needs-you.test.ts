@@ -561,10 +561,8 @@ test("a finished job is listed apart and not counted until Human sees it; a late
   assert.deepEqual([again[0]!.accepted.map(task => task.objective), again[0]!.cancelled], [["Build the form", "Write the help page"], 0]);
   assert.equal(doneOutcome(again[0]!), "2 of 2 tasks accepted: Build the form; Write the help page.");
 
-  // Closed by Human, it leaves for good.
-  f.hive.jobs.close(f.human, job.id, current().revision);
-  assert.deepEqual(f.view().finished, []);
-  assert.match(queryPlan(f.hive, `SELECT j.id FROM jobs j WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL
+  // Closing a job went in #475.
+  assert.match(queryPlan(f.hive, `SELECT j.id FROM jobs j WHERE j.finished_revision IS NOT NULL
     AND j.seen_revision IS NOT j.finished_revision AND j.state IN ('done','cancelled') ORDER BY j.finished_at, j.id`), /idx_jobs_finished/);
 });
 
@@ -577,10 +575,9 @@ test("a cancelled job says none of its tasks was accepted, and without a Human r
     [job.id, "cancelled", [], 1, 1, { channelId: only!.channelId, threadId: only!.id }]);
   assert.equal(f.hive.needsYou.notices().notices.find(notice => notice.id === item!.id)?.body, "Cancelled: its task was not accepted.");
   assert.equal(doneOutcome({ accepted: [], cancelled: 3, total: 3 }), "Cancelled: none of its 3 tasks was accepted.");
-  // A job a brain closes no task of, or one Human already closed, is never listed.
+  // A job with no task yet is never listed (closing a job went in #475).
   const empty = jobOf(f, "Nothing yet", []);
   assert.equal(empty.current().state, "active");
-  f.hive.jobs.close(f.human, empty.job.id, empty.current().revision);
   assert.deepEqual(f.view().finished.map(entry => entry.job.id), [job.id]);
 });
 

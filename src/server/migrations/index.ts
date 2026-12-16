@@ -49,6 +49,7 @@ import { launchSessionCreatedAt } from './launch-session-created-at.ts';
 import { flattenNestedReplies } from './flatten-nested-replies.ts';
 import { agentResumedLaunch } from './agent-resumed-launch.ts';
 import { dropTaskPauseAndDependencies } from './drop-task-pause-and-dependencies.ts';
+import { dropUnusedConfiguration } from './drop-unused-configuration.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -153,6 +154,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 70, name: "flatten_nested_replies", up: flattenNestedReplies },
   { version: 71, name: "agent_resumed_launch", up: agentResumedLaunch },
   { version: 72, name: "drop_task_pause_and_dependencies", up: dropTaskPauseAndDependencies },
+  { version: 73, name: "drop_unused_configuration", up: dropUnusedConfiguration },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

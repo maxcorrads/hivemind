@@ -13,7 +13,7 @@ export type ReadServiceDeps = Core & {
   readonly identity: AgentDirectory;
 };
 
-/** Per-reader state: channel read cursors, explicit message receipts, unread counts and the For you feed. */
+/** Per-reader state: explicit message receipts, unread counts and the For you feed. */
 export class ReadService {
   constructor(private readonly deps: ReadServiceDeps) {}
 
@@ -36,22 +36,6 @@ export class ReadService {
    */
   private changed(actor: Agent) {
     if (actor.id === HUMAN_ID) this.deps.bus.emit("read-state", this.deps.readState.stamp());
-  }
-
-  markRead(actor: Agent, channelId: string, seq: number) {
-    this.db.prepare(
-      `INSERT INTO reads (agent_id, channel_id, last_read_seq) VALUES (?, ?, ?)
-       ON CONFLICT(agent_id, channel_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)`,
-    ).run(actor.id, channelId, seq);
-    this.changed(actor);
-  }
-
-  readsFor(actor: Agent): Record<string, number> {
-    const rows = this.db.prepare("SELECT channel_id, last_read_seq FROM reads WHERE agent_id = ?").all(actor.id) as {
-      channel_id: string;
-      last_read_seq: number;
-    }[];
-    return Object.fromEntries(rows.map((r) => [r.channel_id, r.last_read_seq]));
   }
 
   unreadCounts(actor: Agent): Record<string, number> {
@@ -82,7 +66,7 @@ export class ReadService {
     return { ...this.readSnapshot(actor), muted };
   }
 
-  /** Explicit receipts for the rendered channel/thread page, not a global cursor. */
+  /** Explicit receipts for the rendered channel/thread page. */
   markMessagesRead(actor: Agent, channelId: string, seqs: number[], threadId: string | null = null) {
     this.deps.identity.getAgent(actor.id);
     const channel = this.deps.channels.getChannel(channelId, actor.projectId);
@@ -107,10 +91,7 @@ export class ReadService {
     return this.deps.readState.settledThreads(rootIds);
   }
 
-  /**
-   * "Mark unread from here": root messages from `fromSeq` on become unread again. Thread replies keep
-   * their read state, so a lowered channel cursor is backed by explicit receipts for replies it covered.
-   */
+  /** "Mark unread from here": root messages from `fromSeq` on become unread again. Thread replies keep their read state. */
   markUnreadFrom(actor: Agent, channelId: string, fromSeq: number) {
     const channel = this.deps.channels.getChannel(channelId, actor.projectId);
     if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, "Cannot read this channel");
@@ -118,14 +99,6 @@ export class ReadService {
       { thread_id: string | null } | undefined;
     if (!root || root.thread_id !== null) throw new HiveError(400, "Mark unread needs a root message of this channel");
     this.deps.readState.atomic(() => {
-      const cursor = (this.db.prepare("SELECT last_read_seq FROM reads WHERE agent_id = ? AND channel_id = ?")
-        .get(actor.id, channel.id) as { last_read_seq: number } | undefined)?.last_read_seq ?? 0;
-      if (cursor >= fromSeq) {
-        this.db.prepare(`INSERT OR IGNORE INTO message_reads (agent_id, message_id)
-          SELECT ?, id FROM messages WHERE channel_id = ? AND thread_id IS NOT NULL AND seq >= ? AND seq <= ?`)
-          .run(actor.id, channel.id, fromSeq, cursor);
-        this.db.prepare("UPDATE reads SET last_read_seq = ? WHERE agent_id = ? AND channel_id = ?").run(fromSeq - 1, actor.id, channel.id);
-      }
       this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
         (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actor.id, channel.id, fromSeq);
     });

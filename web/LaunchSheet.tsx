@@ -856,7 +856,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       const driver = accountDriverForSoftware(seat.software);
       const account = driver && driversWithAccounts.has(driver)
         ? standIn(driver, seat.name ? cardPin(seat.name, driver) : accountPins[driver] ?? "") : undefined;
-      return account ? accountEnvironmentConflict(seat.environment ?? {}, [], toLaunchAccount(account)) : null;
+      return account ? accountEnvironmentConflict(seat.environment ?? {}, toLaunchAccount(account)) : null;
     })
     .find(Boolean) ?? null;
   // With Auto the policy picks at Launch, so the preview shows Software's own command: say which accounts run another.

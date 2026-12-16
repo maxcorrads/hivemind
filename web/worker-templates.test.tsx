@@ -8,7 +8,6 @@ import { act } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
 import { insertRow } from "../src/server/test-fixtures.ts";
-import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import type { NativeMessage } from "./native-bridge.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -17,22 +16,14 @@ Object.assign(globalThis, { window, document: window.document, HTMLElement: wind
 const { createRoot } = await import("react-dom/client");
 const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { resetTerminalHub } = await import("./use-terminal.ts");
-const { advancedFieldOf, advancedProblems, emptyTemplateSpec, environmentText, secretNamesFrom, slugFromName, templateCommandPreview,
-  WorkerTemplatesSheet } = await import("./WorkerTemplates.tsx");
+const { advancedFieldOf, emptyTemplateSpec, slugFromName, templateCommandPreview, WorkerTemplatesSheet } = await import("./WorkerTemplates.tsx");
 after(() => window.happyDOM.close());
-
-test("environment text round-trips through the field's parser, quotes included", () => {
-  const environment = { PLAIN: "1", JSON: '{"snapshot":false}', DOUBLE: '"quoted"', SINGLE: "'quoted'", EMPTY: "", SPACES: "  a b  " };
-  assert.deepEqual(parseLaunchEnvironment(environmentText(environment)).environment, environment);
-  assert.deepEqual(secretNamesFrom(" GITHUB_TOKEN \n\nOTHER_KEY\n"), ["GITHUB_TOKEN", "OTHER_KEY"]);
-});
 
 test("the command preview uses the launch builder and reports what it refuses", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
-  const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high",
-    environment: { TOOL_DISABLE_CACHE: "1" } }, project);
+  const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high" }, project);
   assert.ok(ok.ok);
-  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE=/);
+  assert.match(ok.text, /^HIVEMIND_ROLE=/);
   assert.match(ok.text, /codex2/);
   assert.match(ok.text, /gpt-6-sol/);
   // The command on its own; the prompt, its last argument, apart.
@@ -146,29 +137,23 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   assert.equal(f.field("Slug").value, "codex-senior", "the slug follows the name");
   await f.type("When to use it", "Backend work that needs care.");
   await f.type("Software", "codex2");
-  await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
-  await f.type("Secret names", "GITHUB_TOKEN");
   const command = f.host.querySelector('[aria-label="Command preview"] pre')!;
-  assert.match(command.textContent!, /^TOOL_DISABLE_CACHE='1' .*codex2 .* '<prompt>'$/);
+  assert.match(command.textContent!, /codex2 .* '<prompt>'$/);
   assert.equal(command.getAttribute("tabindex"), "0", "a long command scrolls from the keyboard");
   const prompt = f.host.querySelector(".template-prompt")!;
   assert.equal(prompt.hasAttribute("open"), false, "the prompt starts folded");
   assert.match(prompt.querySelector("pre")!.textContent!, /^Hivemind mail from Human/);
+  assert.doesNotMatch(f.host.textContent!, /Environment variables|Secret/, "a template has no variables or secrets");
   await f.submit();
 
   const [saved] = f.hive.workerTemplates.list(f.project.id);
   assert.ok(saved);
   assert.equal(saved.slug, "codex-senior");
-  assert.deepEqual(saved.spec.environment, { TOOL_DISABLE_CACHE: "1" });
-  assert.deepEqual(saved.spec.secretNames, ["GITHUB_TOKEN"]);
+  assert.equal("environment" in saved.spec || "secretNames" in saved.spec, false);
   assert.match(f.host.textContent!, /Codex senior/);
-  assert.match(f.host.textContent!, /Secrets: GITHUB_TOKEN/);
 
   await f.click("Edit Codex senior");
   assert.equal(f.heading(), "Edit Codex senior");
-  assert.equal(f.advanced()?.open, true, "variables and secrets are in Advanced, which opens for them");
-  assert.match(f.host.textContent!, /Secret values are entered in Hivemind\.app on the Mac, and kept/,
-    "a browser has no bridge to Hivemind Server's Keychain");
   // Turning it off says what saving it then cancels; turning it on again takes that back.
   const enabled = f.host.querySelector('input[type="checkbox"]') as unknown as HTMLInputElement;
   await act(async () => enabled.click());
@@ -188,13 +173,11 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.click("Delete Codex senior (copy)");
   const confirm = f.confirm;
   assert.match(confirm(), /It has no statistics yet\./, "what goes with it, once counted");
-  assert.match(confirm(), /Any values saved for its secrets \(GITHUB_TOKEN\) stay in Hivemind Server's Keychain: delete it in Hivemind\.app to remove them too\./,
-    "a browser cannot ask Hivemind Server for its secret values, so it says they stay");
-  assert.match(confirm(), /Disable instead keeps it, with its statistics and secret values: brains stop using it until you turn it\s+on again\. Its launches still\s+waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too\./,
+  assert.match(confirm(), /Disable instead keeps it, with its statistics: brains stop using it until you turn it on again\. Its\s+launches still waiting to start are cancelled, and a task waiting for a new worker of it is cancelled too\./,
     "what Disable instead cancels");
   await f.click("Cancel");
   assert.equal(f.hive.workerTemplates.list(f.project.id).length, 2);
-  // Disable instead keeps it, its statistics and its secrets; brains stop using it.
+  // Disable instead keeps it and its statistics; brains stop using it.
   await f.click("Delete Codex senior (copy)");
   await f.click("Disable instead");
   const copy = f.hive.workerTemplates.list(f.project.id).find(item => item.slug === "codex-senior-copy")!;
@@ -258,37 +241,6 @@ test("a template left with OpenCode says why it is off, and saves again with ano
   assert.doesNotMatch(f.host.textContent!, /no longer supported/);
 });
 
-test("secret names Advanced cannot save open it, say why under the field, and keep Save off while it is folded", async t => {
-  const f = await fixture(t);
-  await f.click("New template");
-  await f.type("Name", "Bad");
-  await f.type("When to use it", "Never.");
-  assert.equal(f.advanced()?.open, false);
-  await f.type("Secret names", "HIVEMIND_TOKEN\nGITHUB_TOKEN\ngithub_token");
-  assert.equal(f.advanced()?.open, true, "the error opens Advanced");
-  const problems = () => f.host.querySelector("#template-secrets-problems")?.textContent ?? "";
-  assert.match(problems(), /HIVEMIND_TOKEN: Hivemind sets HIVEMIND_\* variables itself\./);
-  assert.match(problems(), /A secret is named twice\./);
-  assert.equal(f.field("Secret names").getAttribute("aria-describedby"), "template-secrets-problems");
-  assert.equal(f.button("Save template")!.disabled, true);
-  // Folded again, Advanced still says it needs a fix, and Save stays off.
-  await act(async () => {
-    f.advanced()!.open = false;
-    f.advanced()!.dispatchEvent(new window.Event("toggle") as unknown as Event);
-  });
-  assert.equal(f.advanced()?.open, false);
-  assert.match(f.advanced()!.querySelector("summary")!.textContent!, /Needs a fix/);
-  assert.equal(f.button("Save template")!.disabled, true);
-  await f.type("Secret names", "GITHUB_TOKEN");
-  await f.type("Environment variables", "GITHUB_TOKEN=1");
-  assert.match(problems(), /GITHUB_TOKEN is both a secret and an environment variable\./);
-  await f.type("Environment variables", "");
-  assert.equal(problems(), "");
-  assert.equal(f.button("Save template")!.disabled, false);
-  assert.deepEqual(f.hive.workerTemplates.list(f.project.id), [], "nothing was sent");
-  assert.deepEqual(advancedProblems({ ...emptyTemplateSpec(), secretNames: ["OLD_KEY"] }, true, null), []);
-});
-
 test("a save the server refuses for a field in Advanced shows its reason, opens Advanced and focuses the field", async t => {
   const f = await fixture(t);
   await f.click("New template");
@@ -303,7 +255,7 @@ test("a save the server refuses for a field in Advanced shows its reason, opens 
   assert.equal(f.advanced()?.open, true);
   assert.equal(document.activeElement, f.field("Slug"), "at the field it names");
   assert.equal(f.hive.workerTemplates.list(f.project.id).length, 1, "nothing else was saved");
-  assert.equal(advancedFieldOf("Invalid worker template: secretNames: a secret is named twice"), "template-secrets");
+  assert.equal(advancedFieldOf("Invalid worker template: extraFlags: Too big"), "template-flags");
   assert.equal(advancedFieldOf("Invalid worker template: label: Too small"), null, "a field outside Advanced");
 });
 
@@ -334,14 +286,13 @@ test("Delete waits for what goes with the template: known consequences first, th
   let release: () => void = () => {};
   const held = new Promise<void>(resolve => { release = resolve; });
   const f = await fixture(t, (hive, projectId) => hive.workerTemplates.create(hive.identity.getAgent("human"), projectId, { slug: "codex",
-    spec: { ...emptyTemplateSpec(), label: "Codex", description: "Work.", secretNames: ["GITHUB_TOKEN"] } }), {
+    spec: { ...emptyTemplateSpec(), label: "Codex", description: "Work." } }), {
     intercept: url => /stats\?window=all/.test(url)
       ? held.then(() => Response.json({ projectId: "p", window: "all", since: null, computedAt: 1, templates: [],
         accountUsage: { available: false, reason: "n/a" } })) : undefined,
   });
   await f.click("Delete Codex");
   assert.match(f.confirm(), /Counting what goes with it…/);
-  assert.match(f.confirm(), /stay in Hivemind Server's Keychain/, "what is known shows at once");
   assert.equal(f.button("Delete")!.disabled, true, "not before it is counted");
   await act(async () => { release(); await held; });
   await f.settle();
@@ -349,37 +300,12 @@ test("Delete waits for what goes with the template: known consequences first, th
   assert.equal(f.button("Delete")!.disabled, false);
 });
 
-test("in Hivemind.app, Delete counts the secret values Hivemind Server keeps, declared or not, and asks it to remove them", async t => {
-  const f = await fixture(t, (hive, projectId) => hive.workerTemplates.create(hive.identity.getAgent("human"), projectId, { slug: "codex",
-    spec: { ...emptyTemplateSpec(), label: "Codex", description: "Work.", secretNames: ["GITHUB_TOKEN"] } }), { native: true });
-  const [template] = f.hive.workerTemplates.list(f.project.id);
-  await f.click("Delete Codex");
-  // Not connected yet: what may stay in the Keychain is said; once connected, Hivemind Server is asked.
-  assert.match(f.confirm(), /may stay in Hivemind Server's Keychain: Hivemind Server is not connected\./);
-  await f.event({ type: "terminal-status", tmux: "available", broker: "connected" });
-  const [listed] = f.of("template-secrets-list");
-  assert.ok(listed, "Hivemind Server is asked what it keeps");
-  assert.equal(f.button("Delete")!.disabled, true, "not before it answers");
-  // A value kept for a name the template no longer declares counts too; the declared one has none.
-  await f.event({ type: "template-secrets", id: listed.id, template: template!.id, names: ["OLD_KEY"] });
-  assert.match(f.confirm(), /1 secret value goes with it\./);
-  assert.doesNotMatch(f.confirm(), /stay in Hivemind Server's Keychain/);
-  await f.click("Delete");
-  assert.deepEqual(f.hive.workerTemplates.list(f.project.id), []);
-  const [removal] = f.of("template-secrets-delete");
-  assert.deepEqual([removal?.template, removal?.name], [template!.id, null], "every value it keeps");
-  await f.event({ type: "terminal-error", id: removal!.id, code: "internal", message: "the Keychain is locked", stream: null });
-  await f.settle();
-  assert.ok(f.alerts().some(text => text === "The template is deleted, but its secret values are still in the Keychain: the Keychain is locked"),
-    "the warning stays over the reloaded list");
-});
-
 test("the Account select follows Software: a pin saves, clears, and moves off when the driver changes", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  const codex = f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex personal", homePath: "", shadowPath: "~/.codex-personal" });
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "" });
+  const codex = f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex personal", homePath: "~/.codex-personal" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {
@@ -427,7 +353,7 @@ test("the Account select follows Software: a pin saves, clears, and moves off wh
 test("the Account select names the driver's policy and stays hidden for a driver without accounts", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
   f.hive.accounts.setPolicy(human, "codex", "balanced");
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
@@ -448,7 +374,7 @@ test("the Account select names the driver's policy and stays hidden for a driver
 test("an alias of a driver with accounts shows a hint that never blocks Save", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
   const hint = "codex2 launches without a Codex account: accounts apply only when Software is exactly codex. " +
     "To run codex2 under an account, set Software to codex and put codex2 in an account's Command (Settings → Accounts).";
   const until = async (check: () => boolean) => {
@@ -476,7 +402,7 @@ test("an alias of a driver with accounts shows a hint that never blocks Save", a
 test("an alias hint names its own driver, and an alias of a driver without accounts shows none", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {
@@ -496,8 +422,8 @@ test("an alias hint names its own driver, and an alias of a driver without accou
 test("a template pinned to an account that names its command previews that command; without a pin it says which accounts would run theirs", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  const wrapped = f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "claude-work" });
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude plain", homePath: "", shadowPath: "" });
+  const wrapped = f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", command: "claude-work" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude plain", homePath: "" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {

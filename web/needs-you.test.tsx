@@ -333,10 +333,6 @@ test("mounted app: a finished job is listed under Finished, not counted; Close j
   const result = ui.button("Write the changelog", card("Release 2.0")!)!;
   assert.equal(result.getAttribute("title"), "Result: Changelog merged", "the link goes to the task's thread, where its result is");
 
-  // Close job closes it at the card's revision, and it leaves.
-  await ui.click("Close job", card("Refresh the docs")!);
-  await ui.until(() => !card("Refresh the docs"), "the closed job leaves the view");
-  assert.ok(f.hive.jobs.get(f.human, docs.id).closedAt);
 
   // Open thread opens the thread of the Human request the job was opened for. Nothing is marked on the way: only once
   // the thread is shown is the finish seen.
@@ -355,7 +351,6 @@ test("mounted app: a finished job is listed under Finished, not counted; Close j
   await ui.until(() => seen().length === 2, "marked again");
   assert.deepEqual(seen(), [`POST /api/ui/jobs/${release.id}/seen`, `POST /api/ui/jobs/${release.id}/seen`]);
   assert.deepEqual(listed(), []);
-  assert.equal(f.hive.jobs.get(f.human, release.id).closedAt, null, "seen, not closed");
 
   // A finish that comes while its thread is open waits for the next time Human opens it: the app may stay on a thread
   // nobody is looking at. Opened by its address while the job still runs, then finished:

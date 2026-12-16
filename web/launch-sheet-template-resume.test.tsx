@@ -53,9 +53,9 @@ async function fixture(t: TestContext, options: Options = {}) {
   const app = createApp(hive);
   const human = hive.identity.getAgent("human");
   const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
-  const account = hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "", shadowPath: "" });
+  const account = hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "" });
   const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Codex", description: "Implement a task",
-    software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search", environment: {}, secretNames: [], seniority: "mid",
+    software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "--search", seniority: "mid",
     focus: "", maxConcurrent: 4, enabled: true, permissionProfile: "development", accountId: account.id,
     ...(options.claude ? { label: "Claude", software: "claude", model: "sonnet", effort: "low", extraFlags: "", accountId: null } : {}), ...patch });
   const template = hive.workerTemplates.create(human, project.id, { slug: "worker", spec: spec() });

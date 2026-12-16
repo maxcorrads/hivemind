@@ -6,8 +6,9 @@ opened a job on its own, was removed in #473; the jobs it opened are unchanged.)
 sees all jobs; a brain sees only its own. Job metadata never grants access to a private conversation.
 
 Task changes update job counts and state in the same transaction: a job with unfinished work is active; once every task
-is terminal the job is done or cancelled. Human can close a settled job; a closed job cannot receive another task.
-Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
+is terminal the job is done or cancelled. A settled job can still receive another task, which makes it active again.
+Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind. Migration 73
+drops `jobs.closed_at`: closing a job is removed, and a job a release closed keeps its state.
 
 Each open job's status, with what changed since Human last looked, shows in [Needs you](needs-you.md#jobs) and at the
 top of the assigning brain's DM: the tasks accepted out of all, and each open task's worker, state and time in it, next
@@ -29,7 +30,7 @@ worker receive it through normal delivery.
   a fixed worker receives the event and remains an available identity.
 
 Cancel is Human's one task control. Pause (soft or hard), resume and the hard stop were removed (#474): none was used.
-The server refuses them, their events stay readable in a task's thread, and migration 59 puts a task Human had paused
+The server refuses them, their events stay readable in a task's thread, and migration 72 puts a task Human had paused
 back in the state its pause held, or cancels it where the pause held a stop: a hard pause had closed the worker's
 session, which the brain then replaces with `request_worker` ([Storage and backup](storage-and-backup.md)). A job is
 never paused any more.

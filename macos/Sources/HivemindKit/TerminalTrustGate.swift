@@ -84,8 +84,7 @@ public struct TerminalTrustGate: Equatable, Sendable {
     switch message {
     case .sessionsSubscribe: return .answer(.status(tmux: .unknown, broker: .unverified))
     case .terminalLaunch(let id, _, _), .terminalAttach(let id, _, _), .terminalKill(let id, _),
-         .terminalKillMany(let id, _), .terminalKillExact(let id, _), .templateSecretsList(let id, _), .templateSecretsSet(let id, _, _, _),
-         .templateSecretsDelete(let id, _, _),
+         .terminalKillMany(let id, _), .terminalKillExact(let id, _),
          .accountPrepare(let id, _, _), .conversationsFind(let id, _, _, _, _, _), .recoveryList(let id), .recoveryDismiss(let id, _),
          .hostRetry(let id, _), .terminalWake(let id, _, _):
       return error(id)

@@ -20,7 +20,7 @@ const { emptyTune, loadLaunchSettings, rememberPlaces, rememberTunes, withLastLa
 
 const host = "20000000-0000-4000-8000-000000000001";
 const account = (id: string, driver: "codex" | "claude", label: string, homePath = ""): AgentAccount =>
-  ({ id, driver, label, homePath, shadowPath: "" }) as AgentAccount;
+  ({ id, driver, label, homePath }) as AgentAccount;
 const catalog = [account("cw", "claude", "Claude work", "~/.claude-work"), account("cp", "claude", "Claude personal", "~/.claude-personal"),
   account("xw", "codex", "Codex work")];
 const conversation = (patch: Partial<CliConversation> = {}): CliConversation =>
@@ -94,7 +94,7 @@ test("a card cannot resume where its conversation is not, and says what to pick"
 
 test("the account a launch resolved is checked again against the conversation it continues", () => {
   const card = withConversation(emptyTune(), conversation({ folder: "~/.claude-work", accounts: ["cw"] }), "claude", { catalog });
-  const launchAccount = (item: AgentAccount) => ({ id: item.id, driver: item.driver, label: item.label, homePath: item.homePath, shadowPath: item.shadowPath });
+  const launchAccount = (item: AgentAccount) => ({ id: item.id, driver: item.driver, label: item.label, homePath: item.homePath });
   assert.equal(resolvedAccountProblem(card, launchAccount(catalog[0]!)), null);
   assert.equal(resolvedAccountProblem(card, { ...launchAccount(catalog[0]!), homePath: "~/.different" }),
     "The config folder of Claude work changed since this conversation was found: Find last conversations again, or clear Conversation to start a new one.");
@@ -103,7 +103,8 @@ test("the account a launch resolved is checked again against the conversation it
   assert.equal(resolvedAccountProblem(card, null), null, "no account: the card's own check already said");
   assert.equal(resolvedAccountProblem({ ...card, conversation: "other" }, launchAccount(catalog[1]!)), null, "a typed conversation is not checked");
   assert.equal(accountFolder(account("x", "codex", "Codex")), "~/.codex");
-  assert.equal(accountFolder({ driver: "claude", homePath: "~/.claude-a", shadowPath: "~/.claude-a-shadow" }), "~/.claude-a-shadow");
+  assert.equal(accountFolder({ driver: "claude", homePath: "~/.claude-a" }), "~/.claude-a");
+  assert.equal(accountFolder({ driver: "claude", homePath: "" }), "~/.claude");
 });
 
 test("the newest conversation of each agent wins, and a clone's size reads plainly", () => {

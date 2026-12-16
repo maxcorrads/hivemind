@@ -219,7 +219,7 @@ to ask: the job is listed under **Finished** until you close it or open its thre
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
-| **Done** or **Cancelled** | A job became done or cancelled, Human has not closed it, and has not opened its thread since. The card says "Job Release 2.0 finished · Alpha", the brain that opened it, and the outcome in one line: how many of its tasks were accepted, each one a link to its task's thread (where its result is; hover for the result's summary), and how many were cancelled. | **Close job** closes it (the brain can add no task to a closed job). **Open thread** opens the thread of the Human request the job was opened for, or, for a job opened without one, the thread of its task updated last. |
+| **Done** or **Cancelled** | A job became done or cancelled, and Human has not opened its thread since. The card says "Job Release 2.0 finished · Alpha", the brain that opened it, and the outcome in one line: how many of its tasks were accepted, each one a link to its task's thread (where its result is; hover for the result's summary), and how many were cancelled. | **Open thread** opens the thread of the Human request the job was opened for, or, for a job opened without one, the thread of its task updated last. |
 
 - **Not counted.** A finished job waits for nothing: the sidebar's count and the view's total leave it out. It still
   gets its macOS [notification](#notifications), once.
@@ -234,8 +234,6 @@ to ask: the job is listed under **Finished** until you close it or open its thre
   write that leaves the job finished (a launch outcome reported late on one of its tasks) keeps the same item. A job
   that runs again (a brain revises one of its tasks) leaves the view; when it finishes again, that is a new item, listed
   and notified even if you saw the first one.
-- **Close job** is fenced by the job's current revision: a job that changed since the view loaded is refused, and the
-  card says so; the view reloads with the change.
 - **After the upgrade** (migration 65), jobs that had finished before it are taken as seen: none of them is listed.
 
 ### The thresholds
@@ -636,7 +634,7 @@ Human UI (Human only; agents get 403):
   task's last change, or the job's newest; `finished` the job's finished tasks that changed last (at most 50, newest
   first), each with its `outcome` (`accepted` or `cancelled`) and seq; `seenSeq` the job's seen marker (null when never
   shown). Jobs are not counted: they wait for nobody.
-  A `done` item's `since` is when the job finished, `job.revision` its current revision (Close job sends it) and
+  A `done` item's `since` is when the job finished, `job.revision` its current revision and
   `job.finishedRevision` the revision it finished at (the one in its id, which opening its thread marks seen);
   `accepted` lists its accepted tasks, oldest assigned first, with their result's summary; `cancelled` counts its
   cancelled and rejected tasks; `thread` is the job's thread, where Open thread goes, null when neither the request
@@ -654,8 +652,7 @@ Human UI (Human only; agents get 403):
 - `POST /api/ui/jobs/:id/seen` with `{ "finishedRevision": 7 }` marks that finish of the job seen: it leaves Needs you.
   The app sends it once it shows the job's thread (see [Finished jobs](#finished-jobs)). The job itself does not
   change (its revision stays). 409 when the job has not finished at that revision (it runs again, or finished again
-  since); seeing it twice changes nothing. **Close job** is the existing
-  `POST /api/ui/jobs/:id/close` with `{ "expectedRevision": 8 }` ([Jobs](task-orchestration.md)).
+  since); seeing it twice changes nothing. (Closing a job went in #475.)
 - `PUT /api/ui/needs-you/settings` with `{ "disconnectedAfterMs": 43200000 }`, `{ "stalledAfterMs": 1800000 }` or both
   sets those thresholds; the other keeps its value. Only the choices above are accepted (400 otherwise, also for an
   empty body). The answer is `{settings}`, both thresholds.

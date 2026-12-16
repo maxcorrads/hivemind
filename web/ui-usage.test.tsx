@@ -330,8 +330,8 @@ test("the Accounts sheet counts its usage figures once per opening, and only whe
   await sheet.render(<AccountsSheet tick={0} onClose={() => {}} />);
   await act(async () => ObserverFixture.show());
   assert.deepEqual(await sheet.counts(), { 'screen.accounts': 1 }, 'no account: no usage shown');
-  const work = hive.accounts.create(human, { driver: 'codex', label: 'Codex work', homePath: '', shadowPath: '' });
-  const home = hive.accounts.create(human, { driver: 'codex', label: 'Codex home', homePath: '~/.codex-home', shadowPath: '' });
+  const work = hive.accounts.create(human, { driver: 'codex', label: 'Codex work', homePath: '' });
+  const home = hive.accounts.create(human, { driver: 'codex', label: 'Codex home', homePath: '~/.codex-home' });
   await sheet.render(<AccountsSheet tick={1} onClose={() => {}} />);
   await act(async () => ObserverFixture.show());
   assert.deepEqual(ObserverFixture.observed(), [], 'accounts with no usage yet are not usage figures');

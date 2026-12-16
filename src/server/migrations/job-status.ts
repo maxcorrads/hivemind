@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { hasColumn } from "./schema.ts";
 
 /**
  * Each open job's status (docs/needs-you.md#jobs).
@@ -31,7 +32,7 @@ export function jobStatus(db: DatabaseSync): void {
       seq INTEGER NOT NULL CHECK (seq >= 0),
       seen_at INTEGER NOT NULL
     );
-    CREATE INDEX IF NOT EXISTS idx_jobs_open ON jobs(brain_id) WHERE closed_at IS NULL AND state IN ('active','paused');
+    CREATE INDEX IF NOT EXISTS idx_jobs_open ON jobs(brain_id) WHERE ${hasColumn(db, "jobs", "closed_at") ? "closed_at IS NULL AND " : ""}state IN ('active','paused');
     CREATE INDEX IF NOT EXISTS idx_task_open ON task_records(job_id)
       WHERE json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled');
     CREATE INDEX IF NOT EXISTS idx_task_events_state ON task_events(task_id)

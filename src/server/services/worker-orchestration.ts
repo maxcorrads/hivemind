@@ -289,7 +289,7 @@ export class WorkerOrchestration {
     if (this.deps.launcherQueue.blockAnswered(worker.id, block.messageId, worker.lastSeenAt))
       throw new HiveError(409, "A relaunch already answers this block: the worker blocks again if it still lacks something");
     const template = this.deps.workerTemplates.get(worker.templateId);
-    // The conversation, the account and the secrets belong where the worker last ran (docs/remote-hosts.md#launch).
+    // The conversation and the account belong where the worker last ran (docs/remote-hosts.md#launch).
     if ((template.spec.hostId ?? null) !== row.host_id)
       throw new HiveError(409, `${worker.name}'s template now runs on another host: a relaunch would move it there. Ask Human.`);
     // What the session it blocked in runs with; Human may have edited the template since it started.
@@ -331,7 +331,7 @@ export class WorkerOrchestration {
     const selection = driver ? this.deps.accounts.resolve(this.deps.identity.getAgent("human"),
       { driver, accountId: template.spec.accountId ?? null, record: false }, Date.now()) : null;
     if (selection?.kind === "account") {
-      const directory = selection.account.shadowPath || selection.account.homePath || `~/.${driver}`;
+      const directory = selection.account.homePath || `~/.${driver}`;
       const expanded = directory.startsWith("~/") ? path.join(home, directory.slice(2)) : directory;
       return expanded === at ? { id: found.id, software, accountId: selection.account.id } : null;
     }
