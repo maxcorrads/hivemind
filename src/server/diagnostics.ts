@@ -385,7 +385,6 @@ export class Diagnostics {
   /** Writes the period's summary to the log and starts a new period. */
   summarize(): DiagnosticsReport {
     const report = this.report();
-    this.previous = report;
     this.since = report.until;
     this.statements = this.sqlMs = this.slowStatements = this.stalls = this.droppedLines = 0;
     this.ranked = [];
@@ -393,7 +392,9 @@ export class Diagnostics {
     this.rankFloor = 0;
     this.slowCounts = new Map();
     this.worstStalls = [];
+    // An empty period writes nothing, so the last summary written stays the one the endpoint shows.
     if (report.statements === 0 && report.stalls === 0) return report;
+    this.previous = report;
     const minutes = Math.max(1, Math.round((report.until - report.since) / 60_000));
     this.write(`hivemind diagnostics: last ${minutes} min: ${plural(report.statements, "statement")}, ${duration(report.sqlMs)} in SQL; `
       + `${count(report.slowStatements)} slow (>= ${this.settings.slowQueryMs} ms), ${plural(report.stalls, "event-loop stall")} (>= ${this.settings.stallMs} ms)`
