@@ -158,3 +158,113 @@ export function ruleSentence(rule: AuthorizationRule): string {
 export function ruleLines(rules: readonly AuthorizationRule[]): string[] {
   return rules.length ? rules.map(ruleSentence) : ["No rules: ask Human before every such action."];
 }
+
+/** Each catalog action in a short phrase: one and many (`3 merge requests`, `No rule for merges in Alpha`). */
+export const AUTHORIZATION_ACTION_NOUNS: Record<AuthorizationAction, { request: [string, string]; plural: string }> = {
+  merge_pull_request: { request: ["merge request", "merge requests"], plural: "merges" },
+  push_branch: { request: ["push request", "push requests"], plural: "pushes" },
+  open_pull_request: { request: ["PR request", "PR requests"], plural: "pull requests" },
+  deploy_non_production: { request: ["deploy request", "deploy requests"], plural: "deploys" },
+};
+
+export function isCatalogAction(action: AuthorizationRequestAction): action is AuthorizationAction {
+  return (AUTHORIZATION_ACTIONS as readonly string[]).includes(action);
+}
+
+/**
+ * The project's rule for a catalog action when a request for it arrived (docs/authorization-rules.md#why-a-request-came):
+ * none, Ask first, or Allowed with the merge conditions, at that revision of the rules. Recorded with the request, so
+ * the card says why it came even after the rules changed.
+ */
+export type AuthorizationRuleState = {
+  revision: number;
+  decision: AuthorizationDecision | "none";
+  requireCiGreen?: boolean;
+  requireBrainAccepted?: boolean;
+};
+
+/** The rule state of `action` under `rules` (a snapshot or the stored list). */
+export function ruleStateFor(rules: AuthorizationSnapshot, action: AuthorizationAction): AuthorizationRuleState {
+  const rule = rules.rules.find(entry => entry.action === action);
+  if (!rule) return { revision: rules.revision, decision: "none" };
+  if (rule.decision === "ask") return { revision: rules.revision, decision: "ask" };
+  return { revision: rules.revision, decision: "allow",
+    ...(rule.requireCiGreen ? { requireCiGreen: true } : {}), ...(rule.requireBrainAccepted ? { requireBrainAccepted: true } : {}) };
+}
+
+/** The conditions of an allowed merge, as words after "when" (`CI is green and the brain accepted the result`). */
+export function conditionWords(rule: { requireCiGreen?: boolean; requireBrainAccepted?: boolean }): string {
+  return [rule.requireCiGreen ? "CI is green" : "", rule.requireBrainAccepted ? "the brain accepted the result" : ""].filter(Boolean).join(" and ");
+}
+
+/**
+ * Why a request came, on a muted line of its card: no rule for the action, a rule that says Ask first, or a rule that
+ * allows it (with its conditions) while the agent asked anyway.
+ */
+export function ruleStateLine(state: AuthorizationRuleState, action: AuthorizationAction, project: string | null, agent: string): string {
+  if (state.decision === "none") return `No rule for ${AUTHORIZATION_ACTION_NOUNS[action].plural}${project ? ` in ${project}` : ""}`;
+  if (state.decision === "ask") return "Rule: Ask first";
+  const when = conditionWords(state);
+  return `A rule allows this${when ? ` when ${when}` : ""}; ${agent} asked anyway`;
+}
+
+/**
+ * The rule "Approve and always allow" adds for a catalog action: Allowed, and for a merge only when its CI checks are
+ * green and the assigning brain accepted the result, the safe conditions Human can widen in the rules sheet.
+ */
+export function alwaysAllowRule(action: AuthorizationAction): AuthorizationRule {
+  return action === "merge_pull_request"
+    ? { action, decision: "allow", requireCiGreen: true, requireBrainAccepted: true }
+    : { action, decision: "allow" };
+}
+
+/** `rules` with `rule` in place of the one its catalog action had, or added; custom rules are kept as they are. */
+export function withRule(rules: readonly AuthorizationRule[], rule: AuthorizationRule): AuthorizationRule[] {
+  return normalizeRules([...rules.filter(entry => entry.action === "custom" || entry.action !== rule.action), rule]);
+}
+
+/** Whether two rules say the same, field for field, as stored. */
+export function sameRule(a: AuthorizationRule | undefined, b: AuthorizationRule | undefined): boolean {
+  if (!a || !b) return a === b;
+  const [left] = normalizeRules([a]), [right] = normalizeRules([b]);
+  return JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** A running agent of the project and the revision of the rules it last read in its orders (null: none recorded). */
+export type RuleHolder = { id: string; name: string; revision: number | null };
+
+/**
+ * The line shown after a save while running agents hold older rules: `2 running agents hold revision 3`, or, when they
+ * hold different revisions or none was recorded, `3 running agents hold older revisions`.
+ */
+export function holdersLine(holders: readonly RuleHolder[]): string {
+  const revisions = new Set(holders.map(holder => holder.revision));
+  const [only] = revisions, one = holders.length === 1;
+  const subject = `${holders.length} running agent${one ? " holds" : "s hold"}`;
+  if (only === 0 && revisions.size === 1) return `${subject} the orders from before any rule`;
+  if (revisions.size === 1 && only !== null && only !== undefined) return `${subject} revision ${only}`;
+  return `${subject} ${one ? "an older revision" : "older revisions"}`;
+}
+
+/** The most agents one reread message addresses, as for any message; more agents take more messages. */
+export const REREAD_RECIPIENTS = 32;
+
+/**
+ * Human's "Ask them to reread" (`POST /api/ui/projects/:id/authorization-rules/reread`): the revision Human was shown
+ * and the agents named to Human (by id), so the message goes to no one else and never for another revision, and a
+ * `requestId` kept across retries, so an answer that was lost never sends it twice.
+ */
+export const rereadRequestSchema = z.object({
+  revision: z.number().int().min(1).safe(),
+  agents: z.array(z.string().min(1).max(100)).min(1).max(1_000),
+  requestId: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
+}).strict();
+export type RereadRequest = z.infer<typeof rereadRequestSchema>;
+/** What a reread request did: the messages, the agents asked, and those named that no longer held older rules. */
+export type RereadResult = { messages: Array<{ id: string }>; agents: RuleHolder[]; skipped: Array<{ id: string; name: string }> };
+
+/** The one message that asks running agents to reread their orders after Human changed the rules. */
+export function rereadBody(project: string, revision: number): string {
+  return `Human changed the authorization rules of ${project}: they are now at revision ${revision}. Reread your standing orders `
+    + `now (whoami with orders=true, or hivemind standing-orders) and follow revision ${revision} from here on.`;
+}

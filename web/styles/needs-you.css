@@ -29,6 +29,26 @@
   .needs-you-card { padding: 12px; }
   .needs-you-actions .btn { flex: 1 1 auto; }
 }
+/* The keyboard queue: a focused card is outlined; the hint names the keys. The stream itself takes the focus only by
+   script (a field Human typed in left the view), so it shows none. */
+.needs-you-card:focus, .needs-you-stream:focus { outline: none; }
+.needs-you-card:focus-visible, .needs-you-card[data-card]:focus { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in oklch, var(--accent) 30%, transparent); }
+.needs-you-keys { margin: 0 0 14px; color: var(--mute); font-size: 12px; }
+.needs-you-keys .kbd { margin: 0 1px; }
+/* What a rule shortcut did, kept at the top after its card left. */
+.needs-you-notice { margin: 0 0 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow: hidden; }
+.needs-you-notice .rule-notice { border-top: 0; }
+.needs-you-rules-hint { margin: 2px 0 10px; color: var(--mute); font-size: 12px; }
+/* Two or more requests about the same action, above them: "3 merge requests · Approve all". */
+.needs-you-batch { margin: 0 0 10px; padding: 8px 12px; border: 1px dashed var(--line); border-radius: 10px; font-size: 13px; }
+.needs-you-batch > p:first-child { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.needs-you-task { margin: 8px 0 0; }
+.needs-you-fix { margin: 6px 0; font-size: 12.5px; color: var(--ink2); }
+/* One line to answer a blocked worker in its task thread. */
+.needs-you-reply { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 640px; margin-top: 10px; }
+.needs-you-reply input { flex: 1 1 260px; min-width: 0; height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+.needs-you-reply > p { flex: 1 1 100%; margin: 0; }
 .needs-you-stale { color: var(--warn-ink); }
 .needs-you-warn { color: var(--ink); font-weight: 500; }
 /* One header line per project: what runs (a link to its Tasks view) and its newest checkpoint, tied to its task. */

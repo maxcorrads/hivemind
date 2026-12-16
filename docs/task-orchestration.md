@@ -74,7 +74,7 @@ Use **Tasks** in the project sidebar or mobile navigation, or **All tasks** in t
 cards; active jobs remain visible before any task is assigned. Each card includes the latest saved checkpoint, template,
 worker and brain, native terminal access when available, and the actions allowed by its current state. A realtime change reloads the first page; use Load older tasks to browse further.
 
-**Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
+**Open thread** opens the task conversation. **Ask <brain>** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.
 
 A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each

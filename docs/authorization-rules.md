@@ -97,9 +97,67 @@ later revision, its open request reopens.)
 
 Hivemind builds the card itself, so every request reads the same: one question, headed **Authorize**, with the
 action and the request (*Merge a pull request: Merge pull request 12 …*), and two options, **Approve** (allow this
-once, exactly as requested) and **Deny**. **Other** lets you answer in your own words instead, for example "Yes, after
-the release tag". The card says *Needs your decision* until you submit it, then shows **Approved**, **Denied** or
-**Answered in words**.
+once, exactly as requested) and **Deny**. Each is one click: the decision goes at once. **Reply in words…** opens a
+field with its own **Send**, to answer in your own words instead, for example "Yes, after the release tag". The card
+says *Needs your decision* until you decide, then shows **Approved**, **Denied** or **Answered in words**.
+
+### Why a request came
+
+When a request about a catalog action arrives, Hivemind records the project's rule for that action as it stands then,
+and the card says it on a muted line, so you can tell a missing rule from an agent that ignored one:
+
+- *No rule for merges in Alpha*: the project has no rule for the action.
+- *Rule: Ask first*: a rule says to ask every time.
+- *A rule allows this when CI is green; Forge asked anyway*: a rule allows it (with its conditions), and the agent
+  asked all the same, perhaps because a condition did not hold, or because it runs on older rules.
+
+The line keeps what was true when the request came, even after the rules change. `other` requests, and requests asked
+before this was recorded, have none.
+
+### Rules from the card
+
+A recurring request can become a rule in the same click as its approval:
+
+- **Approve and always allow in <Project>**, on a request about a catalog action that no rule already allowed, sends
+  the approval, then saves a rule that allows the action. It reads the project's rules and saves them with that
+  revision. A save that crossed another change is retried once on the rules as they then are, but only while the rule
+  for that action is still the one first read: when the other change was to that rule (Ask first, say), your newer
+  decision stands, nothing is added, and the line says so. A merge is allowed only when its CI checks are green and the
+  assigning brain accepted the task's result; untick the conditions in the rules if you want more. Any other rule stays
+  as it was. Then a line says **Rule added**, with **Undo** and **Edit rules**: Undo puts back the rules as they were
+  before, fenced by the revision the shortcut saved, so a change made since is never overwritten (Undo then says so).
+  When a rule already allows the action, nothing is added.
+- When the answer to the save is lost, or the server fails after it, Hivemind reads the rules again: still at the
+  revision it read, the rule was not saved; one revision on with exactly the rule added, it was (with Undo); anything
+  else, it says it could not confirm the save, and **Edit rules** shows the rules as they are.
+- **Approve and add a rule…**, on an `other` request, sends the approval, then opens the project's rules with a custom
+  rule drafted in the request's words, Allowed. It is saved only when you save the rules. A request longer than a rule
+  (240 characters) is cut to fit, and the end it loses may be what limited it (*…only on staging*): the sheet then
+  shows the whole request beside the rule, and **Save rules** stays off until you tick *I checked the shorter rule* or
+  edit its words.
+- The line stays where the card was answered while that view lasts: at the top of
+  [Needs you](needs-you.md#deciding-authorization-requests) after the card leaves it, on the card in a thread. (For you
+  lists an open request in one line that opens Needs you, so it has no card to answer.) A project without rules says so in Needs you:
+  *Alpha asks you for every merge, push and PR · Set up rules*.
+
+### Telling running agents
+
+Running agents read a change the next time they read their orders. After a save (in the sheet or from a card, and
+after an Undo, which is a change too), Hivemind names the running agents that hold older rules: *2 running agents hold
+revision 3 · Ask them to reread*. **Ask them to reread** sends one message in the project's #general, addressed to each
+of them, which wakes them (one message per 32 agents, the most a message addresses):
+
+> Human changed the authorization rules of Alpha: they are now at revision 4. Reread your standing orders now (whoami
+> with orders=true, or hivemind standing-orders) and follow revision 4 from here on.
+
+Hivemind knows which revision an agent holds from the orders it was last given: with its first `join`, or with a
+`whoami` that asks for them (`orders=true`, `hivemind standing-orders`). A running agent is a brain or worker of the
+project that is online, not reserved, removed or archived. One with no orders recorded (it has not read them since the
+upgrade) counts as holding older rules. A task assignment also carries the rules, but it is not counted as a read.
+
+The message goes only to the agents the line named, and only for the revision it named: one of them that has reread
+since (or went offline) is left out, and the result says so; after another change nobody is asked, since the newer
+change has its own line. Asking again after a lost answer sends nothing twice.
 
 The message carries the marker as `questionSet.authorization: {action, request}`. Needs you lists the card with an
 **Authorization** label, and Hivemind Server.app notifies it as "Forge asks for authorization · Alpha", with the
@@ -150,6 +208,17 @@ Human UI (Human only; agents get 403):
 - `PUT /api/ui/projects/<slug or id>/authorization-rules` with `{ expectedRevision, rules }` replaces the whole list
   and returns it with the next revision. A stale `expectedRevision` is refused with 409; an invalid rule with 400 and
   the reason (`rules.0.text: A custom rule needs its text`).
+- Both answers also have `holders: [{ id, name, revision }]`: the project's running agents whose orders hold an older
+  revision (`revision` null when none was recorded). Empty before the first save.
+- `POST /api/ui/projects/<slug or id>/authorization-rules/reread` with `{ revision, agents, requestId }` (the revision
+  and the holders' ids Human was shown, and a request id of letters, digits, `-` and `_` kept across retries) posts the
+  reread message in the project's #general, addressed to those of `agents` that still hold older rules and can read
+  it, one message per 32 of them, and returns `{ messages, agents, skipped }` (`skipped`: those named that no longer
+  hold older rules). A retry with the same `requestId` returns what was sent and sends nothing. It is refused with 409
+  when the rules moved past `revision`, when none of them holds older rules, or when the project has no #general.
+
+A request about a catalog action carries `questionSet.ruleState: { revision, decision, requireCiGreen?,
+requireBrainAccepted? }`, with `decision` `none`, `ask` or `allow`: the project's rule when it arrived.
 
 A rule is `{ action, decision }`, with `action` one of the catalog actions or `custom` and `decision` `allow` or
 `ask`. A custom rule adds `text`; an allowed merge may add `requireCiGreen` and `requireBrainAccepted` (booleans). The
@@ -164,7 +233,9 @@ Agents read the rules in their standing orders (`GET /api/agent/me?orders=1`) an
 ## Storage
 
 Each project's list is one row of `authorization_rules` (migration 56), with its revision; a project without a row
-has no rules. The same migration adds `question_sets.authorization`, the marker of an authorization request. See
+has no rules. The same migration adds `question_sets.authorization`, the marker of an authorization request.
+Migration 58 adds `question_sets.rule_state` (why a request came) and `authorization_rule_reads`, one row per agent
+with the revision of the rules in the orders it was last given, deleted with the agent. See
 [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
@@ -175,14 +246,20 @@ has no rules. The same migration adds `question_sets.authorization`, the marker 
   and revisions, the largest of them delivered whole in compact and full waits, authorization requests (the built
   card, approve, deny, words, retries), their binding to the task (who may ask where, closing on reassignment and
   cancellation), the Needs you notice, the task timeline (decisions linked to their request, Human's words) and its
-  redacted export, and deletion with the project.
+  redacted export, deletion with the project, why a request came (kept after the rules change), and the running
+  agents that hold older rules (reads on join and `whoami` with orders, never moved back) with the reread message (bound
+  to the revision and the agents shown, sent once per request id, one message per 32 agents).
 - `src/shared/authorization.unit.test.ts`: visible-text checks on requests and custom rules, the reserved size of the
-  largest rules, and quoted contract text that cannot forge the rules section.
+  largest rules, quoted contract text that cannot forge the rules section, the "why" line, the rule Approve and always
+  allow adds, and the holders line.
 - `src/shared/agent-instructions.unit.test.ts`: the orders' rules section, with and without rules.
 - `src/mcp/questions.test.ts` and `src/mcp/schema-contract.test.ts`: a real MCP client reads the rules and asks for
   an authorization; the advertised schema of `ask_human`.
 - `web/authorization-rules.test.tsx`: the settings sheet on a real hive (adding, conditions, custom rules, removing,
-  a refused save and reload, a save after the project was deleted and its slug reused); `web/question-card.test.tsx`,
-  `web/needs-you.test.tsx` and `web/timeline.test.tsx`: the card (the request isolated from its label, a closed
-  request), Needs you and the timeline (alike requests apart, Human's words).
+  a refused save and reload, a save after the project was deleted and its slug reused, a rule drafted from a request,
+  a rule cut from a longer request, asking running agents to reread); `web/question-card.test.tsx`,
+  `web/needs-you.test.tsx` and `web/timeline.test.tsx`: the card (the request isolated from its label, one-click
+  decisions, words, why it came, rules from the card with a crossed save, a lost answer and Undo's own reread offer,
+  a closed request), Needs you (Approve all, the keyboard queue) and the
+  timeline (alike requests apart, Human's words).
 - `tests/browser/authorization-rules.spec.ts`: the sheet in a browser, with accessibility checks.

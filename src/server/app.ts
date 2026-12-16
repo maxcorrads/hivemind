@@ -6,6 +6,7 @@ import { integerArgument, threadResponseSchema, uploadLength } from "../shared/a
 import { DEFAULT_WAIT_MS, HiveError, type Agent } from "../shared/types.ts";
 import { canonicalMime, isInlineMime, resolveUploadMime } from "../shared/mime.ts";
 import { standingOrders } from "../shared/standing-orders.ts";
+import type { RuleHolder } from "../shared/authorization.ts";
 import { Hive, describeAgent } from "./hive.ts";
 import { safeFileName } from "./files.ts";
 import { parseProjectSlug } from "../shared/project.ts";
@@ -247,9 +248,24 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
   // Per-project authorization rules (docs/authorization-rules.md): the whole list, fenced by its revision.
-  ui.get('/projects/:id/authorization-rules', c => c.json({ rules: hive.authorization.get(projectRef(c.req.param('id')).id) }));
-  ui.put('/projects/:id/authorization-rules', async c => c.json({ rules: hive.authorization.update(hive.identity.getAgent('human'),
-    projectRef(c.req.param('id')).id, await requestJson(c.req.raw)) }));
+  // `holders`: the running agents whose orders hold older rules, so Human can ask them to reread after a change.
+  ui.get('/projects/:id/authorization-rules', c => {
+    const id = projectRef(c.req.param('id')).id;
+    return c.json({ rules: hive.authorization.get(id), holders: hive.authorization.holders(id) });
+  });
+  ui.put('/projects/:id/authorization-rules', async c => {
+    const id = projectRef(c.req.param('id')).id;
+    const rules = hive.authorization.update(hive.identity.getAgent('human'), id, await requestJson(c.req.raw));
+    // The save is committed: what follows only reports on it, so a failure there never turns it into an error.
+    // Needs you names the projects without rules, so a save changes what it lists; its 15-second sweep catches up.
+    try { hive.needsYou.refresh(); } catch { console.error("Needs you could not refresh after a rules save"); }
+    let holders: RuleHolder[] = [];
+    try { holders = hive.authorization.holders(id); } catch { console.error("The running agents that hold older rules could not be listed"); }
+    return c.json({ rules, holders });
+  });
+  // One message per 32 agents, bound to the revision Human saw and to the agents named to Human (docs/authorization-rules.md).
+  ui.post('/projects/:id/authorization-rules/reread', async c => c.json(hive.authorization.askToReread(hive.identity.getAgent('human'),
+    projectRef(c.req.param('id')).id, await requestJson(c.req.raw))));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));
   // Statistics per template over a window (docs/worker-templates.md#statistics), from task history and launch records.
   ui.get('/projects/:id/worker-templates/stats', c => c.json(hive.templateStats.forProject(hive.identity.getAgent('human'),
@@ -405,6 +421,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     // orders show another one, it rereads them (docs/authorization-rules.md).
     const authorization = hive.authorization.snapshot(result.agent.projectId);
     const readOnly = hive.workerOrchestration.sessionProfile(result.agent) === 'read-only';
+    if (result.created) hive.authorization.recordRead(result.agent, authorization.revision);
     return c.json({ ...result, describe: describeAgent(result.agent),
       standingOrders: result.created ? standingOrders(result.agent, { readOnly, authorization }) : undefined,
       authorizationRevision: authorization.revision, handoffs: hive.tasks.handoffs(result.agent) });
@@ -417,6 +434,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       ...(permissionProfile ? { permissionProfile } : {}) };
     const authorization = hive.authorization.snapshot(me.projectId);
     if (c.req.query('orders') === '1') {
+      hive.authorization.recordRead(me, authorization.revision);
       return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only', authorization }),
         authorizationRevision: authorization.revision });
     }

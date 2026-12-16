@@ -128,6 +128,27 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 .question-option.chosen small { color: var(--ink2); }
 .question-error { margin: 10px 0 0; font-size: 12.5px; color: var(--bad-ink); }
 .question-card .card-actions small { color: var(--mute); }
+.question-card:focus { outline: none; }
+/* An open authorization request: the request as one line of text, why it came, then one-click decisions. */
+.authorization-request { margin: 10px 0 0; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.authorization-why { margin: 4px 0 0; color: var(--mute); }
+.authorization-words { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.authorization-words input { flex: 1 1 220px; min-width: 0; height: 30px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px;
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 13px; }
+.question-card .authorization-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.question-card .authorization-actions .text-btn { margin-left: auto; font-size: 12.5px; }
+/* What a rule shortcut did (Rule added · Undo · Edit rules), and the offer to ask agents that hold older rules to reread. */
+.rule-notice { position: relative; padding: 8px 36px 8px 12px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink2); }
+.rule-notice p { margin: 0; overflow-wrap: anywhere; }
+.rule-notice .text-btn, .reread-prompt .text-btn { padding: 0 2px; font-size: inherit; }
+.rule-notice-close { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; }
+.reread-prompt { margin: 4px 0 0; color: var(--mute); font-size: 12.5px; }
+.inline-err { margin: 4px 0 0; color: var(--bad-ink); font-size: 12.5px; }
+/* For you keeps the lines a rule shortcut leaves at the top, after the message left the Unread list. */
+/* A custom rule cut from a longer request, in the rules sheet: the whole request, and Human's check. */
+.authorization-cut { display: grid; gap: 6px; font-size: 12.5px; color: var(--ink); }
+.authorization-cut p { margin: 0; font-weight: 500; }
+.authorization-cut blockquote { margin: 0; padding: 6px 10px; border-left: 2px solid var(--warn-ink); color: var(--ink2); overflow-wrap: anywhere; }
 /* The answer in the thread: header, then the chosen labels as chips and any written answer. */
 .question-answer dl { display: grid; gap: 6px; margin: 8px 0 0; }
 .question-answer dl > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { hostIdSchema, type HostProblemKind } from "./hosts.ts";
+import type { QuestionTask } from "./questions.ts";
+import type { BlockReason } from "./tasks.ts";
 import { TERMINAL_SESSION_PATTERN } from "./terminal-session.ts";
 import type { TaskState } from "./tasks.ts";
 import type { Agent, Message, QueueEstimate } from "./types.ts";
@@ -70,16 +72,23 @@ export function sessionKey(session: { name: string; host?: string | null }): str
   return `${session.host ?? ""}/${session.name}`;
 }
 
-/** A blocked task: its worker said what it needs. */
+/**
+ * A blocked task: its worker said what it needs, and why it is blocked when it named a reason (`permission`: its CLI
+ * refused an action; `authorization`: Human must allow one), so the card offers the matching fix.
+ */
 export type NeedsYouBlocked = {
   kind: "blocked"; id: string; since: number;
   task: { id: string; channelId: string; objective: string; revision: number };
   worker: { id: string; name: string };
   brain: { id: string; name: string };
   needed: string;
+  reason?: BlockReason;
 };
-/** A question set that waits for Human's answer (docs/questions.md), answerable inline. */
-export type NeedsYouQuestion = { kind: "question"; id: string; since: number; message: Message };
+/**
+ * A question set that waits for Human's answer (docs/questions.md), answerable inline; `task` when it was asked in a
+ * task thread.
+ */
+export type NeedsYouQuestion = { kind: "question"; id: string; since: number; message: Message; task?: QuestionTask };
 /**
  * A tmux session still open whose agent has not been seen for longer than the threshold. `session` names the exact
  * session the broker listed (host, name and creation time), so a Stop can insist on that one and no other.
@@ -156,6 +165,8 @@ export type NeedsYouRunning = {
 export type NeedsYouProject = {
   project: { id: string; slug: string; name: string };
   running: NeedsYouRunning;
+  /** The project's authorization rules in brief: with none, every merge, push and PR comes to Human. */
+  rules: { revision: number; count: number };
   /** Oldest first. */
   items: NeedsYouItem[];
   /**

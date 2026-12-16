@@ -56,8 +56,8 @@ Then **what waits for you**, oldest first:
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
-| **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
-| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
+| **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words, and why when the worker named a reason, as a chip (*Blocked · Permissions*). A worker that gave no words reads "*Forge blocked without saying why. Open the thread to see what it was doing.*" | **Reply to <worker>…** posts one line in the task thread, addressed to the worker (it wakes it; the brain reads it in the same thread); sending the same words again after a failure posts them once. **Open thread**, **Ask <brain>** (opens the brain's DM with a link to the task in the draft; nothing is sent). A permission block shows the project's **permission maximum** with **Change…** (Project settings); an authorization block shows the project's **authorization rules** with a link to them. |
+| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. A set asked in a task thread names the task (its objective opens the thread) and the brain it is from: *Task Ship the importer · task from Atlas*. | Answer it on the card, or **Open conversation**. An authorization request takes one click (see [Deciding authorization requests](#deciding-authorization-requests)). Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
 | **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. The card says what the agent leaves behind: its open tasks (up to three by name, each a link to its thread, the rest counted), for a brain those it delegated and whose results it reviews too (**delegated · waiting for its review**), and the mail queued for it: exactly, or **at least** so many when the inbox could not count it all, and never "no mail" when it could not count any. | **Open terminal** shows the session. **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 
@@ -144,6 +144,41 @@ at once, as **Find last conversations** does; nothing launches until you choose 
   last conversation and the account whose folder holds it at once, as its **Find last conversations** does; its card
   then says whether that account reaches the conversation there before anything launches. Check them before you
   launch: the newest conversation found is the one it resumes.
+
+### Deciding authorization requests
+
+[Authorization requests](authorization-rules.md#authorization-requests) are the decisions you make most often, so each
+takes one step:
+
+- **Approve** and **Deny** send the decision at once. **Reply in words…** opens a field with its own **Send**, for an
+  answer such as "Yes, after the release tag".
+- **Approve and always allow in <Project>** (for a merge, push, pull request or deploy) sends the approval, then adds
+  a rule that allows the action from then on, saved against the revision of the rules it has just read (see
+  [Rules from the card](authorization-rules.md#rules-from-the-card)). A merge is allowed only when its CI checks are
+  green and the assigning brain accepted the result; widen it in the rules if you want. A line at the top of the view
+  says **Rule added**, with **Undo** (puts the rules back as they were, unless they changed since) and **Edit rules**.
+  When a rule already allows the action, or you changed the rule for it meanwhile, nothing is added and the line says so.
+- **Approve and add a rule…** (for another action) sends the approval, then opens the project's rules with a custom
+  rule in the request's words, ready for you to check and save (a request too long for a rule is shown whole beside it).
+- A muted line on each request says why it came, as the project's rules stood when it arrived: *No rule for merges in
+  Alpha*, *Rule: Ask first*, or *A rule allows this when CI is green; Forge asked anyway*.
+- When two or more open requests of a project are about the same action, they are listed together under
+  **3 merge requests · Approve all**, the requests loaded with **Show more** included. Approve all approves each one on
+  its own, in order, so each is its own decision in its thread and on its task's timeline; one that was closed or
+  answered meanwhile is reported at the top. It approves exactly the requests it shows: when they change (one answered
+  elsewhere, a new one), it is a new bar, which needs a new click. A request decided on its own card leaves the bar at
+  once, and while Approve all runs, the cards of its requests decide nothing.
+- A project without rules says so under its name: *Alpha asks you for every merge, push and PR · Set up rules*.
+
+### Keyboard
+
+Needs you is a queue: **j** and **k** move to the next and previous card, **a** and **d** approve or deny the focused
+authorization request, and **o** opens the focused card's thread. A key held down repeats **j** and **k** only, so it
+never decides the card the focus moved on to. When a card is resolved the focus moves on to the next one (or the one
+before it when it was the last), if it was still on that card: a decision that lands while you type elsewhere leaves
+the focus where you type. A focused card that leaves the view hands the focus to the card in its place, unless you were
+typing in it: then the focus goes to the view itself, where no key decides anything until **j** or **k** picks a card.
+The keys do nothing while you type in a field or a sheet is open.
 
 An item leaves the view as soon as it is resolved: the task is accepted again or revised, the set is answered or
 closed, an agent that was not listening has a `wait` in flight again, its mail is read or withdrawn, or it goes
@@ -292,27 +327,33 @@ Human UI (Human only; agents get 403):
     "settings": { "disconnectedAfterMs": 21600000, "stalledAfterMs": 600000 },
     "hosts": [ { "kind": "host", "id": "host:<host id>:unreachable:<ms>", "since": 0, "host": { "id": "…", "label": "Build Mac" },
       "problem": { "kind": "unreachable", "message": "The SSH connection timed out." } } ],
-    "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "moreQuestions": 0,
+    "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "moreQuestions": 0, "rules": { "revision": 0, "count": 0 },
       "running": { "tasks": 2, "paused": 0, "brains": 1, "workers": 2,
         "checkpoint": { "taskId": "…", "channelId": "…", "workerName": "Forge", "objective": "…", "nextAction": "…", "savedAt": 0,
           "stale": false } },
       "items": [
-        { "kind": "blocked", "id": "blocked:<task id>:<block revision>", "since": 0, "needed": "…",
+        { "kind": "blocked", "id": "blocked:<task id>:<block revision>", "since": 0, "needed": "…", "reason": "permission",
           "task": { "id": "…", "channelId": "…", "objective": "…", "revision": 5 },
           "worker": { "id": "…", "name": "Forge" }, "brain": { "id": "…", "name": "Atlas" } },
-        { "kind": "question", "id": "question:<message id>", "since": 0, "message": { "…": "the set's message" } },
+        { "kind": "question", "id": "question:<message id>", "since": 0, "message": { "…": "the set's message" },
+          "task": { "id": "…", "channelId": "…", "objective": "Ship the importer", "brain": { "id": "…", "name": "Atlas" } } },
         { "kind": "stalled", "id": "stalled:<agent id>:<stalled since ms>", "since": 0, "agent": { "…": "…" }, "queued": 2,
           "session": { "name": "hm-alpha-atlas", "host": null, "createdAt": 0 } },
         { "kind": "disconnected", "id": "disconnected:<agent id>:<last seen ms>", "since": 0, "agent": { "…": "…" },
           "session": { "name": "hm-alpha-quill", "host": null, "createdAt": 0 } } ] } ] }
   ```
 
-  A `stalled` item's `since` is when the server marked the agent stalled, `queued` how many messages wait for it, and
+  A `blocked` item's `reason` is the block's reason when the worker named one (`authorization`, `permission`,
+  `environment`, `decision`, `other`). A `question` item's `task` is the task whose thread the set was asked in, with
+  its objective and the brain that assigned it; absent for a set asked elsewhere. A project's `rules` are its
+  authorization rules in brief: their revision and how many there are (0 when none, so every merge, push and PR comes
+  to you). A `stalled` item's `since` is when the server marked the agent stalled, `queued` how many messages wait for it, and
   `session` the session matched as a disconnected agent's is (below), or null when none is known.
   `count` is every project's items and unlisted questions, plus the hosts. `revision` changes whenever anything the
   view shows changes (a host's message, a project's name, a session's host as much as an item that comes or goes), and
   whenever the set of open question sets changes; never with time alone. A new server starts a new series.
-- More question sets of a project: `GET /api/ui/questions?project=<slug>&afterSeq=<seq of the last listed set>`.
+- More question sets of a project: `GET /api/ui/questions?project=<slug>&afterSeq=<seq of the last listed set>`. Each
+  item has the same `task` as a `question` item.
 - `PUT /api/ui/needs-you/settings` with `{ "disconnectedAfterMs": 43200000 }`, `{ "stalledAfterMs": 1800000 }` or both
   sets those thresholds; the other keeps its value. Only the choices above are accepted (400 otherwise, also for an
   empty body). The answer is `{settings}`, both thresholds.
@@ -343,7 +384,8 @@ See [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 
-- `src/server/needs-you.test.ts`: blocked tasks with their reason and a stable id per block, question sets and their
+- `src/server/needs-you.test.ts`: blocked tasks with their reason (the worker's words and the block reason) and a
+  stable id per block, the task a question set was asked in, each project's rules in brief, question sets and their
   count beyond the inline limit, agents not listening (the threshold and its settings, the queued count and the
   revision it moves, the session and a replacement made under its name, a host's clock, the notice, a new item per
   stall, mail behind a full window of chatter through an hour of heartbeats and a snapshot, and leaving when listening
@@ -365,9 +407,18 @@ See [Storage, backup and restore](storage-and-backup.md).
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
   looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
-  a snapshot fetch, and live updates.
+  a snapshot fetch, and live updates; the keyboard queue (j, k, a, d, o, the focus handed on when a card is resolved or
+  leaves), Approve all (one decision per request), a blocked card's reason, fix, reply to its worker and Ask <brain>,
+  a block without words, the project without rules, and Approve and always allow with its notice kept at the top; a
+  held key that decides one request only, a decision landing while Human types elsewhere and a field that leaves the
+  view, Approve all bound to the requests it shows and never deciding a request a card decides, and requests loaded
+  with Show more under the same bar and keys while the list moves.
+- `web/question-card.test.tsx`: one-click Approve and Deny, Reply in words, why a request came, Approve and always
+  allow (the rule saved against the revision read, Undo, a rule that already allows, Undo refused after a later change,
+  asking running agents to reread) and Approve and add a rule.
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there), its live count, both
-  thresholds, a hive with no project, and accessibility checks.
+  thresholds, a hive with no project, the keyboard queue and one-click decisions on authorization requests, and
+  accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns
   what waits, each new item once, what waited before the sessions and hosts were known, resolved ones withdrawn, a cut
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding),

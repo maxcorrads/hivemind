@@ -10,6 +10,7 @@ import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
 import { needsYouSettingsSchema } from "../shared/needs-you.ts";
+import { rereadRequestSchema } from "../shared/authorization.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
@@ -61,6 +62,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
+  if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules\/reread$/.test(path) && method === "POST") return rereadRequestSchema;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;

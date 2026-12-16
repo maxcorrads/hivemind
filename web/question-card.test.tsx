@@ -8,11 +8,12 @@ import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
-import { deleteRows, markInboxRead } from "../src/server/test-fixtures.ts";
+import { deleteRows, listRows, markInboxRead } from "../src/server/test-fixtures.ts";
 import type { AskHumanInput, QuestionChoice } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { Msg } from "./Msg.tsx";
-import { QuestionAnswerCard, QuestionCard, draftChoice, draftReady } from "./QuestionCard.tsx";
+import { QuestionAnswerCard, QuestionCard, draftChoice, draftReady, submitLabel } from "./QuestionCard.tsx";
+import { SupervisionContext, type RuleNotice, type RulePrefill, type Supervision } from "./RuleShortcuts.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -31,7 +32,7 @@ const scope = { question: "Which parts ship in the first release?", header: "Sco
   { label: "Export", description: "CSV export" }] };
 
 /** A hive with a brain that asked, and the set's message as Human reads it, mounted in a real message row. */
-async function fixture(t: TestContext, input: AskHumanInput = { questions: [database, scope] }) {
+async function fixture(t: TestContext, input: AskHumanInput = { questions: [database, scope] }, opened: Array<[string, RulePrefill | undefined]> | null = null) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "question-card-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
@@ -48,7 +49,11 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
-  const render = (m: Message) => act(async () => root.render(<Msg m={m} replies={0} status={null} />));
+  // With `opened`, the card is inside the app's supervision: it knows the channel's project and opens its rules sheet.
+  const supervision: Supervision = { projectOf: () => { const project = hive.projects.listProjects()[0]!; return { id: project.id, name: project.name }; },
+    openRules: (project, prefill) => { opened?.push([project.id, prefill]); } };
+  const render = (m: Message) => act(async () => root.render(opened ? <SupervisionContext.Provider value={supervision}>
+    <Msg m={m} replies={0} status={null} /></SupervisionContext.Provider> : <Msg m={m} replies={0} status={null} />));
   await render(read());
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const groups = () => Array.from(host.querySelectorAll("fieldset.question"));
@@ -73,6 +78,13 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
     });
   };
   const submitButton = () => host.querySelector("button[type=submit]") as unknown as HTMLButtonElement | null;
+  const button = (label: string) => Array.from(host.querySelectorAll("button")).find(item => item.textContent === label) as unknown as HTMLButtonElement | undefined;
+  const press = async (label: string) => {
+    const found = button(label);
+    assert.ok(found, label);
+    await act(async () => found.click());
+    await settle();
+  };
   const submit = async () => {
     await act(async () => { host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
     await settle();
@@ -81,8 +93,20 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
     .filter(row => (row.querySelector("input") as unknown as HTMLInputElement).checked).map(row => row.querySelector("strong")!.textContent);
   const session = hive.delivery.openInboxSession(brain.agent, crypto.randomUUID());
   const wait = () => hive.delivery.wait(brain.agent, 1, undefined, { sessionId: session, compact: true });
-  return { hive, human, brain, asked, read, host, render, settle, group, control, tick, text, write, submit, submitButton, checked, wait, requests };
+  return { hive, human, brain, asked, read, host, root, render, settle, group, control, tick, text, write, submit, submitButton, checked, wait, requests,
+    button, press };
 }
+
+test("with one question, Submit names the choice it sends; with several it says Submit answers", () => {
+  const one = [{ ...database, multiSelect: false }], many = [{ ...scope, multiSelect: true }];
+  assert.equal(submitLabel(one, [{ selected: [], other: false, text: "" }]), "Submit answer");
+  assert.equal(submitLabel(one, [{ selected: ["SQLite"], other: false, text: "" }]), "Submit: SQLite");
+  assert.equal(submitLabel(one, [{ selected: [], other: true, text: "Staging's" }]), "Submit: your answer");
+  assert.equal(submitLabel(many, [{ selected: ["Sign-in", "Export"], other: true, text: "Audit" }]), "Submit: Sign-in, Export and your answer");
+  assert.equal(submitLabel(one, [{ selected: ["x".repeat(80)], other: false, text: "" }]), `Submit: ${"x".repeat(47)}…`, "a long label is cut");
+  assert.equal(submitLabel([...one, ...many], [{ selected: ["SQLite"], other: false, text: "" }, { selected: ["Export"], other: false, text: "" }]),
+    "Submit answers");
+});
 
 test("a draft is an answer once it has an option or a written answer", () => {
   assert.equal(draftReady({ selected: [], other: false, text: "" }), false);
@@ -183,6 +207,7 @@ test("a set answered elsewhere shows the server's reason with the answer that wa
   assert.equal(f.submitButton()!.textContent, "Submit answer");
   assert.match(f.host.textContent!, /Choose an option or write an answer\./);
   await f.tick("Database", "SQLite");
+  assert.equal(f.submitButton()!.textContent, "Submit: SQLite", "once an option is picked, Submit names it");
   // Another window answers first.
   f.hive.questions.answer(f.human, f.asked.id, { answers: [{ selected: ["PostgreSQL"] }] });
   await f.submit();
@@ -259,22 +284,27 @@ test("the answer in the thread lists each header with its choices, and agent tex
   assert.match(card, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
-test("an authorization request reads as one on its card: Approve, Deny or words, and then the decision", async t => {
+test("an authorization request takes one click: Approve or Deny send at once, and the card shows the decision", async t => {
   const f = await fixture(t, { authorization: { action: "deploy_non_production", request: "Deploy the importer to staging" } });
   const card = f.host.querySelector("section.question-card")!;
   assert.equal(card.getAttribute("aria-label"), `Authorization request from ${f.brain.agent.name}`);
   assert.match(card.querySelector(".tone-chip")!.textContent!, /Needs your decision/);
   assert.match(card.querySelector(".card-note")!.textContent!, /Authorization request/);
-  assert.equal(f.group("Authorize").querySelector("legend")!.textContent,
-    "AuthorizeDeploy to a non-production environment: Deploy the importer to stagingChoose one");
+  assert.equal(card.querySelector(".authorization-request")!.textContent, "AuthorizeDeploy to a non-production environment: Deploy the importer to staging");
   // The agent's words are isolated from Hivemind's label, so right-to-left text in them cannot reorder it.
-  assert.equal(f.group("Authorize").querySelector("legend bdi")!.textContent, "Deploy the importer to staging");
-  assert.equal(f.submitButton()!.textContent, "Submit decision");
-  assert.match(f.host.textContent!, /Approve, deny, or write an answer\./);
-  await f.tick("Authorize", "Deny");
-  await f.submit();
-  assert.equal(f.requests.at(-1), `POST /api/ui/questions/${f.asked.id}/answer`);
+  assert.equal(card.querySelector(".authorization-request bdi")!.textContent, "Deploy the importer to staging");
+  // Why it came: the project had no rule for deploys when it arrived.
+  assert.equal(card.querySelector(".authorization-why")!.textContent, "No rule for deploys");
+  assert.equal(card.querySelectorAll("input").length, 0, "no radio to tick: each decision is one button");
+  assert.deepEqual(Array.from(card.querySelectorAll(".card-actions button")).map(item => item.textContent), ["Approve", "Deny", "Reply in words…"],
+    "outside the app there is no project to add a rule to");
+  assert.match(f.button("Approve")!.className, /btn-primary/);
+  await f.press("Deny");
+  assert.deepEqual(f.requests, [`POST /api/ui/questions/${f.asked.id}/answer`]);
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Deny"] }]);
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
+  assert.equal(f.button("Approve"), undefined, "decided, the card shows the decision only");
+  assert.equal(document.activeElement, f.host.querySelector("section.question-card"), "the focus stays on the card, not the page");
   await f.render(f.read());
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
   const answer = f.hive.messageQueries.getMessageById(f.read().questionSet!.answerMessageId!);
@@ -295,6 +325,219 @@ test("an authorization request reads as one on its card: Approve, Deny or words,
   assert.match(worded, /Other: Yes, after the release tag/);
 });
 
+test("Reply in words opens a field with its own Send: the words go as the answer", async t => {
+  const f = await fixture(t, { authorization: { action: "merge_pull_request", request: "Merge pull request 12 into main" } });
+  await f.press("Reply in words…");
+  const field = f.host.querySelector(".authorization-words input") as unknown as HTMLInputElement;
+  assert.equal(field.getAttribute("aria-label"), `Your answer in words to ${f.brain.agent.name}`);
+  assert.equal(f.button("Send")!.disabled, true, "nothing written, nothing to send");
+  assert.equal(f.button("Reply in words…"), undefined);
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(field, "Yes, after the release tag");
+    field.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  });
+  await f.press("Send");
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: [], other: "Yes, after the release tag" }]);
+  assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Answered in words/);
+});
+
+test("why a request came: the rule for its action when it arrived, kept after the rules change", async t => {
+  const f = await fixture(t, { questions: [database] });
+  const project = f.hive.projects.listProjects()[0]!;
+  const ask = (action: "merge_pull_request" | "push_branch" | "open_pull_request", request: string) => {
+    const asked = f.hive.questions.ask(f.brain.agent, { authorization: { action, request } });
+    return f.hive.messageQueries.loadMessagesByIds([asked.id], f.human.id)[0]!;
+  };
+  const why = async (m: Message) => { await f.render(m); return f.host.querySelector(".authorization-why")?.textContent ?? null; };
+  const none = ask("open_pull_request", "Open the importer pull request");
+  f.hive.authorization.update(f.human, project.id, { expectedRevision: 0, rules: [
+    { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: false },
+    { action: "push_branch", decision: "ask" }] });
+  const allowed = ask("merge_pull_request", "Merge pull request 12"), asked = ask("push_branch", "Push the importer branch");
+  f.hive.authorization.update(f.human, project.id, { expectedRevision: 1, rules: [] });
+  assert.equal(await why(none), "No rule for pull requests");
+  assert.equal(await why(allowed), `A rule allows this when CI is green; ${f.brain.agent.name} asked anyway`);
+  assert.equal(await why(asked), "Rule: Ask first");
+  assert.deepEqual(allowed.questionSet!.ruleState, { revision: 1, decision: "allow", requireCiGreen: true });
+  // Inside the app the card names the project.
+  const opened: Array<[string, RulePrefill | undefined]> = [];
+  const g = await fixture(t, { authorization: { action: "merge_pull_request", request: "Merge 12" } }, opened);
+  assert.equal(g.host.querySelector(".authorization-why")!.textContent, `No rule for merges in ${g.hive.projects.listProjects()[0]!.name}`);
+});
+
+test("Approve and always allow approves, then saves the rule; Undo puts the rules back, and running agents can be asked to reread", async t => {
+  const opened: Array<[string, RulePrefill | undefined]> = [];
+  const f = await fixture(t, { authorization: { action: "merge_pull_request", request: "Merge pull request 12 into main" } }, opened);
+  const project = f.hive.projects.listProjects()[0]!;
+  f.hive.authorization.update(f.human, project.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "allow" }] });
+  await f.press(`Approve and always allow in ${project.name}`);
+  assert.deepEqual(f.requests, [`POST /api/ui/questions/${f.asked.id}/answer`, `GET /api/ui/projects/${project.id}/authorization-rules`,
+    `PUT /api/ui/projects/${project.id}/authorization-rules`], "the approval first, then the rule, by the project's id");
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Approve"] }]);
+  const saved = f.hive.authorization.get(project.id);
+  assert.equal(saved.revision, 2, "saved against the revision it read");
+  assert.deepEqual(saved.rules, [{ action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: true },
+    { action: "push_branch", decision: "allow" }], "a merge is allowed only when CI is green and the brain accepted; other rules stay");
+  const notice = () => f.host.querySelector(".rule-notice")!;
+  assert.match(notice().textContent!, new RegExp(`^Rule added in ${project.name}: merges allowed when CI is green and the brain accepted the result · Undo · Edit rules`));
+  // The brain that asked runs on orders read before the change.
+  assert.match(notice().querySelector(".reread-prompt")!.textContent!, /^1 running agent holds an older revision · Ask them to reread/);
+  await f.press("Ask them to reread");
+  assert.ok(notice().textContent!.includes(`Asked ${f.brain.agent.name} in #general to reread their orders.`));
+  const reread = f.hive.messageQueries.getMessageById(String(listRows(f.hive, "messages", { where: { event_type: "action_required" } }).at(-1)!.id));
+  assert.deepEqual(reread.recipientIds, [f.brain.agent.id]);
+  assert.match(reread.body, /authorization rules of acme: they are now at revision 2\. Reread your standing orders/);
+
+  await f.press("Edit rules");
+  assert.deepEqual(opened, [[project.id, undefined]]);
+  // The brain rereads: it now follows the rule that allows merges.
+  f.hive.authorization.recordRead(f.hive.identity.getAgent(f.brain.agent.id), 2);
+  await f.press("Undo");
+  assert.deepEqual(f.hive.authorization.get(project.id).rules, [{ action: "push_branch", decision: "allow" }], "back as they were");
+  assert.match(notice().textContent!, /^Rule removed: the rules in acme are back as they were/);
+  // Undo is a change too: the brain still holds the rule Undo took back, so the offer comes again, for the new revision.
+  assert.match(notice().querySelector(".reread-prompt")!.textContent!, /^1 running agent holds revision 2 · Ask them to reread/);
+  await f.press("Ask them to reread");
+  const again = f.hive.messageQueries.getMessageById(String(listRows(f.hive, "messages", { where: { event_type: "action_required" } }).at(-1)!.id));
+  assert.notEqual(again.id, reread.id);
+  assert.match(again.body, /they are now at revision 3\. Reread your standing orders/);
+});
+
+/** Routes the card's requests through `around`, which may change the hive before or after the server answers. */
+function intercept(t: TestContext, around: (url: string, init: RequestInit | undefined, go: () => Promise<Response>) => Promise<Response>) {
+  const routed = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (url: string, init?: RequestInit) => around(url, init, () => routed(url, init)));
+}
+const isRulesSave = (url: string, init?: RequestInit) => init?.method === "PUT" && url.endsWith("/authorization-rules");
+
+test("a save that crossed another is retried only while the rule for its action is unchanged: a newer Ask first stands", async t => {
+  const f = await fixture(t, { authorization: { action: "push_branch", request: "Push the importer branch" } }, []);
+  const project = f.hive.projects.listProjects()[0]!;
+  let crossed = false;
+  intercept(t, (url, init, go) => {
+    // Human sets pushes to Ask first in another window, between the shortcut's read and its save.
+    if (isRulesSave(url, init) && !crossed) {
+      crossed = true;
+      f.hive.authorization.update(f.human, project.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "ask" }] });
+    }
+    return go();
+  });
+  await f.press("Approve and always allow in acme");
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Approve"] }], "the approval went through");
+  const rules = f.hive.authorization.get(project.id);
+  assert.deepEqual([rules.revision, rules.rules], [1, [{ action: "push_branch", decision: "ask" }]], "the newer decision is not replaced");
+  assert.match(f.host.querySelector(".rule-notice")!.textContent!, /^Approved, but no rule was added: the rule for pushes in acme changed while this one was saved, and the\s+newer decision stands \(pushes ask first\)/);
+  assert.equal(f.button("Undo"), undefined, "nothing to undo");
+
+  // A crossing change to another action is no reason to give up: the retry saves the rule beside it.
+  const g = await fixture(t, { authorization: { action: "deploy_non_production", request: "Deploy to staging" } }, []);
+  const other = g.hive.projects.listProjects()[0]!;
+  let once = false;
+  intercept(t, (url, init, go) => {
+    if (isRulesSave(url, init) && !once) {
+      once = true;
+      g.hive.authorization.update(g.human, other.id, { expectedRevision: 0, rules: [{ action: "merge_pull_request", decision: "ask" }] });
+    }
+    return go();
+  });
+  await g.press("Approve and always allow in acme");
+  assert.deepEqual(g.hive.authorization.get(other.id).rules, [{ action: "merge_pull_request", decision: "ask" },
+    { action: "deploy_non_production", decision: "allow" }]);
+  assert.match(g.host.querySelector(".rule-notice")!.textContent!, /^Rule added in acme: deploys allowed · Undo/);
+});
+
+test("a save whose answer was lost is checked against the rules: saved, not saved, or not known", async t => {
+  // Committed, then the answer was lost: the rules say it was saved, so it is, with Undo.
+  const f = await fixture(t, { authorization: { action: "merge_pull_request", request: "Merge pull request 12" } }, []);
+  const project = f.hive.projects.listProjects()[0]!;
+  intercept(t, async (url, init, go) => {
+    const response = await go();
+    if (isRulesSave(url, init)) throw new TypeError("Load failed");
+    return response;
+  });
+  await f.press("Approve and always allow in acme");
+  assert.equal(f.hive.authorization.get(project.id).revision, 1);
+  assert.match(f.host.querySelector(".rule-notice")!.textContent!, /^Rule added in acme: merges allowed when CI is green and the brain accepted the result · Undo/);
+
+  // A server error before anything was saved: the rules are still at the revision read, so it says it was not saved.
+  const g = await fixture(t, { authorization: { action: "push_branch", request: "Push it" } }, []);
+  intercept(t, (url, init, go) => isRulesSave(url, init) ? Promise.resolve(Response.json({ error: "Database is locked" }, { status: 500 })) : go());
+  await g.press("Approve and always allow in acme");
+  assert.equal(g.hive.authorization.get(g.hive.projects.listProjects()[0]!.id).revision, 0);
+  assert.match(g.host.querySelector(".rule-notice")!.textContent!, /^Approved, but the rule was not saved · Database is locked/);
+
+  // Lost, and another change came right after it: Hivemind cannot tell, and says so instead of claiming either.
+  const h = await fixture(t, { authorization: { action: "open_pull_request", request: "Open the PR" } }, []);
+  const third = h.hive.projects.listProjects()[0]!;
+  intercept(t, async (url, init, go) => {
+    const response = await go();
+    if (!isRulesSave(url, init)) return response;
+    h.hive.authorization.update(h.human, third.id, { expectedRevision: 1, rules: [] });
+    throw new TypeError("Load failed");
+  });
+  await h.press("Approve and always allow in acme");
+  assert.match(h.host.querySelector(".rule-notice")!.textContent!, /^Approved, but Hivemind could not confirm the rule was saved \(Load failed\): check the rules in acme/);
+});
+
+test("a rule shortcut's line goes where the view keeps it, even when the card left before the rule was saved", async t => {
+  const kept: RuleNotice[] = [];
+  const f = await fixture(t, { authorization: { action: "push_branch", request: "Push the importer branch" } }, []);
+  const project = f.hive.projects.listProjects()[0]!;
+  // The view takes the lines (as For you does), and the card leaves while the rule is being saved (Unread drops it).
+  const supervision: Supervision = { projectOf: () => ({ id: project.id, name: project.name }), openRules: () => {},
+    onRuleChange: notice => { kept.push(notice); } };
+  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><Msg m={f.read()} replies={0} status={null} /></SupervisionContext.Provider>));
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  intercept(t, async (url, init, go) => {
+    if (isRulesSave(url, init)) await held;
+    return go();
+  });
+  await f.press("Approve and always allow in acme");
+  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><p>Nothing unread</p></SupervisionContext.Provider>));
+  release();
+  await f.settle(); await f.settle();
+  assert.deepEqual(kept.map(notice => notice.state), ["added"]);
+  assert.equal(f.hive.authorization.get(project.id).revision, 1);
+});
+
+test("Approve and always allow keeps a rule that already allows the action, and Undo never overwrites a later change", async t => {
+  const opened: Array<[string, RulePrefill | undefined]> = [];
+  const f = await fixture(t, { authorization: { action: "push_branch", request: "Push the importer branch" } }, opened);
+  const project = f.hive.projects.listProjects()[0]!;
+  // Allowed after the request came: nothing to add.
+  f.hive.authorization.update(f.human, project.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "allow" }] });
+  await f.press(`Approve and always allow in ${project.name}`);
+  assert.equal(f.hive.authorization.get(project.id).revision, 1, "nothing saved");
+  assert.match(f.host.querySelector(".rule-notice")!.textContent!, /^A rule already allows this in acme, so none was added/);
+
+  const g = await fixture(t, { authorization: { action: "deploy_non_production", request: "Deploy to staging" } }, opened);
+  const project2 = g.hive.projects.listProjects()[0]!;
+  await g.press(`Approve and always allow in ${project2.name}`);
+  g.hive.authorization.update(g.human, project2.id, { expectedRevision: 1, rules: [] });
+  await g.press("Undo");
+  assert.match(g.host.querySelector(".rule-notice [role=alert]")!.textContent!, /The rules changed since this rule was added, so nothing was undone/);
+  assert.deepEqual(g.hive.authorization.get(project2.id).rules, [], "the later change stands");
+});
+
+test("for another action, Approve and add a rule approves, then opens the rules sheet with the request drafted as a rule", async t => {
+  const opened: Array<[string, RulePrefill | undefined]> = [];
+  const request = `Run the staging database migrations ${"x".repeat(300)}`;
+  const f = await fixture(t, { authorization: { action: "other", request } }, opened);
+  assert.equal(f.host.querySelector(".authorization-why"), null, "no catalog rule speaks for another action");
+  assert.equal(f.button(`Approve and always allow in acme`), undefined);
+  await f.press("Approve and add a rule…");
+  assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Approve"] }]);
+  const project = f.hive.projects.listProjects()[0]!;
+  assert.deepEqual(opened, [[project.id, { rule: { action: "custom", decision: "allow", text: request.slice(0, 240).trim() }, cutFrom: request }]],
+    "the request's words, cut to a custom rule's length, with the whole request so the sheet can show what was cut");
+  // A request that fits a rule is drafted whole, with nothing to check.
+  const g = await fixture(t, { authorization: { action: "other", request: "Run the staging database migrations" } }, opened);
+  await g.press("Approve and add a rule…");
+  assert.deepEqual(opened.at(-1), [g.hive.projects.listProjects()[0]!.id, { rule: { action: "custom", decision: "allow",
+    text: "Run the staging database migrations" } }]);
+});
+
 test("a closed authorization request says its task may have moved on", () => {
   const closed = (authorization?: { action: "push_branch"; request: string }) => renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c",
     threadId: null, authorId: "a", authorName: "Forge", authorRole: "worker", body: "", kind: "chat", control: null, mentions: [], createdAt: 1,
@@ -303,4 +546,20 @@ test("a closed authorization request says its task may have moved on", () => {
   assert.match(closed({ action: "push_branch", request: "Push it" }),
     /Forge can no longer receive an answer here: it left the hive or this conversation, or its task went to another agent or was cancelled\./);
   assert.match(closed(), /it left the hive or this conversation\.</);
+});
+
+test("asking running agents to reread again after a lost answer sends one message", async t => {
+  const f = await fixture(t, { authorization: { action: "push_branch", request: "Push the importer branch" } }, []);
+  await f.press("Approve and always allow in acme");
+  let lose = true;
+  intercept(t, async (url, init, go) => {
+    const response = await go();
+    if (lose && url.endsWith("/authorization-rules/reread")) { lose = false; throw new TypeError("Load failed"); }
+    return response;
+  });
+  await f.press("Ask them to reread");
+  assert.match(f.host.querySelector(".reread-prompt [role=alert]")!.textContent!, /Could not ask them: Load failed/);
+  await f.press("Ask them to reread");
+  assert.ok(f.host.querySelector(".reread-prompt")!.textContent!.startsWith(`Asked ${f.brain.agent.name} in #general`));
+  assert.equal(listRows(f.hive, "messages", { where: { event_type: "action_required" } }).length, 1, "one message");
 });

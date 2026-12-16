@@ -1,16 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { validated } from "../../shared/api-contract.ts";
-import { authorizationOutcome, authorizationQuestion, type AuthorizationRequest } from "../../shared/authorization.ts";
+import {
+  authorizationOutcome, authorizationQuestion, isCatalogAction, ruleStateFor, type AuthorizationRequest, type AuthorizationRuleState,
+} from "../../shared/authorization.ts";
 import {
   QUESTION_LIMITS, answerBody, answerQuestionsSchema, askHumanSchema, questionBody, resolveAnswers,
   type AskHumanResult, type OpenQuestionsPage, type Question, type QuestionAnswerView, type QuestionChoice,
-  type QuestionSetView, type QuestionStatus,
+  type QuestionSetView, type QuestionStatus, type QuestionTask,
 } from "../../shared/questions.ts";
 import { HiveError, HUMAN_ID, agentLabel, type Agent, type Message } from "../../shared/types.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { ReadState } from "../read-state.ts";
 import type { TaskStore } from "../tasks.ts";
+import type { AuthorizationRuleService } from "./authorization.ts";
 import { channelLabel, type ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
@@ -26,6 +29,8 @@ export type QuestionServiceDeps = Core & {
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly readState: Pick<ReadState, "markMessages">;
+  /** The project's rules when an authorization request arrives: why it came (docs/authorization-rules.md). */
+  readonly authorization: Pick<AuthorizationRuleService, "snapshot">;
 };
 
 type SetRow = {
@@ -34,7 +39,7 @@ type SetRow = {
   /** The action an authorization request names (`{action, request}`); null for any other set. */
   authorization: string | null;
 };
-type ViewRow = SetRow & { seq: number; gone: number };
+type ViewRow = SetRow & { seq: number; gone: number; rule_state: string | null };
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
 
 /** A task is over for its authorization requests once it is cancelled, or its worker rejected it. */
@@ -70,7 +75,8 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   const views = new Map<string, QuestionViews>();
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
-  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq,
+  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization,
+      q.rule_state, m.seq,
       CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
       LEFT JOIN agents a ON a.id = q.asker_id
@@ -81,11 +87,12 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
     const questions = JSON.parse(row.questions) as Question[];
     const answers = row.answer === null ? undefined : JSON.parse(row.answer) as QuestionChoice[];
     const authorization = row.authorization === null ? undefined : JSON.parse(row.authorization) as AuthorizationRequest;
+    const ruleState = row.rule_state === null ? undefined : JSON.parse(row.rule_state) as AuthorizationRuleState;
     if (wanted.has(row.message_id)) {
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
       views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status, questions,
         ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}),
-        ...(authorization ? { authorization } : {}) } });
+        ...(authorization ? { authorization } : {}), ...(ruleState ? { ruleState } : {}) } });
     }
     if (answers && row.answer_message_id && wanted.has(row.answer_message_id)) {
       views.set(row.answer_message_id, { ...views.get(row.answer_message_id), questionAnswer: { questionId: row.message_id,
@@ -158,9 +165,12 @@ export class QuestionService {
       this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
         body: questionBody(questions, Boolean(authorization)), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
       if (rootId) this.deps.messages.ensureThread(rootId, channel.id);
-      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at,
-        authorization ? JSON.stringify(authorization) : null);
+      // Why the request came: the project's rule for a catalog action as it stands now, kept with the request.
+      const ruleState = authorization && isCatalogAction(authorization.action)
+        ? ruleStateFor(this.deps.authorization.snapshot(channel.projectId), authorization.action) : null;
+      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization, rule_state)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at,
+        authorization ? JSON.stringify(authorization) : null, ruleState ? JSON.stringify(ruleState) : null);
       const message = this.deps.messageQueries.getMessageById(id);
       this.deps.storage.afterCommit(() => this.deps.messages.publishTaskMessage(message));
       return this.result(id, requestId, false);
@@ -276,6 +286,22 @@ export class QuestionService {
       ORDER BY m.seq LIMIT ?`).all(afterSeq, options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
     const page = rows.slice(0, limit), projects = new Map(page.map(row => [row.id, row.project ?? ""]));
     const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id), actor.id);
-    return { items: messages.map(message => ({ message, project: projects.get(message.id)! })), hasMore: rows.length > limit };
+    const tasks = this.tasksOf(messages.map(message => message.threadId).filter((id): id is string => Boolean(id)));
+    return { items: messages.map(message => {
+      const task = message.threadId ? tasks.get(message.threadId) : undefined;
+      return { message, project: projects.get(message.id)!, ...(task ? { task } : {}) };
+    }), hasMore: rows.length > limit };
+  }
+
+  /** The tasks among thread roots `ids`, with their objective and the brain that assigned them; one statement. */
+  private tasksOf(ids: string[]): Map<string, QuestionTask> {
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`SELECT t.id, t.channel_id AS channelId, json_extract(t.snapshot, '$.contract.objective') AS objective,
+        json_extract(t.snapshot, '$.assignerId') AS brainId, COALESCE(b.name, json_extract(t.snapshot, '$.assignerName')) AS brainName
+      FROM task_records t LEFT JOIN agents b ON b.id = json_extract(t.snapshot, '$.assignerId')
+      WHERE t.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...new Set(ids)])) as
+      { id: string; channelId: string; objective: string; brainId: string; brainName: string }[];
+    return new Map(rows.map(row => [row.id, { id: row.id, channelId: row.channelId, objective: row.objective,
+      brain: { id: row.brainId, name: row.brainName } }]));
   }
 }

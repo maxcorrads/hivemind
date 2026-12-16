@@ -105,7 +105,7 @@ test('cards show job, checkpoint, historical labels, traffic scope, and thread/b
   assert.match(view.host.textContent!, /since server start/);
   assert.match(view.host.textContent!, /4\.0 KB returned across 7 calls/);
   assert.match(view.host.textContent!, /not task-specific/);
-  assert.equal(view.button('Message brain').disabled, true);
+  assert.equal(view.button('Ask Atlas').disabled, true, 'Message brain is Ask <brain>');
   await act(async () => view.button('Open thread').click());
   assert.deepEqual(view.calls.thread, ['task-1']);
 });

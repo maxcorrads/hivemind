@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import type { TaskOverview } from "../src/shared/task-views.ts";
 import { AccountsSheet } from "./AccountsSheet.tsx";
@@ -18,6 +18,7 @@ import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, sav
   type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
+import { SupervisionContext, type RulePrefill, type RuleProject, type Supervision } from "./RuleShortcuts.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
@@ -138,8 +139,28 @@ export function App() {
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
-  /** The id (never the slug, which a new project may take) of the project whose authorization rules are open. */
-  const [rulesProject, setRulesProject] = useState<string | null>(null);
+  /**
+   * The open authorization rules: the project's id (never the slug, which a new project may take), with the rule the
+   * sheet opens with as a draft (a card's "Approve and add a rule…"), held together so a draft never opens in another
+   * project's sheet, and keyed so each opening starts anew. Every opening goes through openRules.
+   */
+  const [rulesSheet, setRulesSheet] = useState<{ projectId: string; key: number; prefill?: RulePrefill } | null>(null);
+  const rulesOpened = useRef(0);
+  const openRules = useCallback((project: RuleProject, prefill?: RulePrefill) => {
+    setRulesSheet({ projectId: project.id, key: ++rulesOpened.current, ...(prefill ? { prefill } : {}) });
+  }, []);
+  // A deleted project takes its sheet and its draft with it.
+  const rulesGone = rulesSheet !== null && Boolean(snap) && !projects.some((p) => p.id === rulesSheet.projectId);
+  useEffect(() => { if (rulesGone) setRulesSheet(null); }, [rulesGone]);
+  // Question cards act on their project's authorization rules (rule shortcuts), in threads and in Needs you. One value
+  // per channel list, so the cards re-render only when what they read changes.
+  const supervision = useMemo<Supervision>(() => ({
+    projectOf: channelId => {
+      const projectId = channels.find(channel => channel.id === channelId)?.projectId;
+      return projects.find(project => project.id === projectId);
+    },
+    openRules,
+  }), [channels, projects, openRules]);
   const [helpOpen, setHelpOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -297,6 +318,7 @@ export function App() {
     threadPane.channel.id === sel.id && threadPane.threadId === threadId);
 
   return (
+    <SupervisionContext.Provider value={supervision}>
     <div className="shell" data-m={screen}>
       {unified ? (
         <TopBar live={live} projectName={projects.find(p => p.slug === railProject)?.name} onSwitcher={() => setSwitcher("all")}
@@ -334,7 +356,8 @@ export function App() {
             onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
             onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
             onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)}
-            onOpenTasks={slug => navigate({ kind: "tasks", project: slug })} />
+            onOpenTasks={slug => navigate({ kind: "tasks", project: slug })}
+            onRules={openRules} onProjectSettings={project => projectSheets.editProject(project)} />
         ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
@@ -461,16 +484,19 @@ export function App() {
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
           projectId={projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? projectSheets.editingProject}
           name={projects.find((p) => p.slug === projectSheets.editingProject)?.name ?? projectSheets.editingProject}
-          revisit={`${templatesProject ?? ""}|${rulesProject ?? ""}`}
+          revisit={`${templatesProject ?? ""}|${rulesSheet?.projectId ?? ""}`}
           onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
-          onAuthorizationRules={() => setRulesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
+          onAuthorizationRules={() => {
+            const project = projects.find((p) => p.slug === projectSheets.editingProject);
+            if (project) openRules(project);
+          }}
           refreshSnap={refreshSnap} setErr={setErr} />
       )}
 
       {/* A deleted project takes its open sheet and unsaved rules with it, even if a new project takes its slug. */}
-      {rulesProject && projects.some((p) => p.id === rulesProject) && (
-        <AuthorizationRulesSheet key={rulesProject} project={projects.find((p) => p.id === rulesProject)!}
-          onClose={() => setRulesProject(null)} />
+      {rulesSheet && !rulesGone && (
+        <AuthorizationRulesSheet key={`${rulesSheet.projectId}:${rulesSheet.key}`} project={projects.find((p) => p.id === rulesSheet.projectId)!}
+          prefill={rulesSheet.prefill} onClose={() => setRulesSheet(null)} />
       )}
 
       {templatesProject && projects.some((p) => p.slug === templatesProject) && (
@@ -518,5 +544,6 @@ export function App() {
       {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} onLaunch={() => openLaunch()} />}
 
     </div>
+    </SupervisionContext.Provider>
   );
 }

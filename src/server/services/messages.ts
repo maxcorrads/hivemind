@@ -145,6 +145,15 @@ export class MessageService implements MessagePoster {
     });
   }
 
+  /** The message `actor` already sent in the channel's project with `requestId`, while its receipt lasts; null otherwise. */
+  sentForRequest(actor: Agent, channelRef: string, requestId: string): Message | null {
+    const channel = this.deps.channels.getChannel(channelRef, actor.projectId);
+    const row = this.db.prepare(`SELECT message_id FROM send_requests
+      WHERE actor_id=? AND project_id=? AND request_id=? AND expires_at>?`)
+      .get(actor.id, channel.projectId, requestId, Date.now()) as { message_id: string } | undefined;
+    return row ? this.deps.messageQueries.getMessageById(String(row.message_id)) : null;
+  }
+
   hasActiveSendRequest(actor: Agent, channelRef: string, requestId: string | undefined): boolean {
     if (!requestId) return false;
     const channel = this.deps.channels.getChannel(channelRef, actor.projectId);

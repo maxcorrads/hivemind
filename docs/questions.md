@@ -98,7 +98,11 @@ the first question; clicking it opens Needs you. The page itself raises no notif
   The last row is **Other** with a text field; writing in it chooses it.
 - The controls are native form controls. Tab moves between questions, the arrow keys move within a single selection,
   Space ticks, and Enter in a text field submits.
-- **Submit** sends every answer at once. It stays off until every question has an option or a written answer.
+- **Submit** sends every answer at once. It stays off until every question has an option or a written answer. With
+  one question, it names the choice it sends once there is one (**Submit: SQLite**); with several, it reads **Submit
+  answers**.
+- An [authorization request](authorization-rules.md#authorization-requests) has no radio buttons: **Approve** and
+  **Deny** send the decision in one click, and **Reply in words…** opens a field with its own **Send**.
 - One question takes one answer when it is a single selection: an option, or the written answer. A multiple selection
   takes any options, with or without a written answer (up to 2 000 characters).
 

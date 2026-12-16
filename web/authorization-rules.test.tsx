@@ -7,7 +7,9 @@ import { Window } from "happy-dom";
 import { act } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
-import { AuthorizationRulesSheet, cleanRule, nextRule } from "./AuthorizationRules.tsx";
+import type { AuthorizationRule } from "../src/shared/authorization.ts";
+import { AuthorizationRulesSheet, cleanRule, nextRule, withPrefill } from "./AuthorizationRules.tsx";
+import type { RulePrefill } from "./RuleShortcuts.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -27,9 +29,10 @@ test("a new row takes the first catalog action without a rule; a saved rule keep
   assert.deepEqual(cleanRule({ action: "custom", decision: "ask", text: "  Rotate keys  " }), { action: "custom", decision: "ask", text: "Rotate keys" });
 });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, prefill?: RulePrefill, before?: (hive: Hive) => void) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "authorization-rules-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
+  before?.(hive);
   const app = createApp(hive);
   const project = hive.projects.listProjects()[0]!;
   const requests: string[] = [];
@@ -42,7 +45,7 @@ async function fixture(t: TestContext) {
   const root = createRoot(host);
   let closed = 0;
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
-  await act(async () => root.render(<AuthorizationRulesSheet project={project} onClose={() => { closed++; }} />));
+  await act(async () => root.render(<AuthorizationRulesSheet project={project} prefill={prefill} onClose={() => { closed++; }} />));
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   await settle();
   const button = (label: string) => Array.from(host.querySelectorAll("button"))
@@ -141,4 +144,58 @@ test("the sheet reads and saves by the project's id: a draft never reaches a new
   assert.equal(f.requests.at(-1), `PUT /api/ui/projects/${f.project.id}/authorization-rules`);
   assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /Project not found/);
   assert.deepEqual(f.hive.authorization.get(replacement.id), { projectId: replacement.id, revision: 0, updatedAt: null, rules: [] });
+});
+
+test("a drafted rule takes the place of its action's rule, and a custom one is not added twice", () => {
+  const push: AuthorizationRule = { action: "push_branch", decision: "ask" };
+  const custom: AuthorizationRule = { action: "custom", decision: "ask", text: "Rotate the staging key" };
+  assert.deepEqual(withPrefill([push, custom], undefined), [push, custom]);
+  assert.deepEqual(withPrefill([push], { action: "push_branch", decision: "allow" }), [{ action: "push_branch", decision: "allow" }]);
+  assert.deepEqual(withPrefill([push, custom], { action: "custom", decision: "allow", text: "rotate the staging key " }),
+    [push, { action: "custom", decision: "allow", text: "rotate the staging key " }]);
+  assert.deepEqual(withPrefill([push], { action: "custom", decision: "allow", text: "Run the migrations" }),
+    [push, { action: "custom", decision: "allow", text: "Run the migrations" }]);
+});
+
+test("opened from a request, the sheet shows the rule drafted, and after a save offers to ask running agents to reread", async t => {
+  let agents: string[] = [];
+  const f = await fixture(t, { rule: { action: "custom", decision: "allow", text: "Run the staging database migrations" } }, hive => {
+    agents = [hive.identity.join({ role: "brain" }).agent.name, hive.identity.join({ role: "worker", seniority: "mid" }).agent.name];
+  });
+  assert.equal(f.host.querySelectorAll(".authorization-rule").length, 1, "the drafted rule is there, not saved yet");
+  assert.equal((f.row(0).querySelector('input:not([type])') as unknown as HTMLInputElement).value, "Run the staging database migrations");
+  assert.match(f.host.querySelector("[role=status]")!.textContent!, /The rule from the request is added below\. Check it, then save the rules\./);
+  assert.equal(f.hive.authorization.get(f.project.id).revision, 0);
+  await f.submit();
+  assert.deepEqual(f.hive.authorization.get(f.project.id).rules, [{ action: "custom", decision: "allow", text: "Run the staging database migrations" }]);
+  // The agents joined before the save: both hold older rules.
+  const prompt = () => f.host.querySelector(".reread-prompt");
+  assert.match(prompt()!.textContent!, /^2 running agents hold older revisions · Ask them to reread$/);
+  await f.click("Ask them to reread");
+  const sorted = [...agents].sort((a, b) => a.localeCompare(b));
+  assert.equal(prompt()!.textContent, `Asked ${sorted[0]} and ${sorted[1]} in #general to reread their orders.`);
+  assert.ok(f.requests.includes(`POST /api/ui/projects/${f.project.id}/authorization-rules/reread`));
+});
+
+test("a rule cut from a longer request shows the whole request, and is saved only once Human checked the shorter words", async t => {
+  const request = `Run the migrations once, ${"on the staging database with the release tag, ".repeat(5)}only on staging, never production`;
+  const cut = Array.from(request).slice(0, 240).join("").trim();
+  const f = await fixture(t, { rule: { action: "custom", decision: "allow", text: cut }, cutFrom: request });
+  const note = () => f.row(0).querySelector(".authorization-cut");
+  assert.ok(note(), "the row says the rule was cut");
+  assert.equal(note()!.querySelector("blockquote")!.textContent, request, "with the whole request");
+  assert.match(f.host.querySelector("[role=status]")!.textContent!, /cut to fit a rule\. Check that it does not allow more than the request/);
+  const save = () => f.button("Save rules")!;
+  assert.equal(save().disabled, true, "not saved before Human checked it");
+  await f.submit();
+  assert.equal(f.hive.authorization.get(f.project.id).revision, 0);
+  await f.tick(0, "I checked the shorter rule: it allows no more than the request");
+  assert.equal(save().disabled, false);
+  await f.tick(0, "I checked the shorter rule: it allows no more than the request");
+  assert.equal(save().disabled, true, "unticked, it waits again");
+  // Writing the rule in other words is checking it.
+  await f.type(0, "Run the migrations once, on staging only");
+  assert.equal(save().disabled, false);
+  await f.submit();
+  assert.deepEqual(f.hive.authorization.get(f.project.id).rules, [{ action: "custom", decision: "allow", text: "Run the migrations once, on staging only" }]);
 });
