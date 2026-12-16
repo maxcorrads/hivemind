@@ -55,19 +55,19 @@ test("sidebar rows number only For you, dot other unread messages, and a muted c
   const row = (name: string) => sidebar.locator(".nav").filter({ has: page.getByRole("button", { name: new RegExp(`^# ${name}`) }) });
 
   await expect(row("general")).toHaveClass(/\bunread\b/);
-  await expect(sidebar.getByRole("button", { name: "Jump to the latest message for you in general (1 for you)" })).toHaveText("1");
+  await expect(sidebar.getByRole("button", { name: "1 for you in general: jump to the latest message for you" })).toHaveText("1");
   await expect(row("build")).toHaveClass(/\bunread\b/);
-  const dot = sidebar.getByRole("button", { name: "Jump to last unread message in build (2 unread)" });
+  const dot = sidebar.getByRole("button", { name: "2 unread in build: jump to last unread message" });
   await expect(dot.locator(".unread-dot")).toBeVisible();
   await expect(dot).not.toContainText(/\d/);
   await expect(row("noisy")).not.toHaveClass(/\bunread\b/);
   await expect(sidebar.getByRole("button", { name: "# noisy, muted" })).toBeVisible();
   await expect(row("noisy").locator(".unread-jump")).toHaveCount(0);
-  await expect(sidebar.getByRole("button", { name: "Jump to the latest message for you in Atlas (1 for you)" })).toHaveText("1");
+  await expect(sidebar.getByRole("button", { name: "1 for you in Atlas: jump to the latest message for you" })).toHaveText("1");
   await expect(sidebar.getByRole("button", { name: /^For you/ })).toContainText("2");
 
   // The number jumps to what is For you; the dot to the newest unread message.
-  await sidebar.getByRole("button", { name: "Jump to the latest message for you in general (1 for you)" }).click();
+  await sidebar.getByRole("button", { name: "1 for you in general: jump to the latest message for you" }).click();
   await dot.click();
   await expect.poll(() => state.jumps).toEqual(["general?forYou=1", "build"]);
 
@@ -79,6 +79,6 @@ test("sidebar rows number only For you, dot other unread messages, and a muted c
   await sidebar.getByRole("button", { name: "Channel actions for noisy" }).click();
   await page.getByRole("menuitem", { name: "Unmute channel" }).click();
   await expect(row("noisy")).toHaveClass(/\bunread\b/);
-  await expect(sidebar.getByRole("button", { name: "Jump to last unread message in noisy (5 unread)" })).toBeVisible();
+  await expect(sidebar.getByRole("button", { name: "5 unread in noisy: jump to last unread message" })).toBeVisible();
   expect(state.mutes).toEqual(["mute build", "unmute noisy"]);
 });

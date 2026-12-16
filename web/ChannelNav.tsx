@@ -32,6 +32,7 @@ export function ChannelItem({
 }) {
   const Icon = ch.type === "private" ? Lock : Hash;
   const bold = unread > 0 && !muted;
+  const shownForYou = forYou > 99 ? "99+" : String(forYou);
   return (
     <div className={`nav ${active ? "active" : ""} ${bold ? "unread" : ""} ${muted ? "muted" : ""}`}>
       <button type="button" className="nav-open" onClick={onClick} aria-current={active ? "page" : undefined}>
@@ -44,14 +45,15 @@ export function ChannelItem({
         <span>{ch.type === "dm" ? ch.name : <><span className="sr-only"># </span>{ch.name}</>}{muted && <span className="sr-only">, muted</span>}</span>
       </button>
       {muted && <BellOff className="nav-muted" size={12} aria-hidden="true" />}
+      {/* A badge's name starts with its count, so a voice user can say the number they see (WCAG 2.5.3, label in name). */}
       {forYou > 0 ? (
         <button type="button" className="unread-jump" onClick={() => onUnread(true)} title="Jump to the latest message for you"
-          aria-label={`Jump to the latest message for you in ${ch.name} (${forYou} for you)`}>
-          <em>{forYou > 99 ? "99+" : forYou}</em>
+          aria-label={`${shownForYou} for you in ${ch.name}: jump to the latest message for you`}>
+          <em>{shownForYou}</em>
         </button>
       ) : bold && (
         <button type="button" className="unread-jump" onClick={() => onUnread(false)} title="Jump to last unread message"
-          aria-label={`Jump to last unread message in ${ch.name} (${unread} unread)`}>
+          aria-label={`${unread} unread in ${ch.name}: jump to last unread message`}>
           <i className="unread-dot" aria-hidden="true" />
         </button>
       )}

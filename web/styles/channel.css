@@ -1,8 +1,12 @@
 /* Channel area: the conversation header (channel and DM), message rows, stream cards and the
    composer. Loaded after styles.css, so these rules win over the older ones they replace. */
 
-/* Header: 52px, title and muted topic, segmented tabs on --sunk, members and Invite on the right. */
-.desk-h.channel-h { height: 52px; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 16px 0 20px; }
+/* Header: 52px, title and muted topic, segmented tabs on --sunk, members and Invite on the right. It follows the
+   conversation's width, not the window's (an open thread or a wide sidebar narrows it), so it is a size container; that
+   makes it a stacking context, put above the stream and its jump pill (4), so the member list drops over them, and
+   under the composer's suggestions (6). */
+.desk-h.channel-h { height: 52px; align-items: center; justify-content: flex-start; gap: 12px; padding: 0 16px 0 20px;
+  container: channel-h / inline-size; position: relative; z-index: 5; }
 .channel-h-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 10px; }
 /* Not shrinkable: a fraction of a pixel of shrink already shows the ellipsis; max-width caps a very long name. */
 .channel-h h1 { flex: none; max-width: 100%; margin: 0; font-size: 16px; font-weight: 600; letter-spacing: -0.015em;
@@ -17,9 +21,22 @@
 .channel-tabs.seg > [role=tab]:hover { color: var(--ink); }
 .channel-tabs.seg > [role=tab][aria-selected=true] { font-weight: 600; color: var(--ink); }
 .channel-h-tools { flex: none; display: flex; align-items: center; gap: 6px; }
+@container channel-h (max-width: 600px) {
+  /* Invite and Archive keep only their icon; the hidden label still names the button, the title shows it on hover. */
+  .channel-h-tools > .btn { width: 30px; padding: 0; }
+  .channel-h-tools > .btn > .btn-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+    white-space: nowrap; }
+}
+@container channel-h (max-width: 480px) {
+  /* Narrower still: one avatar before the member count, and the tabs close up to the title. */
+  .channel-h .member-avatars .avatar:nth-child(n+2) { display: none; }
+  .channel-tabs.seg { margin-left: 0; }
+}
 
 .member-stack > summary { display: flex; align-items: center; height: 30px; gap: 6px; padding: 0 8px 0 6px; border: 1px solid var(--line); border-radius: 7px; }
 .member-stack > summary:hover, .member-stack[open] > summary { background: var(--hover); }
+/* The popover wraps what the summary shows in one span: lay the avatars and the count out on one line inside it. */
+.member-stack > summary > [aria-hidden="true"] { display: flex; align-items: center; gap: 6px; }
 .member-avatars { display: flex; }
 .member-avatars .avatar { box-shadow: 0 0 0 2px var(--surface); }
 .member-avatars .avatar + .avatar { margin-left: -4px; }
@@ -70,6 +87,9 @@
 .stream-divider.unread::before, .stream-divider.unread::after { background: color-mix(in oklch, var(--bad) 40%, transparent); }
 
 .jump-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; font-size: 12.5px; font-weight: 600; }
+/* The pill floats over the end of the stream: room under the last message, so the end of a card (a question set's hint
+   under its Submit) can scroll clear of it. */
+.channel-messages > .stream:has(+ .jump-dock) { padding-bottom: 56px; }
 
 /* Task event card: chip + mono id, title, route, then a --sunk footer with Open task and the raw contract. */
 .stream-card { max-width: 520px; margin: 8px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--raised);

@@ -27,9 +27,13 @@ test("the command preview uses the launch builder and reports what it refuses", 
   const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high",
     environment: { TOOL_DISABLE_CACHE: "1" } }, project);
   assert.ok(ok.ok);
-  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' /);
+  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE=/);
   assert.match(ok.text, /codex2/);
   assert.match(ok.text, /gpt-6-sol/);
+  // The command on its own; the prompt, its last argument, apart.
+  assert.match(ok.prompt ?? "", /You are a Hivemind worker\. Call the hivemind MCP tool join with role=worker/);
+  assert.equal(ok.text.includes("You are a Hivemind worker"), false);
+  assert.match(ok.text, /model_reasoning_effort=high$/);
   const refused = templateCommandPreview({ ...emptyTemplateSpec(), extraFlags: "--x $(whoami)" }, project);
   assert.equal(refused.ok, false);
 });
@@ -41,7 +45,7 @@ test("the command preview runs the pinned account's command with Software's flag
   const plain = templateCommandPreview(spec, project);
   const pinned = templateCommandPreview(spec, project, { driver: "claude", command: "claude-work" });
   assert.ok(plain.ok && pinned.ok);
-  assert.match(plain.text, /^HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS:\+--settings\} .* --model opus --effort high /);
+  assert.match(plain.text, /^HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS:\+--settings\} .* --model opus --effort high$/);
   assert.equal(pinned.text, plain.text.replace("HIVEMIND_ROLE='worker' claude ", "HIVEMIND_ROLE='worker' claude-work "));
   // An account on its driver's own command changes nothing.
   assert.deepEqual(templateCommandPreview(spec, project, { driver: "claude", command: "claude" }), plain);
@@ -101,7 +105,12 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.type("Software", "codex2");
   await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
   await f.type("Secret names", "GITHUB_TOKEN");
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /TOOL_DISABLE_CACHE='1' .*codex2/);
+  const command = f.host.querySelector('[aria-label="Command preview"] pre')!;
+  assert.match(command.textContent!, /^TOOL_DISABLE_CACHE='1' .*codex2 .* '<prompt>'$/);
+  assert.equal(command.getAttribute("tabindex"), "0", "a long command scrolls from the keyboard");
+  const prompt = f.host.querySelector(".template-prompt")!;
+  assert.equal(prompt.hasAttribute("open"), false, "the prompt starts folded");
+  assert.match(prompt.querySelector("pre")!.textContent!, /^Hivemind mail from Human/);
   await f.submit();
 
   const [saved] = f.hive.workerTemplates.list(f.project.id);
@@ -138,7 +147,8 @@ test("a template left with OpenCode says why it is off, and saves again with ano
   const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-opencode", project_id: projectId,
     slug: "opencode-senior", revision: 2, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(),
       label: "OpenCode senior", description: "Backend work.", software: "opencode", enabled: false }) }));
-  assert.match(f.host.textContent!, /Disabled · opencode/);
+  assert.equal(f.host.querySelector(".template-card-title .tone-chip")!.textContent, "Disabled");
+  assert.match(f.host.querySelector(".template-card-meta")!.textContent!, /^opencode · /);
   assert.match(f.host.textContent!, /OpenCode is no longer supported: choose another Software\. Brains cannot use this template until it is edited\./);
 
   await f.click("Edit OpenCode senior");

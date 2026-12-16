@@ -8,6 +8,8 @@ const css = read("./styles.css");
 const navCss = read("./styles/nav.css");
 const channelCss = read("./styles/channel.css");
 const overlaysCss = read("./styles/overlays.css");
+const terminalCss = read("./styles/terminal.css");
+const needsYouCss = read("./styles/needs-you.css");
 
 function declaration(selector: string, property: string, source = css): string {
   const block = source.split(selector + " {")[1]?.split("}")[0];
@@ -195,4 +197,24 @@ test("muted captions stay readable on the highlighted switcher option", () => {
     const onOption = contrast(paint(resolve(scope, hint)), paint(token(scope, "--raised"), token(scope, "--active")));
     assert.ok(onOption >= 4.5, `${scope} switcher hint on the active option is only ${onOption.toFixed(2)}:1`);
   }
+});
+
+test("a destructive button is red wherever it is, and an error in Needs you stays beside what failed", () => {
+  // One global rule, not one per sheet: Stop, Remove, Delete and Confirm removal all read as destructive.
+  assert.equal(declaration(".btn-danger", "color"), "var(--bad-ink)");
+  assert.doesNotMatch(terminalCss, /\.btn-danger/);
+  // A sheet's row restyles its buttons; the destructive ones keep their colour there too.
+  assert.equal(declaration(".sheet .row > button:is(.danger, .btn-danger)", "color", overlaysCss), "var(--bad-ink)");
+  // The page's own error banner floats over the conversation; in Needs you it sits in the flow.
+  assert.equal(declaration(".err", "position"), "absolute");
+  assert.equal(declaration(".needs-you-stream .err", "position", needsYouCss), "static");
+});
+
+test("a focusable preview shows its focus ring inside the box that clips it, and the channel header sizes to the conversation", () => {
+  // The preview box clips (its rounded corners): a ring drawn outside the scrolling <pre> would not show at all.
+  assert.equal(declaration(".launch-preview", "overflow", overlaysCss), "hidden");
+  assert.equal(declaration(".sheet .launch-pre:focus-visible", "outline-offset", overlaysCss), "-2px");
+  // An open thread narrows the conversation, not the window: the header's compact steps query its own width.
+  assert.equal(declaration(".desk-h.channel-h", "container", channelCss), "channel-h / inline-size");
+  assert.match(channelCss, /@container channel-h \(max-width: 600px\) \{\s*\.channel-h-tools > \.btn \{/);
 });

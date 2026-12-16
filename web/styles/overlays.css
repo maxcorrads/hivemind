@@ -28,7 +28,8 @@
 .sheet select { appearance: none; padding-right: 30px;
   background-image: linear-gradient(45deg, transparent 50%, var(--mute) 50%), linear-gradient(135deg, var(--mute) 50%, transparent 50%);
   background-position: calc(100% - 15px) 50%, calc(100% - 11px) 50%; background-size: 4px 4px; background-repeat: no-repeat; }
-.sheet textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13.5px; }
+.sheet textarea { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13.5px;
+  font-weight: 400; }
 .sheet input.mono, .sheet textarea.mono { font-family: var(--mono); font-size: 13px; }
 .sheet textarea.mono { resize: vertical; min-height: 64px; line-height: 1.45; }
 .sheet input::placeholder, .sheet textarea::placeholder { color: var(--mute); }
@@ -40,6 +41,13 @@
 .sheet .checks legend { padding: 0 4px; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
 /* In a sheet the error sits in the flow, not pinned over the page like the conversation's banner. */
 .sheet .err { position: static; margin: 0; border-color: color-mix(in oklch, var(--bad) 45%, transparent); font-size: 13px; }
+/* The body scrolls, so it clips: a little room on each side keeps a field's focus ring whole, drawn back by a negative
+   margin so the fields still line up with the sheet's title. */
+.sheet > .sheet-body { margin-inline: -6px; padding-inline: 6px; }
+/* A form or a card of fields: 12px between fields, and a field's help right under it. */
+.template-editor, .authorization-rule { display: flex; flex-direction: column; gap: 12px; }
+:is(.template-editor, .authorization-rule) > :is(label, fieldset, .launch-seg) + .help-p { margin-top: -6px; }
+.sheet-body > .settings-card { margin: 0; }
 
 /* A disclosure; .sheet-disclosure adds a turning chevron and, on the right, what it holds while closed. */
 .sheet .settings-disclosure { padding: 10px 0 0; border-top: 1px solid var(--line); }
@@ -62,8 +70,9 @@
 .sheet .row > button:hover { background: color-mix(in oklch, var(--ink) 4%, var(--surface)); }
 .sheet .row > button.primary { border-color: transparent; background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .sheet .row > button.primary:hover { background: var(--accent); opacity: 0.9; }
-.sheet .row > button.danger { border-color: color-mix(in oklch, var(--bad) 45%, transparent); background: transparent; color: var(--bad-ink); font-weight: 600; }
-.sheet .row > button.danger:hover { background: color-mix(in oklch, var(--bad) 10%, transparent); }
+.sheet .row > button:is(.danger, .btn-danger) { border-color: color-mix(in oklch, var(--bad) 45%, transparent); background: transparent; color: var(--bad-ink);
+  font-weight: 600; }
+.sheet .row > button:is(.danger, .btn-danger):hover { background: color-mix(in oklch, var(--bad) 10%, transparent); }
 .sheet .row > button:disabled, .sheet .row > button:disabled:hover { opacity: 0.45; cursor: default; }
 .sheet .danger-block { margin-top: 4px; padding-top: 14px; display: flex; flex-direction: column; gap: 10px; }
 .sheet > .text-btn { align-self: flex-start; }
@@ -71,7 +80,7 @@
 /* Agent management uses the same sheet and form primitives as the rest of the hive. */
 .agent-panel { width: min(44rem, 100%); padding: 0; gap: 0; }
 .agent-panel > .sheet-head { padding: 18px 20px 14px; border-bottom: 1px solid var(--line); }
-.agent-panel > .sheet-body { padding: 16px 20px 20px; gap: 16px; }
+.agent-panel > .sheet-body { margin: 0; padding: 16px 20px 20px; gap: 16px; }
 .agent-panel-section { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--line); }
 .agent-panel-section:first-child { padding-top: 0; border-top: 0; }
 .agent-panel-section > p, .agent-panel-task p, .agent-panel-confirm p { margin: 0; font-size: 13px; line-height: 1.5; color: var(--ink2); }
@@ -84,14 +93,15 @@
 .agent-panel-log small { color: var(--mute); }
 
 /* ---- Launch agent -------------------------------------------------------------------------------------------------
-   Two-column fields, segmented Role and Seniority, a terminal-dark command preview in both themes; the footer holds
-   the resume toggle. */
+   The resume toggle on top, two-column fields, segmented Role and Seniority, a terminal-dark command preview in both
+   themes; the footer holds only Close and the two launch buttons, so it stays on one line. */
 .launch-sheet { --term: #111216; --term-ink: #d9dbe0; --term-mute: #8f929b; --term-line: rgba(255, 255, 255, 0.08);
   width: min(680px, 100%); padding: 0; gap: 0; }
 .launch-sheet > .sheet-head { padding: 18px 20px 14px; }
-.launch-sheet > .sheet-body { padding: 4px 20px 16px; gap: 14px 16px; }
+.launch-sheet > .sheet-body { margin: 0; padding: 4px 20px 16px; gap: 14px 16px; }
 .launch-sheet > .sheet-body > label:first-of-type, .launch-sheet > .sheet-body > .launch-seg { grid-column: auto; }
 .launch-sheet > .row:last-child { margin: 0; }
+.launch-resume { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; }
 .launch-seg { min-width: 0; margin: 0; padding: 0; border: 0; }
 .launch-seg > legend { padding: 0; margin-bottom: 6px; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
 .launch-seg > .seg { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; height: 34px; }
@@ -106,6 +116,16 @@
   border-bottom: 1px solid var(--term-line); font-size: 11.5px; color: var(--term-mute); }
 .sheet .launch-pre { flex: 0 0 auto; overflow-wrap: anywhere; word-break: break-word; margin: 0; padding: 12px; border: 0; border-radius: 0; background: transparent; color: inherit;
   font-size: 12px; line-height: 1.6; white-space: pre-wrap; max-height: 18rem; overflow: auto; }
+/* A focusable preview (it scrolls from the keyboard) fills a box that clips: draw its ring inside. */
+.sheet .launch-pre:focus-visible { outline-offset: -2px; }
+/* The template editor's preview: the command alone (its prompt marked by a muted '<prompt>'), the prompt folded under
+   it, then the notes, inset from the box's edge. */
+.template-prompt-arg { color: var(--mute); }
+.template-preview > :is(.template-prompt, .help-p, .err) { margin: 0 12px 10px; }
+.template-prompt > summary { display: flex; align-items: center; gap: 6px; list-style: none; font-size: 12.5px; font-weight: 500; color: var(--ink2); }
+.template-prompt > summary::-webkit-details-marker { display: none; }
+.template-prompt > summary:hover { color: var(--ink); }
+.sheet .template-prompt > .launch-pre { margin-top: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--sunk); }
 .launch-card { gap: 8px; padding: 10px 12px 12px; border-radius: 10px; background: var(--surface); }
 .launch-card-h { align-items: center; }
 .launch-card-h strong { font-size: 14px; font-weight: 600; }
