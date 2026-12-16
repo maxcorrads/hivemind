@@ -35,7 +35,9 @@ export function ChannelItem({
   const shownForYou = forYou > 99 ? "99+" : String(forYou);
   return (
     <div className={`nav ${active ? "active" : ""} ${bold ? "unread" : ""} ${muted ? "muted" : ""}`}>
-      <button type="button" className="nav-open" onClick={onClick} aria-current={active ? "page" : undefined}>
+      {/* Named outright: a name from the content would put a space before ", muted" in Chromium (.sr-only is a block). */}
+      <button type="button" className="nav-open" onClick={onClick} aria-current={active ? "page" : undefined}
+        aria-label={`${ch.type === "dm" ? "" : "# "}${ch.name}${muted ? ", muted" : ""}`}>
         {ch.type !== "dm"
           ? <Icon className="nav-icon" size={14} aria-hidden="true" />
           : peer
