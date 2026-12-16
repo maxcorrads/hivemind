@@ -11,7 +11,7 @@ import { Hive } from "./hive.ts";
 import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
-import { countRows, deleteRows, failWrites, markLegacyStorage, queryPlan, updateRows } from "./test-fixtures.ts";
+import { countRows, deleteRows, failWrites, markLegacyStorage, queryPlan, seedMessageBacklog, updateRows } from "./test-fixtures.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-read-state-"));
@@ -830,6 +830,23 @@ test("the kept unread summary adds only new rows while the read revision stays a
   const later = f.hive.channels.createChannel(f.brain, { name: "later-room", type: "public" });
   f.post("@Human in a new channel", null, f.brain, later.id);
   assert.equal(check("a new channel"), "whole");
+  // A DM between agents: its messages are unread for Human, not For you, until Human joins it by posting there.
+  const agentsDm = f.hive.channels.openDm(f.brain, worker.name);
+  for (let n = 0; n < 3; n++) f.post(`between agents ${n}`, null, f.brain, agentsDm.id);
+  check("a DM between agents");
+  assert.equal(f.hive.reads.readSnapshot(human).forYou?.[agentsDm.id], undefined);
+  const announced: ReadStamp[] = [];
+  const listen = (stamp: ReadStamp) => announced.push(stamp);
+  f.hive.bus.on("read-state", listen);
+  f.post("Human joins in", null, human, agentsDm.id);
+  f.post("Human again", null, human, agentsDm.id);
+  f.hive.bus.off("read-state", listen);
+  assert.equal(check("Human joined the DM"), "whole");
+  assert.equal(f.hive.reads.readSnapshot(human).forYou?.[agentsDm.id], 3, "its earlier messages are direct now");
+  assert.equal(announced.length, 1, "the windows hear of the join, once");
+  assert.equal(announced[0]!.readRevision, f.hive.reads.readSnapshot(human).readRevision);
+  f.post("@Human after joining", null, f.brain, agentsDm.id);
+  assert.equal(check("after joining"), "added", "a member's message moves no revision");
   // A summary seen inside a transaction that rolls back is not kept.
   assert.throws(() => f.hive.storage.transaction(() => {
     f.post("@Human rolled back");
@@ -838,4 +855,31 @@ test("the kept unread summary adds only new rows while the read revision stays a
   }), /roll back/);
   f.post("@Human after the rollback");
   assert.equal(check("after a rollback"), "added");
+});
+
+test("Activity's window counts bind the channels once: as many channels as the page itself takes (#479)", (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 40; n++) f.post(`@Human ${n}`);
+  // Past half of SQLite's 32,766 parameters: counts binding every channel each would make the statement fail.
+  const ids = [f.room.id, ...Array.from({ length: 16_400 }, (_, n) => `missing-${n}`)];
+  const windowed = new ReadState(f.hive.db, { window: 20_000, history: 1 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
+  const whole = new ReadState(f.hive.db, { window: 0, history: 0 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
+  assert.equal(windowed.rows.length, 10);
+  assert.equal(windowed.hasMore, true);
+  assert.deepEqual(windowed, whole);
+});
+
+test("the read snapshot keeps only the newest page of an unread backlog of any size (#479)", (t) => {
+  const f = fixture(t);
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  // Direct messages, every one For you: more than a call takes as spread arguments.
+  const backlog = 200_000;
+  seedMessageBacklog(f.hive, { channelId: dm.id, authorId: f.brain.id, count: backlog, idPrefix: "backlog-" });
+  const later = Array.from({ length: 5 }, (_, n) => f.post(`@Human later ${n}`));
+  const snapshot = f.hive.reads.readSnapshot(f.human);
+  assert.equal(snapshot.forYou?.[dm.id], backlog);
+  assert.equal(snapshot.forYou?.[f.room.id], 5);
+  assert.equal(snapshot.mentionsHasMore, true);
+  assert.deepEqual(snapshot.mentions.map((m) => m.id),
+    [...later.reverse().map((m) => m.id), ...Array.from({ length: 25 }, (_, n) => `backlog-${backlog - n}`)]);
 });

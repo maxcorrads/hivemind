@@ -104,6 +104,14 @@ function addSummary(earlier: Summary, later: Summary, limit: number): Summary {
   return { unread, forYou, newest: [...later.newest, ...earlier.newest].sort((a, b) => b - a).slice(0, limit),
     total: earlier.total + later.total };
 }
+/** Adds `seq` to `newest` (newest first, at most `limit` long) when it is among the `limit` newest seen so far. */
+function keepNewest(newest: number[], seq: number, limit: number) {
+  if (newest.length >= limit && seq <= newest[newest.length - 1]!) return;
+  let at = newest.length;
+  while (at > 0 && newest[at - 1]! < seq) at--;
+  newest.splice(at, 0, seq);
+  if (newest.length > limit) newest.pop();
+}
 /** The longest a kept summary only takes new rows in before it is walked whole again (see `unreadSummary`). */
 const SUMMARY_MAX_AGE_MS = 60_000;
 
@@ -197,8 +205,11 @@ export class ReadState {
       const top = beforeSeq ?? this.stamp().readSeq + 1, floor = top - this.recent.window;
       // Worth it only when the channels have a page's worth of messages in the window (most quiet projects have none
       // there) and a long history to skip (a short one is read faster channel by channel). Both counts stop early.
+      // They take the channels as one JSON parameter: a `?` per channel in each would bind every channel twice, and
+      // SQLite refuses a statement past 32,766 parameters at half the channels the page itself (one `?` each) takes.
+      const channels = JSON.stringify(channelIds);
       const count = (above: number, most: number) => sql`(SELECT COUNT(*) FROM (SELECT 1 FROM messages INDEXED BY idx_messages_unread_cover
-        WHERE channel_id IN (${inList(channelIds)}) AND seq > ${above} AND seq < ${top} LIMIT ${most}))`;
+        WHERE channel_id IN (SELECT value FROM json_each(${channels})) AND seq > ${above} AND seq < ${top} LIMIT ${most}))`;
       const { recent, history } = this.all<{ recent: number; history: number }>(sql`SELECT ${count(floor, cap + 1)} AS recent,
         ${count(0, this.recent.history)} AS history`)[0]!;
       if (recent > cap && history >= this.recent.history) {
@@ -259,7 +270,7 @@ export class ReadState {
    * cursor, archive, mute or settlement changed what was read) an older row keeps its state, so a later call walks
    * only the messages that arrived since and adds them in; any other change, or `SUMMARY_MAX_AGE_MS`, walks it all
    * again. Whatever changes an existing message's unread or For you state without a new message must move the
-   * read revision (see the `ui_read_*` triggers and `MessageService.moveTaskThread`).
+   * read revision (see the `ui_read_*` triggers, `MessageService.moveTaskThread` and `ChannelService.addMember`).
    */
   unreadSummary(actorId: string, channelIds: string[], limit = 30) {
     const key = JSON.stringify([actorId, limit, channelIds]);
@@ -285,15 +296,19 @@ export class ReadState {
       ${scope(actorId, channelIds, after)} AND ${unread(actorId)} GROUP BY c.id`);
     const unreadCounts: Record<string, number> = Object.fromEntries(channelIds.map((id) => [id, 0]));
     const forYou: Record<string, number> = {};
-    const seqs: number[] = [];
+    // Only the newest `limit` seqs are kept, one at a time: a backlog of any size is never spread into a call's
+    // arguments (a long one overflows the stack) nor kept whole to be sorted.
+    const newest: number[] = [];
+    let total = 0;
     for (const row of rows) {
       unreadCounts[row.id] = row.unread;
       if (row.forYou === null) continue;
-      const channelSeqs = row.forYou.split(",").map(Number);
+      const channelSeqs = row.forYou.split(",");
       forYou[row.id] = channelSeqs.length;
-      seqs.push(...channelSeqs);
+      total += channelSeqs.length;
+      for (const seq of channelSeqs) keepNewest(newest, Number(seq), limit);
     }
-    return { unread: unreadCounts, forYou, newest: seqs.sort((a, b) => b - a).slice(0, limit), total: seqs.length };
+    return { unread: unreadCounts, forYou, newest, total };
   }
 
   counts(actorId: string, channelIds: string[]) {
