@@ -437,8 +437,9 @@ too. Copying a conversation between hosts is not built. With no host the sheet a
 The same scan gives each conversation the size of its transcript file, which the agent panel shows
 ([Conversation size](terminal-broker.md#conversation-size)). The panel asks the broker for one agent: the host that runs
 the agent's session, so the size is read on the host that has the file, or this Mac (`conversations.find` with no
-`host`, which runs the same command with the server Hivemind Server.app bundles). An agent with no session is looked
-for on this Mac and on every online host.
+`host`, which runs the same command with the server Hivemind Server.app bundles). When that host goes offline it is still
+the one asked, and the panel says `unknown · <host> is offline`. An agent with no session is looked for on this Mac and on
+every online host. The panel's scans also read the account catalog's homes (`homes`), a `~/` path in the host's home.
 
 ## Security
 

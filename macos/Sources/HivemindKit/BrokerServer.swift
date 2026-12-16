@@ -565,16 +565,16 @@ public final class BrokerConnection {
         let preparation = await broker.prepareOnHost(account, host: host)
         self?.send(.accountPrepared(preparation), id: id)
       }
-    case .conversationsFind(let host, let agents):
+    case .conversationsFind(let host, let agents, let homes):
       // A scan of transcripts, over SSH for a host's: in a task of its own, as a Prepare on a host.
       guard let broker else { return }
       broker.track { [weak self, weak broker] in
         guard let broker else { return }
         // Where the conversations live: on the host named, or with none on this Mac.
         let found = if let host {
-          await broker.conversationsOnHost(host, agents: agents)
+          await broker.conversationsOnHost(host, agents: agents, homes: homes)
         } else {
-          await broker.conversationsHere(agents: agents)
+          await broker.conversationsHere(agents: agents, homes: homes)
         }
         self?.reply(found.map { .conversations($0) }, id: id)
       }

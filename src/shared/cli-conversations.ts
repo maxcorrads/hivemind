@@ -15,3 +15,12 @@ export type CliConversation = {
   /** The remote host whose transcripts hold it (docs/remote-hosts.md#conversations); absent for this Mac's. */
   host?: string;
 };
+
+/**
+ * An account home a transcript scan reads besides `~/.claude*` and `~/.codex*` (docs/accounts.md): an account's
+ * `homePath` or `shadowPath` as the catalog stores it, absolute or `~/…` for the home of the Mac that scans.
+ */
+export type ConversationHome = { driver: "claude" | "codex"; path: string };
+
+/** The most account homes one scan takes: two paths for each of a driver's eight accounts (ACCOUNT_LIMITS.perDriver). */
+export const CONVERSATION_HOMES_MAX = 32;

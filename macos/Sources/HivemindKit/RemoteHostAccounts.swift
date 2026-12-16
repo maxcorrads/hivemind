@@ -217,6 +217,22 @@ public struct ConversationAgent: Codable, Equatable, Sendable {
   }
 }
 
+/// An account home a transcript scan reads besides `~/.claude*` and `~/.codex*` (src/shared/cli-conversations.ts,
+/// ConversationHome): an account's `homePath` or `shadowPath` as the catalog stores it, absolute or `~/…`, which the
+/// scan expands with the home of the Mac it runs on (docs/terminal-broker.md#conversation-size).
+public struct ConversationHome: Codable, Equatable, Sendable {
+  public let driver: LaunchAccount.Driver
+  public let path: String
+
+  public init(driver: LaunchAccount.Driver, path: String) {
+    self.driver = driver
+    self.path = path
+  }
+
+  /// A path an account may have (LaunchAccount.pathProblem), and not the empty default, which the scan reads anyway.
+  public var isValid: Bool { !path.isEmpty && LaunchAccount.pathProblem(path) == nil }
+}
+
 /// An agent's last conversation (src/shared/cli-conversations.ts, CliConversation): on a host with its host, on this
 /// Mac with none (docs/terminal-broker.md#conversation-size).
 public struct BrokerConversation: Codable, Equatable, Sendable {

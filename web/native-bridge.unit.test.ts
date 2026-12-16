@@ -722,4 +722,30 @@ test("with no host, Find last conversations asks this Mac, and a conversation ca
   await fromApp({ type: "terminal-error", id: finds()[2]!.id, code: "internal", message: "This Mac: the scan failed", stream: null });
   await failed;
   await assert.rejects(hub.findConversations(null, agents), { code: "no-answer" });
+
+  // Account homes go along as the catalog stores them, and no key at all when there is none.
+  const homes = [{ driver: "claude" as const, path: "~/accounts/claude" }];
+  const withHomes = hub.findConversations(null, agents, homes);
+  assert.deepEqual(finds().at(-1), { type: "conversations-find", id: finds().at(-1)!.id, agents, homes });
+  await fromApp({ type: "conversations-found", id: finds().at(-1)!.id, conversations: {} });
+  assert.deepEqual(await withHomes, {});
+  assert.equal("homes" in finds()[0]!, false);
+});
+
+test("the hub remembers where each session it saw listed ran, after it is no longer listed", async () => {
+  // The agent panel's conversation of a session whose host went offline (docs/terminal-broker.md#conversation-size).
+  installBridge();
+  const hub = createTerminalHub(window as never, { request: 40 });
+  unmounts.push(() => hub.dispose());
+  const remote = { name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 5,
+    host: "20000000-0000-4000-8000-000000000001" };
+  assert.equal(hub.seenSession("hm-acme-atlas"), undefined);
+  await fromApp({ type: "sessions", items: [remote] });
+  await fromApp({ type: "sessions", items: [] });
+  assert.equal(hub.state.sessions?.length, 0);
+  assert.deepEqual(hub.seenSession("hm-acme-atlas"), remote);
+  // Listed again elsewhere: the newest listing counts.
+  const { host: _host, ...here } = { ...remote, createdAt: 9 };
+  await fromApp({ type: "sessions", items: [here] });
+  assert.deepEqual(hub.seenSession("hm-acme-atlas"), here);
 });

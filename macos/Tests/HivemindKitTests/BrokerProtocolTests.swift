@@ -68,6 +68,8 @@ struct BrokerRequestTests {
       .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001",
                                         agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")])),
       .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)])),
+      .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)],
+                                        homes: [ConversationHome(driver: .codex, path: "~/accounts/codex")])),
     ]
     for frame in frames {
       let line = try frame.line()

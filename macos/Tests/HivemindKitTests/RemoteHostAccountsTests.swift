@@ -249,6 +249,14 @@ struct RemoteHostAccountsTests {
     let written = try #require(JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: [[String: Any]]])
     #expect(written["agents"]?.last?["worktree"] is NSNull, "no worktree is written as null, not left out")
 
+    // The account homes go along, as the catalog stores them: the host expands `~/` with its own home.
+    let homes = [ConversationHome(driver: .codex, path: "~/accounts/codex")]
+    await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents, homes: homes), id: "c3")
+    #expect(transport.events().count == 1)
+    struct Input: Decodable, Equatable { let agents: [ConversationAgent]; let homes: [ConversationHome]? }
+    let withHomes = try #require(r.read(r.home + "/.node-stdin"))
+    #expect(try JSONDecoder().decode(Input.self, from: Data(withHomes.utf8)) == Input(agents: agents, homes: homes))
+
     try write("", r.home + "/.node-fails")
     await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents), id: "c2")
     #expect(transport.events() == [.error(code: .internal, message: "Build Mac: node: a warning", stream: nil)])

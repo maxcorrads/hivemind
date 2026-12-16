@@ -93,8 +93,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const sessionName = stopSession ?? runtime?.sessionName ?? null;
   const sessionHostId = (terminals.sessions ?? terminals.lastKnownSessions)?.find(item => item.name === sessionName)?.host;
   // The agent's CLI conversation and its size, read where it lives (docs/terminal-broker.md#conversation-size).
-  const conversation = useAgentConversation(active && agent && agent.role !== 'human' ? agent : null,
-    projects.find(item => item.id === agent?.projectId)?.worktree ?? null, terminals, sessionName);
+  const conversation = useAgentConversation(active && agent && agent.role !== 'human' ? agent : null, agents,
+    projects.find(item => item.id === agent?.projectId)?.worktree ?? null, terminals);
   const found = conversation.state === 'found' ? conversation.conversation : null;
   const hosts = useHosts(Boolean(sessionHostId ?? found?.host));
   const sessionHost = hostLabel(hosts, sessionHostId);

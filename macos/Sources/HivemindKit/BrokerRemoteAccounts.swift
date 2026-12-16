@@ -157,13 +157,14 @@ extension TerminalBroker {
 
   /// Find last conversations on host `id` (docs/remote-hosts.md#conversations): the server's own scan, run there with
   /// the host's runtime, each conversation carrying the host.
-  func conversationsOnHost(_ id: String, agents: [ConversationAgent]) async -> Result<[String: BrokerConversation], BrokerProtocolError> {
+  func conversationsOnHost(_ id: String, agents: [ConversationAgent], homes: [ConversationHome] = []) async
+    -> Result<[String: BrokerConversation], BrokerProtocolError> {
     guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else {
       return .failure(BrokerProtocolError(.internal, "That host is not configured in Hivemind Server"))
     }
     guard host.ready, let folder = host.runtimeFolder else { return .failure(BrokerProtocolError(.internal, "\(host.label) is offline")) }
     let ran = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.conversations(runtimeFolder: folder),
-                                    stdin: ConversationScan.input(agents), timeout: RemoteAccountScripts.identityTimeout)
+                                    stdin: ConversationScan.input(agents, homes: homes), timeout: RemoteAccountScripts.identityTimeout)
     guard ran.succeeded else { return .failure(BrokerProtocolError(.internal, "\(host.label): \(ran.reason ?? "ssh failed")")) }
     switch RemoteAccountScripts.parseConversations(ran.stdout, host: host.id) {
     case .failure(let error):

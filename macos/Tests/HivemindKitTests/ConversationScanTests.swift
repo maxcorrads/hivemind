@@ -172,4 +172,39 @@ struct ConversationScanTests {
       }
     }
   }
+
+  @Test func aConversationsFindTakesAccountHomesAsTheCatalogStoresThemAndNothingElse() throws {
+    let agentsJSON = #"[{"id":"a1","name":"Atlas","worktree":null}]"#
+    let atlas = [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)]
+    let homes = [ConversationHome(driver: .claude, path: "~/accounts/claude"), ConversationHome(driver: .codex, path: "/Volumes/Work/codex")]
+    let frame = BrokerRequestFrame(id: "c", .conversationsFind(agents: atlas, homes: homes))
+    #expect(try BrokerRequestFrame.decode(try frame.line()) == frame)
+    #expect(try BrokerRequestFrame.decode(Data(#"{"type":"conversations.find","id":"c","agents":\#(agentsJSON),"homes":null}"#.utf8))
+      == BrokerRequestFrame(id: "c", .conversationsFind(agents: atlas)))
+    // None: no such key on the wire, as before account homes.
+    #expect(!String(decoding: try BrokerRequestFrame(id: "c", .conversationsFind(agents: atlas)).line(), as: UTF8.self).contains("homes"))
+    let tooMany = "[" + (0...BrokerLimits.maxConversationHomes).map { #"{"driver":"codex","path":"/a/\#($0)"}"# }.joined(separator: ",") + "]"
+    for bad in [#"[{"driver":"cursor","path":"/a"}]"#, #"[{"driver":"claude","path":"a"}]"#, #"[{"driver":"claude","path":""}]"#,
+                #"[{"driver":"claude","path":"/a/"}]"#, #"[{"driver":"claude"}]"#, #""/a""#, tooMany] {
+      #expect(throws: BrokerProtocolError.self, "\(bad)") {
+        try BrokerRequestFrame.decode(Data(#"{"type":"conversations.find","id":"c","agents":\#(agentsJSON),"homes":\#(bad)}"#.utf8))
+      }
+    }
+  }
+
+  @Test func theAccountHomesGoOnTheScansStdinHereAndOnAHost() async throws {
+    let f = try Fixture()
+    defer { f.remove() }
+    await f.h.start()
+    let (transport, connection) = await f.h.client()
+    let homes = [ConversationHome(driver: .claude, path: "~/accounts/claude")]
+    await f.h.send(connection, .conversationsFind(agents: agents, homes: homes), id: "c1")
+    #expect(transport.events().count == 1)
+    let sent = try #require(f.read(".node-stdin"))
+    struct Input: Decodable, Equatable { let agents: [ConversationAgent]; let homes: [ConversationHome]? }
+    #expect(try JSONDecoder().decode(Input.self, from: Data(sent.utf8)) == Input(agents: agents, homes: homes))
+    // With none, the stdin is as before account homes: the command's schema takes both.
+    #expect(!String(decoding: ConversationScan.input(agents), as: UTF8.self).contains("homes"))
+    #expect(try JSONDecoder().decode(Input.self, from: ConversationScan.input(agents, homes: homes)) == Input(agents: agents, homes: homes))
+  }
 }

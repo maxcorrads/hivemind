@@ -209,6 +209,23 @@ struct BridgeTerminalMessageTests {
     for body in bad { #expect(BridgeMessage(body: body) == nil, "\(body)") }
   }
 
+  @Test func conversationsFindMayNameAccountHomesAsTheCatalogStoresThem() {
+    // docs/terminal-broker.md#conversation-size: the scan reads them besides ~/.claude* and ~/.codex*.
+    let agents: [[String: Any]] = [["id": "a1", "name": "Atlas", "worktree": NSNull()]]
+    let atlas = [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)]
+    let homes: [[String: Any]] = [["driver": "claude", "path": "~/accounts/claude"], ["driver": "codex", "path": "/Volumes/Work/codex"]]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": homes])
+      == .conversationsFind(id: "c1", host: nil, agents: atlas, homes: [ConversationHome(driver: .claude, path: "~/accounts/claude"),
+                                                                        ConversationHome(driver: .codex, path: "/Volumes/Work/codex")]))
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": NSNull()])
+      == .conversationsFind(id: "c1", host: nil, agents: atlas))
+    let tooMany = (0...BrokerLimits.maxConversationHomes).map { ["driver": "codex", "path": "/a/\($0)"] }
+    for bad: Any in [[["driver": "cursor", "path": "/a"]], [["driver": "claude", "path": "accounts/claude"]], [["driver": "claude", "path": ""]],
+                     [["driver": "claude", "path": "/a/../b"]], [["driver": "claude"]], [["driver": "claude", "path": "/a\u{7}"]], tooMany, "/a", 5] {
+      #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "agents": agents, "homes": bad]) == nil, "\(bad)")
+    }
+  }
+
   @Test @MainActor func aHostsPrepareAndItsConversationsGoToTheBrokerAndTheirAnswersToThePage() throws {
     let client = FakeBrokerClient()
     let recorder = RouterRecorder()
@@ -241,8 +258,9 @@ struct BridgeTerminalMessageTests {
       home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
       deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
     let agents = [ConversationAgent(id: "a1", name: "Atlas", worktree: "/Users/me/acme")]
-    router.handle(.conversationsFind(id: "c1", host: nil, agents: agents))
-    #expect(client.sent == [.conversationsFind(host: nil, agents: agents)])
+    let homes = [ConversationHome(driver: .claude, path: "~/accounts/claude")]
+    router.handle(.conversationsFind(id: "c1", host: nil, agents: agents, homes: homes))
+    #expect(client.sent == [.conversationsFind(host: nil, agents: agents, homes: homes)], "the account homes go along")
     let found = BrokerConversation(cli: "claude", software: "claude2", id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: "/Users/me/acme",
                                    at: 1_700_000_000_000, host: nil, size: 12_345_678)
     client.answer(.conversations(["a1": found]))

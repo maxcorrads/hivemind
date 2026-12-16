@@ -17,14 +17,17 @@ const { LaunchSheet } = await import('./LaunchSheet.tsx');
 const { api } = await import('./api.ts');
 const { TERMINAL_EVENT } = await import('./native-bridge.ts');
 const { resetTerminalHub } = await import('./use-terminal.ts');
+const { CONVERSATION_DEADLINE_MS } = await import('./agent-conversation.ts');
 after(() => window.happyDOM.close());
-beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; });
+beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; accounts = []; });
 
 const agent: Agent = { id: 'a1', name: 'Atlas', role: 'brain', seniority: 'senior', focus: 'coord', online: true,
   lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme', identityRevision: 2 };
 const buildMac = '20000000-0000-4000-8000-000000000001';
 /** What the server's host catalog answers. */
 let catalog = [{ id: buildMac, label: 'Build Mac', online: true }];
+/** What the server's account catalog answers (the fields a conversation scan takes). */
+let accounts: Array<{ driver: 'claude' | 'codex'; homePath: string; shadowPath: string }> = [];
 const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, profile: { type: 'fixed' },
   work: { task: null, assigned: 0, delegated: 0, toReview: 0 }, currentTask: null,
   inbox: { queued: { atLeast: 2, exact: true }, awaitingReceipt: 1, acknowledgedMessages: 5, lastAcknowledgedAt: null },
@@ -51,6 +54,7 @@ async function mount(response: () => AgentOverview = overview, native = false, p
     if (path.endsWith('/remove')) return Response.json({ agent: response().agent });
     if (path.endsWith('/runtime-event')) return Response.json({ event: { kind: (body as { kind: string }).kind } });
     if (path === '/api/ui/hosts') return Response.json({ hosts: catalog });
+    if (path === '/api/ui/accounts') return Response.json({ accounts, policies: { codex: 'sequential', claude: 'sequential' }, usage: [] });
     return Response.json({ error: 'unexpected ' + path }, { status: 404 });
   };
   const host = document.createElement('div'); document.body.append(host);
@@ -371,4 +375,161 @@ test('without a broker connection the conversation is unknown and nothing is ask
     assert.equal(removed.conversation(), null);
     assert.equal(removed.finds().length, 0);
   } finally { await removed.cleanup(); }
+});
+
+test('the catalog\'s account homes go with the lookup, read where the conversation is', async () => {
+  accounts = [{ driver: 'claude', homePath: '~/accounts/claude', shadowPath: '~/accounts/claude-work' }, { driver: 'codex', homePath: '', shadowPath: '' }];
+  const f = await mount(() => overview({ agent: seated }), true, [acme]);
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [{ ...session, host: buildMac }] });
+    await f.settle();
+    assert.deepEqual(f.finds().map(find => [find.host, find.homes]), [[buildMac, [{ driver: 'claude', path: '~/accounts/claude' },
+      { driver: 'claude', path: '~/accounts/claude-work' }]]]);
+  } finally { await f.cleanup(); }
+});
+
+test('a conversation older than the agent\'s session is not that session\'s', async () => {
+  const f = await mount(() => overview({ agent: seated }), true, [acme]);
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [{ ...session, createdAt: transcript.at + 1 }] });
+    await f.settle();
+    await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: transcript } });
+    assert.equal(f.conversation(), 'Conversation: unknown · nothing written since its session started');
+  } finally { await f.cleanup(); }
+});
+
+test('when the host of the agent\'s session goes offline its conversation stays unknown there, not another Mac\'s', async () => {
+  const f = await mount(() => overview({ agent: seated }), true, [acme]);
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [{ ...session, host: buildMac }] });
+    await f.settle();
+    await f.fromApp({ type: 'conversations-found', id: f.finds()[0]!.id, conversations: { a1: { ...transcript, host: buildMac } } });
+    await f.settle();
+    assert.equal(f.conversation(), 'Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2 on Build Mac');
+    // The broker lists no session of an offline host: the session's host is still the one asked, and says so.
+    await f.fromApp({ type: 'sessions', items: [] });
+    await f.settle();
+    assert.deepEqual(f.finds().map(find => find.host), [buildMac, buildMac], 'neither this Mac nor anywhere else');
+    assert.equal(f.conversation(), 'Conversation: looking…');
+    await f.fromApp({ type: 'terminal-error', id: f.finds()[1]!.id, code: 'internal', message: 'Build Mac is offline', stream: null });
+    assert.equal(f.conversation(), 'Conversation: unknown · Build Mac is offline');
+    // Back online: listed again, and looked for there again.
+    await f.fromApp({ type: 'sessions', items: [{ ...session, host: buildMac }] });
+    await f.settle();
+    assert.deepEqual(f.finds().map(find => find.host), [buildMac, buildMac, buildMac]);
+    await f.fromApp({ type: 'conversations-found', id: f.finds()[2]!.id, conversations: { a1: { ...transcript, host: buildMac } } });
+    await f.settle();
+    assert.match(f.conversation()!, / on Build Mac$/);
+  } finally { await f.cleanup(); }
+});
+
+test('a session the agent reports is used only when it is the agent\'s own', async () => {
+  // Atlas reports Bea's session, in another project on a host: its own recorded session on this Mac is asked instead.
+  const spoof = { ...agent, terminalSession: 'hm-other-bea' };
+  const bea = { name: 'hm-other-bea', project: 'other', agent: 'Bea', alive: true, attached: 0, createdAt: 0, host: buildMac };
+  const f = await mount(() => overview({ agent: spoof }), true, [acme]);
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [bea, session] });
+    await f.settle();
+    assert.deepEqual(f.finds().map(find => [find.host, find.agents]), [[undefined, [{ id: 'a1', name: 'Atlas', worktree: '/Users/me/acme' }]]]);
+  } finally { await f.cleanup(); }
+  // A fresh launch records no agent name: the agent's report of a session launched for its project is taken.
+  const fresh = await mount(() => overview({ agent: seated }), true, [acme]);
+  try {
+    await fresh.fromApp(connected);
+    await fresh.fromApp({ type: 'sessions', items: [{ ...session, agent: null, host: buildMac }] });
+    await fresh.settle();
+    assert.deepEqual(fresh.finds().map(find => find.host), [buildMac]);
+  } finally { await fresh.cleanup(); }
+});
+
+test('each change of the agent\'s session looks again, and a lookup no longer current leaves nothing behind', async () => {
+  let current: Agent = seated;
+  const f = await mount(() => overview({ agent: current }), true, [acme]);
+  const answer = async (at: number) => {
+    await f.settle();
+    await f.fromApp({ type: 'conversations-found', id: f.finds().at(-1)!.id, conversations: { a1: { ...transcript, at } } });
+  };
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [session] });
+    await answer(10);
+    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+    // The same name, created anew.
+    await f.fromApp({ type: 'sessions', items: [{ ...session, createdAt: 50 }] });
+    await f.settle();
+    assert.equal(f.finds().length, 2);
+    assert.equal(f.conversation(), 'Conversation: looking…');
+    await answer(60);
+    // Another session on this Mac, recorded for Atlas; then the agent joins from it and reports it.
+    await f.fromApp({ type: 'sessions', items: [{ ...session, name: 'hm-acme-atlas-2', createdAt: 70 }] });
+    await f.settle();
+    assert.equal(f.finds().length, 3);
+    current = { ...seated, terminalSession: 'hm-acme-atlas-2' };
+    await f.refresh();
+    assert.equal(f.finds().length, 4);
+    await answer(80);
+    // It ends.
+    await f.fromApp({ type: 'sessions', items: [{ ...session, name: 'hm-acme-atlas-2', createdAt: 70, alive: false }] });
+    await f.settle();
+    assert.equal(f.finds().length, 5);
+    await answer(90);
+    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+    // Hivemind Server reconnects: the old answer is not shown while the new one is pending.
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connecting' });
+    assert.equal(f.conversation(), 'Conversation: unknown');
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [{ ...session, name: 'hm-acme-atlas-2', createdAt: 70, alive: false }] });
+    await f.settle();
+    assert.equal(f.finds().length, 6);
+    assert.equal(f.conversation(), 'Conversation: looking…');
+    // A realtime refresh that changes nothing of it does not look again.
+    await f.refresh();
+    assert.equal(f.finds().length, 6);
+  } finally { await f.cleanup(); }
+});
+
+test('a reserved worker found unknown is looked for again once its session starts and it joins', async () => {
+  let current: Agent = { ...agent, role: 'worker', online: false };
+  const f = await mount(() => overview({ agent: current }), true, [acme]);
+  try {
+    await f.fromApp(connected);
+    await f.fromApp({ type: 'sessions', items: [] });
+    await f.settle();
+    for (const find of f.finds()) await f.fromApp({ type: 'conversations-found', id: find.id, conversations: {} });
+    assert.equal(f.conversation(), 'Conversation: unknown');
+    const asked = f.finds().length;
+    // Its launch records its name on the session; then it joins and reports the session.
+    await f.fromApp({ type: 'sessions', items: [session] });
+    await f.settle();
+    assert.deepEqual(f.finds().slice(asked).map(find => find.host), [undefined]);
+    current = { ...current, online: true, terminalSession: 'hm-acme-atlas' };
+    await f.refresh();
+    assert.equal(f.finds().length, asked + 2);
+    await f.fromApp({ type: 'conversations-found', id: f.finds().at(-1)!.id, conversations: { a1: transcript } });
+    assert.match(f.conversation()!, /^Conversation: c1a2b3c4-/);
+  } finally { await f.cleanup(); }
+});
+
+test('a broker that never lists its sessions leaves the line unknown after a while, until a list comes', async t => {
+  const f = await mount(() => overview({ agent: seated }), true, [acme]);
+  try {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    await f.fromApp(connected);
+    assert.equal(f.conversation(), 'Conversation: looking…');
+    await act(async () => { t.mock.timers.tick(CONVERSATION_DEADLINE_MS - 1); });
+    assert.equal(f.conversation(), 'Conversation: looking…');
+    await act(async () => { t.mock.timers.tick(1); });
+    assert.equal(f.conversation(), 'Conversation: unknown · Hivemind Server did not list its sessions');
+    assert.equal(f.finds().length, 0);
+    t.mock.timers.reset();
+    await f.fromApp({ type: 'sessions', items: [session] });
+    await f.settle();
+    assert.equal(f.finds().length, 1);
+    assert.equal(f.conversation(), 'Conversation: looking…');
+  } finally { t.mock.timers.reset(); await f.cleanup(); }
 });

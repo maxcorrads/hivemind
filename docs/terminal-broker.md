@@ -320,7 +320,7 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
 | `secrets.delete` | `template` id, `name`? (absent or null: every secret of the template) | `secrets` |
 | `account.prepare` | `account`: as a launch's `account` below, required; `host`?: a [remote host](remote-hosts.md#accounts) id | `account.prepared` |
-| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}` | `conversations` |
+| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs) | `conversations` |
 
 A launch is:
 
@@ -746,7 +746,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
 | `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
-| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size); answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
+| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -952,15 +952,21 @@ resume from here.
 7 days:
 
 - Claude: `~/.claude*/projects/*/<session>.jsonl`;
-- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`. Homes that share one sessions
-  folder count it once, under the first home;
+- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`;
 - Cursor: `~/.cursor/chats/*/<chat>/store.db`.
+
+Homes that share one transcripts folder (a shadow and its account's tree) count
+each transcript once, under the first home.
 
 An agent's conversation is the newest transcript whose first agent name is its own
 and whose folder, when the transcript records one, is in the agent's project. The
-first name comes from the launch prompt (`resume=<name>`, "You are the Hivemind
-worker <name>") or from join's answer for an agent started by hand. A later name
-is one the agent talked about. The card also takes the command of the
+first name comes only from what Hivemind writes there for that agent: the launch
+prompt (`Call the hivemind MCP tool join with role=…, resume=<name>`, or "You are
+the Hivemind worker <name>, reserved for one task"), join's answer
+(`{"name":"<name>","describe":…}`, the first answer of a new agent, whose prompt
+names no one), or whoami's or wait's (`"you":{"name":"<name>"…}`). A name merely
+mentioned, `resume=Atlas` in a message about these docs, names no one. A later
+name is one the agent talked about. The card also takes the command of the
 conversation's home, `claude2` for `~/.claude2` or `codex-tw` for `~/.codex-tw`,
 because only that home can continue it. Nothing else of a transcript is read or
 returned, but the file's size ([Conversation size](#conversation-size)).
@@ -982,22 +988,35 @@ a new conversation for an agent by itself.
 - **Which conversation.** The agent's last one, found as
   [Find last conversations](#resuming-conversations) finds it: the newest
   transcript written in the last 7 days whose first agent name is the agent's
-  own, in its project's folder. For a running agent that is the conversation it
-  is in.
+  own, in its project's folder. For an agent with a session, it must also have
+  been written since that session started: an older one is not the session's,
+  and the line says `unknown · nothing written since its session started` (a
+  session whose CLI has written nothing yet, or one launched outside the
+  project's folder, below).
+- **Which session.** The one the agent reported on its latest join, when the
+  broker lists it as launched for the agent's project, and for this agent or for
+  a new one (a fresh launch records no name), and no other agent holds it: the
+  report is the agent's own word, so another agent's session is never asked
+  for. Else the one live session recorded for the agent's project and name.
+  When the reported session is no longer listed, because its host went offline,
+  the panel goes by where it last saw that session listed.
 - **Which size.** The bytes of that transcript file: Claude's
   `projects/<folder>/<session>.jsonl` under the account's config folder, Codex's
   `sessions/…/rollout-*.jsonl`. It reads as `B`, `KB`, `MB` or `GB` (1024 each).
   A Cursor chat is a database, not a transcript file: the line says
-  `size unknown`. As for Find last conversations, the CLI homes read are the
-  `~/.claude*` and `~/.codex*` folders of the user's home, account homes and
-  shadows of those names among them; a conversation kept in an account home
-  elsewhere is not found.
+  `size unknown`. The CLI homes read are the `~/.claude*` and `~/.codex*`
+  folders of the user's home and, from the server's account catalog, every
+  account's `homePath` and `shadowPath` as stored, a `~/` one in the home of the
+  Mac that has the conversation ([Accounts](accounts.md)).
 - **Where it is read.** Where the conversation lives. The page asks the broker
-  (`conversations-find`, then `conversations.find`) for this one agent: on the
-  remote host that runs the agent's session, or on this Mac (no `host`) when the
-  session runs here. An agent with no session is looked for on this Mac and on
-  every online host, and its newest conversation is shown. A host that cannot
-  be asked is skipped.
+  (`conversations-find`, then `conversations.find`, with the account homes as
+  `homes`) for this one agent: on the remote host that runs the agent's session,
+  or on this Mac (no `host`) when the session runs here. When that host is
+  offline it is still the one asked, and the line says
+  `unknown · Build Mac is offline` until it is back, never another Mac's older
+  conversation. An agent with no session is looked for on this Mac and on every
+  online host, and its newest conversation is shown; a host that cannot be
+  asked is skipped.
 - **How the broker reads it.** It runs `hivemind conversations`, the server's
   own scan (`lastConversations`, `src/server/cli-conversations.ts`), with the
   agents on stdin: on a host with the host's
@@ -1008,25 +1027,40 @@ a new conversation for an agent by itself.
   else of the app's environment, and 30 s. The broker reads no transcript itself
   and logs only how many conversations were found.
 - **When.** Once, when the panel opens, and again when the agent's session
-  starts, ends or moves, or Hivemind Server reconnects. It is not refreshed
-  otherwise while the panel stays open: close and reopen the panel for the
-  current size.
+  changes: another session, the same name created anew, a session that ends, a
+  host that goes offline or comes back, the agent's join (it comes online or
+  reports its session), or a reconnect of Hivemind Server. Meanwhile the line
+  says `looking…`, never the previous answer. It is not refreshed otherwise
+  while the panel stays open: close and reopen the panel for the current size.
 - **Unknown.** `Conversation: unknown` when no transcript of the last 7 days
   names the agent (an agent that has not joined yet, or one whose CLI keeps no
   such file), while Hivemind Server is not connected, or when the lookup failed:
-  the line then adds why (`unknown · Build Mac is offline`). A Hivemind
-  Server.app run outside a built bundle has no server to run, and answers
-  `This Hivemind Server cannot read this Mac's conversations`.
+  the line then adds why (`unknown · Build Mac is offline`). An agent launched
+  outside its project's folder (another Workspace path, or with **cd into
+  workspace path** off) is `unknown` too: the transcript's folder is how a
+  same-named agent of another project is told apart, and Hivemind records no
+  launch folder. When Hivemind Server has not listed its sessions after 10 s
+  (a listing that failed answers nothing), the line says
+  `unknown · Hivemind Server did not list its sessions`, until a list comes. A
+  host or account catalog the server does not give within 10 s leaves this Mac
+  and the default homes. A Hivemind Server.app run outside a built bundle has no
+  server to run, and answers `This Hivemind Server cannot read this Mac's
+  conversations`.
 - **Only in the apps.** A browser has no broker and shows no Conversation
   line. Neither does the panel of a removed or archived agent.
 
 `GET /api/ui/agents/conversations` and `hivemind conversations` return the same
-`size` with each conversation; the Launch sheet does not use it.
+`size` with each conversation; the Launch sheet does not use it, nor `homes`.
+`hivemind conversations` reads `{"agents": [{id, name, worktree}], "homes"?:
+[{driver, path}]}` on stdin: up to 32 homes, each `claude` or `codex` and a path
+an account may have.
 
-Tests: `src/server/cli-conversations.test.ts` (the size in the scan),
-`macos/Tests/HivemindKitTests/ConversationScanTests.swift` (this Mac's lookup,
-with a fake bundled `node`), `RemoteHostAccountsTests` (a host's),
+Tests: `src/server/cli-conversations.test.ts` (the size, the names a
+transcript gives, around the real launch prompt and join answer, and account
+homes), `macos/Tests/HivemindKitTests/ConversationScanTests.swift` (this Mac's
+lookup, with a fake bundled `node`), `RemoteHostAccountsTests` (a host's),
 `BridgeTerminalTests`, `web/native-bridge.unit.test.ts`,
-`web/agent-conversation.unit.test.ts` and `web/agent-panel.unit.test.tsx` (the
-panel).
+`web/agent-conversation.unit.test.ts` (which session is the agent's) and
+`web/agent-panel.unit.test.tsx` (the panel, each change of session, an offline
+host and a broker that lists nothing).
 

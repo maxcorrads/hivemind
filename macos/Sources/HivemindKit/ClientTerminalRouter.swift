@@ -207,9 +207,9 @@ public final class TerminalBridgeRouter {
     case .accountPrepare(let id, let account, let host):
       begin()
       relay(.accountPrepare(account: account, host: host), id: id)
-    case .conversationsFind(let id, let host, let agents):
+    case .conversationsFind(let id, let host, let agents, let homes):
       begin()
-      relay(.conversationsFind(host: host, agents: agents), id: id)
+      relay(.conversationsFind(host: host, agents: agents, homes: homes), id: id)
     default:
       break
     }

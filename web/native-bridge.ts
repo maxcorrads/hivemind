@@ -4,7 +4,7 @@ import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
 import { accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
-import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import type { CliConversation, ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
 // Hivemind.app on the Mac (macos/) loads this UI in a WKWebView and registers
@@ -244,9 +244,9 @@ export type TerminalMessage =
   /**
    * Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no `host` on this Mac, which
    * the agent panel asks for its conversation's size (docs/terminal-broker.md#conversation-size); answered with
-   * conversations-found.
+   * conversations-found. `homes`: account homes the scan reads besides `~/.claude*` and `~/.codex*`.
    */
-  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[] };
+  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[]; homes?: ConversationHome[] };
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };

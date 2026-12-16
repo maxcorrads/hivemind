@@ -59,8 +59,8 @@ public enum BridgeMessage: Equatable, Sendable {
   /// With `host`, on that remote host (docs/remote-hosts.md#accounts).
   case accountPrepare(id: String?, account: LaunchAccount, host: String? = nil)
   /// Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no host on this Mac
-  /// (docs/terminal-broker.md#conversation-size); answered with conversations-found.
-  case conversationsFind(id: String?, host: String?, agents: [ConversationAgent])
+  /// (docs/terminal-broker.md#conversation-size); answered with conversations-found. `homes`: account homes to read too.
+  case conversationsFind(id: String?, host: String?, agents: [ConversationAgent], homes: [ConversationHome] = [])
 
   static let maxText = 4096
   /// The most sessions one terminal-kill may name (web TERMINAL_BROKER_LIMITS.kills).
@@ -160,7 +160,20 @@ public enum BridgeMessage: Equatable, Sendable {
         guard agent.isValid else { return nil }
         agents.append(agent)
       }
-      self = .conversationsFind(id: id, host: host, agents: agents)
+      var homes: [ConversationHome] = []
+      switch object["homes"] {
+      case nil, is NSNull: break
+      case let items as [Any] where items.count <= BrokerLimits.maxConversationHomes:
+        for item in items {
+          guard let fields = item as? [String: Any], let driver = (fields["driver"] as? String).flatMap(LaunchAccount.Driver.init(rawValue:)),
+                let path = fields["path"] as? String else { return nil }
+          let home = ConversationHome(driver: driver, path: path)
+          guard home.isValid else { return nil }
+          homes.append(home)
+        }
+      default: return nil
+      }
+      self = .conversationsFind(id: id, host: host, agents: agents, homes: homes)
     default:
       return nil
     }
