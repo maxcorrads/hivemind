@@ -178,6 +178,42 @@ struct BridgeOutboxTests {
     #expect(flushed == [.jump, .navigate(hash: "#/b")])
   }
 
+  @Test func startWaitsForThePageAndGoesFirst() {
+    var outbox = BridgeOutbox()
+    _ = outbox.send(.start)
+    _ = outbox.send(.jump)
+    #expect(outbox.ready() == [.start, .jump])
+    #expect(outbox.send(.start) == [.start], "a ready page gets it at once")
+  }
+
+  @Test func aRouteAskedForWinsOverStartWhicheverComesFirst() {
+    var queuedAfter = BridgeOutbox()
+    _ = queuedAfter.send(.start)
+    _ = queuedAfter.send(.navigate(hash: "#/c/release/t/42"))
+    #expect(queuedAfter.ready() == [.navigate(hash: "#/c/release/t/42")], "a notification's thread, not Needs you")
+
+    var askedBefore = BridgeOutbox()
+    askedBefore.routeRequested()
+    _ = askedBefore.send(.start)
+    #expect(askedBefore.ready() == [], "the window loads the route itself; a later start does not move it")
+
+    var askedAfter = BridgeOutbox()
+    _ = askedAfter.send(.start)
+    askedAfter.routeRequested()
+    #expect(askedAfter.ready() == [])
+  }
+
+  @Test func startOutlivesTheConnectScreenAndReloads() {
+    var outbox = BridgeOutbox()
+    _ = outbox.send(.start)
+    _ = outbox.send(.jump)
+    outbox.discard()
+    outbox.pageWillLoad()
+    #expect(outbox.ready() == [.start], "the server was still starting: the page that follows lands")
+    outbox.pageWillLoad()
+    #expect(outbox.ready() == [], "once")
+  }
+
   @Test func isBoundedAndDiscardable() {
     var outbox = BridgeOutbox()
     for _ in 0..<40 { _ = outbox.send(.toggleTheme) }

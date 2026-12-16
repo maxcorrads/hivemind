@@ -4,10 +4,12 @@ import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
 import { agentLabel } from '../src/shared/types.ts';
 import { conversationSize, useAgentConversation, type AgentConversation } from './agent-conversation.ts';
-import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
+import { AgentActionBar, type AgentAction } from './AgentActions.tsx';
+import { agentRuntime, verifiedStopSession, type ExpectedSession } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
 import { Modal } from './Modal.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
+import { panelPresence, SessionActionConfirm, sessionActionBar, useSessionActions, useTerminalFor, type ActionSession } from './session-actions.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip } from './TaskCard.tsx';
 import { workerTrafficLabel } from './task-views-model.ts';
@@ -15,6 +17,9 @@ import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
 
 type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
+
+/** Stands in for the agent while its overview loads: nothing can be done to it. */
+const NO_AGENT: Agent = { id: '', name: '', role: 'worker', online: false, lastSeenAt: 0, createdAt: 0, removedAt: 0 } as Agent;
 
 function identityDraft(agent: Agent): IdentityDraft {
   return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
@@ -37,7 +42,8 @@ function ConversationLine({ conversation, host }: { conversation: AgentConversat
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
   agentId: string; agents: Agent[]; projects: Project[]; tick: number; onClose: () => void; onMessage: (agent: Agent) => void;
   onClear: (agent: Agent) => void;
-  onResume: (agent: Agent) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
+  /** Opens Launch agent to resume `agent`: on `host` where its session ran (null for this Mac), or where it last ran. */
+  onResume: (agent: Agent, host?: string | null) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onOpenThread: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onChanged: () => Promise<unknown>;
 }) {
@@ -51,10 +57,9 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [busy, setBusy] = useState<string | null>(null);
   const [impact, setImpact] = useState<AgentRemoveImpact | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
-  const [stopOnRemove, setStopOnRemove] = useState(false);
-  const [stopConfirm, setStopConfirm] = useState(false);
+  /** The exact session Human chose to stop with the removal; null when not chosen. */
+  const [stopOnRemove, setStopOnRemove] = useState<ExpectedSession | null>(null);
   const [stopResult, setStopResult] = useState<string | null>(null);
-  const [terminalSession, setTerminalSession] = useState<string | null>(null);
   const [lifecycle, setLifecycle] = useState<AgentLifecycleEvent[]>([]);
   const [olderBefore, setOlderBefore] = useState<number | null>(null);
   const [olderBusy, setOlderBusy] = useState(false);
@@ -99,6 +104,19 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const hosts = useHosts(Boolean(sessionHostId ?? found?.host));
   const sessionHost = hostLabel(hosts, sessionHostId);
   const conversationHost = hostLabel(hosts, found?.host);
+  // The agent's session as the broker lists it now, with its host and creation time: the shared agent actions act on
+  // that exact session, so one replaced under the same name withdraws a confirmation (docs/needs-you.md#agent-actions).
+  const listed = sessionName ? (terminals.sessions ?? []).filter(item => item.name === sessionName && item.alive) : [];
+  const live = listed.length === 1 ? listed[0]! : null;
+  const actionSession: ActionSession | null = sessionName ? { name: sessionName,
+    host: live?.host ? { id: live.host, label: sessionHost ?? 'a remote host' } : null, createdAt: live?.createdAt ?? null } : null;
+  // Resume on the host of the session it stops; with none running, Launch agent resumes it where it last ran.
+  const actions = useSessionActions(agent ?? NO_AGENT, agents, actionSession, panelPresence,
+    (target, host) => onResume(target, live ? host : undefined), () => void load());
+  const [terminalSession, setTerminalSession] = useTerminalFor(actions);
+  /** The verified session the removal may stop: the one the broker lists for the agent, exactly. */
+  const removable: ExpectedSession | null = stopSession && live && live.name === stopSession
+    ? { name: live.name, host: live.host ?? null, createdAt: live.createdAt } : null;
 
   const saveIdentity = async (event: FormEvent) => {
     event.preventDefault();
@@ -125,32 +143,36 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     catch (failure) { setActionError(String((failure as Error).message || failure)); }
     finally { setImpactLoading(false); }
   };
-  const observeStop = async (session: string) => {
+  /** Stops the exact session chosen with the removal: the broker refuses the kill if the session of that name is another. */
+  const observeStop = async (session: ExpectedSession) => {
     const logErrors: string[] = [];
     const hub = terminalHub();
     if (!hub) throw new Error('Native terminal broker is unavailable.');
-    try { await api.agentRuntimeEvent(agentId, 'stop_requested', session); }
+    try { await api.agentRuntimeEvent(agentId, 'stop_requested', session.name); }
     catch { logErrors.push('Could not record the stop request in the lifecycle log.'); }
-    await hub.kill(session);
-    try { await api.agentRuntimeEvent(agentId, 'stop_observed', session); }
+    await hub.kill(session.name, { host: session.host, createdAt: session.createdAt });
+    try { await api.agentRuntimeEvent(agentId, 'stop_observed', session.name); }
     catch { logErrors.push('Session closed, but the lifecycle log could not record the observation.'); }
-    setStopResult(`Session ${session} closed by the native broker.${logErrors.length ? ` ${logErrors.join(' ')}` : ''}`);
+    setStopResult(`Session ${session.name} closed by the native broker.${logErrors.length ? ` ${logErrors.join(' ')}` : ''}`);
   };
-  const stop = async () => {
-    if (!stopSession || busy) return;
-    setBusy('stop'); setActionError(null); setStopConfirm(false);
-    try { await observeStop(stopSession); await load(); }
-    catch (failure) { setActionError(`Session stop failed: ${String((failure as Error).message || failure)}`); }
-    finally { setBusy(null); }
-  };
+  const sameSession = (a: ExpectedSession | null, b: ExpectedSession | null) =>
+    Boolean(a && b && a.name === b.name && a.host === b.host && a.createdAt === b.createdAt);
+  // The session chosen with the removal changed (ended, or replaced under the same name): the choice is withdrawn.
+  useEffect(() => {
+    if (stopOnRemove && !sameSession(stopOnRemove, removable)) {
+      setStopOnRemove(null);
+      setActionError('The session changed while you were asked. Choose again whether to stop it with the removal.');
+    }
+  }, [stopOnRemove, removable?.name, removable?.host, removable?.createdAt]);
   const remove = async () => {
     if (!impact || busy) return;
     setBusy('remove'); setActionError(null);
     try {
       if (stopOnRemove) {
-        if (!stopSession) throw new Error('The session is no longer verified as running. Refresh the preview or remove without Stop.');
-        await observeStop(stopSession);
-        setStopOnRemove(false);
+        if (!sameSession(stopOnRemove, removable))
+          throw new Error('The session is no longer verified as running. Refresh the preview or remove without Stop.');
+        await observeStop(stopOnRemove);
+        setStopOnRemove(null);
       }
       await api.removeAgentWithImpact(agentId, impact.impactToken);
       await onChanged(); onClose();
@@ -168,6 +190,22 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
       setOlderBefore(page.hasMore ? page.nextBefore : null);
     } catch (failure) { setActionError(String((failure as Error).message || failure)); }
     finally { setOlderBusy(false); }
+  };
+
+  /**
+   * The agent actions every view shares (docs/needs-you.md#agent-actions), by the same rules and through the same
+   * confirmation and stop as Needs you's cards (session-actions.tsx), with the panel's own Message and Clear context
+   * and no Open agent: each that is off says why under the buttons. A task-bound worker resumes the same way: it
+   * rejoins by name, with launch settings chosen afresh; its session ends when it is removed, below.
+   */
+  const panelActions = (agent: Agent): AgentAction[] => {
+    const [terminal, resume, stop] = sessionActionBar(actions, agent, { onTerminal: setTerminalSession });
+    return [
+      { id: 'message', label: 'Message', blocked: active ? null : actions.terminalBlocker, onClick: () => onMessage(agent) },
+      terminal!, resume!,
+      ...(active && agent.role === 'worker' ? [{ id: 'clear', label: 'Clear context…', onClick: () => onClear(agent) }] : []),
+      { ...stop!, busy: stop!.busy || Boolean(busy) },
+    ];
   };
 
   return <Modal onClose={() => { if (!busy) onClose(); }}>
@@ -210,24 +248,9 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               <button type="button" className="btn" onClick={() => onOpenTask(overview.currentTask!)}>Open task controls</button>
               <button type="button" className="btn" onClick={() => onOpenThread(overview.currentTask!)}>Open thread</button></div>}
           </section>
-          <div className="agent-panel-actions">
-            <button type="button" className="btn" disabled={!active} onClick={() => onMessage(agent)}>Message</button>
-            {(stopSession || runtime?.sessionName && runtime.sessionState === 'reconnecting') &&
-              <button type="button" className="btn" onClick={() => setTerminalSession(stopSession ?? runtime!.sessionName)}>Open terminal</button>}
-            {active && agent.role === 'worker' && <button type="button" className="btn" onClick={() => onClear(agent)}>Clear context…</button>}
-            {/* A task-bound worker resumes the same way: it rejoins by name, with launch settings chosen afresh. */}
-            <button type="button" className="btn" disabled={!active || Boolean(stopSession) || runtime?.sessionState === 'running'}
-              title={stopSession || runtime?.sessionState === 'running' ? 'A session is already running' : undefined}
-              onClick={() => onResume(agent)}>Resume…</button>
-            {fixed && <button type="button" className="btn btn-danger" disabled={!active || !stopSession || Boolean(busy)}
-              title={!stopSession ? 'A uniquely owned live session is required' : undefined}
-              onClick={() => setStopConfirm(true)}>Stop session…</button>}
-          </div>
-          {stopConfirm && <div className="agent-panel-confirm" role="group" aria-label="Confirm session stop">
-            <p>Stop {stopSession}{sessionHost ? ` on ${sessionHost}` : ''}? The native broker will end this session.</p>
-            <button type="button" className="btn" onClick={() => setStopConfirm(false)}>Keep running</button>
-            <button type="button" className="btn btn-danger" disabled={!stopSession || Boolean(busy)} onClick={() => void stop()}>Confirm Stop</button>
-          </div>}
+          <AgentActionBar className="agent-panel-actions" actions={panelActions(agent)} />
+          <SessionActionConfirm actions={actions} agent={agent} className="agent-panel-confirm" />
+          {actions.message && <p role="status">{actions.message}</p>}
           {active && identity && <form className="agent-panel-section" onSubmit={event => void saveIdentity(event)}>
             <h3>Identity</h3>
             <label>Focus<input value={identity.focus} maxLength={200} onChange={event => setIdentity({ ...identity, focus: event.target.value })} /></label>
@@ -259,10 +282,11 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               {impact.cancelled.taskIds.length > 0 && <p>Cancelled tasks: {impact.cancelled.taskIds.join(', ')}</p>}
               {impact.unreviewed.taskIds.length > 0 && <p>Tasks needing another reviewer: {impact.unreviewed.taskIds.join(', ')}</p>}
               <p>Messages and task history remain. The server will validate this impact again at removal.</p>
-              {stopSession && <label className="check"><input type="checkbox" checked={stopOnRemove} onChange={event => setStopOnRemove(event.target.checked)} />
-                Stop verified session {stopSession} before removal</label>}
-              {impact.terminalSession && !stopSession && <p>Recorded session {impact.terminalSession} is not verified as running. It cannot be stopped from this panel.</p>}
-              <div className="agent-panel-actions"><button type="button" className="btn" onClick={() => { setImpact(null); setStopOnRemove(false); }}>Cancel</button>
+              {removable && <label className="check"><input type="checkbox" checked={stopOnRemove !== null}
+                onChange={event => setStopOnRemove(event.target.checked ? removable : null)} />
+                Stop verified session {removable.name}{sessionHost ? ` on ${sessionHost}` : ''} before removal</label>}
+              {impact.terminalSession && !removable && <p>Recorded session {impact.terminalSession} is not verified as running. It cannot be stopped from this panel.</p>}
+              <div className="agent-panel-actions"><button type="button" className="btn" onClick={() => { setImpact(null); setStopOnRemove(null); }}>Cancel</button>
                 <button type="button" className="btn btn-danger" disabled={Boolean(busy)} onClick={() => void remove()}>{busy === 'remove' ? 'Removing…' : 'Confirm removal'}</button></div>
             </div>}
           </section>}

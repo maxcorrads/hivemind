@@ -85,7 +85,9 @@ async function fixture(t: TestContext, options: Options = {}) {
     assert.ok(condition(), what);
   };
   const work = options.work ?? { atlas: holding("Settings page"), bea: holding("Search index") };
-  await act(async () => root.render(<RestartRecovery projects={[project]} agents={agents} agentWork={work} />));
+  const opened: string[] = [];
+  await act(async () => root.render(<RestartRecovery projects={[project]} agents={agents} agentWork={work}
+    onOpenAgent={agent => opened.push(agent.name)} />));
   await settle();
   const event = async (detail: Record<string, unknown>) => {
     await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
@@ -102,7 +104,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   const checkbox = (name: string) => Array.from(host.querySelectorAll(".recovery-list li"))
     .find(item => item.querySelector("strong")?.textContent === name)?.querySelector("input[type=checkbox]") as HTMLInputElement | undefined;
   const of = <T extends NativeMessage["type"]>(type: T) => posted.filter((message): message is Extract<NativeMessage, { type: T }> => message.type === type);
-  return { hive, host, posted, requested, claudeWork, event, dialog, button, click, checkbox, of, until, settle };
+  return { hive, host, posted, requested, claudeWork, event, dialog, button, click, checkbox, of, until, settle, opened };
 }
 
 /** The sessions a restart took, as the app relays them. */
@@ -144,6 +146,13 @@ test("after a restart the agents that ran are offered, those with open tasks sel
   assert.match(rows[1]!, /Bea.*Build Mac.*Task: Search index/);
   assert.match(rows[2]!, /Eve.*No open task.*Last heard from /, "every row says when the agent was last heard from");
   assert.doesNotMatch(rows[2]!, /last changed/, "an idle agent has no task to have changed");
+  // Each row has the agent actions that apply to a session that is gone: Resume that one, and Open agent (its panel).
+  const row = Array.from(f.host.querySelectorAll(".recovery-list li")).find(item => item.querySelector("strong")?.textContent === "Bea")!;
+  assert.deepEqual(Array.from(row.querySelectorAll(".recovery-actions button")).map(item => item.textContent), ["Resume", "Open agent"]);
+  assert.match(f.dialog()!.textContent!, /Open terminal and Stop session are not offered here: these sessions ended when Hivemind stopped\./);
+  const open = row.querySelector(".recovery-actions button:last-child") as HTMLButtonElement;
+  await act(async () => open.click());
+  assert.deepEqual(f.opened, ["Bea"]);
 
   // Human's choice wins over the default, both ways.
   await act(async () => f.checkbox("Eve")!.click());
@@ -194,6 +203,22 @@ test("after a restart the agents that ran are offered, those with open tasks sel
   assert.equal(stored.Bea.host, buildMac.id, "the Resume cards remember where they run");
   await f.event({ type: "recovery", id: f.of("recovery-dismiss")[0]!.id, items: [] });
   assert.equal(f.dialog(), null);
+});
+
+test("a row's Resume starts that agent alone where it ran, and the others stay offered", async t => {
+  const f = await fixture(t);
+  const items = [lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" }), lost("hm-acme-bea", "Bea", { host: buildMac.id })];
+  await offer(f, items);
+  await f.until(() => f.dialog(), "the offer shows");
+  const row = (name: string) => Array.from(f.host.querySelectorAll(".recovery-list li")).find(item => item.querySelector("strong")?.textContent === name)!;
+  await act(async () => (row("Atlas").querySelector(".recovery-actions button") as HTMLButtonElement).click());
+  await f.until(() => f.of("terminal-launch").length === 1, "Atlas starts");
+  const launch = f.of("terminal-launch")[0]!;
+  assert.deepEqual(launch.launches.map(item => item.agent), ["Atlas"], "Atlas alone");
+  assert.match(launch.launches[0]!.command, new RegExp(`--resume ${ATLAS_CONVERSATION}`), "on its last conversation");
+  await f.event({ type: "terminal-launched", id: launch.id, names: ["hm-acme-atlas"], created: ["hm-acme-atlas"], errors: [] });
+  await f.until(() => f.of("recovery-dismiss").length === 1, "Atlas is no longer offered");
+  assert.deepEqual(f.of("recovery-dismiss")[0]!.sessions, ["hm-acme-atlas"], "Bea still is");
 });
 
 test("Don't resume stops offering every lost session, and launches nothing", async t => {

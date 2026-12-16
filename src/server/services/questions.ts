@@ -60,7 +60,7 @@ const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_record
  * member of (a replacement worker's) takes its sets along, out of the agent's reach. An authorization request also
  * stays bound to its task (BOUND).
  */
-const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project_id = c.project_id
+export const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project_id = c.project_id
   AND (c.type != 'brains' OR a.role = 'brain')
   AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = q.asker_id)
   AND ${BOUND})`;

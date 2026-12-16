@@ -20,8 +20,10 @@ counted.
 - **The project rail**, the project card in the single-sidebar layout and the
   **Dock** follow the same rule: the project's For you count as a number,
   otherwise a dot when an active, unmuted channel or a Human DM has unread
-  messages. The browser tab title shows the For you total. A Human DM is
-  counted once: its messages are For you.
+  messages. The browser tab title and the Dock's number add what waits in
+  [Needs you](needs-you.md#the-view) to the For you total, an unread question
+  that waits there counted once. A Human DM is counted once: its messages are
+  For you.
 
 The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
 (per channel), `forYou` (unread For you per channel, only channels that have

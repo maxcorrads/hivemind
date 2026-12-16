@@ -7,19 +7,27 @@ import { api, type AccountsView } from "./api.ts";
 import { useCloneFlow } from "./CloneLaunch.tsx";
 import { useLaunchMemory } from "./launch-memory.ts";
 import { loadLaunchSettings, rememberPlaces, rememberTunes, type Place } from "./launch-settings.ts";
+import { AGENT_ACTION_LABELS, AgentActionBar } from "./AgentActions.tsx";
 import { Modal } from "./Modal.tsx";
 import { inNativeApp } from "./native-bridge.ts";
-import { recoveredAgents, recoveryKey, recoveryRow, resumeRecovered, resumedByDefault } from "./restart-recovery.ts";
+import { recoveredAgents, recoveryKey, recoveryRow, resumeRecovered, resumedByDefault, type RecoveredAgent } from "./restart-recovery.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
 import { terminalHub, useTerminalState } from "./use-terminal.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): after Hivemind Server.app, the Mac or a remote host
 // restarted, Hivemind.app offers the agents whose sessions were running before: brains and workers with an open task
-// selected, idle workers not. Resume N agents starts each selected one where it ran; Don't resume, and resuming, stop
-// offering the rest; Not now asks again when the offer changes or the app opens again. Only the apps have the broker
-// that records them.
+// selected, idle workers not. Resume N agents starts each selected one where it ran, and each row's Resume that one
+// alone; Don't resume, and resuming, stop offering the rest; Not now asks again when the offer changes or the app opens
+// again. Each row has the agent actions every view shares (docs/needs-you.md#agent-actions) that apply to a session that
+// is gone. Only the apps have the broker that records them.
 
-type Props = { projects: Project[]; agents: Agent[]; agentWork?: Record<string, AgentWork> };
+type Props = {
+  projects: Project[];
+  agents: Agent[];
+  agentWork?: Record<string, AgentWork>;
+  /** Opens an agent's panel above the offer, with the same agent actions as Needs you (docs/needs-you.md#agent-actions). */
+  onOpenAgent: (agent: Agent) => void;
+};
 
 export function RestartRecovery(props: Props) {
   // Hivemind.app registers the bridge before the page loads, so this never changes.
@@ -27,7 +35,7 @@ export function RestartRecovery(props: Props) {
   return native ? <RecoveryOffer {...props} /> : null;
 }
 
-function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
+function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props) {
   const terminals = useTerminalState();
   // Where each employee runs is kept on its Resume card, whatever launched it (docs/remote-hosts.md#launch).
   useLaunchMemory(agents);
@@ -92,21 +100,25 @@ function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setBusy(null));
   };
-  const resume = () => {
+  /** Resumes `entries` where they ran; the ones that could not start stay offered, with why. */
+  const resume = (entries: RecoveredAgent[]) => {
     const hub = terminalHub();
-    if (!hub || picked.length === 0) return;
+    if (!hub || entries.length === 0) return;
     setError(null);
     setFailed({});
     setBusy("Resuming…");
     // The hosts' state and the catalog as they are now, not as the offer first found them.
     Promise.all([api.hosts().then(view => view.hosts, () => hosts), api.accounts().then((view): AccountsView | null => view, () => accounts)])
-      .then(([nowHosts, nowAccounts]) => resumeRecovered({ picked, projects, hub, hosts: nowHosts, accounts: nowAccounts,
+      .then(([nowHosts, nowAccounts]) => resumeRecovered({ picked: entries, projects, hub, hosts: nowHosts, accounts: nowAccounts,
         settings: loadLaunchSettings(), clone: cloneFlow.ui, progress: setBusy }))
       .then(async (result) => {
         rememberTunes(result.tunes);
         setFailed(result.failed);
-        // The ones that could not start stay offered, still selected, to try again.
-        const keep = new Set(picked.filter(entry => result.failed[entry.agent.id]).map(entry => entry.session.name));
+        // The ones that could not start stay offered, still selected, to try again; a single resume leaves the others offered.
+        const resumed = new Set(entries.map(entry => entry.session.name));
+        const others = offered.map(entry => entry.session.name).filter(name => !resumed.has(name));
+        const keep = new Set([...entries.filter(entry => result.failed[entry.agent.id]).map(entry => entry.session.name),
+          ...(entries.length === 1 ? others : [])]);
         await dismissAllBut(keep, new Set(result.started));
       })
       .catch((reason: Error) => setError(reason.message))
@@ -157,6 +169,12 @@ function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
                         </span>
                       </span>
                     </label>
+                    <AgentActionBar className="recovery-actions" actions={[
+                      // Resumes this one now, where it ran, with its account and its last conversation, as Resume N agents.
+                      { id: "resume", label: "Resume", busy: Boolean(busy), hint: `Resume ${agent.name} alone, where it ran`,
+                        onClick: () => resume([{ agent, session }]) },
+                      { id: "open", label: AGENT_ACTION_LABELS.open, onClick: () => onOpenAgent(agent) },
+                    ]} />
                     {failed[agent.id] && <p className="err" role="alert">{agent.name}: {failed[agent.id]}</p>}
                   </li>
                 );
@@ -164,7 +182,8 @@ function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
             </ul>
             <p className="help-p">
               <strong>Don't resume</strong> stops offering them, as resuming does for those left unchecked; Launch agent → Resume same
-              employees can still start them. <strong>Not now</strong> asks again the next time Hivemind.app opens.
+              employees can still start them. <strong>Not now</strong> asks again the next time Hivemind.app opens. Open terminal and
+              Stop session are not offered here: these sessions ended when Hivemind stopped.
             </p>
             {busy && <p className="help-p" role="status">{busy}</p>}
             {error && <p className="err" role="alert">{error}</p>}
@@ -172,7 +191,7 @@ function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
           <div className="row sheet-footer recovery-footer">
             <button type="button" className="recovery-dismiss" disabled={Boolean(busy)} onClick={dismiss}>Don't resume</button>
             <button type="button" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>Not now</button>
-            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={resume}>
+            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={() => resume(picked)}>
               {resumeLabel}
             </button>
           </div>

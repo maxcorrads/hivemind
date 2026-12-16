@@ -2,6 +2,7 @@ import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
 import type { Snapshot } from "./api.ts";
 import { agentRuntime } from "./agent-runtime.ts";
+import { relativeTime } from "./RelativeTime.tsx";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
 // Project rail, quick switcher, roster status and page title: pure helpers
@@ -46,8 +47,13 @@ export function projectTasks(slug: string): Sel {
   return typeof channel === "string" && channel ? { kind: "tasks", project: slug, channel } : { kind: "tasks", project: slug };
 }
 
-/** Where selecting `slug` on the rail goes: its last view while that still exists in the project, else For you. */
-export function projectLanding(slug: string, snap: Pick<Snapshot, "channels">): Sel {
+/**
+ * Where selecting `slug` on the rail goes: Needs you while something of that project waits there
+ * (docs/needs-you.md#the-view), else its last view while that still exists in the project, else For you.
+ */
+export function projectLanding(slug: string, snap: Pick<Snapshot, "channels"> & Partial<Pick<Snapshot, "projects" | "needsYou">>): Sel {
+  const id = snap.projects?.find(project => project.slug === slug)?.id;
+  if (id !== undefined && (snap.needsYou?.projects?.[id] ?? 0) > 0) return { kind: "needs-you", project: null };
   const saved = loadViews()[slug];
   const view = typeof saved === "string" ? parseHash(saved) : null;
   if (view?.kind === "channel" && snap.channels.some(channel => channel.id === view.id && channel.project === slug)) return view;
@@ -72,7 +78,10 @@ export function channelMarks(snap: Pick<Snapshot, "unread" | "forYou" | "mutedCh
 }
 
 export type ProjectAttention = {
-  /** Unread For you messages (mentions, the Human's DMs, what asks the Human in its threads): the number. */
+  /**
+   * Unread For you messages (mentions of the Human, the Human's DMs, its task events, what asks it in its threads),
+   * each once: the number.
+   */
   alerts: number;
   /** Any unread message in an active, unmuted channel or a Human DM: the dot. */
   unread: boolean;
@@ -87,9 +96,18 @@ export function projectAttention(snap: Pick<Snapshot, "channels" | "unread" | "m
   return { alerts: snap.mentionCounts[slug] ?? 0, unread };
 }
 
+/**
+ * The unread For you messages that are question sets still open, which Needs you counts too: one project's, or every
+ * project's. A count that adds alerts and what waits in Needs you subtracts these, so one unanswered question is one.
+ */
+export function unreadWaiting(snap: Pick<Snapshot, "projects" | "questionUnread">, slug?: string): number {
+  const counts = snap.questionUnread ?? {};
+  return slug !== undefined ? counts[slug] ?? 0 : snap.projects.reduce((sum, project) => sum + (counts[project.slug] ?? 0), 0);
+}
+
 type AttentionSnap = Pick<Snapshot, "projects" | "channels" | "unread" | "mentionCounts" | "archivedChannelIds" | "mutedChannelIds">;
 
-/** The count shown in the browser tab and the Dock: every project's For you messages. */
+/** Every project's For you messages: the browser tab's and the Dock's count, with what waits in Needs you (see App). */
 export function attentionTotal(snap: AttentionSnap) {
   return snap.projects.reduce((sum, project) => sum + projectAttention(snap, project.slug).alerts, 0);
 }
@@ -99,8 +117,14 @@ export function attentionUnread(snap: AttentionSnap) {
   return snap.projects.some(project => projectAttention(snap, project.slug).unread);
 }
 
-export function documentTitle(count: number) {
-  return count > 0 ? `(${count > 99 ? "99+" : count}) hivemind` : "hivemind";
+/**
+ * The page title, which Hivemind.app shows as its window title: everything that asks for Human (alerts and what waits
+ * in Needs you) as the count, and what waits in Needs you named: "(5) hivemind · 3 need you".
+ */
+export function documentTitle(count: number, needsYou = 0) {
+  const total = count + needsYou;
+  const title = total > 0 ? `(${total > 99 ? "99+" : total}) hivemind` : "hivemind";
+  return needsYou > 0 ? `${title} · ${needsYou > 99 ? "99+" : needsYou} ${needsYou === 1 ? "needs" : "need"} you` : title;
 }
 
 /** Up to two letters for a project's rail icon. */
@@ -114,6 +138,20 @@ export function projectInitials(name: string) {
 export function agentStatusLine(agent: Agent, work?: AgentWork): string | null {
   return agentRuntime(agent, null, { native: false, tmux: null, broker: null, sessions: null,
     lastError: null }, work).statusLine;
+}
+
+/**
+ * Where a DM's peer is, in its header: its status line as the roster says it, and when it was last active ("working:
+ * Ship the settings page · active 4m ago"); an agent that is offline, when it was last seen.
+ */
+export function dmPeerStatus(peer: Agent, work: AgentWork | undefined, now = Date.now()): string {
+  if (peer.removedAt != null) return "removed";
+  if (peer.archivedAt != null) return "archived";
+  const line = agentStatusLine(peer, work) ?? (peer.online ? "online" : "offline");
+  const active = peer.activity?.lastActiveAt;
+  const when = peer.online && active !== undefined ? `active ${relativeTime(active, now)}`
+    : !peer.online && peer.lastSeenAt > 0 ? `last seen ${relativeTime(peer.lastSeenAt, now)}` : null;
+  return when ? `${line} · ${when}` : line;
 }
 
 /** The quick switcher's shortcut as this platform writes it. */

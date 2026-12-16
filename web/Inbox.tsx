@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AtSign, CheckCheck, ListChecks, MessageSquare, MessagesSquare } from "lucide-react";
 import type { ActivityItem, ActivityReason } from "../src/shared/read-state.ts";
-import type { Agent, Channel } from "../src/shared/types.ts";
+import type { Agent, Channel, Message } from "../src/shared/types.ts";
 import { ACTIVITY_FILTERS, REASON_LABELS, type ActivityFilter } from "./activity.ts";
 import { dayLabel, formatTime } from "./message-stream.ts";
 import { Msg } from "./Msg.tsx";
@@ -11,13 +11,20 @@ const REASON_ICON: Record<ActivityReason, typeof AtSign> = {
   direct: MessageSquare, mention: AtSign, thread: MessagesSquare, task: ListChecks, update: MessagesSquare,
 };
 
+/** What an open question set asks, in one line: "Forge asks for authorization", "Atlas asks you 2 questions". */
+export function questionAsk(m: Message): string {
+  const set = m.questionSet!;
+  if (set.authorization) return `${m.authorName} asks for authorization`;
+  return `${m.authorName} asks you ${set.questions.length === 1 ? "a question" : `${set.questions.length} questions`}`;
+}
+
 /** Today's entries show the time, older ones the day ("Yesterday", a date). */
 function when(at: number) {
   return new Date(at).toDateString() === new Date().toDateString() ? formatTime(at) : dayLabel(at);
 }
 
 export function Inbox({ box, items, unread, filter, loading = false, failed = false, hasMore, channels, agents, onBox, onFilter, onOpen,
-  onOlder, onMarkSeen, onMarkMessage }: {
+  onOlder, onMarkSeen, onMarkMessage, onNeedsYou }: {
   box: InboxBox;
   /** The first page of this view has not arrived yet. */
   loading?: boolean;
@@ -36,6 +43,8 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
   onOlder: () => void;
   onMarkSeen: () => void;
   onMarkMessage: (item: ActivityItem) => Promise<void>;
+  /** Opens Needs you, where an open question set is answered (its full card stays in its thread too). */
+  onNeedsYou: () => void;
 }) {
   const [expanded, setExpanded] = useState<string[]>([]);
   const [marking, setMarking] = useState<string[]>([]);
@@ -77,6 +86,23 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
         const isExpanded = expanded.includes(m.id);
         const Icon = REASON_ICON[item.reason];
         const stamp = new Date(m.createdAt);
+        const markRead = !item.read && <button type="button" className="text-btn" disabled={marking.includes(m.id)} onClick={() => {
+          setMarking(ids => [...ids, m.id]); setError(null);
+          onMarkMessage(item).catch(err => setError(String(err.message || err))).finally(() => setMarking(ids => ids.filter(id => id !== m.id)));
+        }}>{marking.includes(m.id) ? "Marking…" : "Mark read"}</button>;
+        // An open question set is answered in Needs you (or in its thread): here it is one line.
+        if (m.questionSet?.status === "open") return <article key={m.id}
+          className={`inbox-item inbox-card inbox-ask ${item.read ? "read" : "unread"}`} aria-label={questionAsk(m)}>
+          <i className="inbox-dot" aria-hidden="true" />
+          <p className="inbox-ask-line">
+            <strong>{questionAsk(m)}</strong>
+            {/* A DM is the asking agent's own: its name says where. */}
+            {ch?.type !== "dm" && <span className="inbox-ask-where"> in {ch ? `#${ch.name}` : "a conversation"}</span>}
+            {" · "}<button type="button" className="text-btn inbox-open" onClick={onNeedsYou}>Answer in Needs you</button>
+            {markRead && <> · {markRead}</>}
+          </p>
+          <time className="inbox-time" dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{when(m.createdAt)}</time>
+        </article>;
         // Grid: unread dot | the message's avatar | context, message, actions | time (see .inbox-card in styles/overlays.css).
         return <article key={m.id} className={`inbox-item inbox-card ${isExpanded ? "expanded" : "collapsed"} ${item.read ? "read" : "unread"}`}>
           <i className="inbox-dot" aria-hidden="true" />
@@ -90,10 +116,7 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
           <Msg m={m} replies={0} status={null} />
           <div className="inbox-actions">
             <button type="button" className="text-btn inbox-open" onClick={() => onOpen(item)}>{m.threadId ? "Open thread" : "Open conversation"}</button>
-            {!item.read && <button type="button" className="text-btn" disabled={marking.includes(m.id)} onClick={() => {
-              setMarking(ids => [...ids, m.id]); setError(null);
-              onMarkMessage(item).catch(err => setError(String(err.message || err))).finally(() => setMarking(ids => ids.filter(id => id !== m.id)));
-            }}>{marking.includes(m.id) ? "Marking…" : "Mark read"}</button>}
+            {markRead}
             <button type="button" className="text-btn" aria-expanded={isExpanded} onClick={() => setExpanded(ids => isExpanded ? ids.filter(id => id !== m.id) : [...ids, m.id])}>{isExpanded ? "Collapse" : "Expand"}</button>
           </div>
         </article>;

@@ -13,9 +13,9 @@ import { NeedsYou } from "./NeedsYou.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
-import { useNativeBridge } from "./native-bridge.ts";
+import { inNativeApp, useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject,
-  saveTaskChannel, type SwitchItem } from "./nav-model.ts";
+  saveTaskChannel, unreadWaiting, type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
@@ -44,6 +44,9 @@ import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
 import { useUnreadJump } from "./use-unread-jump.ts";
+
+/** How long Hivemind.app's page waits for the app's `start` before marking anything read: the app sends it at once. */
+const NATIVE_START_GRACE_MS = 1_000;
 
 export function App() {
   // Hook order is effect order: the read queues (useHiveSnapshot) exist before
@@ -118,8 +121,13 @@ export function App() {
 
   const selectedChannelId = sel.kind === "channel" ? sel.id : null;
   const missingChannel = Boolean(snap && sel.kind === "channel" && !snap.channels.some((c) => c.id === sel.id));
+  // Nothing is marked read before the start has settled where it lands (docs/needs-you.md#the-view): a conversation
+  // restored at start loads while the hive opens, and a start that lands on Needs you must not have acknowledged it.
+  // A browser knows once the snapshot is in; Hivemind.app says `start` right after the page is ready, at its own start.
+  const [native] = useState(() => inNativeApp());
+  const [startSettled, setStartSettled] = useState(false);
   useConversationLoads({ selectedChannelId, threadId, missingChannel, query: search.query, hive,
-    channel: channelPane, thread: threadState, setErr });
+    channel: channelPane, thread: threadState, setErr, receipts: startSettled });
   const [theme, setTheme] = useTheme();
   const { layout, setLayout, unified } = useLayout();
   const { stickBottom, threadOpenAnchor } = useThreadScrollAnchor({ channelStream: channelPane.channelStream,
@@ -185,7 +193,30 @@ export function App() {
   const [wasLive, setWasLive] = useState(false);
   useEffect(() => { if (live) setWasLive(true); }, [live]);
 
-  const selectProject = (slug: string) => { if (snap) navigate(projectLanding(slug, snap)); };
+  const selectProject = (slug: string) => {
+    if (!snap) return;
+    const next = projectLanding(slug, snap);
+    // Needs you belongs to no project: the sidebar shows the one just picked, its group first.
+    if (next.kind === "needs-you") saveSelectedProject(slug);
+    navigate(next);
+  };
+  // A start lands on Needs you while something waits there (docs/needs-you.md#the-view): Hivemind.app says when it
+  // started with a window (`start`), a browser when it opens with no route. Otherwise the start stays where it was.
+  const [bareStart] = useState(() => !location.hash.replace(/^#\/?/, ""));
+  const landOnNeedsYou = () => {
+    if ((snap?.needsYou?.count ?? 0) === 0 || selRef.current.kind === "needs-you") return;
+    changeSelection({ kind: "needs-you", project: null });
+    window.history.replaceState(null, "", `#${hashFor({ kind: "needs-you", project: null })}`);
+  };
+  const started = Boolean(snap);
+  useEffect(() => {
+    if (!started) return;
+    if (bareStart && !mobile) landOnNeedsYou();
+    if (!native) { setStartSettled(true); return; }
+    // A window the app did not just start with (a new one, a reload) gets no `start`: it settles after a moment.
+    const timer = window.setTimeout(() => setStartSettled(true), NATIVE_START_GRACE_MS);
+    return () => window.clearTimeout(timer);
+  }, [started]);
   /** The quick switcher, or ("projects") the single-sidebar layout's project picker. */
   const [switcher, setSwitcher] = useState<"all" | "projects" | null>(null);
   const onSwitch = (item: SwitchItem) => {
@@ -216,14 +247,17 @@ export function App() {
     // A project's Tasks entry opens the channel filter its Tasks view showed last.
     if (sel.kind === 'tasks' && sel.project) saveTaskChannel(sel.project, sel.channel ?? null);
   }, [knownProject, settled, selectedProject, sel]);
-  const attention = snap ? attentionTotal(snap) : 0;
-  useEffect(() => { document.title = documentTitle(attention); }, [attention]);
+  // What waits in Needs you counts in the title (Hivemind.app's window title) and the Dock badge, beside the For you
+  // messages; an unread question set that waits there is one thing asking for Human, so the alerts leave it to Needs you.
+  const waiting = snap?.needsYou?.count ?? 0;
+  const attention = snap ? Math.max(0, attentionTotal(snap) - unreadWaiting(snap)) : 0;
+  useEffect(() => { document.title = documentTitle(attention, waiting); }, [attention, waiting]);
   // The macOS app's menus and Dock badge; inert in a browser.
   const [settingsRequest, setSettingsRequest] = useState(0);
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
-  // The Dock follows the rail: the For you number, else a dot for other unread messages.
+  // The Dock counts what the title counts, else shows a dot for other unread messages, as the rail does.
   const dockDot = snap ? attentionUnread(snap) : false;
-  useNativeBridge({ ready: Boolean(snap), badge: snap ? { count: attention, unread: dockDot } : null, handlers: {
+  useNativeBridge({ ready: Boolean(snap), badge: snap ? { count: attention + waiting, unread: dockDot } : null, handlers: {
     // Opens rather than toggles: a ⌘K the page already handled may reach the app's menu too.
     jump: () => setSwitcher("all"),
     forYou: () => { if (selectedProject) navigate({ kind: "inbox", project: selectedProject }); },
@@ -231,6 +265,7 @@ export function App() {
     settings: () => setSettingsRequest(n => n + 1),
     toggleTheme,
     navigate,
+    start: () => { landOnNeedsYou(); setStartSettled(true); },
   } });
 
   if (!snap && err) {
@@ -254,7 +289,7 @@ export function App() {
   const settings = {
     theme, onToggleTheme: toggleTheme, layout, onLayout: setLayout, notifications, openRequest: settingsRequest,
     onAccounts: () => setAccountsOpen(true),
-    onLaunch: () => openLaunch(), onHelp: () => setHelpOpen(true),
+    onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
       enabled: snap.autoArchiveTaskChannels,
       // Channels it archives arrive as channel-archive events; only the flag is patched here.
@@ -311,7 +346,8 @@ export function App() {
           <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents} projects={projects}
             onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
             onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
-            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
+            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)}
+            onOpenTasks={slug => navigate({ kind: "tasks", project: slug })} />
         ) : projects.length === 0 ? (
           <header className="desk-h">
             <div>
@@ -364,11 +400,13 @@ export function App() {
             }
             onOlder={inbox.loadOlder}
             onMarkSeen={inbox.markAllSeen}
+            onNeedsYou={() => navigate({ kind: "needs-you", project: null })}
           />
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
         ) : sel.kind === "home" || sel.kind === "needs-you" ? null : (
           <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
+            agentWork={snap.agentWork ?? {}}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
             threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick} settledTick={settledTick}
@@ -407,9 +445,15 @@ export function App() {
         <MobileTabs active={mobileTab(screen)} onTab={tab => go(tabTarget(tab, selectedProject, inboxBox))}
           badges={{
             dms: projectDms(snap, selectedProject).withYou.reduce((sum, ch) => sum + (snap.unread[ch.id] ?? 0), 0),
-            activity: snap.mentionCounts[selectedProject] ?? 0,
+            // Needs you sits under Activity on a phone: its count shows there too.
+            activity: Math.max(0, (snap.mentionCounts[selectedProject] ?? 0) - unreadWaiting(snap, selectedProject)) + waiting,
           }} />
       )}
+
+      {/* After a restart, the agents that were running (docs/terminal-broker.md#restart-recovery); the apps only. Before
+          the other sheets, so an agent's panel opened from it shows above it. */}
+      <RestartRecovery projects={projects} agents={snap.agents} agentWork={snap.agentWork ?? {}}
+        onOpenAgent={agent => setAgentPanelId(agent.id)} />
 
       {channelSheets.creating && (
         <CreateChannelSheet form={channelSheets} agents={snap.agents}
@@ -432,6 +476,9 @@ export function App() {
 
       {projectSheets.editingProject && (
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
+          projectId={projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? projectSheets.editingProject}
+          name={projects.find((p) => p.slug === projectSheets.editingProject)?.name ?? projectSheets.editingProject}
+          revisit={`${templatesProject ?? ""}|${rulesProject ?? ""}`}
           onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
           onAuthorizationRules={() => setRulesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
           refreshSnap={refreshSnap} setErr={setErr} />
@@ -472,7 +519,7 @@ export function App() {
         onClose={() => setAgentPanelId(current => current === agentPanelId ? null : current)} onChanged={refreshSnap}
         onMessage={agent => { setAgentPanelId(null); void onAgent(agent); }}
         onClear={agent => { setAgentPanelId(null); agentConfirm.setAgentConfirm({ name: agent.name, kind: 'clear' }); }}
-        onResume={agent => { setAgentPanelId(null); resumeAgent(agent); }}
+        onResume={(agent, host) => { setAgentPanelId(null); resumeAgent(agent, host); }}
         onOpenTask={item => { setAgentPanelId(null); navigate({ kind: 'tasks', project: item.project }); }}
         onOpenThread={item => { setAgentPanelId(null); navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id }); }} />}
 
@@ -487,8 +534,6 @@ export function App() {
 
       {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} onLaunch={() => openLaunch()} />}
 
-      {/* After a restart, the agents that were running (docs/terminal-broker.md#restart-recovery); the apps only. */}
-      <RestartRecovery projects={projects} agents={snap.agents} agentWork={snap.agentWork ?? {}} />
     </div>
   );
 }

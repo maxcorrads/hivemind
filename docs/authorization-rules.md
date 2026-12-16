@@ -13,8 +13,9 @@ both: the CLI's permissions for what an agent technically can do, the rules for 
 
 ## Setting the rules
 
-Open **Project settings → Authorization rules…** (Project settings is the button beside the project's name in the
-sidebar). **Add rule** adds a row; each row is one rule:
+Open **Project settings** (the button beside the project's name in the sidebar), then **Authorization rules** under
+**What agents may do**: the row says how many rules the project has (**Authorization rules · 3 rules**). **Add rule**
+adds a row; each row is one rule:
 
 | Action | Meaning |
 | --- | --- |

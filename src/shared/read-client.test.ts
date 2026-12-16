@@ -64,7 +64,8 @@ test("read-state projection cannot overwrite roster, selection or messages in a 
   assert.equal("agents" in fields, false);
   assert.equal(fields.unread.a, 2);
   assert.deepEqual(Object.keys(fields).sort(), ["readInstance", "readRevision", "readSeq", "unread", "forYou", "mutedChannelIds", "mentions",
-    "mentionsHasMore", "mentionCounts"].sort());
+    "mentionsHasMore", "mentionCounts", "questionUnread"].sort());
+  assert.deepEqual(fields.questionUnread, {}, "a read state without it says none, never keeping an older count");
 });
 
 test("request ownership guards A-to-B-to-A navigation and ignores an aborted old response", () => {
