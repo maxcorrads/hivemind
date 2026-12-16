@@ -261,6 +261,114 @@ test('rendered markdown is parsed once per body', () => {
   assert.notEqual(renderBody(body), renderBody(body + '!'));
 });
 
+test('search is single flight, latest wins, and keeps the previous hits until the new page arrives', async t => {
+  type Page = { hits: never[]; hasMore: boolean };
+  const calls: Array<{ q: string; page: ReturnType<typeof deferred<Page>> }> = [];
+  const hit = (seq: number) => ({ seq, channelId: 'a', threadId: null, body: 'review', authorName: 'Ada', createdAt: seq }) as never;
+  t.mock.method(api, 'search', (q: string) => {
+    const page = deferred<Page>(); calls.push({ q, page }); return page.promise;
+  });
+  let search!: ReturnType<typeof useSearch>;
+  function Harness() {
+    search = useSearch({ selectedProject: 'alpha', projects: [{ slug: 'alpha' } as never], setErr: () => {} });
+    return null;
+  }
+  const f = mount(t);
+  await f.render(<Harness />);
+  const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  const submit = async (q: string) => {
+    await act(async () => { search.setQuery(q); });
+    await act(async () => { search.searchNow(); });
+    await settle();
+  };
+  await submit('rev');
+  await act(async () => { calls[0]!.page.resolve({ hits: [hit(9)], hasMore: false }); });
+  assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [9]);
+
+  const type = async (q: string) => {
+    await act(async () => { search.setQuery(q); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  };
+  await type('revi');
+  assert.equal(calls.length, 2);
+  await type('revie');
+  await type('review');
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi'], 'nothing more is sent while a request runs');
+  assert.equal(search.hitsBusy, true);
+  assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [9], 'the previous hits stay while the refined query loads');
+  await act(async () => { calls[1]!.page.resolve({ hits: [hit(7)], hasMore: false }); });
+  await settle();
+  assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [9], 'the answer to an older query is dropped');
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi', 'review'], 'then only the newest query is sent');
+  await act(async () => { calls[2]!.page.resolve({ hits: [hit(5), hit(4)], hasMore: true }); });
+  assert.deepEqual(search.hits.map(h => (h as { seq: number }).seq), [5, 4]);
+  assert.equal(search.hitsBusy, false);
+  assert.equal(search.hitsMore, true);
+});
+
+test('Enter aborts a running search instead of waiting for it, and a request that hangs is cut off', async t => {
+  const calls: Array<{ q: string; signal: AbortSignal; resolve: (page: { hits: never[]; hasMore: boolean }) => void }> = [];
+  t.mock.method(api, 'search', (q: string, _p: string, _before?: number, _limit?: number, signal?: AbortSignal) =>
+    new Promise((resolve, reject) => {
+      calls.push({ q, signal: signal!, resolve });
+      signal!.addEventListener('abort', () => reject(signal!.reason));
+    }));
+  const errors: string[] = [];
+  let search!: ReturnType<typeof useSearch>;
+  function Harness() {
+    search = useSearch({ selectedProject: 'alpha', projects: [{ slug: 'alpha' } as never], setErr: e => errors.push(e), deadlineMs: 80 });
+    return null;
+  }
+  const f = mount(t);
+  await f.render(<Harness />);
+  const wait = (ms: number) => act(async () => { await new Promise(resolve => setTimeout(resolve, ms)); });
+  await act(async () => { search.setQuery('rev'); });
+  await act(async () => { search.searchNow(); });
+  await wait(5);
+  await act(async () => { search.setQuery('revi'); });
+  await wait(30);
+  assert.equal(calls.length, 1, 'typing waits for the running request');
+  await act(async () => { search.searchNow(); });
+  await wait(5);
+  assert.equal(calls[0]!.signal.aborted, true, 'Enter aborts it');
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi']);
+  assert.deepEqual(errors, [], 'an aborted stale request reports nothing');
+  await wait(120);
+  assert.equal(calls[1]!.signal.aborted, true, 'the deadline aborts a request that hangs');
+  assert.deepEqual(errors, ['Search took too long']);
+  assert.equal(search.hitsBusy, false);
+  await act(async () => { search.setQuery('review'); });
+  await wait(200);
+  assert.deepEqual(calls.map(call => call.q), ['rev', 'revi', 'review'], 'and the next search goes out');
+  await act(async () => { search.setQuery(''); });
+  assert.equal(calls[2]!.signal.aborted, true, 'clearing the query aborts its request');
+});
+
+test('a live search starts at three characters; Enter searches a shorter query', async t => {
+  const queries: string[] = [];
+  t.mock.method(api, 'search', (q: string) => { queries.push(q); return Promise.resolve({ hits: [], hasMore: false }); });
+  let search!: ReturnType<typeof useSearch>;
+  function Harness() {
+    search = useSearch({ selectedProject: 'alpha', projects: [{ slug: 'alpha' } as never], setErr: () => {} });
+    return null;
+  }
+  const f = mount(t);
+  await f.render(<Harness />);
+  await act(async () => { search.setQuery('ok'); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  assert.equal(search.searching, false, 'two letters only filter the sidebar');
+  assert.deepEqual(queries, []);
+  await act(async () => { search.searchNow(); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  assert.equal(search.searching, true);
+  assert.deepEqual(queries, ['ok']);
+  await act(async () => { search.setQuery('oka'); });
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 200)); });
+  assert.deepEqual(queries, ['ok', 'oka'], 'the third character starts a live search');
+  await act(async () => { search.setQuery('ok'); });
+  assert.equal(search.searching, false, 'back to two letters, the search needs Enter again');
+});
+
 test('older search hits load one page at a time', async t => {
   const pages: Array<ReturnType<typeof deferred<{ hits: never[]; hasMore: boolean }>>> = [];
   const hit = (seq: number) => ({ seq, channelId: 'a', threadId: null, body: 'review', authorName: 'Ada', createdAt: seq }) as never;

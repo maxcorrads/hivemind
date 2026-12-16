@@ -258,27 +258,6 @@ test('a deferred constraint failure at COMMIT rolls back and discards effects', 
   assert.equal(handle.prepare('SELECT count(*) AS n FROM child').get()!.n, 1);
 });
 
-test('Storage never consults the runtime-version-dependent isTransaction property', t => {
-  const handle = new DatabaseSync(':memory:');
-  t.after(() => handle.close());
-  handle.exec('CREATE TABLE effects(value TEXT NOT NULL)');
-  // Some supported runtimes expose a non-configurable own getter. A proxy
-  // guards reads without redefining it, while exec still uses the real DB.
-  const guarded = new Proxy(handle, {
-    get(target, property) {
-      if (property === 'isTransaction') assert.fail('isTransaction must not be read');
-      if (property === 'exec') return target.exec.bind(target);
-      return Reflect.get(target, property, target);
-    },
-  });
-  const storage = Storage.for(guarded), failure = new Error('original failure');
-  assert.throws(() => storage.transaction(() => {
-    storage.transaction(() => handle.exec("INSERT INTO effects VALUES('temporary')"));
-    throw failure;
-  }), error => error === failure);
-  assert.equal(handle.prepare('SELECT count(*) AS n FROM effects').get()!.n, 0);
-});
-
 test('Hive modules share one unit of work: formerly top-level-only writes nest, and events wait for the commit', t => {
   const file = tempFile(t), hive = new Hive(file);
   t.after(() => hive.db.close());

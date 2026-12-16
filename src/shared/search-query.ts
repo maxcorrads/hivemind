@@ -27,11 +27,14 @@ export function parseSearchQuery(raw: string): string[] {
   return tokens;
 }
 
-/** UI live search: two+ chars, a seq, or a non-ASCII mark (✅, CJK). */
+/**
+ * UI live search: three+ chars (what the trigram index serves, docs/search.md), a seq, or a non-ASCII mark (✅, CJK).
+ * Shorter queries search on Enter.
+ */
 export function isLiveSearchQuery(raw: string): boolean {
   const q = raw.trim();
   if (!q) return false;
-  if (q.length >= 2) return true;
+  if (q.length >= 3) return true;
   if (/^\d+$/.test(q)) return true;
   return /[^\x00-\x7F]/.test(q);
 }

@@ -1,7 +1,7 @@
 # Reproducible checks
 
-Primary PR CI runs on Ubuntu with Node 22.13.0, the latest Node 22.x and Node 24, plus one focused
-macOS compatibility job for the native zsh/Terminal-launch shell contracts. For a
+Primary PR CI runs on Ubuntu with Node 24, the minimum supported version (the macOS apps bundle 24.21; message
+search needs the FTS5 that its SQLite includes), plus one focused macOS compatibility job for the native zsh/Terminal-launch shell contracts. For a
 full local check, install the Node version under test, npm, zsh and Chromium, then:
 
 ```sh
@@ -22,10 +22,9 @@ its effective scope:
 - CPU-heavy quality, test and browser jobs run on Ubuntu rather than competing for
   the much smaller hosted macOS concurrency pool.
 - Node 24 unit and four historically timing-balanced integration shards run independently.
-- Node 22.13.0 runs the same full unit/integration scope with four timing-balanced integration shards; Ubuntu concurrency now makes the full 4-way split useful without the former macOS queue penalty.
-- The same Node 22 unit/integration matrix also runs on `22.x` (latest Node 22 release) next to the 22.13.0 engines floor, so changes to the still-experimental `node:sqlite` in newer Node 22 minors surface in CI. Both lanes feed the `Tests / Node 22.13.0` gate.
-- The existing required gate names `Tests / Node 24` and `Tests / Node 22.13.0`
-  are aggregation jobs over all corresponding shards. `Tests / Node 24` also
+- The Node 22 lanes (22.13.0 and 22.x) and their `Tests / Node 22.13.0` gate were removed when the minimum became
+  Node 24.
+- The required gate `Tests / Node 24` is an aggregation job over all its shards. `Tests / Node 24` also
   requires `Browser / Chromium`, so a failing browser contract blocks merging
   (Playwright retries stay at 0 so flakes remain visible).
 - Node 24 test jobs collect LCOV during their normal execution. `Coverage` merges

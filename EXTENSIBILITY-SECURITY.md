@@ -48,7 +48,7 @@ or error objects. This deliberately trades detail for confidentiality.
 
 ## Regression coverage
 
-Run `npm run check` and `npm run test:coverage` with Node 22.13.0 and 24. All TS/TSX
+Run `npm run check` and `npm run test:coverage` with Node 24. All TS/TSX
 tests remain discoverable; the test runtime explicitly uses the web JSX configuration
 while separate server/web typechecks remain intact. Coverage thresholds and release,
 package, dependency, lint, and security checks must not be lowered.

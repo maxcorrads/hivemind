@@ -123,7 +123,7 @@ test('HTTP rejects missing credentials, cross-project reads and forged coordinat
   assert.equal(countRows(f.hive, 'task_events', { task_id: assigned.task.id }), 1);
 });
 
-test('plain message bodies retain embedded NUL through HTTP, WebSocket and history on Node 22.13', { timeout: 15000 }, async t => {
+test('plain message bodies retain embedded NUL through HTTP, WebSocket and history', { timeout: 15000 }, async t => {
   const f = await fixture(t), body = 'before\0after – 界';
   const sent = await f.request<Message>(`/api/agent/channels/${f.channel.id}/messages`, f.brain.token, { body });
   assert.equal(sent.status, 200);

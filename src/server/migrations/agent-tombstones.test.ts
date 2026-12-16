@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { Hive } from "../hive.ts";
 import { applyMigrations, LATEST_VERSION, schemaVersion } from "./index.ts";
 import { hasColumn } from "./schema.ts";
-import { countRows, findRow } from "../test-fixtures.ts";
+import { allRows, countRows, findRow } from "../test-fixtures.ts";
 
 // #215 against a realistic existing hive: the populated fixture (every table has rows) is brought to the previous
 // release's schema by the previous migrations, copied online (VACUUM INTO while the source stays open, as a backup of
@@ -17,7 +17,7 @@ const PREVIOUS_VERSION = 28;
 
 function rowsOf(db: DatabaseSync): Record<string, Array<Record<string, unknown>>> {
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[]).map(row => row.name);
-  return Object.fromEntries(tables.map(name => [name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
+  return Object.fromEntries(tables.map(name => [name, allRows(db, name)]));
 }
 
 test("agent_tombstones migrates an online backup of a populated previous-release hive, and removal then keeps history", t => {

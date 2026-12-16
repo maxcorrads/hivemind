@@ -45,7 +45,7 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
   // goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
-    tables: ["projects", "authorization_rules", "authorization_rule_reads", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "reactions", "reads",
+    tables: ["projects", "authorization_rules", "authorization_rule_reads", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "messages_fts", "message_search_backfill", "reactions", "reads",
       "message_reads", "ui_read_revision", "attachments", "question_sets", "pull_request_watches", "pull_request_events", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
       "needs_you_policy", "needs_you_episodes", "needs_you_wake_ups", "channel_mutes"],

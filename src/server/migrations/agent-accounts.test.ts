@@ -3,9 +3,10 @@ import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { applyMigrations, MIGRATIONS, schemaVersion } from './index.ts';
+import { allRows } from '../test-fixtures.ts';
 
 const tableRows = (db: DatabaseSync) => Object.fromEntries((db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all() as { name: string }[])
-  .map(({ name }) => [name, db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
+  .map(({ name }) => [name, allRows(db, name)]));
 
 const accountObjects = (db: DatabaseSync, type: string) => (db.prepare("SELECT name FROM sqlite_master WHERE type = ? AND name LIKE 'agent_account%' ORDER BY name")
   .all(type) as { name: string }[]).map(row => row.name);
