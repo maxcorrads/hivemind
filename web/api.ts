@@ -9,6 +9,7 @@ import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "..
 import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
 import type { NeedsYouSettings, NeedsYouSettingsInput, NeedsYouSummary, NeedsYouView } from "../src/shared/needs-you.ts";
 import type { SupervisionView, WakeUpOutcome } from "../src/shared/supervision.ts";
+import type { JobSeenInput, JobStatus } from "../src/shared/job-status.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -312,6 +313,12 @@ export const api = {
     req<{ ok: true }>("/api/ui/needs-you/wake-ups", { method: "POST", body: JSON.stringify({ itemId, outcome, at }) }),
   /** Whether supervision is getting lighter, per project and overall, for 7, 30 and 90 days (docs/supervision.md). */
   supervision: (signal?: AbortSignal) => req<SupervisionView>("/api/ui/supervision", { signal }),
+  /** One brain's open jobs with their tasks' status, for the top of its DM (docs/needs-you.md#jobs). */
+  brainJobs: (brainId: string, signal?: AbortSignal) =>
+    req<{ jobs: JobStatus[] }>(`/api/ui/jobs/status?brain=${encodeURIComponent(brainId)}`, { signal }),
+  /** Human was shown these jobs, each up to `seq`: their seen markers move there. */
+  markJobsSeen: (jobs: JobSeenInput["jobs"]) =>
+    req<{ ok: true }>("/api/ui/jobs/seen", { method: "POST", body: JSON.stringify({ jobs }) }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
   /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
   fileText: async (id: string, maxBytes: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {

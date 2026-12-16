@@ -17,6 +17,7 @@ import { AgentActionBar, type AgentAction } from "./AgentActions.tsx";
 import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
+import { JobList, retryJobMarks, useJobsSeen } from "./JobStatus.tsx";
 import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.tsx";
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
@@ -171,7 +172,9 @@ export function presentKinds(view: Pick<NeedsYouView, "hosts">, projects: readon
 const shows = (filter: NeedsYouFilter, kind: NeedsYouKind) => filter === "all" || filter === kind;
 
 const waiting = (group: NeedsYouProject) => group.items.length + group.moreQuestions > 0;
-const running = (group: NeedsYouProject) => group.running.tasks + group.running.paused + group.running.workers + group.running.brains > 0;
+/** Work runs there: active or paused tasks, agents online, or an open job (also before its first task). */
+const running = (group: NeedsYouProject) =>
+  group.running.tasks + group.running.paused + group.running.workers + group.running.brains + group.jobs.length > 0;
 
 /**
  * The projects with something waiting, the sidebar's project first, and those with only running work, which are named
@@ -255,6 +258,10 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
       const next = await api.needsYou();
       if (ticket !== generation.current) return;
       setView(next); setError(null);
+      // The server answers again: seen markers that failed to reach it go now.
+      retryJobMarks();
+      // The server answers again: seen markers that failed to reach it go now.
+      retryJobMarks();
     } catch (failure) {
       if (ticket === generation.current) setError(`Could not load Needs you: ${reasonOf(failure)}. ` +
         "Check that Hivemind Server is running.");
@@ -310,6 +317,12 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
   const moreLine = (group: ShownProject, project?: string) => leftFor(group, filter) > 0 &&
     <MoreLine key={`more-${group.project.id}`} group={group} filter={filter} project={project} busy={more.busy[group.project.id] ?? false}
       error={more.errors[group.project.id] ?? null} onMore={() => more.fetch(group)} />;
+  // Every open job is listed while no filter narrows the view (each project that has one shows it), and opening it there
+  // marks it seen: its changes since Human last looked stay marked while the view shows.
+  const shownJobs = view && filter === "all" ? view.projects.flatMap(group => group.jobs) : [];
+  const baselines = useJobsSeen(shownJobs, view !== null);
+  const jobs = (group: NeedsYouProject) => filter === "all" && group.jobs.length > 0 &&
+    <JobList jobs={group.jobs} baselines={baselines} showBrain onOpenThread={onOpenThread} />;
   return <>
     <header className="desk-h inbox-header needs-you-head">
       <div className="inbox-title">
@@ -355,6 +368,7 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           if (!items.length && !line) return null;
           return <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
             <ProjectHead group={group} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />
+            {jobs(group)}
             {group.rules.count === 0 && <p className="needs-you-rules-hint">{group.project.name} asks you for every merge, push and PR ·{" "}
               <button type="button" className="needs-you-link" onClick={() => onRules(group.project)}>Set up rules</button></p>}
             {entries(items.map(item => ({ item, group })), false)}
@@ -362,7 +376,14 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           </section>;
         })}
         {hosts}
-        {filter === "all" && groups.runningOnly.length > 0 && <RunningOnly groups={groups.runningOnly} onOpenTasks={onOpenTasks} />}
+        {/* A project where only work runs shows its open jobs in a section of its own; the others are named in one line. */}
+        {filter === "all" && groups.runningOnly.filter(group => group.jobs.length > 0).map(group =>
+          <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
+            <ProjectHead group={group} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />
+            {jobs(group)}
+          </section>)}
+        {filter === "all" && groups.runningOnly.some(group => group.jobs.length === 0) &&
+          <RunningOnly groups={groups.runningOnly.filter(group => group.jobs.length === 0)} onOpenTasks={onOpenTasks} />}
       </>}
       {view && order === "oldest" && <>
         {view.count > 0 && <section className="needs-you-group" aria-label="Oldest first">
@@ -372,13 +393,20 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
         {hosts}
         {filter === "all" && view.projects.some(running) && <section className="needs-you-group needs-you-running" aria-label="Running">
           <h2 className="needs-you-running-title">Running</h2>
-          {view.projects.filter(running).map(group =>
-            <ProjectHead key={group.project.id} group={group} level={3} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />)}
+          {view.projects.filter(running).map(group => <div key={group.project.id}>
+            <ProjectHead group={group} level={3} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />
+            {jobs(group)}
+          </div>)}
         </section>}
       </>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
   </>;
+}
+
+/** Whether a task is one of the open jobs' the group lists, with its own next action there. */
+function inJob(group: NeedsYouProject, taskId: string): boolean {
+  return group.jobs.some(job => job.tasks.some(task => task.id === taskId));
 }
 
 /**
@@ -625,7 +653,8 @@ function BatchLine({ notice, onDismiss }: { notice: BatchNotice; onDismiss: () =
  */
 function ProjectHead({ group, level = 2, onOpenTasks, onOpenThread }: { group: NeedsYouProject; level?: 2 | 3 } &
   Pick<Props, "onOpenTasks" | "onOpenThread">) {
-  const checkpoint = group.running.checkpoint;
+  // A checkpoint whose task is in a listed job shows there, with its job.
+  const checkpoint = group.running.checkpoint && !inJob(group, group.running.checkpoint.taskId) ? group.running.checkpoint : null;
   const Heading = level === 2 ? "h2" : "h3";
   return <header className="needs-you-group-head">
     <Heading>{group.project.name}</Heading>

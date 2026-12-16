@@ -14,6 +14,7 @@ import { MessageRow } from "./MessageRow.tsx";
 import { streamRows } from "./message-stream.ts";
 import { StreamDivider } from "./StreamCards.tsx";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
+import { BrainJobs } from "./JobStatus.tsx";
 import { Popover } from "./Popover.tsx";
 import type { Sel } from "./selection.ts";
 import { TerminalPanel } from "./TerminalView.tsx";
@@ -34,7 +35,7 @@ export type ChannelTab = "messages" | "terminal";
  */
 export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, agentWork = {}, channel, threadPaneId, stickBottom,
   threadOpenAnchor, unreadTarget, go, onReopenThread, channelTick, settledTick = 0, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr,
-  onBack }: {
+  onBack, needsYouRevision, reconnectTick }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
   unreadTarget?: UnreadTarget | null;
@@ -68,6 +69,10 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   setErr: (error: string) => void;
   /** Phones only: leaves the full-screen channel for the list it was opened from. */
   onBack: () => void;
+  /** Needs you's revision, which moves with every job's status: a brain's DM reloads the summary of its open jobs. */
+  needsYouRevision?: string;
+  /** Moves when the live connection comes back: a brain's DM reloads that summary too. */
+  reconnectTick?: number;
 }) {
   const { pane, setPane, channelStream, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
@@ -209,6 +214,9 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
       {/* Messages stays mounted while another tab shows, so the composer keeps its draft and the stream its place. */}
       <div className="channel-messages" id="channel-panel-messages" hidden={tab !== "messages"}
         {...(tabs ? { role: "tabpanel", "aria-labelledby": "channel-tab-messages" } : {})}>
+      {dmPeer?.role === "brain" && <BrainJobs key={dmPeer.id} brainId={dmPeer.id} revision={needsYouRevision} reconnect={reconnectTick}
+        visible={tab === "messages"} stream={channelStream}
+        onOpenThread={(id, thread) => go({ kind: "channel", id, thread: thread ?? undefined })} />}
       <div className="stream" role="log" aria-label="Messages" ref={channelStream} onScroll={() => {
         if (isReadingHistory(channelStream.current)) setPane((current) => current ? holdLivePane(current) : current);
       }}>

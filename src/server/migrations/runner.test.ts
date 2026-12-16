@@ -138,12 +138,13 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
   // needs_you_stalled's column), authorization_rules (#425) a fourth, meaningful_badges (#461) a fifth,
-  // authorization_request_context (#452) a sixth, supervision_statistics (#470) two more and ui_usage (#477) two more.
+  // authorization_request_context (#452) a sixth, supervision_statistics (#470) two more, ui_usage (#477)
+  // two more and job_status (#462) two more.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
     "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes",
     "authorization_rule_reads", "needs_you_episodes", "needs_you_wake_ups",
-    "ui_usage", "ui_usage_policy"];
+    "ui_usage", "ui_usage_policy", "job_seen", "job_task_status"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -172,6 +173,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.authorization_rule_reads, [], "no agent has read rules yet");
   assert.deepEqual([after.rows.needs_you_episodes, after.rows.needs_you_wake_ups], [[], []], "no episode is recorded before Needs you lists one");
   assert.deepEqual([after.rows.ui_usage, after.rows.ui_usage_policy], [[], []], "nothing is counted yet, and the counter is on");
+  assert.deepEqual(after.rows.job_seen, [], "no job has been shown to Human yet");
+  assert.deepEqual(after.rows.job_task_status, [], "an older hive has no job");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -200,7 +203,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   const performance = ["idx_attachments_sha256",
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
     "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee", "idx_messages_human_chat",
-    "idx_task_events_review", "idx_task_events_block"];
+    "idx_task_events_review", "idx_task_events_block", "idx_task_open", "idx_task_events_state"];
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
     && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !row.name.startsWith("inbox_receipts_"));
   assert.deepEqual(objects(after.schema), objects(before.schema));
@@ -754,6 +757,62 @@ test("ui_usage adds the empty usage counter, on by default, and changes no exist
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.deepEqual(hive.uiUsage.policy(), { enabled: true, revision: 0 }, "no row is on, at revision 0");
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
+});
+
+test("job_status follows each job task's status from its finished ones, adds Human's seen marker per job, unset, and the indexes of open work", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "job_status")!.version;
+  assert.equal(version, 64);
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p'),
+        ('w','Worker','worker','hw',1,1,'p');
+      INSERT INTO jobs(id,project_id,brain_id,title,state,created_at,updated_at) VALUES('j','p','b','Ship it','active',1,1),
+        ('k','p','b','Done','done',1,1);
+      INSERT INTO task_records(id,channel_id,worker_id,dispatch_seq,received_at,snapshot,job_id) VALUES
+        ('t1','c','w',1,NULL,'{"state":"accepted","lastEventSeq":1,"updatedAt":5}','j'),
+        ('t2','c','w',2,NULL,'{"state":"accepted_complete","lastEventSeq":2,"updatedAt":6}','j'),
+        ('t3','c','w',3,NULL,'{"state":"rejected","lastEventSeq":3,"updatedAt":7}','k'),
+        ('t4','c','w',4,NULL,'{"state":"cancelled","lastEventSeq":4,"updatedAt":8}',NULL);
+      INSERT INTO task_events(message_id,task_id,actor_id,request_id,request_hash,envelope) VALUES
+        ('e1','t1','w','r1','h','{"action":{"type":"accept"}}'),('e2','t1','w','r2','h','{"action":{"type":"checkpoint"}}');`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["job_status"]);
+    assert.deepEqual(rowsOf(db), { ...before, job_seen: [], job_task_status: [
+      { task_id: "t2", job_id: "j", shown: '["accepted"]', phase: "accepted", since: 6, seq: 0 },
+      { task_id: "t3", job_id: "k", shown: '["cancelled"]', phase: "cancelled", since: 7, seq: 0 }] },
+    "each finished task of a job is followed, as of nothing newer than any marker; an open one waits for its next change; no job is marked seen; no other row changes");
+    const plan = (sql: string, ...args: string[]) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => String(row.detail)).join("\n");
+    assert.match(plan("SELECT id FROM jobs j WHERE j.brain_id = ? AND j.closed_at IS NULL AND j.state IN ('active','paused')", "b"),
+      /SEARCH j USING INDEX idx_jobs_open \(brain_id=\?\)/);
+    // The reads take each open task's snapshot: #461's idx_task_records_settled covers only its id and state.
+    assert.match(plan("SELECT id, snapshot FROM task_records t WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')"),
+      /SCAN t USING INDEX idx_task_open/, "the open tasks, not every task");
+    assert.match(plan(`SELECT rowid FROM task_events e WHERE e.task_id = ? AND json_extract(e.envelope,'$.action.type') <> 'checkpoint'
+      ORDER BY e.rowid DESC LIMIT 1`, "t1"), /SEARCH e USING INDEX idx_task_events_state \(task_id=\?\)/);
+    assert.match(plan("SELECT COUNT(*), SUM(phase = 'accepted'), MAX(seq) FROM job_task_status WHERE job_id = ?", "j"),
+      /SEARCH job_task_status USING COVERING INDEX idx_job_task_status \(job_id=\?\)/, "a job's counts from the index alone");
+    const save = db.prepare("INSERT INTO job_seen(job_id, seq, seen_at) VALUES (?, ?, 1)");
+    save.run("j", 2);
+    assert.throws(() => save.run("j", 3), /UNIQUE constraint failed: job_seen\.job_id/, "one marker per job");
+    assert.throws(() => save.run("k", -1), /CHECK constraint failed/);
+    assert.throws(() => save.run("missing", 1), /FOREIGN KEY constraint failed/, "a marker needs its job");
+    save.run("k", 0);
+    assert.throws(() => db.prepare("INSERT INTO job_task_status VALUES ('t9','j','[]','working',1,1)").run(), /FOREIGN KEY constraint failed/,
+      "a status row needs its task");
+    db.exec("DELETE FROM jobs WHERE id = 'k'");
+    db.exec("DELETE FROM task_records WHERE id = 't2'");
+    rerunMigration(db, "job_status");
+    assert.deepEqual(db.prepare("SELECT job_id, seq FROM job_seen").all().map(row => ({ ...row })), [{ job_id: "j", seq: 2 }],
+      "a marker goes with its job, and running it again changes nothing");
+    assert.deepEqual(db.prepare("SELECT task_id FROM job_task_status").all().map(row => ({ ...row })), [],
+      "a status row goes with its task and its job");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

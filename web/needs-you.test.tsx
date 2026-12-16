@@ -32,7 +32,7 @@ const HOUR = 60 * 60_000;
 const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 
 const group = (slug: string, patch: Partial<NeedsYouProject> = {}): NeedsYouProject => ({
-  project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0,
+  project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0, jobs: [],
   rules: { revision: 0, count: 0 },
   running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
 
