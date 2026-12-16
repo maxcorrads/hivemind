@@ -95,6 +95,8 @@ function fixture(url, request) {
   if (endpoint === '/api/ui/session') return { ok: true };
   if (['/api/ui/snapshot', '/api/ui/read-state', '/api/ui/read'].includes(endpoint)) return snapshot;
   if (endpoint === '/api/ui/nav-status') return { agentWork: {} };
+  // The UI usage counter's batches (docs/ui-usage.md): a long capture sends one.
+  if (endpoint === '/api/ui/usage') return { recorded: 0 };
   if (endpoint === '/api/ui/activity') return { readInstance: snapshot.readInstance, readRevision: 1, readSeq: 120, items: [], hasMore: false };
   if (endpoint === '/api/ui/tasks') return taskPage;
   if (endpoint.endsWith('/worker-templates')) return { templates };

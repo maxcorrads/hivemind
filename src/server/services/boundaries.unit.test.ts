@@ -58,6 +58,8 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "decision_mutations"],
   },
   timeline: { modules: ["timeline.ts"], tables: ["message_provenance", "timeline_deliveries"] },
+  // The local UI usage counter (docs/ui-usage.md): daily counts per UI event name and Human's on/off.
+  uiUsage: { modules: ["ui-usage.ts"], tables: ["ui_usage", "ui_usage_policy"] },
   // Brain-launched, task-bound workers (docs/agent-management-roadmap.md).
   // Named Codex and Claude accounts decide which login a launched worker uses (docs/accounts.md).
   orchestration: { modules: ["worker-templates.ts", "launcher-queue.ts", "accounts.ts", "account-usage.ts"],

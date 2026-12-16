@@ -22,6 +22,7 @@ import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-roo
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
 import { askHumanSchema } from "./shared/questions.ts";
+import { UI_USAGE_DEFAULT_DAYS, UI_USAGE_RETENTION_DAYS } from "./shared/ui-usage.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -37,6 +38,7 @@ function help() {
   hivemind fetch --id ATT_ID [--out DIR]
   hivemind react --seq N --emoji 👍 [--remove]
   hivemind gc
+  hivemind usage [--days ${UI_USAGE_DEFAULT_DAYS}] [--json]
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
@@ -243,6 +245,28 @@ export async function runCli(argv: string[]): Promise<void> {
     const res = await fetch(`${hiveUrl()}/api/health`);
     if (!res.ok) throw new Error(`server not healthy (${res.status})`);
     console.log(`ok ${hiveUrl()}`);
+    return;
+  }
+
+  if (cmd === "usage") {
+    // The local UI usage counter (docs/ui-usage.md), read from this Mac's hive as gc does: no server and no token needed.
+    const days = arg(argv, "--days") ?? (argv.includes("--days") ? "" : String(UI_USAGE_DEFAULT_DAYS));
+    let window: number;
+    try {
+      window = integerArgument(days, 1, UI_USAGE_RETENTION_DAYS);
+    } catch {
+      throw new Error(`usage --days N: a whole number of days from 1 to ${UI_USAGE_RETENTION_DAYS}`);
+    }
+    const { Hive } = await import("./server/hive.ts");
+    const { formatUiUsageReport } = await import("./server/ui-usage.ts");
+    // Standalone: it upgrades the schema only while no (older) server is using the hive.
+    const hive = new Hive(undefined, { standalone: true });
+    try {
+      const report = hive.uiUsage.report(window);
+      console.log(argv.includes("--json") ? JSON.stringify(report, null, 2) : formatUiUsageReport(report).join("\n"));
+    } finally {
+      hive.close();
+    }
     return;
   }
 

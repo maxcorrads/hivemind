@@ -3,6 +3,7 @@ import { Download, RefreshCw } from 'lucide-react';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import { api } from './api.ts';
 import { Disclosure } from './Disclosure.tsx';
+import { trackUi } from './ui-usage.ts';
 
 function label(event: TimelineView['events'][number]) {
   if (event.kind === 'delivery') return `${event.stage} → ${event.agentName} · ${event.wakeReason}`;
@@ -34,7 +35,7 @@ export function TimelinePanel({ taskId }: { taskId: string }) {
     } catch (reason) { setError(String(reason)); }
   };
 
-  return <details className="task-timeline">
+  return <details className="task-timeline" onToggle={event => { if (event.currentTarget.open) trackUi('screen.task-timeline'); }}>
     <Disclosure>Coordination timeline{timeline?.truncated ? ' · truncated' : ''}</Disclosure>
     <div className="timeline-tools">
       <button type="button" className="btn btn-ghost" onClick={() => void load()}><RefreshCw size={14} aria-hidden="true" />Refresh</button>

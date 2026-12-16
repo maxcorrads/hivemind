@@ -8,7 +8,7 @@ export function AgentConfirmSheet({ target, busy, onCancel, onConfirm }: {
   onConfirm: () => void;
 }) {
   return (
-    <Modal onClose={() => !busy && onCancel()}>
+    <Modal usage={target.kind === "clear" ? "screen.agent.clear-context" : "screen.agent.remove"} onClose={() => !busy && onCancel()}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         {target.kind === "clear" ? (
           <>
@@ -50,7 +50,7 @@ export function AgentConfirmSheet({ target, busy, onCancel, onConfirm }: {
 
 export function HelpSheet({ onClose, onLaunch }: { onClose: () => void; onLaunch: () => void }) {
   return (
-    <Modal onClose={onClose}>
+    <Modal usage="screen.help" onClose={onClose}>
       <div className="sheet" onClick={(e) => e.stopPropagation()}>
         <h2>How to join</h2>
         <p className="help-p">

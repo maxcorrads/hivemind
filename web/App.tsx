@@ -43,6 +43,7 @@ import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
 import { useUnreadJump } from "./use-unread-jump.ts";
+import { setUiUsageEnabled, trackUi, useRouteUsage } from "./ui-usage.ts";
 
 export function App() {
   // Hook order is effect order: the read queues (useHiveSnapshot) exist before
@@ -98,6 +99,9 @@ export function App() {
     },
   });
   useSelectionRepair(snap, sel, changeSelection);
+  // The local UI usage counter (docs/ui-usage.md): every route change, once the snapshot names the channel types.
+  useRouteUsage(snap ? { sel, searching: search.searching, channelType: activeChannel?.type } : null);
+  useEffect(() => { if (snap?.uiUsage !== undefined) setUiUsageEnabled(snap.uiUsage); }, [snap?.uiUsage]);
   // Phones show one screen at a time with bottom tabs (#223); the hash stays the single source of navigation.
   const mobile = useMobile();
   const screen = mobileScreen(sel, search.searching);
@@ -123,8 +127,9 @@ export function App() {
   const { layout, setLayout, unified } = useLayout();
   const { stickBottom, threadOpenAnchor } = useThreadScrollAnchor({ channelStream: channelPane.channelStream,
     threadStream: threadState.threadStream, pane, threadPane, selectedChannelId, threadId });
-  const { openUnread, target: unreadTarget } = useUnreadJump({ selection, channel: channelPane, thread: threadState, go,
+  const { openUnread: jumpToUnread, target: unreadTarget } = useUnreadJump({ selection, channel: channelPane, thread: threadState, go,
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
+  const openUnread = (channelId: string) => { trackUi("action.channel.jump-to-unread"); return jumpToUnread(channelId); };
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
@@ -188,6 +193,7 @@ export function App() {
   /** The quick switcher, or ("projects") the single-sidebar layout's project picker. */
   const [switcher, setSwitcher] = useState<"all" | "projects" | null>(null);
   const onSwitch = (item: SwitchItem) => {
+    trackUi("action.quick-switcher.pick");
     setSwitcher(null);
     if (item.kind === "project") selectProject(item.project.slug);
     else if (item.kind === "agent") void onAgent(item.agent);
@@ -215,7 +221,10 @@ export function App() {
   useEffect(() => { document.title = documentTitle(attention); }, [attention]);
   // The macOS app's menus and Dock badge; inert in a browser.
   const [settingsRequest, setSettingsRequest] = useState(0);
-  const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
+  const toggleTheme = () => {
+    trackUi(theme === "dark" ? "action.settings.theme.light" : "action.settings.theme.dark");
+    setTheme((t) => (t === "dark" ? "light" : "dark"));
+  };
   useNativeBridge({ ready: Boolean(snap), badge: snap ? attention : null, handlers: {
     // Opens rather than toggles: a ⌘K the page already handled may reach the app's menu too.
     jump: () => setSwitcher("all"),
@@ -245,7 +254,8 @@ export function App() {
   }
 
   const settings = {
-    theme, onToggleTheme: toggleTheme, layout, onLayout: setLayout, notifications, openRequest: settingsRequest,
+    theme, onToggleTheme: toggleTheme, notifications, openRequest: settingsRequest, layout,
+    onLayout: (next: typeof layout) => { trackUi(`action.settings.layout.${next}`); setLayout(next); },
     onAccounts: () => setAccountsOpen(true),
     onLaunch: () => openLaunch(), onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
@@ -253,6 +263,12 @@ export function App() {
       // Channels it archives arrive as channel-archive events; only the flag is patched here.
       onToggle: () => api.setAutoArchiveTaskChannels(!snap.autoArchiveTaskChannels)
         .then(({ enabled }) => setSnap(previous => previous ? { ...previous, autoArchiveTaskChannels: enabled } : previous))
+        .catch(error => setErr(String(error))),
+    },
+    uiUsage: {
+      enabled: snap.uiUsage ?? true,
+      onToggle: () => api.setUiUsage(!(snap.uiUsage ?? true))
+        .then(({ enabled }) => setSnap(previous => previous ? { ...previous, uiUsage: enabled } : previous))
         .catch(error => setErr(String(error))),
     },
   };
@@ -313,6 +329,7 @@ export function App() {
             hasMore={search.hitsMore}
             busy={search.hitsBusy}
             onOpen={(hit) => {
+              trackUi("action.search.open-result");
               search.setQuery("");
               go({ kind: "channel", id: hit.channelId, thread: hit.threadId ?? undefined });
             }}

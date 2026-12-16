@@ -43,7 +43,7 @@ test("focuses the first control, traps Tab in both directions and restores focus
   opener.dataset.id = "opener";
   document.body.appendChild(opener);
   opener.focus();
-  const { unmount } = await mount(<Modal>
+  const { unmount } = await mount(<Modal usage="screen.help">
     <button data-id="first">A</button><button disabled>skip</button><input type="hidden" /><button data-id="last">B</button>
   </Modal>);
   assert.equal(active(), "first");
@@ -63,7 +63,7 @@ test("focuses the first control, traps Tab in both directions and restores focus
 });
 
 test("a sheet without controls keeps focus on itself", async () => {
-  await mount(<Modal><p>Read only</p></Modal>);
+  await mount(<Modal usage="screen.help"><p>Read only</p></Modal>);
   assert.equal(active(), "modal");
   assert.equal(key({ key: "Tab" }).defaultPrevented, true);
   assert.equal(active(), "modal");
@@ -71,8 +71,8 @@ test("a sheet without controls keeps focus on itself", async () => {
 
 test("Escape closes only the topmost modal and respects selects and handled events", async () => {
   const closed: string[] = [];
-  await mount(<Modal onClose={() => closed.push("outer")}><button>outer</button></Modal>);
-  const { unmount } = await mount(<Modal onClose={() => closed.push("inner")}>
+  await mount(<Modal usage="screen.help" onClose={() => closed.push("outer")}><button>outer</button></Modal>);
+  const { unmount } = await mount(<Modal usage="screen.help" onClose={() => closed.push("inner")}>
     <select data-id="select"><option>a</option></select><button>inner</button>
   </Modal>);
   const select = document.querySelector("select")!;
@@ -91,7 +91,7 @@ test("Escape closes only the topmost modal and respects selects and handled even
 });
 
 test("Escape without onClose leaves the modal open", async () => {
-  await mount(<Modal><button>x</button></Modal>);
+  await mount(<Modal usage="screen.help"><button>x</button></Modal>);
   assert.equal(key({ key: "Escape" }, document.body).defaultPrevented, false);
 });
 
@@ -106,7 +106,7 @@ function click(target: Element) {
 
 test("only a complete stationary backdrop click dismisses", async () => {
   let closes = 0;
-  const { host } = await mount(<Modal onClose={() => { closes += 1; }}><button>inside</button></Modal>);
+  const { host } = await mount(<Modal usage="screen.help" onClose={() => { closes += 1; }}><button>inside</button></Modal>);
   const backdrop = host.querySelector("[data-modal-root]")!;
   const inside = host.querySelector("button")!;
   const gesture = async (steps: () => void) => { await act(async () => steps()); };

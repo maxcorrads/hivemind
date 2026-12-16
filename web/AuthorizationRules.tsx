@@ -77,7 +77,7 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
   };
 
   return (
-    <Modal onClose={() => { if (!busy) onClose(); }}>
+    <Modal usage="screen.authorization-rules" onClose={() => { if (!busy) onClose(); }}>
       <div className="sheet sheet-wide authorization-rules" role="dialog" aria-modal="true" aria-label={`Authorization rules for ${project.name}`}
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">

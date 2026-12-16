@@ -10,6 +10,7 @@ import { projectAttention, projectInitials, SWITCHER_SHORTCUT } from "./nav-mode
 import { SessionsSheet } from "./SessionsSheet.tsx";
 import { SidebarResizer } from "./SidebarResizer.tsx";
 import type { InboxBox, Sel } from "./selection.ts";
+import { trackUi } from "./ui-usage.ts";
 import type { DmNav } from "./use-dm-nav.ts";
 import { useTerminalState } from "./use-terminal.ts";
 import type { ProjectSheets } from "./use-sheets.ts";
@@ -217,6 +218,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   const channels = snap.channels ?? [];
 
   const hideDm = (ch: Channel) => {
+    trackUi("action.dm.close");
     closeDm(ch.id);
     setDmMenu(null);
     if (sel.kind === "channel" && sel.id === ch.id) {
@@ -225,6 +227,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   };
 
   const showDm = (ch: Channel) => {
+    trackUi("action.dm.reopen");
     reopenDm(ch.id);
     setDmPicker(null);
     setDmPickQ("");

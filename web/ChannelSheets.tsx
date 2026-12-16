@@ -33,7 +33,7 @@ export function CreateChannelSheet({ form, agents, defaultProject, onCreated, se
   };
 
   return (
-    <Modal onClose={() => setCreating(false)}>
+    <Modal usage="screen.channel.create" onClose={() => setCreating(false)}>
       <form
         className="sheet"
         onClick={(e) => e.stopPropagation()}
@@ -101,7 +101,7 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
 }) {
   const { inviteNames, setInviteNames, setInviteOpen } = form;
   return (
-    <Modal onClose={() => setInviteOpen(false)}>
+    <Modal usage="screen.channel.invite" onClose={() => setInviteOpen(false)}>
       <form
         className="sheet"
         onClick={(e) => e.stopPropagation()}

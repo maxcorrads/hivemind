@@ -1,0 +1,149 @@
+import { useEffect, useRef } from "react";
+import type { Channel } from "../src/shared/types.ts";
+import { UI_USAGE_MAX_BATCH_COUNT, type UiEvent } from "../src/shared/ui-usage.ts";
+import { humanSession } from "./human-session.ts";
+import type { Sel } from "./selection.ts";
+
+/**
+ * The page's side of the local UI usage counter (docs/ui-usage.md). `trackUi` counts one named event in memory; the
+ * counts go to this Mac's server together, a few seconds after the first one and when the page is hidden or left.
+ * Nothing is sent until `startUiUsage` (web/main.tsx), so a test that mounts the app sends nothing, and nothing is
+ * counted while Human has the counter off. An event is its name only: no content, id or text.
+ */
+
+/** How long counts wait in the page before they are sent together. */
+export const UI_USAGE_FLUSH_MS = 10_000;
+
+export type UiUsageSend = (counts: Record<string, number>, options: { keepalive: boolean }) => Promise<void>;
+
+const pending = new Map<UiEvent, number>();
+let enabled = true;
+let send: UiUsageSend | null = null;
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+function cancel() {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+}
+
+function schedule() {
+  if (send && timer === null && pending.size > 0) timer = setTimeout(() => { timer = null; void flushUiUsage(); }, UI_USAGE_FLUSH_MS);
+}
+
+/** Counts one screen opened or one action taken. */
+export function trackUi(event: UiEvent): void {
+  if (!enabled) return;
+  pending.set(event, Math.min((pending.get(event) ?? 0) + 1, UI_USAGE_MAX_BATCH_COUNT));
+  schedule();
+}
+
+/** Human's setting, from the snapshot: off drops what waits and counts nothing more. */
+export function setUiUsageEnabled(value: boolean): void {
+  enabled = value;
+  if (value) return;
+  pending.clear();
+  cancel();
+}
+
+/** Sends what waits now. A batch that fails is dropped: the counts are a measure, never worth a retry loop. */
+export async function flushUiUsage(keepalive = false): Promise<void> {
+  cancel();
+  if (!send || pending.size === 0) return;
+  const counts = Object.fromEntries(pending);
+  pending.clear();
+  try {
+    await send(counts, { keepalive });
+  } catch { /* best effort */ }
+}
+
+async function postUsage(counts: Record<string, number>, { keepalive }: { keepalive: boolean }): Promise<void> {
+  const response = await humanSession.request("/api/ui/usage", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ counts }), keepalive });
+  await response.body?.cancel();
+}
+
+/** Starts sending counts (web/main.tsx); the returned function stops it. `transport` is for tests. */
+export function startUiUsage(transport: UiUsageSend = postUsage): () => void {
+  send = transport;
+  // A page being closed or put away sends at once: keepalive lets the request outlive it.
+  const leave = () => void flushUiUsage(true);
+  const hidden = () => { if (document.visibilityState === "hidden") leave(); };
+  window.addEventListener("pagehide", leave);
+  document.addEventListener("visibilitychange", hidden);
+  schedule();
+  return () => {
+    window.removeEventListener("pagehide", leave);
+    document.removeEventListener("visibilitychange", hidden);
+    cancel();
+    send = null;
+  };
+}
+
+/** For each method of `A` to count: the event one call counts, from its arguments; null counts nothing. */
+export type CountedCalls<A> = {
+  [K in keyof A]?: A[K] extends (...args: infer P) => unknown ? (...args: P) => UiEvent | null : never;
+};
+
+/**
+ * Counts calls of `target`'s methods (web/api.ts): each listed method is replaced, in place, by one that counts its
+ * event and then makes the call unchanged.
+ */
+export function countCalls<A extends object>(target: A, actions: CountedCalls<A>): A {
+  const methods = target as Record<string, (...args: unknown[]) => unknown>;
+  for (const [name, action] of Object.entries(actions) as Array<[string, (...args: unknown[]) => UiEvent | null]>) {
+    const call = methods[name]!;
+    methods[name] = (...args: unknown[]) => {
+      const event = action(...args);
+      if (event) trackUi(event);
+      return call(...args);
+    };
+  }
+  return target;
+}
+
+/** What the desk shows: the route, whether the search results cover it, and the open channel's type. */
+export type RouteView = { sel: Sel; searching: boolean; channelType?: Channel["type"] };
+
+function screenOf({ sel, channelType }: RouteView): UiEvent {
+  switch (sel.kind) {
+    case "inbox": return sel.box === "all" ? "screen.for-you.activity" : "screen.for-you.unread";
+    case "tasks": return sel.project === null ? "screen.tasks.all" : "screen.tasks";
+    case "needs-you": return "screen.needs-you";
+    case "home": return "screen.home";
+    case "dms": return "screen.dms";
+    case "channel": return channelType === "dm" ? "screen.dm" : "screen.channel";
+  }
+}
+
+const place = ({ sel }: RouteView) => sel.kind === "channel" ? `channel:${sel.id}`
+  : `${sel.kind}:${sel.project ?? ""}:${sel.kind === "inbox" ? sel.box ?? "unread" : ""}`;
+const threadOf = (view: RouteView | null) => view?.sel.kind === "channel" ? view.sel.thread ?? null : null;
+
+/**
+ * The screens a route change opens: the new place (another channel, project, box or view), a thread opened in it, and
+ * the search results when they appear. Closing a thread or the search, or the same route again, opens nothing.
+ */
+export function routeEvents(previous: RouteView | null, next: RouteView): UiEvent[] {
+  const events: UiEvent[] = [];
+  if (next.searching && !previous?.searching) events.push("screen.search");
+  const moved = !previous || place(previous) !== place(next);
+  if (moved) events.push(screenOf(next));
+  const thread = threadOf(next);
+  if (thread && (moved || thread !== threadOf(previous))) events.push("screen.thread");
+  return events;
+}
+
+/** Counts each route change of the app (null until the first snapshot, which names the channel types). */
+export function useRouteUsage(view: RouteView | null): void {
+  const last = useRef<RouteView | null>(null);
+  useEffect(() => {
+    if (!view) return;
+    for (const event of routeEvents(last.current, view)) trackUi(event);
+    last.current = view;
+  }, [view?.sel, view?.searching, view?.channelType]);
+}
+
+/** Counts a sheet or panel once each time it is shown (web/Modal.tsx and the panels that name their screen). */
+export function useScreenUsage(screen: UiEvent | null): void {
+  useEffect(() => { if (screen) trackUi(screen); }, [screen]);
+}

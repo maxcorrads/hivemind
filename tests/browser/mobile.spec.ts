@@ -43,6 +43,8 @@ async function installHive(page: Page) {
     return route.fulfill({ status: 501, contentType: "application/json", body: "{}" });
   });
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
+  // The UI usage counter's batches (docs/ui-usage.md), sent a few seconds after a count and when the page goes away.
+  await page.route("**/api/ui/usage", route => json(route, { recorded: 0 }));
   await page.route(/\/api\/ui\/(snapshot|read-state|read)(\?|$)/, route => json(route, snap));
   await page.route("**/api/ui/activity?*", route => json(route, {
     readInstance: "mobile-fixture", readRevision: 0, readSeq: 3, items: [], hasMore: false }));

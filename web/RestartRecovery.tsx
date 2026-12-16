@@ -103,7 +103,7 @@ function RecoveryOffer({ projects, agents }: Props) {
 
   return (
     <>
-      <Modal onClose={busy ? undefined : () => setNotNow(offerKey)}>
+      <Modal usage="screen.restart-recovery" onClose={busy ? undefined : () => setNotNow(offerKey)}>
         <div className="sheet recovery-sheet" role="dialog" aria-modal="true" aria-labelledby="recovery-title" onClick={event => event.stopPropagation()}>
           <header className="sheet-head">
             <span className="sheet-icon" aria-hidden="true"><RotateCcw size={18} /></span>

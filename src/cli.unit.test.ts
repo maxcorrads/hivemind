@@ -456,6 +456,24 @@ test("gc collects unreferenced files in the local hive", async (t) => {
   assert.deepEqual(out, ["gc attachments=0 blobs=0"]);
 });
 
+test("usage lists the UI usage counts of the local hive, without a token", async (t) => {
+  const { Hive } = await import("./server/hive.ts");
+  const hive = new Hive(path.join(home, "hive.db"));
+  try { hive.uiUsage.record(hive.identity.getAgent("human"), { counts: { "screen.search": 3, "action.dm.close": 1 } }); }
+  finally { hive.close(); }
+  delete process.env.HIVEMIND_TOKEN;
+  const { calls, out } = harness(t);
+  await runCli(["usage", "--days", "7"]);
+  assert.match(out[0]!, /^UI usage, \d{4}-\d{2}-\d{2} to \d{4}-\d{2}-\d{2} \(7 days\): counter on; counting since \d{4}-\d{2}-\d{2}\.\n/);
+  assert.match(out[0]!, /\n    3     1  screen\.search\n    1     1  action\.dm\.close\n/);
+  await runCli(["usage", "--json"]);
+  const report = JSON.parse(out[1]!) as { days: number; enabled: boolean; events: Array<{ event: string; count: number }> };
+  assert.deepEqual([report.days, report.enabled, report.events[0]], [28, true, { event: "screen.search", count: 3, days: 1 }]);
+  assert.deepEqual(calls, [], "it reads the hive on this Mac, not the server");
+  for (const argv of [["usage", "--days"], ["usage", "--days", "0"], ["usage", "--days", "91"], ["usage", "--days", "two"]])
+    await assert.rejects(runCli(argv), /usage --days N: a whole number of days from 1 to 90/, argv.join(" "));
+});
+
 test("gc does not upgrade the schema under a running older server", async (t) => {
   const { out } = harness(t);
   const served = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-served-"));

@@ -133,7 +133,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
   };
 
   return (
-    <Modal onClose={() => { if (!busy && !adding && !editing && !deleting) onClose(); }}>
+    <Modal usage="screen.accounts" onClose={() => { if (!busy && !adding && !editing && !deleting) onClose(); }}>
       <div className="sheet sheet-wide accounts-sheet" role="dialog" aria-modal="true" aria-label="Accounts"
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
@@ -246,7 +246,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
         </div>
       </div>
       {deleting && (
-        <Modal onClose={() => { if (!busy) setDeleting(null); }}>
+        <Modal usage="screen.accounts.remove" onClose={() => { if (!busy) setDeleting(null); }}>
           <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Remove ${deleting.label}`}
             onClick={event => event.stopPropagation()}>
             <h2>Remove {deleting.label}?</h2>

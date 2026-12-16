@@ -11,6 +11,7 @@ import { TerminalNotice } from "./TerminalNotice.tsx";
 import { TerminalPanel, type ScreenFactory } from "./TerminalView.tsx";
 import { agentTerminalSession, terminalBlocker, terminalHub, useTerminalState, type TerminalState } from "./use-terminal.ts";
 import { hostLabel, useHosts } from "./use-host-labels.ts";
+import { trackUi } from "./ui-usage.ts";
 
 /** Who a session belongs to: the agent that reported it on join, else what the launch recorded. */
 export function sessionOwner(session: TerminalSessionInfo, agents: Agent[], projects: Project[], terminals?: TerminalState) {
@@ -139,6 +140,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
     if (!hub?.open(name)) setError("Could not ask Hivemind to open Terminal.");
   };
   const copyAttach = (name: string) => {
+    trackUi("action.terminal.copy-attach-command");
     setError(null);
     const clipboard = typeof navigator === "undefined" ? undefined : navigator.clipboard;
     if (!clipboard) { setError("Could not copy: no clipboard here."); return; }
@@ -196,7 +198,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
   const viewingOwner = viewing ? ownerOf(viewing) : null;
   const viewingHost = open ? hostOf(open) : null;
   return (
-    <Modal onClose={confirm || confirmAll ? undefined : onClose}>
+    <Modal usage="screen.sessions" onClose={confirm || confirmAll ? undefined : onClose}>
       <div className="sheet sheet-wide sessions-sheet" role="dialog" aria-modal="true" aria-label="Terminals"
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
@@ -396,7 +398,7 @@ function TerminateConfirm({ session, owner, agents, projects, busy, onCancel, on
 }) {
   const who = owner ? sessionOwner(owner, agents, projects) : null;
   return (
-    <Modal onClose={() => !busy && onCancel()}>
+    <Modal usage="screen.sessions.terminate" onClose={() => !busy && onCancel()}>
       <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Terminate ${session}`} onClick={event => event.stopPropagation()}>
         <h2>Terminate {who?.agent ? who.label : "session"}?</h2>
         <p className="help-p">
@@ -425,7 +427,7 @@ function TerminateAllConfirm({ sessions, project, busy, onCancel, onConfirm }: {
   const count = sessions.length;
   const shown = sessions.slice(0, 3);
   return (
-    <Modal onClose={() => !busy && onCancel()}>
+    <Modal usage="screen.sessions.terminate-all" onClose={() => !busy && onCancel()}>
       <div className="sheet terminate-all" role="alertdialog" aria-modal="true" aria-label="Terminate all sessions"
         onClick={event => event.stopPropagation()}>
         <span className="terminate-all-icon" aria-hidden="true"><Trash2 size={18} /></span>

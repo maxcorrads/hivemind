@@ -6,6 +6,7 @@ import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { MAX_CONVERSATION_ACCOUNTS, type CliConversation, type ConversationAccount, type ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
+import { trackUi } from "./ui-usage.ts";
 
 // Hivemind.app on the Mac (macos/) loads this UI in a WKWebView and registers
 // window.webkit.messageHandlers.hivemind; the contract is HivemindKit/Bridge.swift.
@@ -127,6 +128,7 @@ export const appLinks = { open(url: string) { window.location.assign(url); } };
  */
 export function startHivemindServer(win?: unknown): boolean {
   if (!nativeBridge(win)) return false;
+  trackUi("action.server.start");
   try {
     appLinks.open(SERVER_START_URL);
     return true;
@@ -141,6 +143,7 @@ export function startHivemindServer(win?: unknown): boolean {
  */
 export function showHostsLog(win?: unknown): boolean {
   if (!nativeBridge(win)) return false;
+  trackUi("action.hosts.show-log");
   try {
     appLinks.open(SERVER_HOSTS_LOG_URL);
     return true;
