@@ -37,6 +37,7 @@ import { needsYouStalled } from './needs-you-stalled.ts';
 import { jobStatus } from './job-status.ts';
 import { jobFinishes } from './job-finishes.ts';
 import { pullRequestWatches } from './pull-request-watches.ts';
+import { brainApprovals } from './brain-approvals.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -129,6 +130,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 58, name: "job_status", up: jobStatus },
   { version: 59, name: "job_finishes", up: jobFinishes },
   { version: 60, name: "pull_request_watches", up: pullRequestWatches },
+  { version: 61, name: "brain_approvals", up: brainApprovals },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

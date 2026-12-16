@@ -19,7 +19,7 @@ const database = { question: "Which database should the service use?", header: "
 const scope = { question: "Which parts ship in the first release?", header: "Scope", multiSelect: true, options: [
   { label: "Sign-in", description: "Accounts and sessions" }, { label: "Search", description: "Full-text search" }] };
 
-test("real MCP: ask_human posts a validated question set, and Human's answer reaches the asking agent's wait", { timeout: 30_000 }, async () => {
+test("real MCP: ask_human posts a validated question set, and Human's answer reaches the asking agent's wait", { timeout: 60_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-question-clients-"));
   const hive = new Hive(path.join(dir, "hive.db"));
@@ -147,6 +147,44 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
     assert.deepEqual(decision.mail!.map(entry => [entry.body, entry.questionAnswer?.authorization?.decision]),
       [[`Human approved authorization request #${merge.seq}`, "approved"]]);
     await call(helper, "ack_delivery", { deliveryId: decision.delivery!.id });
+
+    // Brain approvals (#467): Human leaves pushes to the brain that assigned the task. The worker's request goes to that
+    // brain, which decides it with decide_authorization, and the worker receives the decision as it would Human's.
+    assert.equal((await ui("PUT", "/api/ui/projects/acme/authorization-rules", { expectedRevision: 1,
+      rules: [{ action: "push_branch", decision: "brain" }] })).status, 200);
+    const mailFor = async (client: Client, wanted: (entry: NonNullable<WaitResult["mail"]>[number]) => boolean) => {
+      for (let round = 0; round < 5; round++) {
+        const result = await call<WaitResult>(client, "wait");
+        await call(client, "ack_delivery", { deliveryId: result.delivery!.id });
+        const found = result.mail?.find(wanted);
+        if (found) return found;
+      }
+      assert.fail("the mail never arrived");
+    };
+    const assigned = await call<{ task: { id: string } }>(asker, "assign_task", { requestId: "importer-1", worker: worker.agent.name,
+      channel: "work", contract: { objective: "Ship the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Tests pass"],
+        dependencies: [], evidenceSeqs: [] } });
+    await mailFor(helper, entry => entry.rootId === assigned.task.id);
+    const pushRequest = await call<AskHumanResult>(helper, "ask_human", { authorization: { action: "push_branch",
+      request: "Push the importer branch" }, channel: "work", threadId: assigned.task.id });
+    assert.equal(pushRequest.approver, brain.agent.name);
+    assert.deepEqual(((await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage).items, [], "not Human's");
+    const request = await mailFor(asker, entry => entry.messageId === pushRequest.id);
+    assert.deepEqual(request.authorizationRequest, { action: "push_branch", request: "Push the importer branch", contractVersion: 1 });
+    assert.equal((await raw(helper, "decide_authorization", { questionId: pushRequest.id, decision: "approve" })).isError, true,
+      "a worker has no such tool");
+    // A field the tool does not take refuses the whole decision: a condition is never dropped into an unconditional approval.
+    const conditional = await raw(asker, "decide_authorization", { questionId: pushRequest.id, decision: "approve", other: "Only after CI passes" });
+    assert.equal(conditional.isError, true, conditional.text);
+    assert.match(conditional.text, /other/);
+    assert.equal(hive.messageQueries.getMessageById(pushRequest.id).questionSet!.status, "open", "nothing was recorded");
+    const decided = await call<{ decision: string; questionSeq: number }>(asker, "decide_authorization",
+      { questionId: request.messageId, decision: "approve", reason: "The branch is the task's own" });
+    assert.deepEqual([decided.decision, decided.questionSeq], ["approved", pushRequest.seq]);
+    const approval = await mailFor(helper, entry => entry.questionAnswer?.questionId === pushRequest.id);
+    assert.equal(approval.body, `${brain.agent.name} approved authorization request #${pushRequest.seq}`);
+    assert.deepEqual(approval.questionAnswer!.authorization, { action: "push_branch", request: "Push the importer branch",
+      decision: "approved", reason: "The branch is the task's own" });
   } finally {
     for (const client of clients) await client.close();
     server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });

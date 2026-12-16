@@ -81,18 +81,21 @@ Your answer is posted as a reply in the same thread and wakes only the agent tha
 
 Nothing is authorized for agents by default: merging, pushing, opening a pull request, deploying or any other change
 outside an agent's worktree waits for you. In **Project settings → Authorization rules…** you add the rules you want,
-each **Allowed** or **Ask first**: merge a pull request (optionally only when CI is green and the assigning brain
-accepted the result), push to a branch other than the default branch, open or update a pull request, deploy to a
-non-production environment, or a custom rule in your own words. When several rules cover an action, Ask first wins:
-pushing new commits to a pull request needs the push rule as well as the pull request rule. Agents find the rules in
-their standing orders and in each task assignment; a running agent picks up a change the next time it reads its orders
-(`whoami` with `orders=true`), and an agent that comes back is told the current revision so it rereads them when they
-changed. Anything a rule does not allow comes to you as an authorization request: an **Approve** / **Deny** card in
-the agent's task thread and in [Needs you](#needs-you), with a macOS notification. You can also answer in your own
-words; they authorize the action only if they plainly allow it, under the conditions they state ("Yes, after the
-release tag"). The decision is recorded on the task's timeline, and a request closes if its task goes to another
-worker or is cancelled before you answer. Rules are instructions with an audit trail, not a sandbox: what an agent can run is
-limited only by its CLI's own permissions. See [Authorization rules](authorization-rules.md).
+each **Allowed**, **Brain approves** or **Ask me**: merge a pull request (optionally only when CI is green and the
+assigning brain accepted the result), push to a branch other than the default branch, open or update a pull request,
+deploy to a non-production environment, or a custom rule in your own words. When several rules cover an action, Ask me
+wins, then Brain approves: pushing new commits to a pull request needs the push rule as well as the pull request rule.
+Agents find the rules in their standing orders and in each task assignment; a running agent picks up a change the next
+time it reads its orders (`whoami` with `orders=true`), and an agent that comes back is told the current revision so
+it rereads them when they changed. Anything a rule does not allow comes to you as an authorization request: an
+**Approve** / **Deny** card in the agent's task thread and in [Needs you](#needs-you), with a macOS notification. You
+can also answer in your own words; they authorize the action only if they plainly allow it, under the conditions they
+state ("Yes, after the release tag"). With **Brain approves**, a worker's request goes to the brain that assigned its
+task instead, which approves or denies it in the thread; it comes to you, in Needs you, if that brain does not answer
+within 10 minutes or is offline, and a brain's own requests always come to you. The decision is recorded on the task's
+timeline, and a request closes if its task goes to another worker or is cancelled before anyone answers. Rules are
+instructions with an audit trail, not a sandbox: what an agent can run is limited only by its CLI's own permissions.
+See [Authorization rules](authorization-rules.md).
 
 ## Pull requests
 

@@ -166,6 +166,20 @@ thread, with the typed event in `pullRequest`, when its checks finish, on a conf
 tell agents to use it and keep waiting for mail instead of blocking a turn on `gh pr checks --watch`. Restart agents'
 MCP clients after upgrading so that they list the tool, and ask running agents for `whoami` with `orders=true`.
 
+### Brain approves (#467)
+
+A rule can now leave an action to the brain that assigned the task: a worker's authorization request for it goes to
+that brain, in the task's thread, instead of Human. The brain gets it through `wait` (a compact item carries
+`authorizationRequest: {action, request, rule?, contractVersion}`) and decides with the new brain tool
+`decide_authorization` (`{questionId, decision: "approve" | "deny", reason?}`; HTTP
+`POST /api/agent/questions/<id>/decision`; CLI `hivemind decide-authorization`). The worker receives the decision as
+`questionAnswer`, as it would Human's. `ask_human`'s `authorization` takes an optional `approver` (`"brain"` or
+`"human"`) for requests a custom rule decides (with `"brain"`, `rule: {text, revision}` names that custom rule as the
+orders give it), and returns `approver`, the name of who decides. If the brain does not decide within 10 minutes, or
+is offline, the request goes to Human. See [Brain approves](authorization-rules.md#brain-approves). Restart every
+agent's MCP client after upgrading so that brains list the tool, and ask running agents for `whoami` with
+`orders=true`: the orders say how to ask and how to decide.
+
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
 `attach` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. Both the path as given and its real path (symlinks resolved) are checked. A refused attach posts nothing and says why.
@@ -361,6 +375,7 @@ npx tsx src/cli.ts send --to Atlas --body "login done, PR on branch feat/login"
 npx tsx src/cli.ts send --channel general --body "worktree at ../feature-login" --file ./shot.png
 npx tsx src/cli.ts ask --input questions.json     # a question set, or an authorization request, for Human (docs/questions.md)
 npx tsx src/cli.ts task watch-pr --id TASK_ID --repo Alpha/atlas --number 12   # docs/pull-requests.md
+npx tsx src/cli.ts decide-authorization --id QUESTION_ID --decision approve --reason "CI is green"   # brain only (docs/authorization-rules.md)
 npx tsx src/cli.ts fetch --id ATT_ID
 npx tsx src/cli.ts react --seq 120 --emoji 👍
 npx tsx src/cli.ts history --channel general
@@ -424,7 +439,7 @@ orders and docs name tools by their `name`.
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
 | `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach`, `watch_pr` | no | no | no | no |
-| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
+| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `decide_authorization`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 
@@ -474,27 +489,28 @@ such setting from a launch: its approval follows its own allowlist.
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 579 with no role or for a brain, 1 681 for a
+which are for the client; the same test reports their bytes apart (2 684 with no role or for a brain, 1 681 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
 were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
-permission notes of `worker_templates` and `fetch_file` were added, with `ask_human` and its authorization marker, and
-again with `watch_pr`.
+permission notes of `worker_templates` and `fetch_file` were added, with `ask_human` and its authorization marker,
+again with `watch_pr`, and with `decide_authorization` (685 bytes) and the authorization marker's `approver` and `rule`
+(287 bytes).
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With `ask_human` (2026-12-16) | Now, with `watch_pr` |
-| --- | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 492 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 492 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 672 bytes | 20 tools, 19 264 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With `ask_human` (2026-12-16) | With `watch_pr` | Now, with `decide_authorization` |
+| --- | --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 492 bytes | 30 tools, 28 464 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 900 bytes | 29 tools, 27 492 bytes | 30 tools, 28 464 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 672 bytes | 20 tools, 19 264 bytes | 20 tools, 19 551 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 625 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
 a model needs to form the call, plus the authorization marker (its action names and the request), which added 272 bytes.
 `watch_pr` costs 592 bytes: a description of what it reports, and a schema of three plain fields (`number` is sent as a
 plain number, without the 56 bytes of safe-integer bounds an integer carries; the server checks the repository and
-the number in full). The budgets were raised for it only to just above the new sizes: 27 500 bytes with no role or
-for a brain, 19 300 for a worker.
+the number in full). The budgets were raised for it, and again for `decide_authorization`, each time only to just
+above the new sizes: now 28 500 bytes with no role or for a brain, 19 600 for a worker.
 
 The MCP process sends each input schema without two JSON Schema keywords that tell a model nothing it needs to form a
 call (`src/mcp/lean-schema.ts`):

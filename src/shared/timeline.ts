@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { AuthorizationOutcome, AuthorizationRequestAction } from './authorization.ts';
+import type { AuthorizationEscalation, AuthorizationOutcome, AuthorizationRequestAction } from './authorization.ts';
 import type { MessageSource } from './types.ts';
 
 export const traceMetadataSchema = z.object({
@@ -30,13 +30,16 @@ export type TimelineMessageEvent = {
   bodySha256: string;
   references: { evidenceSeqs: number[]; artifactCount: number; checkCount: number };
   /**
-   * An authorization request (docs/authorization-rules.md) on the message that asked, and Human's decision on the
-   * answer: what was asked and, on the answer, how Human decided, which request it answers (`questionId`, the asking
-   * message, and its `questionSeq`) and Human's words (`other`) when Human answered in words. The author and `at` say
-   * who and when.
+   * An authorization request (docs/authorization-rules.md) on the message that asked, and the decision on the answer:
+   * what was asked and, on the answer, how Human or the assigning brain decided, which request it answers
+   * (`questionId`, the asking message, and its `questionSeq`), Human's words (`other`) when Human answered in words,
+   * and the brain's `reason` when it gave one. The author and `at` say who and when. A request the rules leave to the
+   * brain that assigned the task names that brain (`approver`), and when and why it went to Human instead, and the
+   * custom rule the worker relied on (`rule`) when it named one.
    */
-  authorization?: { action: AuthorizationRequestAction; request: string; decision?: AuthorizationOutcome;
-    questionId?: string; questionSeq?: number; other?: string };
+  authorization?: { action: AuthorizationRequestAction; request: string; rule?: string; decision?: AuthorizationOutcome;
+    questionId?: string; questionSeq?: number; other?: string; reason?: string;
+    approver?: { name: string; escalated?: { at: number; reason: AuthorizationEscalation } } };
 };
 
 export type TimelineDeliveryEvent = {
@@ -68,10 +71,12 @@ export type TimelineView = {
 export type RedactedTimelineEvent =
   | Omit<TimelineMessageEvent, 'authorId' | 'authorName' | 'authorRole' | 'authorization'> & { actor: string;
     /**
-     * The action, the decision and the request it answers only: the request and Human's words are free text,
-     * redacted like message bodies.
+     * The action, the decision and the request it answers only, and whether a brain was to decide it and when it
+     * escalated: the request, the custom rule, Human's words, the brain's reason and its name are redacted like message
+     * bodies and names.
      */
-    authorization?: Omit<NonNullable<TimelineMessageEvent['authorization']>, 'request' | 'other'> }
+    authorization?: Omit<NonNullable<TimelineMessageEvent['authorization']>, 'request' | 'rule' | 'other' | 'reason' | 'approver'> &
+      { approver?: { escalated?: { at: number; reason: AuthorizationEscalation } } } }
   | Omit<TimelineDeliveryEvent, 'agentId' | 'agentName' | 'agentRole'> & { actor: string };
 
 export type TimelineExport = {

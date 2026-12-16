@@ -1,13 +1,18 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { validated } from "../../shared/api-contract.ts";
-import { authorizationOutcome, authorizationQuestion, type AuthorizationRequest } from "../../shared/authorization.ts";
+import {
+  APPROVE_LABEL, BRAIN_APPROVAL_TIMEOUT_MS, DENY_LABEL, authorizationOutcome, authorizationQuestion, authorizationRoute,
+  decideAuthorizationSchema, type AuthorizationApproverRole, type AuthorizationEscalation, type AuthorizationRequest,
+  type AuthorizationRequestAction, type AuthorizationRuleReference,
+} from "../../shared/authorization.ts";
 import {
   QUESTION_LIMITS, answerBody, answerQuestionsSchema, askHumanSchema, questionBody, resolveAnswers,
-  type AskHumanResult, type OpenQuestionsPage, type Question, type QuestionAnswerView, type QuestionChoice,
-  type QuestionSetView, type QuestionStatus,
+  type AskHumanResult, type AuthorizationApprover, type DecideAuthorizationResult, type OpenQuestionsPage, type Question,
+  type QuestionAnswerView, type QuestionChoice, type QuestionSetView, type QuestionStatus,
 } from "../../shared/questions.ts";
 import { HiveError, HUMAN_ID, agentLabel, type Agent, type Message } from "../../shared/types.ts";
+import type { AuthorizationRuleService } from "./authorization.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { ReadState } from "../read-state.ts";
 import type { TaskStore } from "../tasks.ts";
@@ -15,7 +20,7 @@ import { channelLabel, type ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
-import { now } from "./rows.ts";
+import { agentLabelSql, now } from "./rows.ts";
 
 export type QuestionServiceDeps = Core & {
   readonly identity: Pick<AgentDirectory, "getAgent" | "findAgent">;
@@ -26,15 +31,27 @@ export type QuestionServiceDeps = Core & {
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly readState: Pick<ReadState, "markMessages">;
+  /** The project's rules as they are now: who decides an authorization request (docs/authorization-rules.md). */
+  readonly authorization: Pick<AuthorizationRuleService, "snapshot">;
 };
 
 type SetRow = {
-  message_id: string; asker_id: string; request_hash: string; questions: string;
+  message_id: string; asker_id: string; request_hash: string; questions: string; created_at: number;
   answered_at: number | null; answer: string | null; answer_message_id: string | null;
   /** The action an authorization request names (`{action, request}`); null for any other set. */
   authorization: string | null;
+  /** The brain that decides an authorization request the rules leave to it; null when Human decides. */
+  approver_id: string | null;
+  /** When and why such a request went to Human instead. */
+  escalated_at: number | null; escalation: AuthorizationEscalation | null;
+  /** The reason the brain gave with its decision. */
+  decision_reason: string | null;
+  /** A worker's authorization request in its task's thread: the task's contract version when it asked. */
+  contract_version: number | null;
 };
-type ViewRow = SetRow & { seq: number; gone: number };
+type ViewRow = SetRow & { seq: number; gone: number; approver_name: string | null; answered_by: string | null };
+const SET_COLUMNS = `message_id, asker_id, request_hash, questions, created_at, answered_at, answer, answer_message_id, authorization,
+  approver_id, escalated_at, escalation, decision_reason, contract_version`;
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
 
 /** A task is over for its authorization requests once it is cancelled, or its worker rejected it. */
@@ -42,12 +59,14 @@ const ENDED_TASK_STATES = ["cancelled", "rejected"] as const;
 
 /**
  * SQL over a set `q` and its message `m`: false for an authorization request asked in a task thread once the agent
- * that asked is neither the task's worker nor the brain that assigned it (the task was reassigned), or the task was
- * cancelled or rejected. Any other set is bound to nothing. A request reopens if its task comes back to the agent (a
- * later revision).
+ * that asked is neither the task's worker nor the brain that assigned it (the task was reassigned), a worker's request
+ * once the contract it was asked under was replaced (a revision, even to the same worker: `contract_version`), or once
+ * the task was cancelled or rejected. Any other set is bound to nothing. A request asked before contract versions were
+ * recorded (NULL) reopens if its task comes back to the agent.
  */
 const BOUND = `(q.authorization IS NULL OR NOT EXISTS (SELECT 1 FROM task_records t WHERE t.id = m.thread_id
   AND ((t.worker_id != q.asker_id AND json_extract(t.snapshot, '$.assignerId') IS NOT q.asker_id)
+    OR (q.contract_version IS NOT NULL AND json_extract(t.snapshot, '$.contractVersion') IS NOT q.contract_version)
     OR json_extract(t.snapshot, '$.state') IN (${ENDED_TASK_STATES.map(state => `'${state}'`).join(", ")}))))`;
 
 /**
@@ -63,6 +82,25 @@ const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project
   AND ${BOUND})`;
 
 /**
+ * SQL over a set `q`: true when Human is the one to decide it. Every set, except an authorization request the rules
+ * leave to the brain that assigned the task until it escalates to Human (that brain did not answer in time, or was
+ * offline). Needs you and Human's list of open sets show only these; the thread shows them all.
+ */
+const FOR_HUMAN = "(q.approver_id IS NULL OR q.escalated_at IS NOT NULL)";
+
+/** SQL over the deciding brain `b`: it is offline, or gone from the hive. */
+const BRAIN_OFFLINE = "(b.id IS NULL OR b.removed_at IS NOT NULL OR b.archived_at IS NOT NULL OR b.online = 0)";
+
+/** An agent that cannot decide now: offline, or gone from the hive. */
+const offline = (agent: Agent) => agent.removedAt !== undefined || agent.archivedAt !== undefined || !agent.online;
+
+/** Why a request went to Human instead of the brain, as the refusal to that brain says it. */
+const ESCALATED: Record<AuthorizationEscalation, string> = {
+  timeout: `you did not decide it within ${BRAIN_APPROVAL_TIMEOUT_MS / 60_000} minutes`,
+  offline: "you were offline",
+};
+
+/**
  * What each of `ids` carries of a question set: the set itself on the message that asked, the answer on the reply
  * that delivered it. One statement whatever the number of ids; messages that carry neither are absent from the map.
  */
@@ -70,10 +108,13 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   const views = new Map<string, QuestionViews>();
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
-  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq,
-      CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
+  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization,
+      q.approver_id, q.escalated_at, q.escalation, q.decision_reason, q.contract_version, m.seq,
+      CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone,
+      CASE WHEN ap.id IS NULL THEN NULL ELSE ${agentLabelSql("ap")} END AS approver_name, am.author_id AS answered_by
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
-      LEFT JOIN agents a ON a.id = q.asker_id
+      LEFT JOIN agents a ON a.id = q.asker_id LEFT JOIN agents ap ON ap.id = q.approver_id
+      LEFT JOIN messages am ON am.id = q.answer_message_id
     WHERE q.message_id IN (SELECT value FROM json_each(?)) OR q.answer_message_id IN (SELECT value FROM json_each(?))`)
     .all(list, list) as ViewRow[];
   const wanted = new Set(ids);
@@ -81,16 +122,22 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
     const questions = JSON.parse(row.questions) as Question[];
     const answers = row.answer === null ? undefined : JSON.parse(row.answer) as QuestionChoice[];
     const authorization = row.authorization === null ? undefined : JSON.parse(row.authorization) as AuthorizationRequest;
+    const reason = row.decision_reason === null ? {} : { reason: row.decision_reason };
     if (wanted.has(row.message_id)) {
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
+      const approver: AuthorizationApprover | undefined = row.approver_id === null ? undefined : { id: row.approver_id,
+        name: row.approver_name ?? "a removed brain",
+        ...(row.escalated_at === null ? {} : { escalated: { at: Number(row.escalated_at), reason: row.escalation ?? "timeout" } }),
+        ...(answers && row.answered_by === row.approver_id ? { decided: reason } : {}) };
       views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status, questions,
         ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}),
-        ...(authorization ? { authorization } : {}) } });
+        ...(authorization ? { authorization } : {}), ...(approver ? { approver } : {}),
+        ...(row.contract_version === null ? {} : { contractVersion: Number(row.contract_version) }) } });
     }
     if (answers && row.answer_message_id && wanted.has(row.answer_message_id)) {
       views.set(row.answer_message_id, { ...views.get(row.answer_message_id), questionAnswer: { questionId: row.message_id,
         questionSeq: row.seq, answers: answers.map((choice, index) => ({ header: questions[index]!.header, ...choice })),
-        ...(authorization ? { authorization: { ...authorization, decision: authorizationOutcome(answers[0]!) } } : {}) } });
+        ...(authorization ? { authorization: { ...authorization, decision: authorizationOutcome(answers[0]!), ...reason } } : {}) } });
     }
   }
   return views;
@@ -98,7 +145,9 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
 
 /**
  * Multiple-choice questions from an agent to Human (docs/questions.md): a brain or a worker posts a question set,
- * Human answers it once, and the answer is a reply in the same thread addressed to the agent that asked.
+ * Human answers it once, and the answer is a reply in the same thread addressed to the agent that asked. An
+ * authorization request the rules leave to the brain that assigned the task goes to that brain instead, which decides
+ * it with `decide`, until it escalates to Human (docs/authorization-rules.md).
  */
 export class QuestionService {
   constructor(private readonly deps: QuestionServiceDeps) {}
@@ -106,26 +155,30 @@ export class QuestionService {
   private get db() { return this.deps.storage.db; }
 
   private row(messageId: string): SetRow | undefined {
-    return this.db.prepare(`SELECT message_id, asker_id, request_hash, questions, answered_at, answer, answer_message_id, authorization
-      FROM question_sets WHERE message_id = ?`).get(messageId) as SetRow | undefined;
+    return this.db.prepare(`SELECT ${SET_COLUMNS} FROM question_sets WHERE message_id = ?`).get(messageId) as SetRow | undefined;
   }
 
   private result(messageId: string, requestId: string, duplicate: boolean): AskHumanResult {
-    const message = this.deps.messageQueries.getMessageById(messageId);
+    const message = this.deps.messageQueries.getMessageById(messageId), set = message.questionSet!;
+    // Who decides an authorization request now: the brain the rules leave it to, until it escalates; Human otherwise.
+    const approver = !set.authorization ? undefined : set.approver && !set.approver.escalated ? set.approver.name : "Human";
     return { ok: true, id: message.id, seq: message.seq, channelId: message.channelId, rootId: message.threadId ?? message.id,
-      requestId, status: message.questionSet!.status, ...(duplicate ? { duplicate: true as const } : {}) };
+      requestId, status: set.status, ...(approver ? { approver } : {}), ...(duplicate ? { duplicate: true as const } : {}) };
   }
 
   /**
    * Posts a question set for Human. It wakes no agent: Human is its only recipient. A brain that names no channel
    * asks in its DM with Human; a worker names the channel it works in, since it never opens a DM with Human. An
    * authorization request (docs/authorization-rules.md) is a set of one question the server builds: Approve or Deny.
+   * One the rules leave to the brain that assigned the worker's task (route) is addressed to that brain instead, and
+   * wakes it; asked while that brain is offline, it goes to Human at once, already escalated.
    */
   ask(actor: Agent, raw: unknown): AskHumanResult {
     if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only brains and workers ask Human questions");
     const input = validated(askHumanSchema, raw);
-    const authorization = input.authorization ? { action: input.authorization.action, request: input.authorization.request } : null;
-    const questions: Question[] = authorization ? [authorizationQuestion(authorization)]
+    const asked = input.authorization ? { action: input.authorization.action, request: input.authorization.request } : null;
+    const wanted = input.authorization?.approver, reference = input.authorization?.rule;
+    const questions: Question[] = asked ? [authorizationQuestion(asked)]
       : input.questions!.map(question => ({ ...question, multiSelect: question.multiSelect ?? false }));
     const requestId = input.requestId ?? randomUUID();
     return this.deps.storage.transaction(() => {
@@ -138,14 +191,15 @@ export class QuestionService {
       const thread = input.threadId ? this.deps.messageQueries.messageRef(input.threadId) : undefined;
       if (input.threadId && thread?.channelId !== channel.id) throw new HiveError(400, "Thread not in this channel");
       const rootId = thread ? thread.threadId ?? thread.id : null;
-      const hash = createHash("sha256").update(JSON.stringify([channel.id, rootId, questions, ...(authorization ? [authorization] : [])])).digest("hex");
+      const hash = createHash("sha256").update(JSON.stringify([channel.id, rootId, questions, ...(asked ? [asked] : []),
+        ...(wanted ? [wanted] : []), ...(reference ? [reference] : [])])).digest("hex");
       const earlier = this.db.prepare("SELECT message_id, request_hash FROM question_sets WHERE asker_id = ? AND request_id = ?")
         .get(actor.id, requestId) as Pick<SetRow, "message_id" | "request_hash"> | undefined;
       if (earlier) {
         if (earlier.request_hash !== hash) throw new HiveError(409, "requestId was already used for another question set");
         return this.result(earlier.message_id, requestId, true);
       }
-      if (authorization) this.bindAuthorization(actor, rootId);
+      const contractVersion = asked ? this.bindAuthorization(actor, rootId) : null;
       if (this.deps.archives.archived(channel.id) && (!rootId || !this.deps.tasks.has(rootId)))
         throw new HiveError(409, "Archived channel: no new work or root messages; use an existing task thread for closure");
       // Only sets that can still be answered count: one the agent can no longer read is closed, not waiting.
@@ -154,13 +208,22 @@ export class QuestionService {
         WHERE q.asker_id = ? AND q.answered_at IS NULL AND ${REACHABLE}`).get(actor.id) as { n: number }).n);
       if (open >= QUESTION_LIMITS.openPerAsker)
         throw new HiveError(409, `You already have ${open} unanswered question sets; wait for Human before asking more`);
+      // A request the rules leave to the brain that assigned the task goes to that brain, or straight to Human, marked
+      // escalated, when that brain is offline. One sent under a custom rule carries that rule, for whoever decides.
+      const routed = asked ? this.route(actor, rootId, asked.action, wanted, reference) : null;
+      const brain = routed?.brain ?? null, rule = routed?.rule;
+      const authorization: AuthorizationRequest | null = asked && rule !== undefined ? { ...asked, rule } : asked;
+      const away = brain !== null && offline(brain);
       const id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
-        body: questionBody(questions, Boolean(authorization)), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
+        body: questionBody(questions, !authorization ? undefined
+          : brain ? { to: away ? "offline" : "brain", brain: brain.name, ...(rule !== undefined ? { rule } : {}) } : { to: "human" }),
+        eventType: "question", mentions: "[]", recipients: JSON.stringify([brain && !away ? brain.id : HUMAN_ID]), createdAt: at });
       if (rootId) this.deps.messages.ensureThread(rootId, channel.id);
-      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization)
-        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at,
-        authorization ? JSON.stringify(authorization) : null);
+      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization,
+        approver_id, escalated_at, escalation, contract_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash,
+        JSON.stringify(questions), at, authorization ? JSON.stringify(authorization) : null, brain?.id ?? null, away ? at : null,
+        away ? "offline" : null, contractVersion);
       const message = this.deps.messageQueries.getMessageById(id);
       this.deps.storage.afterCommit(() => this.deps.messages.publishTaskMessage(message));
       return this.result(id, requestId, false);
@@ -171,25 +234,50 @@ export class QuestionService {
    * Where an authorization request may be asked (docs/authorization-rules.md). In a task thread, only by the task's
    * worker or the brain that assigned it, and not once the task was cancelled or rejected. A worker with an unfinished
    * task asks in a task thread, so the decision lands on that task's timeline; a brain may ask about anything, in its
-   * DM with Human or elsewhere.
+   * DM with Human or elsewhere. Returns the task's contract version for the worker's request in its task's thread,
+   * which the request is bound to (BOUND), and null otherwise.
    */
-  private bindAuthorization(actor: Agent, rootId: string | null): void {
+  private bindAuthorization(actor: Agent, rootId: string | null): number | null {
     const task = rootId ? this.db.prepare(`SELECT worker_id AS workerId, json_extract(snapshot, '$.assignerId') AS assignerId,
-      json_extract(snapshot, '$.state') AS state FROM task_records WHERE id = ?`).get(rootId) as
-      { workerId: string; assignerId: string; state: string } | undefined : undefined;
+      json_extract(snapshot, '$.state') AS state, json_extract(snapshot, '$.contractVersion') AS contractVersion
+      FROM task_records WHERE id = ?`).get(rootId) as
+      { workerId: string; assignerId: string; state: string; contractVersion: number } | undefined : undefined;
     if (task) {
       if (task.workerId !== actor.id && task.assignerId !== actor.id)
         throw new HiveError(403, "Only the task's worker or the brain that assigned it asks for authorization in its thread");
       if ((ENDED_TASK_STATES as readonly string[]).includes(task.state))
         throw new HiveError(409, `This task was ${task.state}: it needs no authorization`);
-      return;
+      return task.workerId === actor.id ? Number(task.contractVersion) : null;
     }
-    if (actor.role !== "worker") return;
+    if (actor.role !== "worker") return null;
     const open = this.db.prepare(`SELECT id, channel_id AS channelId FROM task_records WHERE worker_id = ?
       AND json_extract(snapshot, '$.state') NOT IN ('accepted_complete', 'rejected', 'cancelled') ORDER BY rowid DESC LIMIT 1`)
       .get(actor.id) as { id: string; channelId: string } | undefined;
     if (open) throw new HiveError(400, `Ask for authorization in the thread of the task it concerns: pass that task's channel `
       + `and its id as threadId (your unfinished task ${open.id} is in channel ${open.channelId})`);
+    return null;
+  }
+
+  /**
+   * Who decides a worker's authorization request (docs/authorization-rules.md): the brain that assigned the task it asks
+   * about, in that task's thread, when the project's rules leave the action to that brain (authorizationRoute), with
+   * the custom rule the worker named for it; otherwise Human (null). A brain's own requests, and a worker's outside a
+   * task a brain assigned it, always go to Human, and asking such a one for the brain is refused with the reason.
+   */
+  private route(actor: Agent, rootId: string | null, action: AuthorizationRequestAction, wanted: AuthorizationApproverRole | undefined,
+    reference: AuthorizationRuleReference | undefined): { brain: Agent; rule?: string } | null {
+    const task = actor.role === "worker" && rootId ? this.db.prepare(`SELECT json_extract(snapshot, '$.assignerId') AS assignerId
+      FROM task_records WHERE id = ? AND worker_id = ?`).get(rootId, actor.id) as { assignerId: string } | undefined : undefined;
+    const brain = task ? this.deps.identity.findAgent(task.assignerId) : null;
+    if (!brain || brain.role !== "brain") {
+      if (wanted === "brain") throw new HiveError(400, actor.role === "worker"
+        ? "Only a request in the thread of a task a brain assigned you goes to that brain: ask without approver, for Human"
+        : "A brain's own authorization requests go to Human: ask without approver");
+      return null;
+    }
+    const route = authorizationRoute(this.deps.authorization.snapshot(actor.projectId), action, wanted, reference);
+    if ("refused" in route) throw new HiveError(route.status, route.refused);
+    return route.approver === "brain" ? { brain, ...(route.rule !== undefined ? { rule: route.rule } : {}) } : null;
   }
 
   /** Whether an authorization request is still bound to its task (BOUND); any other set always is. */
@@ -202,7 +290,8 @@ export class QuestionService {
    * Human's answer to a question set, once. It is posted as a reply in the set's thread, addressed to the agent that
    * asked, and the set's message is read for Human from then on. A second answer, or one that could not reach the
    * agent (it left the hive, or can no longer read the channel the set is in), is refused with the reason, as is a
-   * decision on an authorization request whose task went to another agent or was cancelled or rejected.
+   * decision on an authorization request whose task went to another agent or was cancelled or rejected. Human may
+   * also decide a request the rules leave to a brain, before that brain does.
    */
   answer(actor: Agent, messageId: string, raw: unknown): { message: Message; answer: Message } {
     if (actor.role !== "human") throw new HiveError(403, "Only Human answers a question set");
@@ -211,57 +300,145 @@ export class QuestionService {
       const row = this.row(messageId);
       if (!row) throw new HiveError(404, "Question set not found");
       if (row.answered_at !== null) throw new HiveError(409, "This question set was already answered");
-      const asker = this.deps.identity.findAgent(row.asker_id);
-      if (!asker || asker.removedAt !== undefined || asker.archivedAt !== undefined)
-        throw new HiveError(409, `${asker ? agentLabel(asker) : "The agent that asked"} left the hive: this question set is closed`);
       const question = this.deps.messageQueries.getMessageById(messageId);
-      if (!this.deps.channels.canSeeChannel(asker, this.deps.channels.getChannel(question.channelId)))
-        throw new HiveError(409, `${agentLabel(asker)} can no longer read this conversation: this question set is closed`);
-      if (!this.bound(messageId))
-        throw new HiveError(409, `${agentLabel(asker)} no longer works on this task, or it was cancelled or rejected: this authorization request is closed`);
+      const asker = this.reachableAsker(row, question);
       const questions = JSON.parse(row.questions) as Question[];
       const resolved = resolveAnswers(questions, input.answers);
       if (!resolved.ok) throw new HiveError(400, resolved.reason);
-      const rootId = question.threadId ?? question.id, id = randomUUID(), at = now();
-      this.deps.messages.insertCoordinationMessage({ id, channelId: question.channelId, threadId: rootId, authorId: actor.id,
-        body: answerBody(question.seq, questions, resolved.answers, row.authorization === null ? undefined : authorizationOutcome(resolved.answers[0]!)),
-        eventType: "decision", mentions: "[]",
-        recipients: JSON.stringify([asker.id]), createdAt: at });
-      this.deps.messages.ensureThread(rootId, question.channelId);
-      this.db.prepare("UPDATE question_sets SET answered_at = ?, answer = ?, answer_message_id = ? WHERE message_id = ?")
-        .run(at, JSON.stringify(resolved.answers), id, messageId);
-      this.deps.readState.markMessages(actor.id, question.channelId, [question.seq], question.threadId);
-      const answer = this.deps.messageQueries.getMessageById(id);
-      const [message] = this.deps.messageQueries.loadMessagesByIds([messageId], actor.id);
-      this.deps.storage.afterCommit(() => {
-        this.deps.messages.publishTaskMessage(answer);
-        this.deps.bus.emit("question", { seq: message!.seq, message: message! });
-      });
-      return { message: message!, answer };
+      return this.deliver(actor, row, question, asker, resolved.answers);
     });
   }
 
   /**
-   * Every question set that waits for Human, oldest first, in brief: who asked, when, in which project, and its
-   * questions' text. What Needs you notifies of and watches for changes, however many there are; `open` pages the
-   * full messages for display.
+   * The brain's decision on a worker's authorization request the rules leave to it (docs/authorization-rules.md):
+   * approve or deny, with an optional reason. Posted like Human's answer, as a reply in the task thread addressed to
+   * the worker, so it reaches the worker and the task timeline. Only that brain decides, once, and not after the
+   * request escalated to Human; the same decision again answers the same. The deadline holds at the decision itself:
+   * a request past it goes to Human now, even before the sweep comes by (or after a restart), and the brain is refused.
    */
-  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string;
-    authorization: boolean }[] {
-    const rows = this.db.prepare(`SELECT q.message_id AS id, m.seq, m.created_at AS createdAt, c.project_id AS projectId,
-        a.name AS authorName, q.questions, m.body, q.authorization FROM question_sets q
-      CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
-      WHERE q.answered_at IS NULL AND ${REACHABLE} ORDER BY m.seq`).all() as
-      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string;
-        authorization: string | null }[];
-    return rows.map(row => ({ id: row.id, seq: Number(row.seq), createdAt: Number(row.createdAt), projectId: row.projectId,
-      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question),
-      authorization: row.authorization !== null }));
+  decide(actor: Agent, messageId: string, raw: unknown): DecideAuthorizationResult {
+    if (actor.role !== "brain") throw new HiveError(403, "Only the brain that assigned the task decides a worker's authorization request");
+    const input = validated(decideAuthorizationSchema, raw);
+    const at = now();
+    this.escalate(at, messageId);
+    return this.deps.storage.transaction(() => {
+      const row = this.row(messageId);
+      const question = row?.authorization ? this.deps.messageQueries.getMessageById(messageId) : undefined;
+      const visible = question && this.deps.channels.canSeeChannel(actor, this.deps.channels.getChannel(question.channelId));
+      if (!row || !question || !visible) throw new HiveError(404, "Authorization request not found");
+      if (row.approver_id !== actor.id)
+        throw new HiveError(403, "This authorization request is not yours to decide: the rules leave it to Human, or it is not about a task you assigned");
+      const decision = input.decision === "approve" ? "approved" : "denied";
+      const result = (answer: Message, duplicate: boolean): DecideAuthorizationResult => ({ ok: true, questionId: question.id,
+        questionSeq: question.seq, decision, id: answer.id, seq: answer.seq, ...(duplicate ? { duplicate: true as const } : {}) });
+      if (row.answered_at !== null) {
+        const answer = this.deps.messageQueries.getMessageById(row.answer_message_id!);
+        const same = answer.authorId === actor.id && authorizationOutcome((JSON.parse(row.answer!) as QuestionChoice[])[0]!) === decision
+          && (row.decision_reason ?? undefined) === input.reason;
+        if (same) return result(answer, true);
+        throw new HiveError(409, `This authorization request was already decided, by ${answer.authorId === actor.id ? "you" : answer.authorName}`);
+      }
+      if (row.escalated_at !== null)
+        throw new HiveError(409, `This authorization request went to Human: ${ESCALATED[row.escalation ?? "timeout"]}`);
+      const asker = this.reachableAsker(row, question);
+      // escalate() above sent it to Human if it was past its deadline; the deadline holds here even had it not.
+      if (Number(row.created_at) <= at - BRAIN_APPROVAL_TIMEOUT_MS)
+        throw new HiveError(409, `This authorization request went to Human: ${ESCALATED.timeout}`);
+      const answers = [{ selected: [decision === "approved" ? APPROVE_LABEL : DENY_LABEL] }];
+      return result(this.deliver(actor, row, question, asker, answers, input.reason).answer, false);
+    });
   }
 
   /**
-   * The question sets that wait for Human, oldest first: unanswered, and asked by an agent that can still receive
-   * the answer. With `projectId`, only that project's. A page ends at `limit`; the next one starts after the last
+   * The agent an answer would reach, or the refusal: it left the hive, can no longer read the conversation, or (for an
+   * authorization request) no longer works on the task, or the task was cancelled or rejected.
+   */
+  private reachableAsker(row: SetRow, question: Message): Agent {
+    const asker = this.deps.identity.findAgent(row.asker_id);
+    if (!asker || asker.removedAt !== undefined || asker.archivedAt !== undefined)
+      throw new HiveError(409, `${asker ? agentLabel(asker) : "The agent that asked"} left the hive: this question set is closed`);
+    if (!this.deps.channels.canSeeChannel(asker, this.deps.channels.getChannel(question.channelId)))
+      throw new HiveError(409, `${agentLabel(asker)} can no longer read this conversation: this question set is closed`);
+    if (!this.bound(row.message_id))
+      throw new HiveError(409, `${agentLabel(asker)} no longer works on this task, or it was cancelled or rejected: this authorization request is closed`);
+    return asker;
+  }
+
+  /**
+   * Inside the transaction: posts the answer (Human's, or the brain's decision with its reason) as a reply in the set's
+   * thread addressed to the agent that asked, records it on the set, and publishes both once committed.
+   */
+  private deliver(actor: Agent, row: SetRow, question: Message, asker: Agent, answers: QuestionChoice[], reason?: string):
+    { message: Message; answer: Message } {
+    const questions = JSON.parse(row.questions) as Question[];
+    const rootId = question.threadId ?? question.id, id = randomUUID(), at = now();
+    const outcome = row.authorization === null ? undefined : authorizationOutcome(answers[0]!);
+    this.deps.messages.insertCoordinationMessage({ id, channelId: question.channelId, threadId: rootId, authorId: actor.id,
+      body: answerBody(question.seq, questions, answers, outcome, actor.role === "brain" ? { by: actor.name, reason } : undefined),
+      eventType: "decision", mentions: "[]", recipients: JSON.stringify([asker.id]), createdAt: at });
+    this.deps.messages.ensureThread(rootId, question.channelId);
+    this.db.prepare("UPDATE question_sets SET answered_at = ?, answer = ?, answer_message_id = ?, decision_reason = ? WHERE message_id = ?")
+      .run(at, JSON.stringify(answers), id, reason ?? null, row.message_id);
+    if (actor.role === "human") this.deps.readState.markMessages(actor.id, question.channelId, [question.seq], question.threadId);
+    const answer = this.deps.messageQueries.getMessageById(id);
+    const [message] = this.deps.messageQueries.loadMessagesByIds([row.message_id], HUMAN_ID);
+    this.deps.storage.afterCommit(() => {
+      this.deps.messages.publishTaskMessage(answer);
+      this.deps.bus.emit("question", { seq: message!.seq, message: message! });
+    });
+    return { message: message!, answer };
+  }
+
+  /**
+   * Sends to Human every request the rules leave to a brain that the brain has not decided: after
+   * BRAIN_APPROVAL_TIMEOUT_MS (`timeout`), or as soon as that brain is offline or gone from the hive (`offline`). From
+   * then on it is in Needs you, Human decides it and the brain no longer may. The server runs it when it starts, on its
+   * sweep and as soon as a brain goes offline; `decide` runs it for the request it decides (`only`). A test passes `at`.
+   * Returns how many it escalated.
+   */
+  escalate(at = now(), only?: string): number {
+    return this.deps.storage.transaction(() => {
+      const rows = this.db.prepare(`SELECT q.message_id AS id, CASE WHEN ${BRAIN_OFFLINE} THEN 'offline' ELSE 'timeout' END AS reason
+        FROM question_sets q CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
+          JOIN agents a ON a.id = q.asker_id LEFT JOIN agents b ON b.id = q.approver_id
+        WHERE q.answered_at IS NULL AND q.approver_id IS NOT NULL AND q.escalated_at IS NULL AND ${REACHABLE}
+          AND (q.created_at <= ? OR ${BRAIN_OFFLINE}) AND (? IS NULL OR q.message_id = ?)`)
+        .all(at - BRAIN_APPROVAL_TIMEOUT_MS, only ?? null, only ?? null) as { id: string; reason: AuthorizationEscalation }[];
+      const mark = this.db.prepare("UPDATE question_sets SET escalated_at = ?, escalation = ? WHERE message_id = ? AND escalated_at IS NULL");
+      for (const row of rows) mark.run(at, row.reason, row.id);
+      // The cards in the thread and Needs you take the new state at once.
+      if (rows.length) this.deps.storage.afterCommit(() => {
+        for (const message of this.deps.messageQueries.loadMessagesByIds(rows.map(row => row.id), HUMAN_ID))
+          this.deps.bus.emit("question", { seq: message.seq, message });
+      });
+      return rows.length;
+    });
+  }
+
+  /**
+   * Every question set that waits for Human, oldest first, in brief: who asked, when, in which project, its questions'
+   * text, and for a request that escalated from a brain, that brain and why. What Needs you notifies of and watches for
+   * changes, however many there are; `open` pages the full messages for display. A request still with its brain is
+   * not Human's yet.
+   */
+  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string;
+    authorization: boolean; escalated?: { from: string; reason: AuthorizationEscalation } }[] {
+    const rows = this.db.prepare(`SELECT q.message_id AS id, m.seq, m.created_at AS createdAt, c.project_id AS projectId,
+        a.name AS authorName, q.questions, m.body, q.authorization, b.name AS approverName, q.escalation FROM question_sets q
+      CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
+      LEFT JOIN agents b ON b.id = q.approver_id
+      WHERE q.answered_at IS NULL AND ${FOR_HUMAN} AND ${REACHABLE} ORDER BY m.seq`).all() as
+      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string;
+        authorization: string | null; approverName: string | null; escalation: AuthorizationEscalation | null }[];
+    return rows.map(row => ({ id: row.id, seq: Number(row.seq), createdAt: Number(row.createdAt), projectId: row.projectId,
+      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question),
+      authorization: row.authorization !== null,
+      ...(row.approverName !== null && row.escalation !== null ? { escalated: { from: row.approverName, reason: row.escalation } } : {}) }));
+  }
+
+  /**
+   * The question sets that wait for Human, oldest first: unanswered, asked by an agent that can still receive the
+   * answer, and not with the brain the rules leave them to. With `projectId`, only that project's. A page ends at `limit`; the next one starts after the last
    * set's `seq` (`afterSeq`), so sets answered in between shift nothing.
    */
   open(actor: Agent, options: { projectId?: string; limit?: number; afterSeq?: number } = {}): OpenQuestionsPage {
@@ -272,7 +449,7 @@ export class QuestionService {
     const rows = this.db.prepare(`SELECT q.message_id AS id, p.slug AS project FROM question_sets q
       CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
       LEFT JOIN projects p ON p.id = c.project_id
-      WHERE q.answered_at IS NULL AND m.seq > ? AND ${REACHABLE} AND (? IS NULL OR c.project_id = ?)
+      WHERE q.answered_at IS NULL AND m.seq > ? AND ${FOR_HUMAN} AND ${REACHABLE} AND (? IS NULL OR c.project_id = ?)
       ORDER BY m.seq LIMIT ?`).all(afterSeq, options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
     const page = rows.slice(0, limit), projects = new Map(page.map(row => [row.id, row.project ?? ""]));
     const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id), actor.id);

@@ -258,7 +258,8 @@ test("an authorization request is a one-question card Human approves or denies; 
   const message = f.hive.messageQueries.getMessageById(asked.id);
   assert.deepEqual(message.questionSet, { askerId: f.worker.agent.id, status: "open", authorization, questions: [{
     header: "Authorize", multiSelect: false, question: "Merge a pull request: Merge pull request 12 (importer) into main: CI is green",
-    options: [{ label: "Approve", description: "Allow this once, exactly as requested" }, { label: "Deny", description: "Do not do it" }] }] });
+    options: [{ label: "Approve", description: "Allow this once, exactly as requested" }, { label: "Deny", description: "Do not do it" }] }],
+    contractVersion: 1 }, "bound to the task contract it was asked under");
   assert.match(message.body, /^Authorization request for Human\n1\. \[Authorize\] Merge a pull request: Merge pull request 12/);
   assert.deepEqual(message.recipientIds, ["human"]);
   // A retry with the same key answers the same card; the same key for another request is refused.
