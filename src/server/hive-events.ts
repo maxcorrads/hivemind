@@ -4,6 +4,7 @@ import type { Agent, Channel, InboxStatus, Message, QueueEstimate, Thread } from
 import type { AgentWork, TaskSnapshot } from "../shared/tasks.ts";
 import type { ActivityItem } from "../shared/read-state.ts";
 import type { LaunchRequestView } from "./launcher-queue.ts";
+import type { NeedsYouSummary } from "../shared/needs-you.ts";
 import { runEffect, type Storage } from "./storage.ts";
 
 /**
@@ -43,6 +44,8 @@ export type HiveEvents = {
   /** The account catalog (order, paths, policy) changed; clients refetch it. */
   accounts: Record<string, never>;
   "launch-requests": { request: LaunchRequestView };
+  /** What Needs you lists changed (docs/needs-you.md): its new count and revision; clients refetch the view. */
+  "needs-you": NeedsYouSummary;
   "launcher-queue": void;
 };
 

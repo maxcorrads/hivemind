@@ -118,7 +118,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ you: human, projects: hive.projects.listProjects(), agents, channels,
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
-      ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(),
+      ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
       });
   });
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
@@ -239,6 +239,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
+  // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
+  ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
+  ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
+    await requestJson(c.req.raw)) }));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));

@@ -48,13 +48,14 @@ private actor HostsHTTPFake: LauncherHTTP {
     for _ in 0..<400 where held.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
   }
 
-  /// The hosts of each catalog put, in order, decoded strictly: exactly `id`, `label` and `online`.
+  /// The hosts of each catalog put, in order, decoded strictly: exactly `id`, `label` and `online`, and `problem` when
+  /// the host has one.
   func catalogs() throws -> [[HostCatalogEntry]] {
     try requests.filter { $0.url?.path == HostsService.catalogPath }.map { request in
       let body = request.httpBody ?? Data()
       let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
       guard json?.keys.sorted() == ["hosts"],
-            (json?["hosts"] as? [[String: Any]])?.allSatisfy({ $0.keys.sorted() == ["id", "label", "online"] }) == true
+            (json?["hosts"] as? [[String: Any]])?.allSatisfy({ ["id", "label", "online"] == $0.keys.sorted().filter { $0 != "problem" } }) == true
       else { throw BrokerFiles.Failure("unexpected catalog keys") }
       struct Body: Decodable { let hosts: [HostCatalogEntry] }
       return try JSONDecoder().decode(Body.self, from: body).hosts
@@ -235,6 +236,60 @@ private actor HostsHTTPFake: LauncherHTTP {
     #expect(throws: BrokerFiles.Failure.self) { try hosts.add(fakeHost) }
     #expect(try Data(contentsOf: paths.hostsFile) == Data("not json".utf8), "the file is never overwritten")
     #expect(launcher.specs.isEmpty)
+  }
+
+  @Test func anUnreachableHostCarriesItsProblemSinceItFirstFailedUntilItIsReadyAgain() async throws {
+    try RemoteHostStore(paths: paths).save([fakeHost])
+    let hosts = service()
+    hosts.start()
+    await hosts.settle()
+    #expect(hosts.catalog[0].problem == nil, "a first connection is no problem")
+    launcher.current?.say("ssh: connect to host mini.local port 22: Host is down")
+    launcher.current?.crash(status: 255)
+    let first = try #require(hosts.catalog[0].problem)
+    #expect(first.kind == .unreachable && first.message == "ssh: connect to host mini.local port 22: Host is down")
+    scheduler.advance(2)
+    await hosts.settle()
+    #expect(hosts.catalog[0].problem?.kind == .unreachable, "reconnecting after a failure is still unreachable")
+    try await Task.sleep(for: .milliseconds(5))
+    launcher.current?.crash(status: 255)
+    #expect(hosts.catalog[0].problem?.since == first.since, "the problem lasts from its first failure")
+    #expect(hosts.catalog[0].problem?.message == "ssh exited with status 255")
+    scheduler.advance(4)
+    await hosts.settle()
+    scheduler.advance(HostConnection.checkInterval)
+    await hosts.settle()
+    #expect(hosts.connection(fakeHost.id)?.isReady == true)
+    #expect(hosts.catalog[0].problem == nil)
+    #expect(try await http.catalogs().contains { $0.first?.problem?.kind == .unreachable }, "the server heard of the problem")
+    #expect(try await http.catalogs().last?.first?.problem == nil, "and of its end")
+  }
+
+  @Test func theBrokersFailedListIsAProblemOfAReadyHostAndRetryReconnectsOnlyTroubledHosts() async throws {
+    let other = RemoteHost(id: "20000000-0000-4000-8000-000000000002", label: "Test Mac", ssh: "user@test.local", forwards: [])
+    try RemoteHostStore(paths: paths).save([fakeHost, other])
+    var lines: [String] = []
+    let hosts = service(log: { lines.append($0) })
+    hosts.start()
+    await hosts.settle()
+    scheduler.advance(HostConnection.checkInterval)
+    await hosts.settle()
+    #expect(hosts.catalog.allSatisfy { $0.online && $0.problem == nil })
+    hosts.listed(host: fakeHost.id, failure: "list-sessions failed: tmux: server exited unexpectedly")
+    #expect(hosts.catalog[0].problem?.kind == .listing)
+    #expect(hosts.catalog[0].problem?.message == "list-sessions failed: tmux: server exited unexpectedly")
+    #expect(hosts.catalog[1].problem == nil)
+    #expect(lines.contains("[hosts] Build Mac: list-sessions failed: tmux: server exited unexpectedly"))
+    let masters = launcher.launched.count
+    hosts.reconnectTroubled()
+    await hosts.settle()
+    #expect(launcher.launched.count == masters + 1, "only the troubled host gets a new master")
+    scheduler.advance(HostConnection.checkInterval)
+    await hosts.settle()
+    hosts.listed(host: fakeHost.id, failure: nil)
+    #expect(hosts.catalog.allSatisfy { $0.problem == nil })
+    hosts.listed(host: "20000000-0000-4000-8000-00000000ffff", failure: "unknown host")
+    #expect(hosts.catalog.allSatisfy { $0.problem == nil }, "a host that is not configured is ignored")
   }
 
   @Test func atMostSixteenHosts() throws {

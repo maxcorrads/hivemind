@@ -6,17 +6,59 @@ import Foundation
 // the SSH destination and the forwards never leave this app. With no host there is no connection, no agent listener
 // and no catalog request: the app behaves as it did before hosts.
 
+/// What is wrong with a host, for Needs you (docs/needs-you.md): it cannot be reached, its runtime failed, or the
+/// broker cannot list its sessions; with the message the menu shows and since when it lasts (Unix ms).
+public struct HostProblem: Codable, Equatable, Sendable {
+  public enum Kind: String, Codable, Sendable { case unreachable, runtime, listing }
+  /// The longest message the server takes, in UTF-16 code units as JavaScript counts them
+  /// (src/shared/hosts.ts HOST_LIMITS.problem).
+  nonisolated public static let maxMessage = 300
+
+  public let kind: Kind
+  public let message: String
+  public let since: Int64
+
+  /// The message is made one line of visible text (control characters become spaces) and cut to `maxMessage`.
+  public init(kind: Kind, message: String, since: Int64) {
+    self.kind = kind
+    let line = String(String.UnicodeScalarView(message.unicodeScalars.map {
+      CharacterSet.controlCharacters.contains($0) || $0.properties.generalCategory == .surrogate ? " " : $0 }))
+      .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    var text = line.isEmpty ? kind.rawValue : line
+    if text.utf16.count > Self.maxMessage {
+      // Whole characters only, so a cut never leaves half of a surrogate pair.
+      while text.utf16.count > Self.maxMessage - 1 { text.removeLast() }
+      text += "…"
+    }
+    self.message = text
+    self.since = since
+  }
+}
+
 /// One host as the server's catalog holds it (`PUT /api/launcher/hosts`, src/shared/hosts.ts).
 public struct HostCatalogEntry: Codable, Equatable, Sendable {
   public let id: String
   public let label: String
   /// The master answers and the remote runtime is this app's: the host can take launches.
   public let online: Bool
+  /// What is wrong with it now; absent on the wire when nothing is.
+  public let problem: HostProblem?
 
-  public init(id: String, label: String, online: Bool) {
+  public init(id: String, label: String, online: Bool, problem: HostProblem? = nil) {
     self.id = id
     self.label = label
     self.online = online
+    self.problem = problem
+  }
+
+  private enum CodingKeys: String, CodingKey { case id, label, online, problem }
+
+  public func encode(to encoder: any Encoder) throws {
+    var container = encoder.container(keyedBy: CodingKeys.self)
+    try container.encode(id, forKey: .id)
+    try container.encode(label, forKey: .label)
+    try container.encode(online, forKey: .online)
+    try container.encodeIfPresent(problem, forKey: .problem)
   }
 }
 
@@ -111,6 +153,10 @@ public final class HostsService {
   private let log: (@MainActor (String) -> Void)?
   private var connections: [String: HostConnection] = [:]
   private var running = false
+  /// Each host's current problem, with since when it lasts (`refreshProblems`).
+  private var problems: [String: HostProblem] = [:]
+  /// The broker's last failed list of each host, until one succeeds (BrokerRemoteHosts.listed).
+  private var listingFailures: [String: String] = [:]
   /// The server the catalog went to last, and what it holds: nil until a catalog reached it.
   private var postedServer: LauncherService.Server?
   private var postedCatalog: [HostCatalogEntry]?
@@ -157,7 +203,39 @@ public final class HostsService {
 
   /// What the server's catalog should hold, in the order of hosts.json.
   public var catalog: [HostCatalogEntry] {
-    hosts.map { HostCatalogEntry(id: $0.id, label: $0.label, online: connections[$0.id]?.isReady == true) }
+    hosts.map { HostCatalogEntry(id: $0.id, label: $0.label, online: connections[$0.id]?.isReady == true, problem: problems[$0.id]) }
+  }
+
+  /// What is wrong with host `id` now, as its connection, its runtime and the broker's last list say: nil while it
+  /// is fine, switched off, or connecting for the first time.
+  func currentProblem(_ id: String) -> (kind: HostProblem.Kind, message: String)? {
+    guard let connection = connections[id] else { return nil }
+    switch connection.state {
+    case .stopped: return nil
+    case .waitingToReconnect(_, _, let reason): return (.unreachable, reason)
+    case .connecting: return connection.lastError.map { (.unreachable, $0) }
+    case .online:
+      if case .failed(let message) = connection.runtime { return (.runtime, message) }
+      guard connection.isReady, let failure = listingFailures[id] else { return nil }
+      return (.listing, failure)
+    }
+  }
+
+  /// Brings `problems` up to date: a problem keeps its `since` while its kind stays the same.
+  private func refreshProblems() {
+    var next: [String: HostProblem] = [:]
+    for host in hosts {
+      guard let (kind, message) = currentProblem(host.id) else { continue }
+      let since = problems[host.id].flatMap { $0.kind == kind ? $0.since : nil } ?? Int64(deps.now().timeIntervalSince1970 * 1000)
+      next[host.id] = HostProblem(kind: kind, message: message, since: since)
+    }
+    problems = next
+  }
+
+  /// Reconnects every host that has a problem now (`hivemind-server://reconnect-hosts`), as each one's Reconnect does.
+  public func reconnectTroubled() {
+    guard running else { return }
+    for host in hosts where currentProblem(host.id) != nil { connections[host.id]?.reconnect() }
   }
 
   // MARK: Lifecycle
@@ -218,6 +296,7 @@ public final class HostsService {
     hosts = remaining
     log?("[hosts] removed \(host.label)")
     connections.removeValue(forKey: id)?.stop()
+    listingFailures[id] = nil
     if hosts.isEmpty { onAgentPortChange?() }
     changed()
   }
@@ -302,6 +381,7 @@ public final class HostsService {
   }
 
   private func changed() {
+    refreshProblems()
     schedulePost()
     onChange?()
   }
@@ -335,6 +415,13 @@ extension HostsService: BrokerRemoteHosts {
     }
     return await deps.runner.stream(deps.transport.commandSpec(host, command: RemoteRuntime.remote(script)), stdin: stdin,
                                     timeout: timeout, line: line)
+  }
+
+  public func listed(host id: String, failure: String?) {
+    guard let host = hosts.first(where: { $0.id == id }), listingFailures[id] != failure else { return }
+    listingFailures[id] = failure
+    if let failure { log?("[hosts] \(host.label): \(failure)") }
+    changed()
   }
 
   public func run(onHost id: String, script: String, input: LaunchSpec, timeout: TimeInterval) async -> SSHResult {

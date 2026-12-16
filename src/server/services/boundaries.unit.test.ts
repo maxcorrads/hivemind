@@ -40,13 +40,14 @@ const serverModules = modules(server, relative => relative === "migrations" || r
  * layer in services/, which composes the core domain) that may reference them in SQL.
  */
 const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
-  // Identity, projects, channels, messages (with their question sets), reads, files and inbox delivery. Owned by the
-  // services layer (services/*) and its stores; everything else goes through a service method.
+  // Identity, projects, channels, messages (with their question sets), reads, files, inbox delivery and Needs you's
+  // settings. Owned by the services layer (services/*) and its stores; everything else goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
     tables: ["projects", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
       "message_reads", "ui_read_revision", "attachments", "question_sets", "inbox_sessions",
-      "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
+      "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
+      "needs_you_policy"],
   },
   // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
   // decision tables of baseline v20).

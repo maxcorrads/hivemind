@@ -4,11 +4,11 @@ import { DEFAULT_AGENT_PORT } from "./types.ts";
 /**
  * Remote hosts (docs/remote-hosts.md): Macs on the local network, reached with SSH, where brains and workers run.
  * Hivemind Server.app keeps them (hosts.json, with the SSH destination and forwards) and tells the server only the
- * catalog below, over the signed launcher channel. HivemindKit's HostCatalogEntry sends the same three keys.
+ * catalog below, over the signed launcher channel. HivemindKit's HostCatalogEntry sends the same keys.
  */
 
-/** `label` in characters, as Server.app counts them; `hosts` in one catalog. */
-export const HOST_LIMITS = { label: 80, hosts: 16 } as const;
+/** `label` and a problem's `message` in characters, as Server.app counts them; `hosts` in one catalog. */
+export const HOST_LIMITS = { label: 80, hosts: 16, problem: 300 } as const;
 
 /** Control characters (C0, DEL, C1) and lone surrogates. */
 const CONTROL = /\p{Cc}|\p{Cs}/u;
@@ -17,12 +17,25 @@ const CONTROL = /\p{Cc}|\p{Cs}/u;
 export const HOST_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 export const hostIdSchema = z.string().regex(HOST_ID_PATTERN);
 
+/** Why a host needs Human (docs/needs-you.md): it cannot be reached, its runtime failed, or its sessions cannot be listed. */
+export const HOST_PROBLEM_KINDS = ["unreachable", "runtime", "listing"] as const;
+export type HostProblemKind = (typeof HOST_PROBLEM_KINDS)[number];
+
 /** One host as the server holds it: what the UI may show, and whether it can take launches now. */
 export const hostCatalogEntrySchema = z.object({
   id: hostIdSchema,
   label: z.string().max(HOST_LIMITS.label).refine(label => label.trim().length > 0 && !CONTROL.test(label)),
   /** The host connection is up and the host's remote runtime is this server's. */
   online: z.boolean(),
+  /**
+   * What is wrong with the host, as Server.app sees it: ssh's last line, the runtime's error or the broker's failed
+   * list, and since when (Unix ms). Absent while the host is fine or switched off.
+   */
+  problem: z.object({
+    kind: z.enum(HOST_PROBLEM_KINDS),
+    message: z.string().min(1).max(HOST_LIMITS.problem).refine(message => !CONTROL.test(message)),
+    since: z.number().int().nonnegative().safe(),
+  }).strict().optional(),
 }).strict();
 
 /** `PUT /api/launcher/hosts`: the whole catalog, which replaces the one the server held. */

@@ -53,7 +53,7 @@ After upgrading Hivemind, ask running agents to call `whoami` with `orders=true`
 
 ## Tasks and jobs
 
-Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint.
+Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint, and a blocked task also waits for you in [Needs you](#needs-you).
 
 An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 
@@ -67,9 +67,13 @@ Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2
 
 That is the conversation ID (the one **Resume same employees** continues), the size of its transcript file, and the command of the CLI home that holds it, followed by `on <host>` when the conversation is on a remote host. The size is read on the Mac that has the file, in the `~/.claude*` and `~/.codex*` folders and every account home of **Accounts**, when the panel opens and again when the agent's session changes. For an agent with a session, only a conversation written since that session started counts. It is information only: Hivemind does not warn about a large conversation and never starts a new one for an agent by itself. `unknown` means no conversation names the agent (within 7 days, or since its session started), it was launched outside its project's folder, or it could not be looked for, with the reason, such as `Build Mac is offline` for the host of its session; a Cursor chat shows `size unknown`. A plain browser shows no Conversation line. See [Conversation size](terminal-broker.md#conversation-size).
 
+## Needs you
+
+**Needs you**, at the top of the sidebar, is one view of what waits for you in every project, with a live count. For each project it shows what is running (active tasks, brains and workers online, the latest checkpoint) and what waits for you: blocked tasks with what their worker needs, [questions](#questions-for-human) you answer on the card, sessions still open whose agent has been disconnected for hours (**Resume** or **Stop** them), and remote hosts that cannot be reached or listed (**Retry**). Hivemind Server.app sends a macOS notification for each new item; clicking it opens Needs you. The server computes everything from task and agent state, with no model calls. See [Needs you](needs-you.md).
+
 ## Questions for Human
 
-When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked and in **For you**, and Hivemind.app notifies you when one arrives.
+When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked, in **For you** and in **Needs you**, and Hivemind Server.app notifies you when one arrives.
 
 Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose, in every window. A card whose agent can no longer receive the answer (it was removed or archived, or its task thread moved to a replacement worker's channel) is closed and takes no answer. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
 
@@ -83,7 +87,7 @@ Human archives a public or private channel from its header: its open tasks are c
 
 Each GitHub release includes two apps for Apple Silicon. Hivemind.app needs macOS 13 or later; Hivemind Server.app needs macOS 13.5 or later.
 
-- **Hivemind Server.app** is a menu-bar app that runs the server with its own bundled Node.js. It also runs the terminal broker, which keeps agents in tmux sessions of their own.
+- **Hivemind Server.app** is a menu-bar app that runs the server with its own bundled Node.js. It also runs the terminal broker, which keeps agents in tmux sessions of their own, and posts the [Needs you](#needs-you) notifications.
 - **Hivemind.app** shows the Human UI in native windows, with native notifications and a Dock badge. Its **Launch agent** sheet starts agents in tmux sessions (`brew install tmux`), opens Terminal.app on them, and shows each agent's terminal in the app.
 
 The apps still talk only over `127.0.0.1`, and the Node server itself runs no commands: terminals live only in the native apps (see [Terminal broker](terminal-broker.md)). The apps are not signed or notarized yet. Open them the first time with right-click → **Open**, or remove the quarantine attribute with `xattr`. To build them from a checkout, run `./macos/build.sh`. See [macOS apps](macos.md).

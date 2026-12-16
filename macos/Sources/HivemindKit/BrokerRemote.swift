@@ -97,8 +97,10 @@ extension TerminalBroker {
     let scripts = RemoteHostScripts(runtimeFolder: folder, tmux: deps.remoteTmux)
     let result = await remoteHosts.run(onHost: host.id, script: scripts.probe, stdin: Data(), timeout: RemoteHostScripts.stepTimeout)
     guard result.succeeded, let probe = RemoteHostScripts.parseProbe(result.stdout, host: host.id) else {
-      deps.log("[broker] \(host.label): list failed: \(result.reason ?? "status \(result.status)")")
+      let reason = result.reason ?? "status \(result.status)"
+      deps.log("[broker] \(host.label): list failed: \(reason)")
       recordUnreachable(host.id)
+      remoteHosts.listed(host: host.id, failure: "cannot list the sessions: \(reason)")
       // Asked again once the interval has passed, not on every poll; its last sessions stay.
       remoteListings[host.id, default: RemoteListing(probe: nil, sessions: [], listedAt: .distantPast)].listedAt = deps.scheduler.now()
       return nil
@@ -110,9 +112,11 @@ extension TerminalBroker {
     case .success(let sessions):
       listing.sessions = sessions
       recordListed(sessions, host: host.id)
+      remoteHosts.listed(host: host.id, failure: nil)
     case .failure(let error):
       deps.log("[broker] \(host.label): list-sessions failed: \(error.message)")
       recordUnreachable(host.id)
+      remoteHosts.listed(host: host.id, failure: "list-sessions failed: \(error.message)")
     }
     remoteListings[host.id] = listing
     return probe

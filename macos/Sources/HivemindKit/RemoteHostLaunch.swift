@@ -52,6 +52,9 @@ public struct BrokerRemoteHost: Equatable, Sendable {
   /// ends ssh when the host does not answer.
   func stream(onHost id: String, script: String, stdin: Data, timeout: TimeInterval,
               line: @escaping @MainActor (String) -> Void) async -> SSHResult
+  /// The broker's last list of host `id`: nil when it succeeded, else why it failed. HostsService reports a failure
+  /// to the server as the host's problem (docs/needs-you.md); with no report a host has none.
+  func listed(host id: String, failure: String?)
 }
 
 extension BrokerRemoteHosts {
@@ -67,6 +70,9 @@ extension BrokerRemoteHosts {
     for text in result.stdout.split(whereSeparator: \.isNewline) { line(String(text)) }
     return result
   }
+
+  /// Hosts that report no problem ignore the broker's lists.
+  public func listed(host id: String, failure: String?) {}
 }
 
 /// Where a host script looks for tmux: the Homebrew locations, then the PATH of the host's shell, as TmuxLocator does

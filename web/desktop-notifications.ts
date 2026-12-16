@@ -17,14 +17,15 @@ export function noticeFor(event: { type: string; payload: unknown }, channels: C
   if (event.type === "message") {
     const message = event.payload as Message;
     if (message.authorId === "human" || message.kind !== "chat") return null;
+    // A question set waits for Human in Needs you, whose notifications Hivemind Server posts once per set
+    // (docs/needs-you.md#notifications): a second notice from the page would repeat it.
+    if (message.questionSet) return null;
     const channel = channels.find(item => item.id === message.channelId);
     const dm = Boolean(channel && isHumanDm(channel));
     if (!dm && !message.mentions?.includes("human") && !message.recipientIds?.includes("human")) return null;
-    // A question set shows what is asked, not its listing of options.
-    const questions = message.questionSet?.questions;
-    const text = questions ? `${questions[0]!.question}${questions.length > 1 ? ` (+${questions.length - 1} more)` : ""}` : message.body;
+    const text = message.body;
     const body = text.length > 160 ? `${text.slice(0, 159)}…` : text;
-    const who = questions ? `${message.authorName} asks` : message.authorName;
+    const who = message.authorName;
     return { title: dm || !channel ? who : `${who} in #${channel.name}`,
       body: body || "(attachment)", tag: message.id,
       target: { kind: "channel", id: message.channelId, thread: message.threadId ?? undefined } };

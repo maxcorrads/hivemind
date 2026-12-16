@@ -64,7 +64,7 @@ test("switcher lists the current project's live conversations when empty and ran
   assert.deepEqual(switcherItems(snap, "(", "alpha"), [], "regex characters are literal");
 });
 
-test("desktop notices cover mentions and Human DMs only", () => {
+test("desktop notices cover mentions and Human DMs only, and leave question sets to Needs you", () => {
   const message = (extra: Partial<Message>): Message => ({ id: "m", seq: 1, channelId: "gen", threadId: null, authorId: "ada",
     authorName: "Ada", authorRole: "brain", body: "hello", kind: "chat", control: null, mentions: [], createdAt: 0, ...extra });
   const notice = (type: string, payload: unknown) => noticeFor({ type, payload }, channels);
@@ -76,15 +76,15 @@ test("desktop notices cover mentions and Human DMs only", () => {
   assert.equal(notice("message", message({ authorId: "human", mentions: ["human"] })), null);
   assert.equal(notice("message", message({ kind: "system", mentions: ["human"] })), null);
   assert.equal(notice("agent", {}), null);
-  // A question set (ask_human) is addressed to Human: the notice says who asks and what, not the listing of options.
+  // A question set (ask_human) is addressed to Human, but it waits in Needs you, which Hivemind Server notifies of:
+  // the page raises no second notice for it, in a DM or a channel.
   const option = (label: string) => ({ label, description: `About ${label}` });
   const question = (text: string, header: string) => ({ question: text, header, multiSelect: false, options: [option("Yes"), option("No")] });
-  const asked = (questions: ReturnType<typeof question>[], extra: Partial<Message> = {}) => notice("message", message({
-    recipientIds: ["human"], body: "Questions for Human\n1. [Ship] Ship today? (choose one)", ...extra,
-    questionSet: { askerId: "ada", status: "open", questions } }));
-  assert.deepEqual(asked([question("Ship today?", "Ship")]),
-    { title: "Ada asks in #general", body: "Ship today?", tag: "m", target: { kind: "channel", id: "gen", thread: undefined } });
-  assert.deepEqual(asked([question("Ship today?", "Ship"), question("Tell support?", "Support"), question("Tag it?", "Tag")], { channelId: "dm-ada" }),
-    { title: "Ada asks", body: "Ship today? (+2 more)", tag: "m", target: { kind: "channel", id: "dm-ada", thread: undefined } });
-  assert.equal(asked([question("x".repeat(200), "Long")])!.body.length, 160);
+  const asked = (extra: Partial<Message> = {}) => notice("message", message({ recipientIds: ["human"],
+    body: "Questions for Human\n1. [Ship] Ship today? (choose one)", ...extra,
+    questionSet: { askerId: "ada", status: "open", questions: [question("Ship today?", "Ship")] } }));
+  assert.equal(asked(), null);
+  assert.equal(asked({ channelId: "dm-ada" }), null);
+  assert.equal(notice("message", message({ recipientIds: ["human"], body: "Answer when you can" }))?.title, "Ada in #general",
+    "a plain message to Human is still a notice");
 });

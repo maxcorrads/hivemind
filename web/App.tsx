@@ -9,6 +9,7 @@ import { useDesktopNotifications } from "./desktop-notifications.ts";
 import { AgentConfirmSheet, HelpSheet } from "./HiveSheets.tsx";
 import { AgentPanel } from './AgentPanel.tsx';
 import { Inbox } from "./Inbox.tsx";
+import { NeedsYou } from "./NeedsYou.tsx";
 import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
@@ -151,16 +152,19 @@ export function App() {
       setErr(String((error as Error)?.message || error));
     }
   };
-  const messageTaskBrain = async (item: TaskOverview) => {
+  /** Opens the brain's DM with a link to the task in the draft (Tasks and Needs you); nothing is sent. */
+  const messageBrain = async (brainName: string, task: { id: string; channelId: string }) => {
     try {
-      const { channel } = await api.openDm(item.brain.name);
+      const { channel } = await api.openDm(brainName);
       dms.reopenDm(channel.id);
       await refreshSnap();
-      const thread = `#/c/${encodeURIComponent(item.task.channelId)}/t/${encodeURIComponent(item.task.id)}`;
-      setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${item.task.id}](${thread})` });
+      const thread = `#/c/${encodeURIComponent(task.channelId)}/t/${encodeURIComponent(task.id)}`;
+      setTaskDraft({ channelId: channel.id, token: crypto.randomUUID(), text: `[Task ${task.id}](${thread})` });
       navigate({ kind: 'channel', id: channel.id });
     } catch (error) { setErr(String((error as Error)?.message || error)); }
   };
+  const messageTaskBrain = (item: TaskOverview) => messageBrain(item.brain.name, item.task);
+  const resumeAgent = (agent: Agent) => { setResumeAgentId(agent.id); setLaunchProject(agent.project); setLaunchOpen(true); };
   /** Error banner retry: reload the snapshot and whatever conversation or inbox is on screen. */
   const retry = () => {
     setErr(null);
@@ -194,7 +198,8 @@ export function App() {
   useEffect(() => {
     if (!knownProject) return;
     saveSelectedProject(selectedProject);
-    if (sel.kind !== 'tasks' || sel.project !== null)
+    // All tasks and Needs you span every project: neither is a project's last view.
+    if ((sel.kind !== 'tasks' || sel.project !== null) && sel.kind !== 'needs-you')
       saveProjectView(selectedProject, sel.kind === "channel" ? { kind: "channel", id: sel.id } : sel);
   }, [knownProject, selectedProject, sel]);
   const attention = snap ? attentionTotal(snap) : 0;
@@ -262,7 +267,7 @@ export function App() {
         resizable={!mobile} threadOpen={threadVisible}
         query={search.query} setQuery={search.setQuery} onSearchNow={search.searchNow} onLaunch={openLaunch}
         selectedProject={selectedProject} onSwitcher={() => setSwitcher("all")} onProjectSwitcher={() => setSwitcher("projects")}
-        agentWork={snap.agentWork ?? {}}
+        agentWork={snap.agentWork ?? {}} needsYou={snap.needsYou?.count ?? 0}
         inboxBox={inboxBox} projectSheets={projectSheets}
         onNewChannel={(project) => {
           channelSheets.setCreateIn(project);
@@ -307,6 +312,11 @@ export function App() {
             onOpenThread={item => navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id })}
             onOpenWorker={item => setAgentPanelId(item.worker.id)}
             onMessageBrain={item => void messageTaskBrain(item)} />
+        ) : sel.kind === "needs-you" ? (
+          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents}
+            onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
+            onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
+            onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />
         ) : sel.kind === "inbox" ? (
           <Inbox
             key={`${sel.project}:${inboxBox}`}
@@ -424,7 +434,7 @@ export function App() {
         onClose={() => setAgentPanelId(current => current === agentPanelId ? null : current)} onChanged={refreshSnap}
         onMessage={agent => { setAgentPanelId(null); void onAgent(agent); }}
         onClear={agent => { setAgentPanelId(null); agentConfirm.setAgentConfirm({ name: agent.name, kind: 'clear' }); }}
-        onResume={agent => { setAgentPanelId(null); setResumeAgentId(agent.id); setLaunchProject(agent.project); setLaunchOpen(true); }}
+        onResume={agent => { setAgentPanelId(null); resumeAgent(agent); }}
         onOpenTask={item => { setAgentPanelId(null); navigate({ kind: 'tasks', project: item.project }); }}
         onOpenThread={item => { setAgentPanelId(null); navigate({ kind: 'channel', id: item.task.channelId, thread: item.task.id }); }} />}
 

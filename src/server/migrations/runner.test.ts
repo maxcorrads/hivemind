@@ -134,10 +134,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
-  // worker_templates (#276) adds an empty table, and question_sets (#424) another.
+  // worker_templates (#276) adds an empty table, question_sets (#424) another, and needs_you_policy (#423) a third.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets"];
+    "agent_account_usage", "question_sets", "needs_you_policy"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -158,6 +158,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.agent_account_policies, []);
   assert.deepEqual(after.rows.agent_account_usage, []);
   assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
+  assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -526,6 +527,31 @@ test("question_sets adds an empty table: a set belongs to one message, is asked 
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.status, "answered");
   assert.equal(hive.messageQueries.getMessageById("m3").questionAnswer?.questionId, "m1");
+});
+
+test("needs_you_policy adds an empty one-row table: the default threshold holds until Human sets one", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "needs_you_policy")!.version;
+  assert.equal(version, 55);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p');`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["needs_you_policy"]);
+    assert.deepEqual(rowsOf(db), { ...before, needs_you_policy: [] }, "it adds no row and changes no table");
+    const set = db.prepare("INSERT INTO needs_you_policy(id, disconnected_after_ms) VALUES (?, ?)");
+    set.run(1, 3_600_000);
+    assert.throws(() => set.run(2, 3_600_000), /CHECK constraint failed/, "one row only");
+    assert.throws(() => db.exec("UPDATE needs_you_policy SET disconnected_after_ms = 0"), /CHECK constraint failed/);
+    rerunMigration(db, "needs_you_policy");
+    assert.deepEqual(db.prepare("SELECT * FROM needs_you_policy").all().map(row => ({ ...row })), [{ id: 1, disconnected_after_ms: 3_600_000 }],
+      "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 3_600_000 });
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

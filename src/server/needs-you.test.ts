@@ -1,0 +1,307 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test, type TestContext } from "node:test";
+import { DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT, noticeText, type NeedsYouSummary,
+  type NeedsYouView } from "../shared/needs-you.ts";
+import type { TaskSnapshot } from "../shared/tasks.ts";
+import { HiveError, type Agent } from "../shared/types.ts";
+import { createApp } from "./app.ts";
+import { Hive } from "./hive.ts";
+import { launcherSignature } from "./launcher-channel.ts";
+import { startServer } from "./serve.ts";
+import { markInboxRead, queryPlan, updateRows } from "./test-fixtures.ts";
+
+const HOUR = 60 * 60_000;
+const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
+const SECRET = Buffer.alloc(32, 0x62);
+const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
+const checkpoint = (nextAction: string) => ({ completedSteps: ["Read the code"], unresolvedQuestions: [], nextAction, artifacts: [],
+  checks: [], evidenceSeqs: [] });
+const question = { question: "Which database should the service use?", header: "Database", options: [
+  { label: "PostgreSQL", description: "Relational" }, { label: "SQLite", description: "Embedded" }] };
+const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
+
+function fixture(t: TestContext) {
+  const home = mkdtempSync(path.join(os.tmpdir(), "hive-needs-you-"));
+  const hive = new Hive(path.join(home, "hive.db"), { routineBatchMs: 0 });
+  t.after(() => { hive.close(); rmSync(home, { recursive: true, force: true }); });
+  const human = hive.identity.getAgent("human");
+  const alpha = hive.projects.createProject(human, { name: "Alpha", slug: "alpha", worktree: home });
+  const beta = hive.projects.createProject(human, { name: "Beta", slug: "beta", worktree: home });
+  const brainA = hive.identity.join({ role: "brain", project: alpha.slug }).agent;
+  const workerA = hive.identity.join({ role: "worker", seniority: "mid", project: alpha.slug, terminalSession: "hm-alpha-forge" }).agent;
+  const brainB = hive.identity.join({ role: "brain", project: beta.slug }).agent;
+  const workerB = hive.identity.join({ role: "worker", seniority: "mid", project: beta.slug }).agent;
+  markInboxRead(hive);
+  const events: NeedsYouSummary[] = [];
+  hive.bus.on("needs-you", summary => events.push(summary));
+  const event = (worker: Agent, task: TaskSnapshot, action: unknown) => {
+    const current = hive.tasks.get(hive.identity.getAgent("human"), task.id);
+    return hive.tasks.event(worker, task.id, { requestId: randomUUID(), expectedRevision: current.revision, action }).task as TaskSnapshot;
+  };
+  const assign = (brain: Agent, worker: Agent, objective: string) =>
+    hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: contract(objective) }).task as TaskSnapshot;
+  const view = (at?: number) => hive.needsYou.view(human, at);
+  const group = (result: NeedsYouView, slug: string) => result.projects.find(entry => entry.project.slug === slug)!;
+  const lastSeen = (agent: Agent, at: number) => updateRows(hive, "agents", { last_seen_at: at, online: 0 }, { id: agent.id });
+  return { home, hive, human, alpha, beta, brainA, workerA, brainB, workerB, events, event, assign, view, group, lastSeen };
+}
+
+test("Needs you lists each project's blocked tasks with the reason and its open question sets, with what runs there", t => {
+  const f = fixture(t);
+  const empty = f.view();
+  assert.equal(empty.count, 0);
+  assert.deepEqual(empty.projects.filter(entry => entry.project.slug !== "acme").map(entry => [entry.project.slug, entry.items.length]),
+    [["alpha", 0], ["beta", 0]], "every project, in order");
+  assert.deepEqual(f.group(empty, "alpha").running, { tasks: 0, paused: 0, brains: 1, workers: 1, checkpoint: null });
+
+  const blocked = f.assign(f.brainA, f.workerA, "Ship the settings page");
+  f.event(f.workerA, blocked, { type: "accept" });
+  f.event(f.workerA, blocked, { type: "checkpoint", checkpoint: checkpoint("Wire the form") });
+  f.event(f.workerA, blocked, { type: "block", needed: "Which settings backend should I use?" });
+  // A checkpoint while blocked keeps the same blocked item: it is the same block.
+  f.event(f.workerA, blocked, { type: "checkpoint", checkpoint: checkpoint("Wait for the decision") });
+  const running = f.assign(f.brainB, f.workerB, "Write the release notes");
+  f.event(f.workerB, running, { type: "accept" });
+  const asked = f.hive.questions.ask(f.brainB, { questions: [question, { ...question, header: "Cache" }] });
+
+  const result = f.view();
+  assert.equal(result.count, 2);
+  const alpha = f.group(result, "alpha"), beta = f.group(result, "beta");
+  assert.equal(alpha.items.length, 1);
+  const item = alpha.items[0]!;
+  assert.equal(item.kind, "blocked");
+  if (item.kind !== "blocked") return;
+  assert.deepEqual([item.needed, item.worker.name, item.brain.name, item.task.objective, item.task.channelId],
+    ["Which settings backend should I use?", f.workerA.name, f.brainA.name, "Ship the settings page", blocked.channelId]);
+  assert.equal(item.id, `blocked:${blocked.id}:4`, "the id names the block, not the task's latest revision");
+  assert.deepEqual(alpha.running.checkpoint && [alpha.running.checkpoint.taskId, alpha.running.checkpoint.nextAction,
+    alpha.running.checkpoint.workerName], [blocked.id, "Wait for the decision", f.workerA.name]);
+  assert.deepEqual([alpha.running.tasks, beta.running.tasks, beta.running.checkpoint], [1, 1, null]);
+  assert.deepEqual(beta.items.map(entry => [entry.kind, entry.id]), [["question", `question:${asked.id}`]]);
+  assert.equal(beta.items[0]!.kind === "question" && beta.items[0]!.message.questionSet?.status, "open");
+
+  // Unblocked, the item goes; blocked again, it comes back as a new item.
+  f.event(f.workerA, blocked, { type: "accept" });
+  assert.equal(f.group(f.view(), "alpha").items.length, 0);
+  f.event(f.workerA, blocked, { type: "block", needed: "Still need the backend" });
+  const again = f.group(f.view(), "alpha").items[0]!;
+  assert.notEqual(again.id, item.id);
+  assert.equal(again.kind === "blocked" && again.needed, "Still need the backend");
+
+  // Answered, the question set leaves Needs you.
+  f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }, { selected: ["PostgreSQL"] }] });
+  assert.deepEqual(f.group(f.view(), "beta").items, []);
+  // A paused task counts apart from the running ones.
+  f.hive.tasks.control(f.human, running.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, running.id).revision,
+    action: { type: "pause", mode: "soft" } });
+  assert.deepEqual([f.group(f.view(), "beta").running.tasks, f.group(f.view(), "beta").running.paused], [0, 1]);
+
+  assert.throws(() => f.hive.needsYou.view(f.brainA), status(403));
+  assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { disconnectedAfterMs: HOUR }), status(403));
+});
+
+test("the revision moves, and a needs-you event goes out, only when what the view lists changes", t => {
+  const f = fixture(t);
+  const first = f.hive.needsYou.summary();
+  assert.deepEqual(f.hive.needsYou.refresh(), first, "nothing changed");
+  assert.deepEqual(f.events, []);
+  const task = f.assign(f.brainA, f.workerA, "Fix the build");
+  f.event(f.workerA, task, { type: "accept" });
+  const running = f.hive.needsYou.refresh();
+  assert.notEqual(running.revision, first.revision, "a new running task changes the view");
+  assert.equal(running.count, 0);
+  f.event(f.workerA, task, { type: "block", needed: "Access to the CI logs" });
+  const blocked = f.hive.needsYou.refresh();
+  assert.equal(blocked.count, 1);
+  assert.deepEqual(f.events, [running, blocked]);
+  assert.match(blocked.revision, /^[0-9a-f]{8}\.\d+$/);
+  assert.equal(f.view().revision, blocked.revision, "the view carries the revision of what it shows");
+  // Every set that waits counts, also beyond the ones the view lists inline.
+  assert.deepEqual(f.hive.needsYou.summary(), blocked);
+});
+
+test("an open session whose agent has been disconnected past the threshold is listed, with its host", t => {
+  const f = fixture(t), now = Date.now();
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  const unknown = f.view(now);
+  assert.equal(unknown.sessionsKnown, false, "no session list from Server.app yet");
+  assert.equal(f.group(unknown, "alpha").items.length, 0);
+
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name }] });
+  const listed = f.view(now);
+  assert.equal(listed.sessionsKnown, true);
+  const item = f.group(listed, "alpha").items[0]!;
+  assert.equal(item.kind, "disconnected");
+  if (item.kind !== "disconnected") return;
+  assert.deepEqual([item.agent.id, item.session, item.since, item.id],
+    [f.workerA.id, { name: "hm-alpha-forge", host: null }, now - 7 * HOUR, `disconnected:${f.workerA.id}:${now - 7 * HOUR}`]);
+  assert.equal(listed.settings.disconnectedAfterMs, DEFAULT_DISCONNECTED_AFTER_MS);
+
+  // Under the threshold, or with the session gone, nothing is listed.
+  f.lastSeen(f.workerA, now - 5 * HOUR);
+  assert.equal(f.group(f.view(now), "alpha").items.length, 0);
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  assert.deepEqual(f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: 12 * HOUR }), { disconnectedAfterMs: 12 * HOUR });
+  assert.equal(f.group(f.view(now), "alpha").items.length, 0);
+  assert.throws(() => f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: 5 * HOUR }), status(400));
+  assert.throws(() => f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: HOUR, extra: true }), status(400));
+  f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: HOUR });
+  f.hive.terminalSessions.replace({ sessions: [] });
+  assert.equal(f.group(f.view(now), "alpha").items.length, 0);
+
+  // A session on a remote host carries the host's label from the catalog.
+  f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: null, agent: null }] });
+  const remote = f.group(f.view(now), "alpha").items[0]!;
+  assert.deepEqual(remote.kind === "disconnected" && remote.session, { name: "hm-alpha-forge", host: { id: HOST, label: "Build Mac" } });
+
+  // An agent with no reported session label: the one unclaimed session launched for its project and name stands in.
+  f.lastSeen(f.workerB, now - 2 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name.toUpperCase() }] });
+  assert.deepEqual(f.group(f.view(now), "beta").items.map(entry => entry.kind === "disconnected" && entry.session.name), ["hm-beta-worker"]);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name },
+    { name: "hm-beta-worker-2", project: "beta", agent: f.workerB.name }] });
+  assert.equal(f.group(f.view(now), "beta").items.length, 0, "two candidates prove nothing");
+  // A removed agent's session is not listed: there is nobody to resume.
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-beta-worker", project: "beta", agent: f.workerB.name }] });
+  f.hive.identity.removeAgent(f.human, f.workerB.name);
+  assert.equal(f.group(f.view(now), "beta").items.length, 0);
+  assert.throws(() => f.hive.terminalSessions.replace({ sessions: [{ name: "not-a-session", project: null, agent: null }] }), status(400));
+});
+
+test("a host problem is listed once it has lasted the grace period, and notices name every item", t => {
+  const f = fixture(t), now = Date.now();
+  const host = (since: number, kind = "unreachable", message = "ssh: connect to host port 22: Host is down") =>
+    f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false, problem: { kind, message, since } }] });
+  host(now - HOST_PROBLEM_GRACE_MS + 1000);
+  assert.deepEqual(f.view(now).hosts, [], "a short drop raises nothing");
+  host(now - HOST_PROBLEM_GRACE_MS);
+  const listed = f.view(now);
+  assert.equal(listed.count, 1);
+  assert.deepEqual(listed.hosts, [{ kind: "host", id: `host:${HOST}:unreachable:${now - HOST_PROBLEM_GRACE_MS}`,
+    since: now - HOST_PROBLEM_GRACE_MS, host: { id: HOST, label: "Build Mac" },
+    problem: { kind: "unreachable", message: "ssh: connect to host port 22: Host is down" } }]);
+  assert.throws(() => f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
+    problem: { kind: "melted", message: "x", since: 1 } }] }), status(400));
+  assert.throws(() => f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
+    problem: { kind: "listing", message: "line\nbreak", since: 1 } }] }), status(400));
+
+  const task = f.assign(f.brainA, f.workerA, "Migrate the database");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "Production credentials" });
+  const asked = f.hive.questions.ask(f.brainB, { questions: [question, { ...question, header: "Cache" }] });
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: f.workerA.name }] });
+  host(now - 10 * HOUR, "listing", "tmux: list-sessions failed");
+  const { notices } = f.hive.needsYou.notices(now);
+  assert.deepEqual(notices.map(notice => [notice.title, notice.body]), [
+    ["Build Mac: its sessions cannot be listed", "tmux: list-sessions failed"],
+    [`${f.workerA.name} is disconnected · Alpha`, "Its session hm-alpha-forge on Build Mac is still open. Resume or stop it in Needs you."],
+    [`${f.workerA.name} is blocked · Alpha`, "Production credentials"],
+    [`${f.brainB.name} asks · Beta`, "Which database should the service use? (+1 more)"],
+  ], "oldest first");
+  assert.ok(notices.some(notice => notice.id === `question:${asked.id}`));
+});
+
+test("notice text is one line of visible text, cut on whole characters", () => {
+  assert.equal(noticeText("  Need\nthe\u0007 key\u200b now\u2028please ", 100), "Need the key now please");
+  assert.equal(noticeText("abcdef", 4), "abc…");
+  const cut = noticeText("😀".repeat(10), 5);
+  assert.equal(cut, "😀😀😀😀…", "a surrogate pair is never split");
+  assert.equal(noticeText(`ok \ud800 end`, 20), "ok end", "a lone surrogate is dropped");
+});
+
+test("notices are bounded, oldest dropped first, and the open tasks are read with the task index", t => {
+  const f = fixture(t);
+  const brain = f.brainB;
+  const agents = Array.from({ length: 6 }, () => f.hive.identity.join({ role: "worker", seniority: "mid", project: f.beta.slug }).agent);
+  const room = f.hive.channels.createChannel(brain, { name: "work", type: "private", memberNames: agents.map(agent => agent.name) });
+  for (const [index, agent] of agents.entries())
+    for (let i = 0; i < 20; i++)
+      f.hive.questions.ask(agent, { channel: room.id, requestId: `r-${index}-${i}`, questions: [{ ...question, question: `Q${index}-${i}?` }] });
+  const view = f.view();
+  assert.equal(view.count, 120);
+  assert.equal(f.group(view, "beta").items.length, 100);
+  assert.equal(f.group(view, "beta").moreQuestions, 20);
+  const { notices } = f.hive.needsYou.notices();
+  assert.equal(notices.length, NEEDS_YOU_NOTICE_LIMIT);
+  assert.match(queryPlan(f.hive, `SELECT 1 FROM task_events e WHERE e.task_id = ? AND json_extract(e.envelope,'$.action.type')='block'
+    ORDER BY e.rowid DESC LIMIT 1`, ["x"]), /task_event_task/);
+});
+
+test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries the count; agents are refused", async t => {
+  const f = fixture(t), app = createApp(f.hive);
+  const request = async (method: string, url: string, body?: unknown, token?: string) => {
+    const response = await app.request(url, { method, headers: { "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, any> };
+  };
+  const task = f.assign(f.brainA, f.workerA, "Review the PR");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "Merge rights" });
+  const got = await request("GET", "/api/ui/needs-you");
+  assert.equal(got.status, 200);
+  assert.equal((got.data as NeedsYouView).count, 1);
+  const snapshot = await request("GET", "/api/ui/snapshot");
+  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision });
+  const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
+  assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR }]);
+  assert.equal((await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: "6h" })).status, 400);
+  const joined = f.hive.identity.join({ role: "brain", project: f.alpha.slug });
+  assert.equal((await request("GET", "/api/ui/needs-you", undefined, joined.token)).status, 403);
+  assert.equal((await request("GET", "/api/agent/needs-you", undefined, joined.token)).status, 404);
+});
+
+test("launcher channel: Server.app reports its sessions and long-polls the notices", async t => {
+  const f = fixture(t), app = createApp(f.hive, { instanceSecret: SECRET });
+  let counter = 0;
+  const signed = async (method: string, target: string, body?: unknown) => {
+    const raw = body === undefined ? "" : JSON.stringify(body), at = String(Math.floor(Date.now() / 1000));
+    const nonce = (counter++).toString(16).padStart(64, "0");
+    return app.request(target, { method, headers: { "content-type": "application/json", "x-hivemind-timestamp": at,
+      "x-hivemind-nonce": nonce, "x-hivemind-signature": launcherSignature(SECRET, method, target, at, nonce, Buffer.from(raw)) },
+    ...(body === undefined ? {} : { body: raw }) });
+  };
+  assert.equal((await app.request("/api/launcher/sessions", { method: "PUT", body: "{}" })).status, 401);
+  assert.equal((await createApp(f.hive).request("/api/launcher/needs-you", {})).status, 404, "no secret, no channel");
+  f.lastSeen(f.workerA, Date.now() - 7 * HOUR);
+  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: null }] })).status, 200);
+  assert.equal(f.hive.terminalSessions.known, true);
+  assert.equal((await signed("PUT", "/api/launcher/sessions", { sessions: [{ name: "hm-x", project: null, agent: null, extra: 1 }] })).status, 400);
+
+  const first = await signed("GET", "/api/launcher/needs-you");
+  const body = await first.json() as { revision: string; notices: { id: string }[] };
+  assert.deepEqual(body.notices.map(notice => notice.id), [`disconnected:${f.workerA.id}:${f.hive.identity.getAgent(f.workerA.id).lastSeenAt}`]);
+  // With the current revision the answer waits until the view changes.
+  const waiting = signed("GET", `/api/launcher/needs-you?after=${body.revision}&timeoutMs=5000`);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const task = f.assign(f.brainA, f.workerA, "Deploy");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "A deploy key" });
+  f.hive.needsYou.refresh();
+  const changed = await (await waiting).json() as { revision: string; notices: { id: string }[] };
+  assert.notEqual(changed.revision, body.revision);
+  assert.equal(changed.notices.length, 2);
+  const idle = await (await signed("GET", `/api/launcher/needs-you?after=${changed.revision}&timeoutMs=0`)).json() as { revision: string };
+  assert.equal(idle.revision, changed.revision);
+  assert.equal((await signed("GET", "/api/launcher/needs-you?after=bad%20rev")).status, 400);
+  assert.equal((await signed("GET", "/api/launcher/needs-you?timeoutMs=31000")).status, 400);
+});
+
+test("the running server recomputes after task events and forwards needs-you to the web UI", async t => {
+  const f = fixture(t);
+  const started = startServer({ port: 0, hive: f.hive, shutdownGraceMs: 1_000 });
+  await started.ready;
+  t.after(() => started.shutdown());
+  const before = f.hive.needsYou.summary();
+  const task = f.assign(f.brainA, f.workerA, "Profile the query");
+  f.event(f.workerA, task, { type: "accept" });
+  f.event(f.workerA, task, { type: "block", needed: "A production trace" });
+  for (let i = 0; i < 100 && f.hive.needsYou.summary().count === before.count; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(f.hive.needsYou.summary().count, 1);
+  assert.equal(f.events.at(-1)?.count, 1);
+});

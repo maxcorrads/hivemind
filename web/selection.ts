@@ -6,6 +6,8 @@ export type Sel =
   | { kind: "inbox"; project: string; box?: InboxBox }
   /** Project tasks or all projects when `project` is null. */
   | { kind: "tasks"; project: string | null }
+  /** Needs you (docs/needs-you.md): what waits for Human in every project; it belongs to no project. */
+  | { kind: "needs-you"; project: null }
   /** Mobile list screens (#223): a project's channels (`#/home/<project>`) and its direct messages (`#/dms/<project>`). */
   | { kind: "home"; project: string }
   | { kind: "dms"; project: string }
@@ -22,6 +24,7 @@ export function parseHash(hash: string = location.hash): Sel {
     };
   }
   if (parts[0] === "tasks") return { kind: "tasks", project: parts[1] ? decodeURIComponent(parts[1]) : null };
+  if (parts[0] === "needs-you") return { kind: "needs-you", project: null };
   // The Decisions view and the Routing log were removed: their old links open the project's For you.
   if (parts[0] === "decisions" || parts[0] === "routing-log" || parts[0] === "jev")
     return { kind: "inbox", project: parts[1] ? decodeURIComponent(parts[1]) : "", box: "unread" };
@@ -38,6 +41,7 @@ export function hashFor(sel: Sel): string {
   return sel.kind === "inbox"
     ? `${sel.project ? `/inbox/${encodeURIComponent(sel.project)}` : "/inbox"}${sel.box === "all" ? "/all" : ""}`
     : sel.kind === "tasks" ? `/tasks${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}`
+    : sel.kind === "needs-you" ? "/needs-you"
     : sel.kind !== "channel"
       ? `/${sel.kind}${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}`
       : `/c/${encodeURIComponent(sel.id)}${sel.thread ? `/t/${encodeURIComponent(sel.thread)}` : ""}`;
@@ -53,7 +57,7 @@ export function setHash(sel: Sel) {
  */
 export function repairSel(sel: Sel, snap: Pick<Snapshot, "projects" | "channels">, preferred?: string | null): Sel | null {
   const fallback = snap.projects.find((p) => p.slug === preferred) ?? snap.projects[0];
-  if (sel.kind === "tasks" && sel.project === null) return null;
+  if ((sel.kind === "tasks" && sel.project === null) || sel.kind === "needs-you") return null;
   if (sel.kind !== "channel") {
     if (!sel.project) return fallback ? { ...sel, project: fallback.slug } : null;
     if (snap.projects.some((p) => p.slug === sel.project)) return null;

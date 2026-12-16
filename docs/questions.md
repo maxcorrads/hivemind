@@ -84,9 +84,9 @@ draw no card. Its `eventType` is `question`. The structured form is on the messa
 
 ## Answering
 
-The set shows as a card wherever the message shows: in the channel or thread, and in **For you**. In Hivemind.app a
-new set also raises a macOS notification that says who asks and the first question (in a browser, when its
-notifications are switched on).
+The set shows as a card wherever the message shows: in the channel or thread, in **For you** and in
+[Needs you](needs-you.md). Hivemind Server.app raises a macOS notification for a new set, once, that says who asks and
+the first question; clicking it opens Needs you. The page itself raises no notification for a set.
 
 - Each question is a group: a radio button per option when one may be chosen, a checkbox per option when several may.
   The last row is **Other** with a text field; writing in it chooses it.
@@ -191,8 +191,8 @@ message, for example when the project is deleted. Retention never deletes it. Se
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
   agent's `wait`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
-  app with live events, the app's notification, and a set answered in another window while its card is on an older
-  page of For you.
+  app with live events (and no page notification: Needs you notifies), and a set answered in another window while its
+  card is on an older page of For you.
 - `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
   inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the

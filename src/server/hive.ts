@@ -5,6 +5,7 @@ import { ROUTINE_BATCH_MS } from "../shared/notifications.ts";
 import { AccountStore } from "./accounts.ts";
 import { AccountUsageStore } from "./account-usage.ts";
 import { HostCatalog } from "./host-catalog.ts";
+import { TerminalSessionCatalog } from "./session-catalog.ts";
 import { WorkerTemplateStore } from "./worker-templates.ts";
 import { LauncherQueue } from "./launcher-queue.ts";
 import { AgentActivityService } from './services/agent-activity.ts';
@@ -41,6 +42,7 @@ import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
 import { QuestionService } from "./services/questions.ts";
+import { NeedsYouService } from "./services/needs-you.ts";
 import { ReadService } from "./services/reads.ts";
 import { Waiters } from "./services/waiters.ts";
 
@@ -65,6 +67,8 @@ type ServiceRegistry = Core & {
   accountUsage: AccountUsageStore;
   launcherQueue: LauncherQueue;
   hosts: HostCatalog;
+  terminalSessions: TerminalSessionCatalog;
+  needsYou: NeedsYouService;
   workerOrchestration: WorkerOrchestration;
   jobs: JobStore;
   taskViews: TaskViews;
@@ -117,6 +121,8 @@ export class Hive {
   readonly traffic = new AgentTraffic();
   /** The remote hosts Server.app last reported (docs/remote-hosts.md#hosts); in memory, empty with no host. */
   readonly hosts = new HostCatalog();
+  /** The tmux sessions Server.app's broker last reported (docs/needs-you.md); in memory, unknown until it reports. */
+  readonly terminalSessions = new TerminalSessionCatalog();
   readonly home: string;
 
   readonly files!: FileService;
@@ -130,6 +136,8 @@ export class Hive {
   readonly reads!: ReadService;
   /** Multiple-choice questions from agents to Human (docs/questions.md). */
   readonly questions!: QuestionService;
+  /** What waits for Human, per project (docs/needs-you.md). */
+  readonly needsYou!: NeedsYouService;
 
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
@@ -163,7 +171,8 @@ export class Hive {
     this.db = new DatabaseSync(dbPath);
     this.storage = Storage.for(this.db);
     this.bus.bindStorage(this.storage);
-    const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts };
+    const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts,
+      terminalSessions: this.terminalSessions };
     const services = partial as ServiceRegistry;
     try {
       // Refuse a newer or unknown schema before anything (even the journal mode) writes to the file.
@@ -212,6 +221,7 @@ export class Hive {
       this.inbox = services.inbox = new InboxDeliveryStore(this.db);
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);
       this.management = services.management = new AgentManagement(services);
+      this.needsYou = services.needsYou = new NeedsYouService(services);
     } catch (error) {
       try { this.db.close(); } catch { /* preserve the initialization failure */ }
       throw error;

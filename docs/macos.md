@@ -39,6 +39,15 @@ listens on, and the last error line when there is one. From the menu you can:
   **Remove…**, then **Add Host…** and **Show Hosts Log**: see
   [Remote hosts](#remote-hosts).
 
+It also posts the [Needs you](needs-you.md) notifications: one macOS
+notification for each new item that waits for Human (a blocked task, a
+question, a session left behind, a host with a problem), whether or not a
+Hivemind.app window is open, and none while Hivemind.app is in front. macOS asks
+for permission on the first one; a refusal is respected. Clicking one opens
+Hivemind.app on Needs you with `hivemind://needs-you`. To know which sessions
+are still open, the app sends the server the terminal broker's session list
+whenever it changes ([What Server.app reports](needs-you.md#what-serverapp-reports)).
+
 A second status line, **Terminals: …**, shows the [terminal broker](terminal-broker.md):
 how many Hivemind tmux sessions run and how many are open in Hivemind.app, or
 "tmux not found (brew install tmux)", or why the broker could not start. The
@@ -108,7 +117,11 @@ Native parts of the app:
   permission on the first one, not at launch. Clicking one focuses the window
   and opens the message it refers to. System Settings → Notifications controls
   whether they are shown; the web UI's own notification toggle is hidden in the
-  app.
+  app. Question sets and the rest of [Needs you](needs-you.md) are notified by
+  Hivemind Server.app instead, once per item.
+- **`hivemind://needs-you`**: the only URL the app opens from outside, which
+  Hivemind Server.app's notifications use. It shows Needs you in the frontmost
+  window (or a new one); any other `hivemind://` URL is ignored.
 - **Dock badge**: shows the same attention count as the browser tab title.
 - **Window state**: macOS restores open windows when the app is reopened.
 
@@ -130,7 +143,9 @@ handler exists, so a normal browser behaves exactly as before. The contract is
 - The page starts Hivemind Server (for **Start Hivemind Server** on a terminal
   notice) by opening `hivemind-server://start` in its main frame. The app
   cancels that navigation and does what the connect screen's button does; it is
-  not a bridge message.
+  not a bridge message. Needs you's **Retry** opens
+  `hivemind-server://reconnect-hosts` the same way, which the app forwards to
+  Hivemind Server.
 
 ### Verifying the server
 
@@ -405,6 +420,7 @@ server about hosts.
 | Remote hosts ([remote hosts](remote-hosts.md#hosts)) | `~/Library/Application Support/Hivemind/hosts.json` (`0600`) |
 | Host connections' control sockets | `~/Library/Application Support/Hivemind/ssh/` (`0700`), or `/tmp/hivemind-ssh-<uid>/` when that path is too long for a socket |
 | Host connections log | `~/Library/Logs/Hivemind/hosts.log` (**Show Hosts Log**) |
+| Needs you log (failed reports and polls, retried) | `~/Library/Logs/Hivemind/needs-you.log` |
 | Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
 
 Versions that had remote access for the removed iPhone and iPad app also left
@@ -478,6 +494,9 @@ The apps do not change the [Local Human security boundary](local-human-security.
   a token on every connection ([Terminal broker](terminal-broker.md#authentication)).
 - `hivemind-server://start` can be opened by any app or page (a browser asks
   first). It only starts the server, as the menu's **Start Server** does.
+  `hivemind-server://reconnect-hosts` only reconnects the hosts that have a
+  problem, as each one's **Reconnect** does, and `hivemind://needs-you` only
+  shows the Needs you view in Hivemind.app.
 
 Anything that can already talk to the local server can still do so, exactly as
 before; see the threat model in the security document.

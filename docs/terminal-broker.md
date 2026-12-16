@@ -34,13 +34,18 @@ cookies and agent bearer tokens:
   4 KiB). Both are for Server.app's `UsageProbeService`, which asks a server
   only after its instance proof; see [Usage](accounts.md#usage).
 - `PUT /api/launcher/hosts` replaces the [remote host](remote-hosts.md#hosts)
-  catalog the server holds in memory: up to 16 `{id, label, online}` (a 16 KiB
-  body). Server.app's `HostsService` sends it, after the instance proof, only
+  catalog the server holds in memory: up to 16 `{id, label, online, problem?}` (a 32 KiB
+  body), `problem` being what [Needs you](needs-you.md) lists for the host. Server.app's `HostsService` sends it, after the instance proof, only
   once a host exists. A put wakes `next`: a launch or kill command for a host
   waits, queued, while that host is not online, and the commands behind it go
   first ([Launch](remote-hosts.md#launch)). A launch for a host carries `host`;
   a kill stays `{id, kind, session}`. A launch also waits, the same way, while
   its template has no free slot ([Brain requests](worker-templates.md#brain-requests)).
+- `PUT /api/launcher/sessions` replaces the broker's session list the server
+  holds in memory (up to 512 `{name, host?, project, agent}`, a 256 KiB body),
+  and `GET /api/launcher/needs-you` long-polls what Hivemind Server.app notifies
+  of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
+  `SessionReportService` and `NeedsYouNotices` after the instance proof.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex

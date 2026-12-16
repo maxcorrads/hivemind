@@ -115,6 +115,9 @@ const utf8Length = (text: string) => new TextEncoder().encode(text).length;
 /** What the connect screen's Start Hivemind Server opens; the app intercepts it from the page too and cancels the navigation. */
 export const SERVER_START_URL = "hivemind-server://start";
 
+/** Asks Hivemind Server to reconnect its hosts that have a problem (Needs you's Retry); the app forwards it there. */
+export const SERVER_RECONNECT_HOSTS_URL = "hivemind-server://reconnect-hosts";
+
 /** How the page opens a URL the app intercepts. Tests, which have no app to cancel it, replace `open`. */
 export const appLinks = { open(url: string) { window.location.assign(url); } };
 
@@ -126,6 +129,20 @@ export function startHivemindServer(win?: unknown): boolean {
   if (!nativeBridge(win)) return false;
   try {
     appLinks.open(SERVER_START_URL);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Asks Hivemind Server, through Hivemind.app, to reconnect every remote host that has a problem now, as each host's
+ * Reconnect in its menu does. False in a browser, which is never offered it.
+ */
+export function reconnectHosts(win?: unknown): boolean {
+  if (!nativeBridge(win)) return false;
+  try {
+    appLinks.open(SERVER_RECONNECT_HOSTS_URL);
     return true;
   } catch {
     return false;

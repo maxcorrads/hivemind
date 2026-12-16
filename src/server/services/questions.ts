@@ -180,6 +180,14 @@ export class QuestionService {
     });
   }
 
+  /** How many question sets wait for Human in each project (by project id), counted as `open` lists them. */
+  openCounts(): Map<string, number> {
+    const rows = this.db.prepare(`SELECT c.project_id AS project, COUNT(*) AS n FROM question_sets q
+      CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
+      WHERE q.answered_at IS NULL AND ${REACHABLE} GROUP BY c.project_id`).all() as { project: string; n: number }[];
+    return new Map(rows.map(row => [row.project, Number(row.n)]));
+  }
+
   /**
    * The question sets that wait for Human, oldest first: unanswered, and asked by an agent that can still receive
    * the answer. With `projectId`, only that project's. A page ends at `limit`; the next one starts after the last
