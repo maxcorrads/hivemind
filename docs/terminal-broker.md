@@ -347,6 +347,7 @@ A launch is:
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
 | `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
+| `profile` | optional: `read-only`, `development`, `full` or `unmanaged`, the [permission profile](worker-templates.md#launch-agent) the launch's `command` was built with. A label only: the broker records it with a session it creates, for [Restart recovery](#restart-recovery), and runs nothing by it. Anything else refuses the whole frame with `bad-message` (`launches[0].profile`). |
 
 ### Broker → client
 
@@ -363,7 +364,7 @@ A launch is:
 | `secrets` | `template`, `names`: the template's secret names after the request, sorted; never a value |
 | `account.prepared` | `ok` boolean, `loggedIn` boolean, `error` string exactly when `ok` is false. See [Preparing an account](#preparing-an-account). |
 | `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, size?, host?, folder?, accounts?}}`, each agent's last conversation where it was asked for. `host` is on a host's conversation only, its host id. `size` is the transcript file's size in bytes, absent when the scan gives none ([Conversation size](#conversation-size)). `folder` is the CLI home it was found in (`~/…`) and `accounts` the ids of the accounts whose folder holds it ([Resuming a conversation](accounts.md#resuming-a-conversation)) |
-| `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
+| `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, profile?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
 | `cloned` | `host`, `cwd` |
 | `clone.progress` | `tag`, `text`: one line of git's progress (≤300 characters), pushed at most twice a second |
 | `host.retried` | `host` |
@@ -434,7 +435,10 @@ restart Hivemind.app offers to resume the ones that are gone
 folder, as `hosts.json`). For each session it keeps its name, the project and
 agent tmux recorded at launch (labels, as in `sessions`), its host (absent on
 this Mac), its creation time and, for a session this broker created, the
-[account](accounts.md) it started under (id and driver). Every list of a host
+[account](accounts.md) it started under (id and driver) and the
+[permission profile](worker-templates.md#launch-agent) its launch said its
+command was built with (kept as its name; a record from before profiles has
+none). Every list of a host
 updates it, and so does every launch that creates a session (at once, so a
 crash before the next list still finds it) and every `kill`. It is saved only
 when it changed. A file that cannot be read is set aside in the log and
@@ -519,13 +523,23 @@ these sessions ended when Hivemind stopped.
   last week, so a session that ran for weeks is still found; its account is the
   one it started under (else the one it last ran under), unless the
   conversation lives in another account's folder
-  ([Resuming a conversation](accounts.md#resuming-a-conversation)); and its
+  ([Resuming a conversation](accounts.md#resuming-a-conversation)); its
   software, model, effort and environment variables are its Resume card's,
-  else the Launch sheet's. They start in the background, each in its own
+  else the Launch sheet's; and its
+  [permission profile](worker-templates.md#launch-agent) is the one its lost
+  session started with, as the broker recorded it, else as its card recorded
+  it, else the one picked on its card, else the sheet's pick for its project
+  (a task-bound worker's is its template's launch's, as the server keeps it),
+  capped at the project's permission maximum as the server has it right before
+  each batch, and again before a launch after a clone. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
-  ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now
-  run and the account they started under. One that cannot start says why and
+  ([Clone](remote-hosts.md#launch)). The Resume cards of the sessions the broker
+  created remember where they now run, the account they started under and the
+  permission profile they started with; one the broker found running (another
+  window resumed it meanwhile) is no longer offered, and its card is left as
+  it was. A session dismissed instead leaves its card its host, account and
+  profile as the record has them. One that cannot start says why and
   stays offered, still selected; the others, and the ones left unchecked, are
   dismissed. Nothing starts in place of what was lost: an agent whose last
   conversation is not found there ("Its last conversation was not found on This
@@ -880,7 +894,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 
 | type | fields | notes |
 | --- | --- | --- |
-| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
+| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, template?, account?, host?, profile?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
 | `terminal-open` | `session` | Opens Terminal.app attached to a running session (the app checks with `sessions.list` first; a [remote host](remote-hosts.md#sessions-and-terminals)'s session runs the broker's `attach.command` line). No answer on success. At most 1 per second per window. |
 | `terminal-attach` | `id`?, `session`, `cols`, `rows` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first |
 | `terminal-input` | `stream`, `data` base64 ≤64 KiB | `encodeTerminalInput` splits a paste into chunks |
@@ -916,7 +930,7 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | `template-secrets` | `id`, `template`, `names` |
 | `account-prepared` | `id`, `ok`, `loggedIn`, and `error` when `ok` is false |
 | `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only, `size` (bytes) when the scan gave one, and `folder`?, `accounts`? |
-| `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, lostAt?}` |
+| `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, profile?, lostAt?}`; the page leaves out a `profile` it does not know |
 | `project-cloned` | `id`, `host`, `cwd` |
 | `clone-progress` | `id`, `text` |
 | `host-retried` | `id`, `host` |

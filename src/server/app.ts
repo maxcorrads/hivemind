@@ -113,6 +113,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   // Read-only: the slowest statements and worst event-loop stalls of this period and the last summary (docs/diagnostics.md).
   ui.get("/diagnostics", c => c.json({ diagnostics: hooks.diagnostics?.() ?? null }));
   // The remote hosts Server.app reported (docs/remote-hosts.md#hosts): id, label and online only; empty with no host.
+  // Launch agent's permission maxima and task-bound workers' profiles as they are now (docs/worker-templates.md#launch-agent).
+  ui.get("/launch-permissions", c => c.json(hive.workerOrchestration.launchPermissions()));
   ui.get("/hosts", c => {
     hive.identity.getAgent("human");
     return c.json({ hosts: hive.hosts.list() });

@@ -383,15 +383,18 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   public let account: LaunchAccount?
   /// The remote host to start on (BrokerLaunch.host); nil: this Mac.
   public let host: String?
+  /// The permission profile its command was built with (BrokerLaunch.profile), which the broker records.
+  public let profile: LaunchPermissionProfile?
 
   public init?(
     project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName? = nil,
     environment: LaunchEnvironment? = nil, template: TemplateID? = nil, account: LaunchAccount? = nil,
-    host: String? = nil
+    host: String? = nil, profile: LaunchPermissionProfile? = nil
   ) {
     // Validate with the home folder standing in for "~" and a missing folder.
     guard Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
-                      environment: environment, template: template, account: account, host: host, home: "/") != nil else { return nil }
+                      environment: environment, template: template, account: account, host: host, profile: profile,
+                      home: "/") != nil else { return nil }
     if let cwd {
       guard cwd.hasPrefix("/") || cwd == "~" || cwd.hasPrefix("~/"), cwd.utf8.count <= BrokerLimits.maxCwdBytes else { return nil }
     }
@@ -405,6 +408,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     self.template = template
     self.account = account
     self.host = host
+    self.profile = profile
   }
 
   init?(body: Any) {
@@ -470,8 +474,16 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
       host = id
     default: return nil
     }
+    let profile: LaunchPermissionProfile?
+    switch object["profile"] {
+    case nil, is NSNull: profile = nil
+    case let name as String:
+      guard let known = LaunchPermissionProfile(rawValue: name) else { return nil }
+      profile = known
+    default: return nil
+    }
     self.init(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
-              environment: environment, template: template, account: account, host: host)
+              environment: environment, template: template, account: account, host: host, profile: profile)
   }
 
   /// All launches of a message, or nil when the list or any one is invalid.
@@ -490,12 +502,13 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
   /// expanded folder breaks the broker's limits.
   public func brokerLaunch(home: String) -> BrokerLaunch? {
     Self.launch(project: project, agent: agent, title: title, cwd: cwd, command: command, session: session,
-                environment: environment, template: template, account: account, host: host, home: home)
+                environment: environment, template: template, account: account, host: host, profile: profile, home: home)
   }
 
   private static func launch(
     project: String, agent: String?, title: String, cwd: String?, command: String, session: SessionName?,
-    environment: LaunchEnvironment?, template: TemplateID?, account: LaunchAccount?, host: String?, home: String
+    environment: LaunchEnvironment?, template: TemplateID?, account: LaunchAccount?, host: String?,
+    profile: LaunchPermissionProfile?, home: String
   ) -> BrokerLaunch? {
     let base = home.hasSuffix("/") && home.count > 1 ? String(home.dropLast()) : home
     let folder: String
@@ -505,7 +518,7 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
     case let path?: folder = path
     }
     return try? BrokerLaunch(project: project, agent: agent, title: title, cwd: folder, command: command, session: session,
-                             environment: environment, template: template, account: account, host: host)
+                             environment: environment, template: template, account: account, host: host, profile: profile)
   }
 }
 
@@ -702,6 +715,7 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
         if let host = item.host { fields["host"] = host }
         if let account = item.account { fields["account"] = account }
         if let driver = item.driver { fields["driver"] = driver.rawValue }
+        if let profile = item.profile { fields["profile"] = profile }
         if let lostAt = item.lostAt { fields["lostAt"] = lostAt }
         return fields
       }

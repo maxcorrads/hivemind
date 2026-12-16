@@ -393,7 +393,7 @@ test("a session the broker recorded for another agent is not this one's, whateve
   const f = await fixture(t, true, [buildMac], { resume: true, software: "codex" }, { workers: ["Atlas", "Bea"],
     patch: { Atlas: { terminalSession: "hm-acme-bea" } },
     sessions: [{ name: "hm-acme-bea", project: "acme", agent: "Bea", alive: true, attached: 0, createdAt: 1, host: buildMac.id }] });
-  assert.match(card(f.host, "Bea").textContent!, /Running on Build Mac: it keeps its session, host and account\./);
+  assert.match(card(f.host, "Bea").textContent!, /Running on Build Mac: it keeps its session, host, account and permissions\./);
   assert.doesNotMatch(card(f.host, "Atlas").textContent!, /Running/, "Atlas does not run");
   assert.equal(cardSelect(f.host, "Atlas", "Host")?.value, "", "Atlas resumes where it last ran, not on Bea's host");
   await f.click("Start 2 in background");

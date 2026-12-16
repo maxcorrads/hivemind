@@ -7,7 +7,10 @@ import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import type { ProjectSheets } from "./use-sheets.ts";
 
-/** What each maximum lets a brain do when a worker blocks on a permission (docs/worker-templates.md#permissions). */
+/**
+ * What each maximum lets a brain do when a worker blocks on a permission (docs/worker-templates.md#permissions). Launch
+ * agent's Permissions are capped at it too (docs/worker-templates.md#launch-agent).
+ */
 const PERMISSION_MAXIMUM_HELP: Record<PermissionProfile, string> = {
   "read-only": "When a worker blocks on a permission, its brain asks you. A worker template's own profile is not limited by this.",
   development: "When a worker blocks on a permission, its brain may relaunch it with the Development profile without asking you. For Full it asks.",
@@ -132,7 +135,9 @@ export function ProjectSettingsSheet({ form, project, projectId, name, agents, r
               ))}
             </select>
           </label>
-          <p className="help-p" id="project-permission-help">{PERMISSION_MAXIMUM_HELP[projectMaximum]}</p>
+          <p className="help-p" id="project-permission-help">
+            {PERMISSION_MAXIMUM_HELP[projectMaximum]} Launch agent offers the profiles up to this one, and Unmanaged.
+          </p>
           <button type="button" className="settings-summary" onClick={onAuthorizationRules}>
             <span>Authorization rules</span><span className="settings-summary-value">{rulesSummary(rules)}</span>
             <ChevronRight size={14} aria-hidden="true" />
