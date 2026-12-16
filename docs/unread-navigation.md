@@ -54,16 +54,18 @@ every channel only when they do not hold the page: the result is the same.
 - **New messages.** A root message that lands in the open channel's live view
   is acknowledged by that receipt, and Human's own messages change no count:
   neither fetches the read state. Any other message does, paced to one fetch
-  every 2 seconds.
+  every 2 seconds. So does a message the pane was about to show when Human
+  left it (another channel, a closed thread) before it showed.
 - **For you** loads its page again only when the read state changed (a
   receipt, "Mark all read", a mute, an archive, a settled task), not for every
   new message: new entries arrive live through the `activity` event.
 - **Other windows.** A `read-state` event for this window's own receipt waits
   for the receipt's answer, which carries that state, instead of fetching it
-  a second time.
+  a second time. It waits 3 seconds at most: a receipt that does not answer
+  does not hold back what another window changed.
 - **The snapshot** loads when the socket says `hello` (on connect and after
   each reconnect), once per load; without a `hello` within 5 seconds it loads
-  anyway while the socket retries.
+  anyway while the socket retries, and so do the open channel and thread.
 
 ## Mark unread
 
@@ -88,7 +90,14 @@ shows again: after it scrolls off the page and back (a jump, older history,
 back to live), after a reconnect, or as the root of a thread open beside the
 channel. Leaving the channel does not read it either. A receipt in flight when
 Human marks a message unread, the channel's or a thread's, lands first: the
-mark waits for it. A mark the server refuses holds nothing.
+mark waits for it, and the messages before the marked one that the channel
+showed and had not acknowledged yet go first, so the divider starts at the
+marked message. A mark the server refuses holds nothing.
+
+The mark holds in every window, not only the one where Human made it: its
+`read-state` event names the channel and `fromSeq`, and another window's
+receipts, also one it still owed for those messages, leave them unread until
+Human reads past the mark there.
 
 "Posted after the mark" means newer than the newest message when the server
 applied the mark (the answer's `readSeq`). A message that existed then stays

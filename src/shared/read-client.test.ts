@@ -511,3 +511,85 @@ test("refresh failure/cleanup does not leak timers or update after disposal", as
   assert.equal(attempts, 1);
   assert.equal(clock.tasks.size, 0);
 });
+
+test("Mark unread sends the rows before it that wait out the gap first, so its answer places the divider on the marked row", async (t) => {
+  let now = 1_000;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const calls: Array<{ seqs: number[]; done: ReturnType<typeof deferred> }> = [];
+  const marks = createUnreadMarks();
+  const queue = createReceiptQueue((_scope, seqs) => {
+    const done = deferred(); calls.push({ seqs, done }); return done.promise;
+  }, (run, delay) => {
+    const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
+  }, () => undefined, { gapMs: 5_000, now: () => now, marks });
+  t.after(queue.dispose);
+  const settle = async () => { await setImmediate(); await setImmediate(); };
+  const A = { channelId: "A", threadId: null };
+  queue.update(A, [3]);
+  timers.shift()!.run(); await settle();
+  calls[0]!.done.resolve(); await settle();
+  // 4 and 5 come live in the gap; the Human marks 5 unread.
+  now += 1_000;
+  queue.update(A, [3, 4, 5]);
+  let sentBefore: number[][] = [];
+  const marked = marks.mark("A", 5, async () => { sentBefore = calls.map((call) => call.seqs); return { readSeq: 5 }; });
+  await settle();
+  assert.deepEqual(calls.map((call) => call.seqs), [[3], [4]], "4 goes at once");
+  calls[1]!.done.resolve();
+  await marked;
+  assert.deepEqual(sentBefore, [[3], [4]], "the mark waits for it");
+  while (timers.length) { timers.shift()!.run(); await settle(); }
+  assert.equal(calls.length, 2, "neither 4 again nor 5");
+});
+
+test("a read-state event waits for a stalled receipt only so long", async () => {
+  const clock = scheduler();
+  let requests = 0;
+  const catchUp = createReadCatchUp((next) => next.readRevision > 1, () => { requests++; }, { defer: clock.defer, waitMs: 3_000 });
+  const stalled = deferred();
+  const tracked = catchUp.track(stalled.promise);
+  // Another window marks a channel read while this window's receipt hangs.
+  catchUp.event(stamp(2));
+  assert.equal(requests, 0);
+  assert.equal(clock.tasks.size, 1);
+  clock.flush();
+  assert.equal(requests, 1, "the read state is fetched again");
+  stalled.resolve(); await tracked;
+  assert.equal(requests, 1, "and not once more when the receipt answers");
+  assert.equal(clock.tasks.size, 0);
+  // A receipt that answers in time still answers the event itself.
+  const own = deferred();
+  const second = catchUp.track(own.promise);
+  catchUp.event(stamp(1));
+  own.resolve(); await second;
+  assert.equal(clock.tasks.size, 0, "its wait is cancelled");
+  assert.equal(requests, 1);
+});
+
+test("a live row the pane was about to show asks for the read state when the pane is left first", async (t) => {
+  const clock = scheduler();
+  let missed = 0;
+  const queue = createReceiptQueue(async () => undefined, clock.defer, (error) => assert.fail(String(error)),
+    { onMissed: () => { missed++; } });
+  t.after(queue.dispose);
+  const A = { channelId: "A", threadId: null }, T = { channelId: "A", threadId: "root" };
+  queue.update(A, [1]);
+  queue.expect(A, 2);
+  queue.expect(T, 3);
+  queue.update(A, [1, 2]);
+  queue.update({ channelId: "B", threadId: null }, [5]);
+  assert.equal(missed, 0, "shown, it is acknowledged; a row of a pane it does not watch is not its own");
+  queue.expect({ channelId: "B", threadId: null }, 6);
+  queue.update({ channelId: "B", threadId: null }, [5]);
+  assert.equal(missed, 0, "the pane may show it in its next render");
+  queue.update(A, [1, 2]);
+  assert.equal(missed, 1, "left before it showed it");
+  queue.expect(A, 7);
+  queue.leave();
+  assert.equal(missed, 2);
+  queue.update(A, [1, 2]);
+  queue.expect(A, 8);
+  queue.reset();
+  queue.update(A, [1, 2]);
+  assert.equal(missed, 2, "a reconnect fetches the read state anyway");
+});

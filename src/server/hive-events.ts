@@ -2,7 +2,7 @@ import type { JobView } from '../shared/jobs.ts';
 import { EventEmitter } from "node:events";
 import type { Agent, Channel, InboxStatus, Message, QueueEstimate } from "../shared/types.ts";
 import type { AgentWork, TaskSnapshot } from "../shared/tasks.ts";
-import type { ActivityItem, ReadStamp } from "../shared/read-state.ts";
+import type { ActivityItem, ReadStateEvent } from "../shared/read-state.ts";
 import type { LaunchRequestView } from "./launcher-queue.ts";
 import type { NeedsYouSummary } from "../shared/needs-you.ts";
 import type { UiUsagePolicy } from "../shared/ui-usage.ts";
@@ -39,7 +39,7 @@ export type HiveEvents = {
   /** A channel was archived or unarchived: `archived` is its state after the change (sidebar projection). */
   "channel-archive": { channelId: string; archived: boolean };
   /** Human's read state changed (receipts, a cursor, Mark all read, a mute): clients behind this stamp fetch theirs. */
-  "read-state": ReadStamp;
+  "read-state": ReadStateEvent;
   /** Human muted or unmuted a channel: `muted` is its state after the change; clients fetch the read state again. */
   "channel-mute": { channelId: string; muted: boolean };
   /** A project's worker templates were created, edited or deleted; clients refetch them. */

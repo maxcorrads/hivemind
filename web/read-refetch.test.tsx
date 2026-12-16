@@ -20,7 +20,7 @@ after(() => window.happyDOM.close());
 // Forwards real Hive bus events into the mounted App, like the server's WebSocket.
 class BrowserSocket {
   static current: BrowserSocket;
-  /** A socket that never connects (and so never says hello). */
+  /** A socket that never connects (and so never says hello, nor delivers anything). */
   static silent = false;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
@@ -30,7 +30,9 @@ class BrowserSocket {
     BrowserSocket.current = this;
     queueMicrotask(() => { if (!this.closed && !BrowserSocket.silent) { this.onopen?.(); this.event('hello', {}); } });
   }
-  event(type: string, payload: unknown) { if (!this.closed) this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
+  event(type: string, payload: unknown) {
+    if (!this.closed && !BrowserSocket.silent) this.onmessage?.({ data: JSON.stringify({ type, payload }) });
+  }
   close() { this.closed = true; this.onclose?.(); }
 }
 
@@ -108,10 +110,13 @@ test('without a hello (a socket that cannot connect) the snapshot still loads, o
   assert.ok(f.host.textContent?.includes('Opening the hive'));
   assert.equal(f.all('POST /api/ui/read'), 0);
   assert.equal(unread(), 1);
+  // Posted after the channel loaded: the silent socket does not deliver it.
+  await f.post('posted while the socket is down');
   for (let waited = 0; waited < 7_000 && !f.all('GET /api/ui/snapshot'); waited += 250) await wait(250);
   assert.equal(f.all('GET /api/ui/snapshot'), 1);
   assert.ok(f.host.textContent?.includes('side-room'), 'the hive shows while the socket retries');
   for (let waited = 0; waited < 1_000 && unread(); waited += 50) await wait(50);
+  assert.ok(f.host.textContent?.includes('posted while the socket is down'), 'the open channel loads again with the snapshot');
   assert.equal(unread(), 0, 'the channel on screen is read');
 });
 
@@ -157,6 +162,16 @@ test('replies into the open thread need no read-state refetch; replies to a thre
   assert.equal(f.requests('GET /api/ui/read-state'), 1);
 });
 
+test('a message that comes as the Human leaves its channel, before the pane shows it, still asks for the read state', async t => {
+  const f = await mount(t, '#/c/{room}');
+  const side = [...f.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('# side-room'))!;
+  f.mark();
+  await act(async () => { f.hive.messages.postMessage(f.brain, { channel: f.room.id, body: 'just as Human leaves' }); side.click(); });
+  for (let waited = 0; waited < 3_000 && !f.requests('GET /api/ui/read-state'); waited += 100) await wait(100);
+  assert.equal(f.requests('GET /api/ui/read-state'), 1, 'no pane acknowledged it: the counts are fetched again');
+  assert.equal(f.hive.reads.unreadCounts(f.hive.identity.getAgent('human'))[f.room.id], 1);
+});
+
 test('a receipt lost before it reaches the server asks for the read state again (#479)', async t => {
   const f = await mount(t, '#/c/{room}');
   f.failReceipts();
@@ -185,6 +200,27 @@ test('Mark unread on a row whose receipt waits out the gap keeps it unread, also
   await act(async () => side.click());
   await wait(200);
   assert.equal(unread(), 1, 'leaving the channel does not acknowledge the row marked unread');
+});
+
+test('Mark unread in another window holds the row here too, also while its receipt waits out the gap', async t => {
+  const f = await mount(t, '#/c/{room}');
+  const human = f.hive.identity.getAgent('human');
+  const unread = () => f.hive.reads.unreadCounts(human)[f.room.id];
+  await f.post('first live');
+  await wait(150);
+  assert.equal(unread(), 0, 'after a quiet spell the receipt goes at once');
+  let seq = 0;
+  await act(async () => { seq = f.hive.messages.postMessage(f.brain, { channel: f.room.id, body: 'second live' }).seq; });
+  await wait(150);
+  assert.equal(unread(), 1, 'its receipt waits out the gap');
+  // Another window reads it and marks it unread again.
+  await act(async () => { f.hive.reads.markMessagesRead(human, f.room.id, [seq]); f.hive.reads.markUnreadFrom(human, f.room.id, seq); });
+  await wait(150);
+  assert.equal(unread(), 1);
+  const side = [...f.host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.includes('# side-room'))!;
+  await act(async () => side.click());
+  await wait(200);
+  assert.equal(unread(), 1, 'leaving the channel here does not acknowledge the row marked unread there');
 });
 
 test("a thread opened on a row marked unread leaves it unread, until new activity in the channel reads past it", async t => {

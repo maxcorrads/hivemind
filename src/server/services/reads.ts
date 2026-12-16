@@ -117,7 +117,8 @@ export class ReadService {
       this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
         (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actor.id, channel.id, fromSeq);
     });
-    this.changed(actor);
+    // Every window holds the rows unread: a receipt one of them still owes for them must not read them again.
+    if (actor.id === HUMAN_ID) this.deps.bus.emit("read-state", { ...this.deps.readState.stamp(), unreadFrom: { channelId: channel.id, fromSeq } });
   }
 
   markMentionsSeen(actor: Agent, projectId?: string) {
