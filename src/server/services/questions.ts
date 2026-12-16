@@ -15,7 +15,7 @@ import { channelLabel, type ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
-import { now } from "./rows.ts";
+import { now, OPEN_TASK_SQL } from "./rows.ts";
 
 export type QuestionServiceDeps = Core & {
   readonly identity: Pick<AgentDirectory, "getAgent" | "findAgent">;
@@ -186,7 +186,7 @@ export class QuestionService {
     }
     if (actor.role !== "worker") return;
     const open = this.db.prepare(`SELECT id, channel_id AS channelId FROM task_records WHERE worker_id = ?
-      AND json_extract(snapshot, '$.state') NOT IN ('accepted_complete', 'rejected', 'cancelled') ORDER BY rowid DESC LIMIT 1`)
+      AND ${OPEN_TASK_SQL} ORDER BY rowid DESC LIMIT 1`)
       .get(actor.id) as { id: string; channelId: string } | undefined;
     if (open) throw new HiveError(400, `Ask for authorization in the thread of the task it concerns: pass that task's channel `
       + `and its id as threadId (your unfinished task ${open.id} is in channel ${open.channelId})`);

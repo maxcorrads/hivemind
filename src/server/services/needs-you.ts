@@ -14,6 +14,7 @@ import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
 import type { AgentActivityService } from "./agent-activity.ts";
 import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
+import { OPEN_TASK_SQL } from "./rows.ts";
 import type { QuestionService } from "./questions.ts";
 
 export type NeedsYouDeps = Core & {
@@ -197,7 +198,7 @@ export class NeedsYouService {
           FROM task_events e JOIN messages m ON m.id = e.message_id
           WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block' ORDER BY e.rowid DESC LIMIT 1) END AS block
       FROM task_records t JOIN channels c ON c.id = t.channel_id
-      WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).all() as OpenTaskRow[];
+      WHERE ${OPEN_TASK_SQL}`).all() as OpenTaskRow[];
     for (const row of rows) {
       const group = groups.get(row.project_id);
       if (!group) continue;
