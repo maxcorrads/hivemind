@@ -35,6 +35,16 @@ type ViewRow = SetRow & { seq: number; gone: number };
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
 
 /**
+ * SQL over a set `q`, its message `m`, that message's channel `c` and the asking agent `a`: true while an answer can
+ * still reach the agent. It has not left the hive and it can read the channel the set is in now, by the rule of
+ * ChannelService.canSeeChannel, which `wait` delivers by. A task thread that moved to a channel the agent is not a
+ * member of (a replacement worker's) takes its sets along, out of the agent's reach.
+ */
+const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project_id = c.project_id
+  AND (c.type != 'brains' OR a.role = 'brain')
+  AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = q.asker_id))`;
+
+/**
  * What each of `ids` carries of a question set: the set itself on the message that asked, the answer on the reply
  * that delivered it. One statement whatever the number of ids; messages that carry neither are absent from the map.
  */
@@ -43,8 +53,9 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
   const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, m.seq,
-      (a.id IS NULL OR a.removed_at IS NOT NULL OR a.archived_at IS NOT NULL) AS gone
-    FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN agents a ON a.id = q.asker_id
+      CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
+    FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
+      LEFT JOIN agents a ON a.id = q.asker_id
     WHERE q.message_id IN (SELECT value FROM json_each(?)) OR q.answer_message_id IN (SELECT value FROM json_each(?))`)
     .all(list, list) as ViewRow[];
   const wanted = new Set(ids);
@@ -112,8 +123,10 @@ export class QuestionService {
       }
       if (this.deps.archives.archived(channel.id) && (!rootId || !this.deps.tasks.has(rootId)))
         throw new HiveError(409, "Archived channel: no new work or root messages; use an existing task thread for closure");
-      const open = Number((this.db.prepare("SELECT COUNT(*) AS n FROM question_sets WHERE asker_id = ? AND answered_at IS NULL")
-        .get(actor.id) as { n: number }).n);
+      // Only sets that can still be answered count: one the agent can no longer read is closed, not waiting.
+      const open = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM question_sets q JOIN messages m ON m.id = q.message_id
+        JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
+        WHERE q.asker_id = ? AND q.answered_at IS NULL AND ${REACHABLE}`).get(actor.id) as { n: number }).n);
       if (open >= QUESTION_LIMITS.openPerAsker)
         throw new HiveError(409, `You already have ${open} unanswered question sets; wait for Human before asking more`);
       const id = randomUUID(), at = now();
@@ -130,8 +143,8 @@ export class QuestionService {
 
   /**
    * Human's answer to a question set, once. It is posted as a reply in the set's thread, addressed to the agent that
-   * asked, and the set's message is read for Human from then on. A second answer, or one for an agent that left, is
-   * refused with the reason.
+   * asked, and the set's message is read for Human from then on. A second answer, or one that could not reach the
+   * agent (it left the hive, or can no longer read the channel the set is in), is refused with the reason.
    */
   answer(actor: Agent, messageId: string, raw: unknown): { message: Message; answer: Message } {
     if (actor.role !== "human") throw new HiveError(403, "Only Human answers a question set");
@@ -143,10 +156,12 @@ export class QuestionService {
       const asker = this.deps.identity.findAgent(row.asker_id);
       if (!asker || asker.removedAt !== undefined || asker.archivedAt !== undefined)
         throw new HiveError(409, `${asker ? agentLabel(asker) : "The agent that asked"} left the hive: this question set is closed`);
+      const question = this.deps.messageQueries.getMessageById(messageId);
+      if (!this.deps.channels.canSeeChannel(asker, this.deps.channels.getChannel(question.channelId)))
+        throw new HiveError(409, `${agentLabel(asker)} can no longer read this conversation: this question set is closed`);
       const questions = JSON.parse(row.questions) as Question[];
       const resolved = resolveAnswers(questions, input.answers);
       if (!resolved.ok) throw new HiveError(400, resolved.reason);
-      const question = this.deps.messageQueries.getMessageById(messageId);
       const rootId = question.threadId ?? question.id, id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: question.channelId, threadId: rootId, authorId: actor.id,
         body: answerBody(question.seq, questions, resolved.answers), eventType: "decision", mentions: "[]",
@@ -167,17 +182,19 @@ export class QuestionService {
 
   /**
    * The question sets that wait for Human, oldest first: unanswered, and asked by an agent that can still receive
-   * the answer. With `projectId`, only that project's.
+   * the answer. With `projectId`, only that project's. A page ends at `limit`; the next one starts after the last
+   * set's `seq` (`afterSeq`), so sets answered in between shift nothing.
    */
-  open(actor: Agent, options: { projectId?: string; limit?: number } = {}): OpenQuestionsPage {
+  open(actor: Agent, options: { projectId?: string; limit?: number; afterSeq?: number } = {}): OpenQuestionsPage {
     if (actor.role !== "human") throw new HiveError(403, "Only Human lists the questions that wait for an answer");
     const limit = Number.isFinite(options.limit) ? Math.min(100, Math.max(1, Math.trunc(options.limit!))) : 100;
+    const afterSeq = Number.isFinite(options.afterSeq) ? Math.max(0, Math.trunc(options.afterSeq!)) : 0;
     // CROSS JOIN keeps the open sets as the outer loop (their partial index): ordering by seq must never walk messages.
     const rows = this.db.prepare(`SELECT q.message_id AS id, p.slug AS project FROM question_sets q
       CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
       LEFT JOIN projects p ON p.id = c.project_id
-      WHERE q.answered_at IS NULL AND a.removed_at IS NULL AND a.archived_at IS NULL AND (? IS NULL OR c.project_id = ?)
-      ORDER BY m.seq LIMIT ?`).all(options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
+      WHERE q.answered_at IS NULL AND m.seq > ? AND ${REACHABLE} AND (? IS NULL OR c.project_id = ?)
+      ORDER BY m.seq LIMIT ?`).all(afterSeq, options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
     const page = rows.slice(0, limit), projects = new Map(page.map(row => [row.id, row.project ?? ""]));
     const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id), actor.id);
     return { items: messages.map(message => ({ message, project: projects.get(message.id)! })), hasMore: rows.length > limit };

@@ -6,6 +6,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { QUESTION_LIMITS, type AskHumanInput, type OpenQuestionsPage } from "../shared/questions.ts";
 import type { Message } from "../shared/types.ts";
+import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { countTables, findRow, markInboxRead, queryPlan, seedMessages, updateRows } from "./test-fixtures.ts";
@@ -32,7 +33,7 @@ function fixture(t: TestContext) {
     return sessions.get(agentId)!;
   };
   const wait = (agentId: string) => hive.delivery.wait(hive.identity.getAgent(agentId), 1, undefined, { sessionId: session(agentId), compact: true });
-  return { get hive() { return hive; }, get human() { return hive.identity.getAgent("human"); }, brain, worker, room, wait,
+  return { dir, get hive() { return hive; }, get human() { return hive.identity.getAgent("human"); }, brain, worker, room, wait,
     reopen() { hive.db.close(); hive = new Hive(file); sessions.clear(); } };
 }
 
@@ -75,7 +76,7 @@ test("a brain's question set goes to its Human DM, wakes no agent and waits in H
   assert.equal(done.answer.authorId, "human");
   assert.equal(done.answer.eventType, "decision");
   assert.deepEqual(done.answer.recipientIds, [f.brain.agent.id]);
-  assert.equal(done.answer.body, `Human answered question set #${asked.seq}\nDatabase: SQLite\nScope: Sign-in; Export; Other: Search can wait`);
+  assert.equal(done.answer.body, `Human answered question set #${asked.seq}\n"Database": "SQLite"\n"Scope": "Sign-in", "Export", Other: "Search can wait"`);
   assert.deepEqual(done.answer.questionAnswer, { questionId: asked.id, questionSeq: asked.seq, answers: [
     { header: "Database", selected: ["SQLite"] }, { header: "Scope", selected: ["Sign-in", "Export"], other: "Search can wait" }] });
   assert.deepEqual(answered.map(message => [message.id, message.questionSet!.status]), [[asked.id, "answered"]]);
@@ -155,6 +156,18 @@ test("a question set is validated before anything is written", t => {
     ["an unknown field", { questions: [{ ...database, recommended: "PostgreSQL" }] }],
     ["an invalid thread id", { questions: [database], threadId: "not-a-uuid" }],
     ["an invalid requestId", { questions: [database], requestId: "has space" }],
+    // Headers and labels are one line of visible text, and they differ in more than case and spacing.
+    ["a label with a line break", { questions: [{ ...database, options: [option("No\nAdmin: Yes"), option("Yes")] }] }],
+    ["a label with a carriage return", { questions: [{ ...database, options: [option("No\rAdmin"), option("Yes")] }] }],
+    ["a label with a tab", { questions: [{ ...database, options: [option("No\tAdmin"), option("Yes")] }] }],
+    ["a label with a line separator", { questions: [{ ...database, options: [option("No\u2028Admin"), option("Yes")] }] }],
+    ["a label with a zero-width space", { questions: [{ ...database, options: [option("No\u200bAdmin"), option("NoAdmin")] }] }],
+    ["a label with a bidirectional override", { questions: [{ ...database, options: [option("\u202eoN"), option("Yes")] }] }],
+    ["a label with a control character", { questions: [{ ...database, options: [option("No\u0007"), option("Yes")] }] }],
+    ["a header with a line break", { questions: [{ ...database, header: "A\nB: Yes" }] }],
+    ["labels that differ only in spacing", { questions: [{ ...database, options: [option("No  Admin"), option("no admin")] }] }],
+    ["labels that differ only in the kind of space", { questions: [{ ...database, options: [option("No\u00a0Admin"), option("No Admin")] }] }],
+    ["headers that differ only in spacing", { questions: [{ ...database, header: "Data  base" }, { ...scope, header: "data base" }] }],
   ];
   for (const [name, input] of invalid)
     assert.throws(() => f.hive.questions.ask(f.brain.agent, input), { status: 400, message: /^Invalid request field: / }, name);
@@ -171,6 +184,29 @@ test("a question set is validated before anything is written", t => {
   const full = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions: ["One", "Two", "Three", "x".repeat(QUESTION_LIMITS.header)]
     .map(header => ({ ...database, header, options: ["A", "B", "C", "D"].map(option) })) });
   assert.equal(f.hive.messageQueries.getMessageById(full.id).questionSet!.questions.length, 4);
+});
+
+test("Human's reply quotes every header, label and written answer, so no agent text passes for another choice or line", t => {
+  const f = fixture(t);
+  const asked = f.hive.questions.ask(f.brain.agent, { questions: [
+    { question: "Change the schema?", header: "Change", options: [
+      { label: "No; Admin: Yes", description: "Reads like two choices" }, { label: 'Say "Yes"', description: "Has quotes" }] },
+    { question: "Who administers it?", header: 'Admin: "Y"', multiSelect: true, options: [
+      { label: "A, B", description: "Has the separator" }, { label: "Other: x", description: "Reads like a written answer" },
+      { label: "C\\n", description: "A backslash and an n" }] }] });
+  const done = f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["No; Admin: Yes"] },
+    { selected: ["A, B", "Other: x", "C\\n"], other: 'Ship "today"\nAdmin: Yes' }] });
+  const lines = done.answer.body.split("\n");
+  assert.deepEqual(lines, [`Human answered question set #${asked.seq}`, '"Change": "No; Admin: Yes"',
+    '"Admin: \\"Y\\"": "A, B", "Other: x", "C\\\\n", Other: "Ship \\"today\\"\\nAdmin: Yes"'], "one line per question, whatever Human wrote");
+  // Each value reads back exactly as JSON.
+  assert.deepEqual(JSON.parse(`[${lines[2]!.replace(/^("(?:[^"\\]|\\.)*"): /, "$1, ").replace(", Other: ", ", ")}]`),
+    ['Admin: "Y"', "A, B", "Other: x", "C\\n", 'Ship "today"\nAdmin: Yes']);
+  assert.deepEqual(done.answer.questionAnswer!.answers[1], { header: 'Admin: "Y"', selected: ["A, B", "Other: x", "C\\n"], other: 'Ship "today"\nAdmin: Yes' });
+  // Line and paragraph separators in a written answer are escaped too.
+  const separated = f.hive.questions.ask(f.brain.agent, ask({ questions: [database] }));
+  const reply = f.hive.questions.answer(f.human, separated.id, { answers: [{ selected: [], other: "One\u2028Two\u2029Three" }] });
+  assert.equal(reply.answer.body.split("\n")[1], '"Database": Other: "One\\u2028Two\\u2029Three"');
 });
 
 test("an answer must fit its questions: every question, known labels, one choice unless several are allowed", t => {
@@ -252,6 +288,99 @@ test("a set whose agent left is closed: it leaves Human's list and can no longer
   assert.equal(f.hive.messageQueries.getMessageById(mine.id).questionSet!.status, "answered");
 });
 
+test("a set whose agent can no longer read its thread is closed: a task thread moved to a replacement worker's channel", t => {
+  const f = fixture(t);
+  const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
+    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
+  f.hive.projects.updateProject(f.human, "acme", { worktree: f.dir });
+  f.hive.workerTemplates.create(f.human, f.brain.agent.projectId!, { slug: "codex", spec });
+  const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], dependencies: [], evidenceSeqs: [] };
+  const third = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  f.hive.channels.invite(f.brain.agent, f.room.id, [third.name]);
+  const task = f.hive.tasks.assign(f.brain.agent, { requestId: crypto.randomUUID(), worker: f.worker.agent.name, channel: f.room.id, contract }).task;
+  // A third participant of the room and the brain both ask in the task thread.
+  const theirs = f.hive.questions.ask(third, ask({ channel: f.room.id, threadId: task.id }));
+  const mine = f.hive.questions.ask(f.brain.agent, ask({ channel: f.room.id, threadId: task.id, questions: [database] }));
+  f.hive.tasks.control(f.human, task.id, { requestId: crypto.randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
+    action: { type: "cancel", reason: "Start again" } });
+  const replaced = f.hive.workerOrchestration.request(f.brain.agent, { requestId: crypto.randomUUID(), template: "codex", contract,
+    taskId: task.id, expectedRevision: f.hive.tasks.get(f.brain.agent, task.id).revision });
+  const moved = f.hive.channels.getChannel(replaced.task.channelId);
+  assert.notEqual(moved.id, f.room.id);
+  assert.equal(f.hive.messageQueries.getMessageById(theirs.id).channelId, moved.id, "the set moved with its thread");
+  assert.equal(f.hive.channels.canSeeChannel(third, moved), false);
+
+  // The third participant can no longer receive an answer there; the brain still can.
+  assert.equal(f.hive.messageQueries.getMessageById(theirs.id).questionSet!.status, "closed");
+  assert.equal(f.hive.messageQueries.getMessageById(mine.id).questionSet!.status, "open");
+  assert.deepEqual(f.hive.questions.open(f.human).items.map(item => item.message.id), [mine.id]);
+  const before = countTables(f.hive, ["messages", "question_sets"]);
+  assert.throws(() => f.hive.questions.answer(f.human, theirs.id, { answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }] }),
+    { status: 409, message: `${third.name} can no longer read this conversation: this question set is closed` });
+  assert.deepEqual(countTables(f.hive, ["messages", "question_sets"]), before, "nothing was posted or stored");
+  // A closed set does not hold one of the agent's places.
+  for (let i = 0; i < QUESTION_LIMITS.openPerAsker; i++) f.hive.questions.ask(third, ask({ channel: f.room.id, questions: [database] }));
+  assert.throws(() => f.hive.questions.ask(third, ask({ channel: f.room.id, questions: [database] })), { status: 409 });
+  // Once the agent reads the channel again, the set waits for Human again.
+  f.hive.channels.invite(f.brain.agent, moved.id, [third.name]);
+  assert.equal(f.hive.messageQueries.getMessageById(theirs.id).questionSet!.status, "open");
+  const done = f.hive.questions.answer(f.human, theirs.id, { answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }] });
+  assert.deepEqual(done.answer.recipientIds, [third.id]);
+  assert.equal(done.answer.channelId, moved.id);
+  assert.equal(f.hive.delivery.isFor(third, done.answer), true);
+});
+
+test("Human's list pages past 100 sets after the last seq, and answers between pages skip nothing", t => {
+  const f = fixture(t);
+  const brains = Array.from({ length: 6 }, () => f.hive.identity.join({ role: "brain" }).agent);
+  const asked = brains.flatMap(brain => Array.from({ length: 17 }, () => f.hive.questions.ask(brain, ask({ questions: [database] }))));
+  const ids = asked.map(set => set.id);
+  const first = f.hive.questions.open(f.human);
+  assert.deepEqual([first.items.length, first.hasMore], [100, true]);
+  assert.deepEqual(first.items.map(item => item.message.id), ids.slice(0, 100));
+  // Human answers two sets of the first page before asking for the second.
+  for (const set of asked.slice(0, 2)) f.hive.questions.answer(f.human, set.id, { answers: [{ selected: ["SQLite"] }] });
+  const second = f.hive.questions.open(f.human, { afterSeq: first.items.at(-1)!.message.seq });
+  assert.deepEqual([second.items.map(item => item.message.id), second.hasMore], [ids.slice(100), false]);
+
+  // Smaller pages, a set answered before each next page: every set still open is listed once.
+  const seen: string[] = [];
+  let afterSeq: number | undefined, more = true;
+  while (more) {
+    const page = f.hive.questions.open(f.human, { limit: 30, afterSeq });
+    seen.push(...page.items.map(item => item.message.id));
+    f.hive.questions.answer(f.human, page.items[0]!.message.id, { answers: [{ selected: ["SQLite"] }] });
+    afterSeq = page.items.at(-1)!.message.seq; more = page.hasMore;
+  }
+  assert.deepEqual(seen, ids.slice(2));
+});
+
+test("an answer of the largest size reaches wait with its structured choices, in either format", async t => {
+  const f = fixture(t);
+  // Backslashes double in JSON and again in the MCP envelope: the answer's readable body alone exceeds the budget.
+  const slashes = (count: number) => "\\".repeat(count);
+  const questions = ["1", "2", "3", "4"].map(n => ({ question: `Question ${n}`, header: `${n}${slashes(QUESTION_LIMITS.header - 1)}`,
+    multiSelect: true, options: ["a", "b", "c", "d"].map(o => ({ label: `${o}${slashes(QUESTION_LIMITS.label - 1)}`, description: `Option ${o}` })) }));
+  const asked = f.hive.questions.ask(f.brain.agent, { questions });
+  const done = f.hive.questions.answer(f.human, asked.id, { answers: questions.map(question => ({
+    selected: question.options.map(option => option.label), other: slashes(QUESTION_LIMITS.other) })) });
+  const firstLine = `Human answered question set #${asked.seq}`;
+  const session = f.hive.delivery.openInboxSession(f.hive.identity.getAgent(f.brain.agent.id), crypto.randomUUID());
+  const take = (compact: boolean) => f.hive.delivery.wait(f.hive.identity.getAgent(f.brain.agent.id), 1, undefined, { sessionId: session, compact });
+  const compact = await take(true);
+  assert.deepEqual(compact.delivery!.messageSeqs, [done.answer.seq]);
+  assert.equal(compact.mail![0]!.body, firstLine);
+  assert.deepEqual(compact.mail![0]!.questionAnswer, done.answer.questionAnswer);
+  // The same delivery in the full format: the structured answer, the first line, and where the rest is.
+  const raw = await take(false);
+  assert.equal(raw.delivery!.id, compact.delivery!.id);
+  const item = raw.messages[0]!;
+  assert.deepEqual(item.questionAnswer, done.answer.questionAnswer);
+  assert.equal(item.body, firstLine);
+  assert.deepEqual(item.recovery, { channel: done.answer.channelId, threadId: asked.id, since: done.answer.seq - 1, limit: 1, meta: false });
+  assert.equal(f.hive.messageQueries.getMessageById(done.answer.id).body.split("\n").length, 5, "history keeps the whole body");
+});
+
 test("what waits for Human is read from the index of open sets, however long the history and however many sets were answered", t => {
   const f = fixture(t);
   seedMessages(f.hive, Array.from({ length: 3000 }, (_, i) => ({ channelId: f.room.id, authorId: f.brain.agent.id, body: `History ${i}` })));
@@ -281,7 +410,9 @@ test("what waits for Human is read from the index of open sets, however long the
   const list = plan("ORDER BY m.seq LIMIT");
   assert.match(list, /SCAN q USING (?:COVERING )?INDEX idx_question_sets_open/);
   assert.doesNotMatch(list, /SCAN (?:m|c|a)\b/, "the list never walks messages, channels or agents");
-  assert.match(plan("COUNT(*) AS n FROM question_sets"), /SEARCH question_sets USING (?:COVERING )?INDEX idx_question_sets_open \(asker_id=\?\)/);
+  const count = plan("COUNT(*) AS n FROM question_sets");
+  assert.match(count, /SEARCH q USING (?:COVERING )?INDEX idx_question_sets_open \(asker_id=\?\)/);
+  assert.doesNotMatch(count, /SCAN /, "an agent's count looks up only its own open sets");
   const hydration = plan("OR q.answer_message_id IN");
   assert.match(hydration, /MULTI-INDEX OR/);
   assert.match(hydration, /SEARCH q USING INDEX idx_question_sets_answer/);
@@ -348,7 +479,11 @@ test("HTTP: an agent asks, Human lists and answers, and no agent credential answ
   assert.deepEqual(page.items.map(item => [item.message.id, item.project, item.message.authorName]),
     [[asked.data.id, "acme", f.brain.agent.name], [workerAsked.data.id, "acme", f.worker.agent.name]]);
   assert.equal(page.hasMore, false);
-  assert.equal(((await request("GET", "/api/ui/questions?project=acme&limit=1")).data as OpenQuestionsPage).hasMore, true);
+  const firstPage = (await request("GET", "/api/ui/questions?project=acme&limit=1")).data as OpenQuestionsPage;
+  assert.deepEqual([firstPage.items.map(item => item.message.id), firstPage.hasMore], [[asked.data.id], true]);
+  const nextPage = (await request("GET", `/api/ui/questions?project=acme&limit=1&afterSeq=${firstPage.items[0]!.message.seq}`)).data as OpenQuestionsPage;
+  assert.deepEqual([nextPage.items.map(item => item.message.id), nextPage.hasMore], [[workerAsked.data.id], false]);
+  assert.equal((await request("GET", "/api/ui/questions?afterSeq=-1")).status, 400);
   assert.equal((await request("GET", "/api/ui/questions?project=missing")).status, 404);
   assert.equal((await request("GET", "/api/ui/questions", undefined, f.brain.token)).status, 403);
 
@@ -363,6 +498,11 @@ test("HTTP: an agent asks, Human lists and answers, and no agent credential answ
   assert.equal(done.data.answer.questionAnswer.questionId, asked.data.id);
   const again = await request("POST", `/api/ui/questions/${asked.data.id}/answer`, answers);
   assert.deepEqual([again.status, again.data.error], [409, "This question set was already answered"]);
+  // The refusal carries the set as it stands, for the card that sent it.
+  assert.deepEqual([again.data.message.id, again.data.message.questionSet.status, again.data.message.questionSet.answers],
+    [asked.data.id, "answered", answers.answers]);
+  const missing = await request("POST", `/api/ui/questions/${crypto.randomUUID()}/answer`, answers);
+  assert.deepEqual([missing.status, missing.data.message], [404, undefined]);
 
   // The asking agent reads the status in the thread, and the answer is in the history a brain may read.
   const history = await request("GET", `/api/agent/channels/${asked.data.channelId}/messages?threadId=${asked.data.rootId}`, undefined, f.brain.token);

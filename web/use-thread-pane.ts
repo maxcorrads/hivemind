@@ -6,7 +6,7 @@ import { upsertById } from "./labels.ts";
 import { hasSelectionInStream, holdLivePane, isReadingHistory } from "./pane-window.ts";
 import type { Selection } from "./use-selection.ts";
 import { hashFor } from "./selection.ts";
-import { selectThread, beginThreadLoad, cancelThreadLoad, failThreadLoad, receiveThreadConfirmation, receiveThreadMessage, receiveThreadSnapshot, threadRedirect, type ThreadView } from './thread-state.ts';
+import { selectThread, beginThreadLoad, cancelThreadLoad, failThreadLoad, receiveThreadConfirmation, receiveThreadMessage, receiveThreadSnapshot, receiveThreadUpdate, threadRedirect, type ThreadView } from './thread-state.ts';
 
 /** The open side thread: its pane, the fenced loads that fill it and the paging actions of the thread aside. */
 export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThread, unreadLookup }: Selection, setErr: (error: string) => void) {
@@ -117,6 +117,13 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
         return confirmation ? receiveThreadConfirmation(held, message) : receiveThreadMessage(held, message);
       });
     }
+  }, [viewingThread]);
+
+  /** A fresher state of a message the thread may hold (a reaction, an answered question set): replaced, never added. */
+  const onThreadUpdate = useCallback((message: Message) => {
+    const root = threadIdRef.current;
+    if (root && viewingThread(message.channelId, root))
+      setThreadView(view => view?.channelId === message.channelId && view.threadId === root ? receiveThreadUpdate(view, message) : view);
   }, [viewingThread]);
 
   const returnFromScroll = (channelId: string, root: string) => {
@@ -239,7 +246,7 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
   };
 
   return {
-    threadView, setThreadView, threadPane, setThreadPane, threadStream, threadLoad, threadJumpIntent, loadThread, onThreadMessage,
+    threadView, setThreadView, threadPane, setThreadPane, threadStream, threadLoad, threadJumpIntent, loadThread, onThreadMessage, onThreadUpdate,
     setStatus, refreshThread, loadEarlier, loadNewer, cancelUnreadJump, onThreadScrollIntent, onThreadScroll,
   };
 }

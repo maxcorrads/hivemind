@@ -71,7 +71,7 @@ That is the conversation ID (the one **Resume same employees** continues), the s
 
 When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked and in **For you**, and Hivemind.app notifies you when one arrives.
 
-Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
+Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose, in every window. A card whose agent can no longer receive the answer (it was removed or archived, or its task thread moved to a replacement worker's channel) is closed and takes no answer. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
 
 ## Archived channels
 

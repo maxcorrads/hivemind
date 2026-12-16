@@ -8,7 +8,7 @@ import { act } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
-import { markInboxRead } from "../src/server/test-fixtures.ts";
+import { deleteRows, markInboxRead } from "../src/server/test-fixtures.ts";
 import type { AskHumanInput, QuestionChoice } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { Msg } from "./Msg.tsx";
@@ -18,6 +18,9 @@ const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = await import("react-dom/client");
 after(() => window.happyDOM.close());
+
+/** Takes an agent out of a channel's members, as a task thread moved to a channel it is not in does for the thread. */
+const dropMember = (hive: Hive, channelId: string, agentId: string) => deleteRows(hive, "channel_members", { channel_id: channelId, agent_id: agentId });
 
 const database = { question: "Which database should the service use?", header: "Database", options: [
   { label: "PostgreSQL", description: "Relational, already used by the team" },
@@ -175,7 +178,7 @@ test("Human answers a question set from its card: radio buttons, checkboxes and 
     { header: "Database", selected: ["PostgreSQL"] }, { header: "Scope", selected: ["Sign-in", "Export"], other: "Search can wait" }]);
 });
 
-test("a set answered elsewhere shows the server's reason, then the answer that was given", async t => {
+test("a set answered elsewhere shows the server's reason with the answer that was given, at once", async t => {
   const f = await fixture(t, { questions: [database] });
   assert.equal(f.submitButton()!.textContent, "Submit answer");
   assert.match(f.host.textContent!, /Choose an option or write an answer\./);
@@ -185,6 +188,11 @@ test("a set answered elsewhere shows the server's reason, then the answer that w
   await f.submit();
   assert.equal(f.host.querySelector("[role=alert]")!.textContent, "This question set was already answered");
   assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["PostgreSQL"] }], "the first answer stands");
+  // The refusal carried the set as it stands: the card shows it without waiting for any event, and takes no answer.
+  assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Answered/);
+  assert.deepEqual(f.checked("Database"), ["PostgreSQL"]);
+  assert.equal(f.submitButton(), null);
+  assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
   // The live `question` event then replaces the message, and the card follows it.
   await f.render(f.read());
   assert.deepEqual(f.checked("Database"), ["PostgreSQL"]);
@@ -197,10 +205,23 @@ test("a set whose agent left is closed: nothing to choose, and the card says why
   f.hive.identity.removeAgent(f.human, f.brain.agent.name);
   await f.render(f.read());
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Closed/);
-  assert.equal(f.host.querySelector("[role=status]")!.textContent, `${f.brain.agent.name} (removed) left the hive before this was answered.`);
+  assert.equal(f.host.querySelector("[role=status]")!.textContent,
+    `${f.brain.agent.name} (removed) can no longer receive an answer here: it left the hive or this conversation.`);
   assert.equal(f.submitButton(), null);
   assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
   assert.deepEqual(f.checked("Database"), []);
+});
+
+test("a card still open when its set closes takes the closed state from the refusal", async t => {
+  const f = await fixture(t, { questions: [database] });
+  await f.tick("Database", "SQLite");
+  // While the card is open, the brain stops being able to read the conversation where it asked.
+  dropMember(f.hive, f.asked.channelId, f.brain.agent.id);
+  await f.submit();
+  assert.match(f.host.querySelector("[role=alert]")!.textContent!, /can no longer read this conversation: this question set is closed$/);
+  assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Closed/);
+  assert.equal(f.submitButton(), null);
+  assert.equal(f.read().questionSet!.status, "closed");
 });
 
 test("the card sends what was chosen and keeps the form while the request fails", async t => {

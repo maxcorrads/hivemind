@@ -311,9 +311,19 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/questions', c => c.json(hive.questions.open(hive.identity.getAgent('human'), {
     projectId: c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined,
     limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
+    afterSeq: c.req.query('afterSeq') ? Number(c.req.query('afterSeq')) : undefined,
   })));
-  ui.post('/questions/:id/answer', async c => c.json(hive.questions.answer(hive.identity.getAgent('human'),
-    c.req.param('id'), await requestJson(c.req.raw))));
+  ui.post('/questions/:id/answer', async c => {
+    const human = hive.identity.getAgent('human'), id = c.req.param('id'), body = await requestJson(c.req.raw);
+    try {
+      return c.json(hive.questions.answer(human, id, body));
+    } catch (error) {
+      // Answered elsewhere, or closed: the refusal carries the set as it stands now, so the card shows it at once.
+      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id], human.id)[0] : undefined;
+      if (message?.questionSet) return c.json({ error: (error as HiveError).message, message }, 409);
+      throw error;
+    }
+  });
   ui.post('/threads/:id/status', async c => {
     const body = await requestJson(c.req.raw);
     const thread = hive.messages.setThreadStatus(hive.identity.getAgent('human'), c.req.param('id'), body.status ?? null);

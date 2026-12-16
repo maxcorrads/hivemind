@@ -16,8 +16,8 @@ FILE.json` with the same object).
 | --- | --- |
 | `questions` | 1 to 4 questions, each with a distinct `header`. |
 | `questions[].question` | The question, 1–500 characters. |
-| `questions[].header` | A short label for the question, 1–12 characters. It names the question in the answer. |
-| `questions[].options` | 2 to 4 options with distinct labels: `label` (1–80 characters) and `description` (1–240 characters). |
+| `questions[].header` | A short label for the question, 1–12 characters on one line. It names the question in the answer. |
+| `questions[].options` | 2 to 4 options with distinct labels: `label` (1–80 characters on one line) and `description` (1–240 characters). |
 | `questions[].multiSelect` | `true` when several options may be chosen; omitted or `false` for one. |
 | `channel` | Where to post: a channel UUID, name or `#name`. A brain may omit it to ask in its DM with Human. |
 | `threadId` | The thread to post in, as in `send`. A reply's ID is taken as its thread. |
@@ -25,6 +25,11 @@ FILE.json` with the same object).
 
 Human can always write an answer instead of choosing, so a question set never lists an option labelled "Other": the
 card adds one, and the server refuses a set that does.
+
+Headers and labels are repeated in Human's answer, under Human's name, and they tell the options apart on the card.
+So they are one line of visible text: a line break, a tab or another control character, an invisible format
+character (zero-width, a bidirectional override) or a line or paragraph separator is refused. Two headers, or two
+labels of one question, must differ in more than case and spacing: `No  Admin` and `no admin` are the same label.
 
 ```json
 {
@@ -62,8 +67,9 @@ Rules:
   same questions, channel and thread returns the set already posted, with `duplicate: true` and its current
   `status`; with anything else it is refused (409). A refusal (4xx) posted nothing. After a timeout or a server
   error, retry only with the same key.
-- **Bounds.** An agent holds at most 20 unanswered sets; the next one is refused (409) until Human answers. An
-  archived channel takes no new set, except in an existing task thread, as for any message.
+- **Bounds.** An agent holds at most 20 unanswered sets; the next one is refused (409) until Human answers. Closed
+  sets (see below) do not count. An archived channel takes no new set, except in an existing task thread, as for
+  any message.
 - **Validation.** The MCP process and the server check the same schema (`src/shared/questions.ts`). A set outside
   these limits writes nothing.
 
@@ -97,12 +103,17 @@ Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one 
 ```
 
 A set is **answered once**. A second answer is refused with `409 This question set was already answered`, and the
-first one stands; the card then shows the choices, read-only, on every device. Answering marks the set's message as
-read for Human. A reply written in the thread is an ordinary message: it does not answer the set, so use **Other** to
-answer in your own words.
+first one stands. The refusal carries the set's message as it stands now (`{ "error": "…", "message": { … } }`), so a
+card submitted in a second window shows the answer that was given at once; every other window takes it from the
+`question` event, in the conversation and in For you alike. Answering marks the set's message as read for Human. A
+reply written in the thread is an ordinary message: it does not answer the set, so use **Other** to answer in your
+own words.
 
-A set is `closed` when it was never answered and the agent that asked was removed or archived: no answer could reach
-it. The card says so and takes no answer (409).
+A set is `closed` when it was never answered and no answer could reach the agent that asked: the agent was removed
+or archived, or it can no longer read the channel the set is in. That happens when a task thread moves to a new
+private channel for a replacement worker: the sets asked in the thread move with it, out of the reach of an agent
+that is not a member there. The card says so and takes no answer (409, with the set's message as above). A set whose
+agent is invited to read the channel again is open again.
 
 ## The answer
 
@@ -121,7 +132,19 @@ body and the structured answer:
 ```
 
 `selected` holds option labels exactly as they were asked, in the order they were asked; it is empty when Human only
-wrote an answer. `other` is present when Human wrote one. The full body lists the same choices, one line per header.
+wrote an answer. `other` is present when Human wrote one. The full body lists the same choices, one line per header,
+with the header, every label and the written answer quoted as JSON strings, so that no agent text can pass for a
+second choice or another line:
+
+```text
+Human answered question set #412
+"Database": "SQLite"
+"Scope": "Sign-in", "Export", Other: "Search can wait"
+```
+
+When the whole answer does not fit a `wait` (64 KiB), the item keeps `questionAnswer` and carries only the body's
+first line, with `recovery` to read the full body from history. Only an answer whose structured choices alone exceed
+the budget arrives as the usual oversized-item notice.
 
 An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
 worker blocked on a decision still reports with `task_event`.
@@ -137,7 +160,9 @@ Do not ask an open set again; wait for the answer.
 ## For the Human UI
 
 `GET /api/ui/questions` lists what waits for an answer, oldest first: the open sets of agents that can still receive
-one. `?project=<slug>` narrows it to one project and `?limit=N` (up to 100) pages it:
+one. `?project=<slug>` narrows it to one project and `?limit=N` (up to 100, the default) bounds a page. With
+`hasMore`, the next page is `?afterSeq=<seq of the page's last item>`; sets answered between two requests shift
+nothing:
 
 ```json
 { "items": [ { "message": { "id": "…", "seq": 412, "authorName": "Atlas", "questionSet": { "status": "open", "…": "…" } },
@@ -146,6 +171,9 @@ one. `?project=<slug>` narrows it to one project and `?limit=N` (up to 100) page
 
 Live updates: a new set arrives as a `message` event whose message has `questionSet`. When Human answers, the stream
 sends the answer as a `message` and a `question` event, `{ seq, message }`, with the set's message and its answer.
+The web UI replaces the set's message wherever it is loaded (the channel, the open thread, every loaded page of For
+you) and adds it nowhere: an older set answered in another window leaves the thread's pages and **Load earlier** as
+they were.
 
 ## Storage
 
@@ -156,11 +184,16 @@ message, for example when the project is deleted. Retention never deletes it. Se
 
 ## Verification
 
-- `src/server/questions.test.ts`: validation, where a set may be posted, who is addressed, answering once, retries,
-  closed sets, the bound per agent, the list for Human and its HTTP routes, and the indexes these queries use.
+- `src/server/questions.test.ts`: validation (one-line headers and labels, distinct in case and spacing), where a set
+  may be posted, who is addressed, answering once, retries, closed sets (an agent that left, a task thread moved to a
+  replacement worker's channel), the bound per agent, the list for Human with its pages and HTTP routes, an answer
+  of the largest size in `wait`, and the indexes these queries use.
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
   agent's `wait`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
-  app with live events and the app's notification.
+  app with live events, the app's notification, and a set answered in another window while its card is on an older
+  page of For you.
+- `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
+  inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the
   open, answered and closed card.

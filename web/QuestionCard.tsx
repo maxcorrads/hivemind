@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
-import { api } from "./api.ts";
+import { ApiError, api } from "./api.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
 
 /** What Human has picked for one question so far: option labels, and whether the free-text answer is on. */
@@ -29,18 +29,26 @@ const STATE: Record<QuestionSetView["status"], { tone: string; label: string }> 
   closed: { tone: "muted", label: "Closed" },
 };
 
+/** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
+function refusedState(failure: unknown): QuestionSetView | undefined {
+  if (!(failure instanceof ApiError) || failure.status !== 409) return undefined;
+  const message = failure.body?.message as Message | undefined;
+  return message?.questionSet && message.questionSet.status !== "open" ? message.questionSet : undefined;
+}
+
 /**
  * A question set from an agent (ask_human): one group per question, a radio button or a checkbox per option, and
  * "Other" with a text field for a written answer. Native controls, so the keyboard works as in any form: Tab moves
  * between questions, the arrow keys between the options of a single selection, Space ticks, Enter in a text field
- * submits. Submit sends every answer at once; from then on the card shows the choices, read-only.
+ * submits. Submit sends every answer at once; from then on the card shows the choices, read-only. A set answered or
+ * closed meanwhile shows the server's state with its reason.
  */
 export function QuestionCard({ m, submit = api.answerQuestions }: {
   m: Message;
   /** Sends the answers; the default posts them to the hive. */
   submit?: (id: string, answers: QuestionChoice[]) => Promise<{ message: Message }>;
 }) {
-  // The answer this card just sent, until the stream delivers the updated message.
+  // The answer this card just sent, or the state a refusal carried, until the stream delivers the updated message.
   const [sent, setSent] = useState<QuestionSetView | null>(null);
   const set = m.questionSet?.status === "open" && sent ? sent : m.questionSet!;
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() => set.questions.map(() => EMPTY));
@@ -57,7 +65,11 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
     setBusy(true); setError(null);
     submit(m.id, drafts.map(draftChoice))
       .then(result => { if (result.message.questionSet) setSent(result.message.questionSet); },
-        failure => setError(String(failure?.message || failure)))
+        failure => {
+          const current = refusedState(failure);
+          if (current) setSent(current);
+          setError(String(failure?.message || failure));
+        })
       .finally(() => setBusy(false));
   };
   const count = set.questions.length;
@@ -76,8 +88,9 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
             <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!}
               disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
           ))}
-          {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} left the hive before this was answered.</p>}
-          {open && error && <p className="question-error" role="alert">{error}</p>}
+          {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation.</p>}
+          {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
+          {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
         </div>
         {open && (
           <div className="card-actions">

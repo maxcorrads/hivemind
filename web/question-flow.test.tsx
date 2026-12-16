@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { after, test } from "node:test";
+import { after, test, type TestContext } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
 import { createApp } from "../src/server/app.ts";
@@ -31,16 +31,13 @@ class SocketFixture {
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }
 
-// The whole Human UI on a real hive, inside Hivemind.app: the server's live events reach the page as serve.ts
-// forwards them, and the page's requests reach the hive's router.
-test("mounted app: a question set arrives live with a notification, Human answers on the card, and the thread shows the answer", async t => {
+/**
+ * The whole Human UI on a real hive, inside Hivemind.app: the server's live events reach the page as serve.ts
+ * forwards them (when `deliver` says so), and the page's requests reach the hive's router.
+ */
+async function mount(t: TestContext, hive: Hive, hash: string, dir: string) {
   window.localStorage.clear(); window.sessionStorage.clear(); SocketFixture.instances = [];
-  const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
-  const hive = new Hive(path.join(dir, "hive.db")), human = hive.identity.getAgent("human");
-  const brain = hive.identity.join({ role: "brain" });
-  const channel = hive.channels.createChannel(brain.agent, { name: "release", type: "private" });
-  markInboxRead(hive);
-  window.happyDOM.setURL(`http://localhost/#/c/${channel.id}`);
+  window.happyDOM.setURL(`http://localhost/${hash}`);
   const app = createApp(hive);
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
@@ -55,7 +52,7 @@ test("mounted app: a question set arrives live with a notification, Human answer
   const host = document.createElement("div"); document.body.append(host); const root = createRoot(host);
   // What serve.ts forwards to every UI socket, delivered when the test says so.
   const pending: Array<[string, unknown]> = [];
-  const forward = (["message", "question"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
+  const forward = (["message", "question", "activity"] as const).map(type => [type, (payload: unknown) => { pending.push([type, payload]); }] as const);
   for (const [type, listener] of forward) hive.bus.on(type, listener);
   t.after(async () => {
     for (const [type, listener] of forward) hive.bus.off(type, listener);
@@ -70,8 +67,27 @@ test("mounted app: a question set arrives live with a notification, Human answer
     await act(async () => { for (const [type, payload] of pending.splice(0)) SocketFixture.instances[0]!.emit(type, payload); });
     await settle();
   };
+  /** Lets the page work (timers, requests) until `ready` holds. */
+  const until = async (ready: () => boolean, what: string) => {
+    for (let i = 0; i < 100 && !ready(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.ok(ready(), what);
+  };
   await act(async () => root.render(createElement(App)));
   await settle();
+  return { host, posted, pending, settle, deliver, until };
+}
+
+const submitForm = (card: Element) => act(async () => {
+  card.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
+});
+
+test("mounted app: a question set arrives live with a notification, Human answers on the card, and the thread shows the answer", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
+  const hive = new Hive(path.join(dir, "hive.db")), human = hive.identity.getAgent("human");
+  const brain = hive.identity.join({ role: "brain" });
+  const channel = hive.channels.createChannel(brain.agent, { name: "release", type: "private" });
+  markInboxRead(hive);
+  const { host, posted, pending, settle, deliver } = await mount(t, hive, `#/c/${channel.id}`, dir);
   const stream = () => host.querySelector("main.desk")!;
   assert.equal(stream().querySelector(".question-card"), null);
 
@@ -97,7 +113,7 @@ test("mounted app: a question set arrives live with a notification, Human answer
   await act(async () => option("Hold").click());
   await act(async () => option("Support").click());
   await act(async () => option("Sales").click());
-  await act(async () => { card().querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
+  await submitForm(card());
   await settle();
   assert.deepEqual(pending.map(([type]) => type), ["message", "question"], "the hive publishes the answer and the answered set");
   await deliver();
@@ -129,4 +145,34 @@ test("mounted app: a question set arrives live with a notification, Human answer
   assert.deepEqual(mail.mail!.map(item => item.questionAnswer?.answers), [[
     { header: "Release", selected: ["Hold"] }, { header: "Notify", selected: ["Support", "Sales"] }]]);
   assert.deepEqual(hive.questions.open(human), { items: [], hasMore: false });
+});
+
+test("mounted app: a set answered in another window turns read-only on an older page of For you", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
+  const hive = new Hive(path.join(dir, "hive.db")), human = hive.identity.getAgent("human");
+  const brain = hive.identity.join({ role: "brain" });
+  markInboxRead(hive);
+  const asked = hive.questions.ask(brain.agent, { questions: [{ question: "Ship the release today?", header: "Release",
+    options: [{ label: "Ship", description: "Tag and publish now" }, { label: "Hold", description: "Wait for the fix" }] }] });
+  // More than a page of newer activity: the set's entry is on the second page of Activity.
+  for (let i = 0; i < 35; i++) hive.messages.postMessage(brain.agent, { channel: asked.channelId, body: `Status ${i}` });
+  const { host, deliver, until } = await mount(t, hive, "#/inbox/acme/all", dir);
+  const card = () => host.querySelector("section.question-card");
+  const older = () => Array.from(host.querySelectorAll("button.older")).find(button => button.textContent === "Load older activity");
+  await until(() => Boolean(older()), "the first page of Activity is shown, with an older page");
+  assert.equal(card(), null, "the set is not on the first page");
+  await act(async () => (older() as unknown as HTMLButtonElement).click());
+  await until(() => Boolean(card()), "the set's card is on the older page");
+  assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Needs your answer/);
+  const option = (label: string) => Array.from(card()!.querySelectorAll("label"))
+    .find(item => item.querySelector("strong")?.textContent === label)!.querySelector("input") as unknown as HTMLInputElement;
+  await act(async () => option("Ship").click());
+
+  // Another window answers it; this one receives the live events as serve.ts forwards them.
+  hive.questions.answer(human, asked.id, { answers: [{ selected: ["Hold"] }] });
+  await deliver();
+  assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Answered/, "the loaded older page takes the answered set");
+  assert.equal(card()!.querySelector("button[type=submit]"), null);
+  assert.deepEqual(Array.from(card()!.querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Hold"]);
+  assert.ok((Array.from(card()!.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
 });

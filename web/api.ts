@@ -239,10 +239,22 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ emoji, present }),
     }),
-  /** The question sets that wait for Human's answer, oldest first (docs/questions.md); with `project`, that project's. */
-  openQuestions: (project?: string, signal?: AbortSignal) =>
-    req<OpenQuestionsPage>(`/api/ui/questions${project ? `?project=${encodeURIComponent(project)}` : ""}`, { signal }),
-  /** Answers a question set, once: one choice per question, in order. Returns the set's message and the reply that carries the answer. */
+  /**
+   * The question sets that wait for Human's answer, oldest first (docs/questions.md); with `project`, that project's.
+   * With `hasMore`, the next page starts after the last item's `seq` (`afterSeq`).
+   */
+  openQuestions: (options: { project?: string; afterSeq?: number } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams();
+    if (options.project) query.set("project", options.project);
+    if (options.afterSeq !== undefined) query.set("afterSeq", String(options.afterSeq));
+    const search = query.toString();
+    return req<OpenQuestionsPage>(`/api/ui/questions${search ? `?${search}` : ""}`, { signal });
+  },
+  /**
+   * Answers a question set, once: one choice per question, in order. Returns the set's message and the reply that
+   * carries the answer. A refusal because the set was answered or closed meanwhile (409) carries the set's message as
+   * it stands, in the error's `body.message`.
+   */
   answerQuestions: (id: string, answers: QuestionChoice[]) =>
     req<{ message: Message; answer: Message }>(`/api/ui/questions/${encodeURIComponent(id)}/answer`, {
       method: "POST",

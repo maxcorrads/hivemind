@@ -14,17 +14,27 @@ export const QUESTION_LIMITS = { questions: 4, minOptions: 2, options: 4, header
 /** The card always offers free text under this label, so no option may take it. */
 export const OTHER_LABEL = "Other";
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/**
+ * Headers and labels are agent text that Human's reply repeats under Human's name, and that tells options apart on
+ * the card. They take one line of visible text: no control characters (line breaks, tabs), no invisible format
+ * characters (zero-width, bidirectional overrides) and no line or paragraph separators.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/** How a header or label reads on the card: HTML shows a run of whitespace as one space, and case tells nothing apart. */
+const shown = (value: string) => value.replace(/\s+/gu, " ").toLowerCase();
+const same = (a: string, b: string) => shown(a) === shown(b);
 const distinct = (values: string[]) => values.every((value, index) => !values.slice(0, index).some(earlier => same(earlier, value)));
+const oneLine = (max: number) => z.string().trim().min(1).max(max)
+  .refine(value => !HIDDEN.test(value), "Use one line of visible text: no line breaks, tabs or invisible characters");
 
 const optionSchema = z.object({
-  label: z.string().trim().min(1).max(QUESTION_LIMITS.label),
+  label: oneLine(QUESTION_LIMITS.label),
   description: z.string().trim().min(1).max(QUESTION_LIMITS.description),
 }).strict();
 
 export const questionSchema = z.object({
   question: z.string().trim().min(1).max(QUESTION_LIMITS.question),
-  header: z.string().trim().min(1).max(QUESTION_LIMITS.header),
+  header: oneLine(QUESTION_LIMITS.header),
   options: z.array(optionSchema).min(QUESTION_LIMITS.minOptions).max(QUESTION_LIMITS.options)
     .refine(options => distinct(options.map(option => option.label)), "Option labels must differ")
     .refine(options => !options.some(option => same(option.label, OTHER_LABEL)), `Do not add an "${OTHER_LABEL}" option: Human always has one`),
@@ -96,8 +106,14 @@ export type AskHumanResult = {
   duplicate?: true;
 };
 
+/**
+ * Agent text and Human's own words in a line of Human's reply: a JSON string, so that no label, header or written
+ * answer can pass for a delimiter, a second choice or another line. Line and paragraph separators, which JSON leaves
+ * as they are, are escaped too.
+ */
+const quoted = (value: string) => JSON.stringify(value).replace(/[\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16)}`);
 const choiceText = (choice: QuestionChoice) =>
-  [...choice.selected, ...(choice.other === undefined ? [] : [`${OTHER_LABEL}: ${choice.other}`])].join("; ");
+  [...choice.selected.map(quoted), ...(choice.other === undefined ? [] : [`${OTHER_LABEL}: ${quoted(choice.other)}`])].join(", ");
 
 /** The readable body of a question set: history, search and notifications show it where no card is drawn. */
 export function questionBody(questions: readonly Question[]): string {
@@ -107,10 +123,14 @@ export function questionBody(questions: readonly Question[]): string {
   ])].join("\n");
 }
 
-/** The readable body of an answer; its first line alone goes with the structured answer in a compact wait. */
+/**
+ * The readable body of an answer: a first line, then one line per question with its header and the choices, every
+ * one quoted (`"Scope": "Sign-in", "Export", Other: "Search can wait"`). The first line alone goes with the
+ * structured answer in a compact wait.
+ */
 export function answerBody(questionSeq: number, questions: readonly Question[], answers: readonly QuestionChoice[]): string {
   return [`Human answered question set #${questionSeq}`,
-    ...questions.map((question, index) => `${question.header}: ${choiceText(answers[index]!)}`)].join("\n");
+    ...questions.map((question, index) => `${quoted(question.header)}: ${choiceText(answers[index]!)}`)].join("\n");
 }
 
 /**

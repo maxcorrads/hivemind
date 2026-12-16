@@ -189,13 +189,20 @@ export class InboxReader {
       let message = this.hydrate(header.seq); hydrated++;
       if (!fits([...messages, message])) {
         if (messages.length) return false;
-        // A single oversized legacy/control item must not permanently block the
-        // inbox. Explicitly expose how to recover its original via history.
-        message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
-          attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
-          mentions: header.urgent ? [actor.id] : [],
-          recovery: this.recovery(message) };
-        if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");
+        // An answer to a question set repeats its choices in its readable body. Its first line goes with the
+        // structured answer, as in a compact wait, before the answer itself is given up; recovery reads the rest.
+        const shortened: Message | undefined = message.questionAnswer && {
+          ...message, body: message.body.split("\n", 1)[0]!, recovery: this.recovery(message) };
+        if (shortened && fits([shortened])) message = shortened;
+        else {
+          // A single oversized legacy/control item must not permanently block the
+          // inbox. Explicitly expose how to recover its original via history.
+          message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
+            attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
+            mentions: header.urgent ? [actor.id] : [],
+            recovery: this.recovery(message) };
+          if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");
+        }
       }
       messages.push(message); admitted.add(header.seq); channels.add(header.channel_id);
       return true;

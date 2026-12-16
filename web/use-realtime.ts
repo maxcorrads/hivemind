@@ -27,7 +27,7 @@ const TICK_MS = 250;
  * of roster events and refetch ticks are coalesced (leading and trailing edge).
  */
 export function useRealtime({ selection, hive, channel, thread, inboxLoad, changeSelection, reopenDm, onActivity,
-  onLiveEvent, setErr }: {
+  onMessageUpdate, onLiveEvent, setErr }: {
   selection: Pick<Selection, "selRef" | "threadIdRef" | "viewingThread">;
   hive: HiveSnapshot;
   channel: ChannelPane;
@@ -36,6 +36,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   changeSelection: (next: Sel) => void;
   reopenDm: (channelId: string) => void;
   onActivity: (item: ActivityItem) => void;
+  /** A message again in a fresher state (an answered question set, a reaction), for views outside the panes (For you). */
+  onMessageUpdate?: (message: Message) => void;
   /** Sees every live event first (badges, notifications); it must not change the snapshot or panes. */
   onLiveEvent?: (event: { type: string; payload: unknown }) => void;
   setErr: (error: string) => void;
@@ -44,12 +46,14 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
     setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork } = hive;
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
-  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage } = thread;
+  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
   const [live, setLive] = useState(false);
   const [channelTick, setChannelTick] = useState(0);
   const [accountsTick, setAccountsTick] = useState(0);
   const tap = useRef(onLiveEvent);
   tap.current = onLiveEvent;
+  const updated = useRef(onMessageUpdate);
+  updated.current = onMessageUpdate;
 
   const resetReadConnection = useCallback(() => {
     readFence.current.reset();
@@ -98,13 +102,15 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         onActivity(ev.payload as ActivityItem);
         return;
       }
-      // An answered question set arrives like a reaction: its message again, now with the answer.
+      // An answered question set arrives like a reaction: its message again, now with the answer. Every view that
+      // holds the message takes the new state in place; none adds it, so no loaded page grows past its edge.
       if (ev.type === "reaction" || ev.type === "question") {
         const payload = ev.payload as { message?: Message };
         if (payload.message) {
           recordChannelMessage(channelJournal.current, payload.message, false);
           setPane((p) => applyChannelMessage(p, payload.message!, false));
-          onThreadMessage(payload.message);
+          onThreadUpdate(payload.message);
+          updated.current?.(payload.message);
         }
         return;
       }
@@ -195,7 +201,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       inboxLoad.current.cancel();
       window.removeEventListener("hashchange", onHash);
     };
-  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, viewingThread, loadThread, setThreadPane]);
+  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, onThreadUpdate, viewingThread, loadThread, setThreadPane]);
 
   return { live, channelTick, accountsTick };
 }

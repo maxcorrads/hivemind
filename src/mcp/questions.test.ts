@@ -67,6 +67,7 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
       [{ questions: [{ ...database, options: [database.options[0], { label: "Other", description: "Anything else" }] }] }, /Do not add an \\?"Other\\?" option/],
       [{ questions: [database, { ...scope, header: "Database" }] }, /Question headers must differ/],
       [{ questions: [{ ...database, options: [database.options[0], database.options[0]] }] }, /Option labels must differ/],
+      [{ questions: [{ ...database, options: [{ label: "No\nAdmin: Yes", description: "Two lines" }, database.options[1]] }] }, /one line of visible text/],
       // A field the tool does not take is refused, not dropped with the card posted without it.
       [{ questions: [database], body: "Context for the choice" }, /Unrecognized key/],
     ] as const) {
