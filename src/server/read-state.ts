@@ -211,6 +211,26 @@ export class ReadState {
     return { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.n])) };
   }
 
+  /**
+   * Of the unread For you rows per project id, the question sets still open to an answer: Needs you counts each of them
+   * already, so a badge that adds both counts them once. `reachable` is the question service's SQL for a set an answer
+   * can still reach, over the set `q`, its message `m`, its channel `c` and the asking agent `a` (here the subquery's
+   * agent, since the unread predicate's `a` is the channel's archive). It starts from the open sets, which are few, and
+   * never walks the unread backlog.
+   */
+  openQuestionCounts(actorId: string, channelIds: string[], reachable: string) {
+    const rows = this.all<{ id: string; n: number }>(sql`SELECT c.project_id AS id, COUNT(*) AS n FROM question_sets q
+        CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id
+        LEFT JOIN reads r ON r.agent_id = ${actorId} AND r.channel_id = c.id
+        LEFT JOIN channel_archives a ON a.channel_id = c.id
+        LEFT JOIN message_reads seen ON seen.agent_id = ${actorId} AND seen.message_id = m.id
+      WHERE q.answered_at IS NULL AND c.id IN (${inList(channelIds)})
+        AND EXISTS (SELECT 1 FROM agents a WHERE a.id = q.asker_id AND ${raw(reachable)})
+        AND ${unread(actorId)} AND (${this.reason(actorId)}) IS NOT NULL
+      GROUP BY c.project_id`);
+    return Object.fromEntries(rows.map((r) => [r.id, Number(r.n)]));
+  }
+
   /** Marks every unread For you row read (the Unread tab's "Mark all read"). */
   markMentions(actorId: string, channelIds: string[], projectId?: string) {
     const q = this.forYou(actorId, channelIds, { unreadOnly: true, projectId });

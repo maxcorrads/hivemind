@@ -9,12 +9,15 @@ import { act, createElement } from "react";
 import { ACTIVITY_STALL_MS } from "../src/shared/agent-activity.ts";
 import { wakeUpLine, type NeedsYouProject, type NeedsYouView } from "../src/shared/needs-you.ts";
 import type { TaskSnapshot } from "../src/shared/tasks.ts";
+import type { Message } from "../src/shared/types.ts";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
 import { markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
 import { App } from "./App.tsx";
 import { appLinks, TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
-import { needsYouGroups, runningLine, WAKE_PAUSE_MS } from "./NeedsYou.tsx";
+import { api } from "./api.ts";
+import { NeedsYou, needsYouGroups, needsYouHeadline, oldestFirst, presentKinds, queuedMail, runningBrief, runningLine, waitedFor,
+  WAKE_PAUSE_MS, withLoaded } from "./NeedsYou.tsx";
 import { resetTerminalHub } from "./use-terminal.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -29,17 +32,95 @@ const HOUR = 60 * 60_000;
 const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 
 const group = (slug: string, patch: Partial<NeedsYouProject> = {}): NeedsYouProject => ({
-  project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0,
+  project: { id: slug, slug, name: slug.toUpperCase() }, items: [], moreQuestions: 0, moreAuthorizations: 0,
   running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, ...patch });
 
-test("projects with something to show come first, the sidebar's project before the rest; quiet ones are only named", () => {
+test("projects with something waiting get a group, the sidebar's first; those with only running work are named; quiet ones are left out", () => {
   const view = { projects: [group("quiet"), group("busy", { running: { tasks: 2, paused: 1, brains: 1, workers: 0, checkpoint: null } }),
-    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, paused: 0, brains: 0, workers: 1, checkpoint: null } })] } as NeedsYouView;
-  const { shown, quiet } = needsYouGroups(view, "current");
-  assert.deepEqual(shown.map(entry => entry.project.slug), ["current", "waiting", "busy"]);
-  assert.deepEqual(quiet.map(entry => entry.project.slug), ["quiet"]);
-  assert.equal(runningLine(shown[2]!), "2 active tasks · 1 paused · 0 workers and 1 brain online");
-  assert.equal(runningLine(shown[0]!), "1 active task · 1 worker and 0 brains online");
+    group("waiting", { moreQuestions: 3 }), group("current", { running: { tasks: 1, paused: 0, brains: 0, workers: 1, checkpoint: null } }),
+    group("later", { moreQuestions: 1 })] } as NeedsYouView;
+  const { shown, runningOnly } = needsYouGroups(view, "current");
+  assert.deepEqual(shown.map(entry => entry.project.slug), ["waiting", "later"]);
+  assert.deepEqual(runningOnly.map(entry => entry.project.slug), ["current", "busy"]);
+  assert.equal(runningLine(runningOnly[1]!), "2 active tasks · 1 paused · 0 workers and 1 brain online");
+  assert.equal(runningLine(runningOnly[0]!), "1 active task · 1 worker and 0 brains online");
+  assert.equal(runningBrief(runningOnly[1]!), "2 active tasks, 1 paused, 1 agent online");
+  assert.deepEqual(needsYouGroups(view, "later").shown.map(entry => entry.project.slug), ["later", "waiting"]);
+});
+
+test("question sets loaded on demand take their place by age, and the unloaded ones are offered by kind", () => {
+  const now = 10 * HOUR;
+  const blocked = (id: string, since: number) => ({ kind: "blocked", id, since }) as NeedsYouProject["items"][number];
+  const set = (id: string, at: number, authorization = false) => ({ id, seq: at, createdAt: at, authorName: "Forge",
+    questionSet: authorization ? { authorization: { action: "merge_pull_request", request: "Merge #12" } } : {} }) as unknown as Message;
+  // Alpha lists 1 set inline and has 2 more, one of them its only authorization request; Beta's blocked task is in between.
+  const view = { count: 4, hosts: [], projects: [
+    group("alpha", { items: [{ kind: "question", id: "question:q1", since: now - 60 * 60_000, message: set("q1", now - 60 * 60_000) }],
+      moreQuestions: 2, moreAuthorizations: 1 }),
+    group("beta", { items: [blocked("b1", now - 30 * 60_000)] })] } as unknown as NeedsYouView;
+  const before = withLoaded(view, {});
+  assert.deepEqual(before[0]!.left, { authorization: 1, question: 1 });
+  assert.ok(presentKinds(view, before).has("authorization"), "the Authorizations chip is there before the set is loaded");
+  // Loaded, the older authorization request sorts above Beta's newer blocked task, in its project and in the one list.
+  const after = withLoaded(view, { alpha: { messages: [set("q2", now - 45 * 60_000, true), set("q3", now - 5 * 60_000)], hasMore: false } });
+  assert.deepEqual(after[0]!.items.map(item => item.id), ["question:q1", "question:q2", "question:q3"]);
+  assert.deepEqual(after[0]!.left, { authorization: 0, question: 0 });
+  assert.deepEqual(oldestFirst({ projects: after }).map(({ item }) => item.id), ["question:q1", "question:q2", "b1", "question:q3"]);
+  assert.ok(presentKinds(view, after).has("authorization"));
+});
+
+test("picking another project shows everything again, and a kind that left the view takes its chip for good", async t => {
+  const now = Date.now();
+  const blocked = (id: string) => ({ kind: "blocked", id, since: now - HOUR, task: { id, channelId: "c", objective: `Task ${id}`, revision: 1 },
+    worker: { id: "w", name: "Forge" }, brain: { id: "b", name: "Atlas" }, needed: "A decision" }) as NeedsYouProject["items"][number];
+  const host = (id: string) => ({ kind: "host", id: `host:${id}`, since: now - HOUR, host: { id, label: "Build Mac" },
+    problem: { kind: "unreachable", message: "The SSH connection timed out." } }) as NeedsYouView["hosts"][number];
+  let view = { count: 2, revision: "r.1", hosts: [host("h1")], projects: [group("alpha", { items: [blocked("a1")] }), group("beta")],
+    settings: { disconnectedAfterMs: 6 * HOUR, stalledAfterMs: 10 * 60_000 }, sessionsKnown: true, at: now } as unknown as NeedsYouView;
+  const original = api.needsYou;
+  api.needsYou = async () => view;
+  const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
+  t.after(async () => { api.needsYou = original; await act(async () => root.unmount()); });
+  const render = (current: string, revision: string) => act(async () => root.render(createElement(NeedsYou, { revision, current, agents: [],
+    projects: [], onOpenThread() {}, onMessageBrain() {}, onResume() {}, onOpenAgent() {}, onOpenTasks() {} })));
+  const chip = (label: string) => Array.from(document.querySelectorAll('[aria-label="Item type"] button'))
+    .find(item => item.textContent === label) as unknown as HTMLButtonElement | undefined;
+  const pressed = () => Array.from(document.querySelectorAll('[aria-label="Item type"] button[aria-pressed="true"]')).map(item => item.textContent);
+  await render("alpha", "r.1");
+  await act(async () => chip("Blocked")!.click());
+  assert.deepEqual(pressed(), ["Blocked"]);
+  await render("beta", "r.1");
+  assert.deepEqual(pressed(), ["All"], "a project picked: everything again");
+  await act(async () => chip("Hosts")!.click());
+  // The host is fine again: its chip goes, and the filter with it, also when a host fails later.
+  view = { ...view, count: 1, revision: "r.2", hosts: [] };
+  await render("beta", "r.2");
+  assert.deepEqual(pressed(), ["All"]);
+  view = { ...view, count: 2, revision: "r.3", hosts: [host("h2")] };
+  await render("beta", "r.3");
+  assert.deepEqual(pressed(), ["All"], "not back to Hosts on its own");
+});
+
+test("a disconnected agent's queued mail is said as exactly as the server counted it", () => {
+  assert.equal(queuedMail({ atLeast: 0, exact: true }, "Forge"), "no mail queued");
+  assert.equal(queuedMail({ atLeast: 2, exact: true }, "Forge"), "2 messages queued for Forge");
+  assert.equal(queuedMail({ atLeast: 3, exact: false }, "Forge"), "at least 3 messages queued for Forge");
+  assert.equal(queuedMail({ atLeast: 0, exact: false }, "Forge"), "mail queued for Forge not counted");
+});
+
+test("the header counts what waits and says how long the oldest has waited; every item can be listed oldest first", () => {
+  const now = 10 * HOUR;
+  const blocked = (id: string, since: number) => ({ kind: "blocked", id, since }) as NeedsYouProject["items"][number];
+  const view = { count: 4, projects: [group("alpha", { items: [blocked("a2", now - 52 * 60_000), blocked("a1", now - 3 * 60_000)] }),
+    group("beta", { items: [blocked("b1", now - 20 * 60_000)], moreQuestions: 1 })], hosts: [] } as unknown as NeedsYouView;
+  assert.equal(needsYouHeadline(view, now), "4 things need you · oldest 52 min");
+  assert.deepEqual(oldestFirst(view).map(({ item, group: entry }) => `${entry.project.slug}:${item.id}`), ["alpha:a2", "beta:b1", "alpha:a1"]);
+  assert.equal(needsYouHeadline({ ...view, count: 1, projects: [group("beta", { items: [blocked("b1", now - 30_000)] })] }, now),
+    "1 thing needs you · waiting under a minute");
+  assert.equal(needsYouHeadline({ ...view, count: 0, projects: [] }, now), "Nothing waits for you.");
+  assert.equal(needsYouHeadline(null, now), "What waits for you, in every project.");
+  assert.deepEqual([waitedFor(59_000), waitedFor(52 * 60_000), waitedFor(8 * HOUR + 1), waitedFor(73 * HOUR)],
+    ["under a minute", "52 min", "8 h", "3 days"]);
 });
 
 class SocketFixture {
@@ -145,11 +226,13 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
   assert.equal(entry.getAttribute("aria-current"), "page");
   assert.equal(entry.querySelector("em")?.textContent, "4");
-  assert.match(desk().querySelector("h1 + p")!.textContent!, /4 items wait for you/);
+  assert.equal(desk().querySelector("h1 + p")!.textContent, "4 things need you · oldest 8 h");
+  assert.equal(Array.from(desk().querySelectorAll("button")).some(item => item.textContent === "Refresh"), false, "it updates live");
 
-  const card = (label: string) => desk().querySelector(`article[aria-label^="${label}"]`)!;
+  const card = (label: string) => desk().querySelector(`[aria-label^="${label}"]`)!;
   assert.match(card("Blocked task").textContent!, new RegExp(`${f.worker.name} needs: Which settings backend should I use\\?`));
   assert.match(card("Host Build Mac").textContent!, /Build Mac cannot be reached.*The SSH connection timed out\./);
+  assert.ok(card("Host Build Mac").closest('article[aria-label="Hosts"]'), "hosts share one card");
   assert.match(card("Disconnected").textContent!, /Session hm-acme-idle/);
   assert.ok(card("Question").querySelector("section.question-card"), "the question set is answerable on its card");
   assert.match(desk().querySelector(".needs-you-group-head p")!.textContent!, /1 active task · 1 worker and 1 brain online/);
@@ -162,7 +245,7 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   assert.equal(retry?.host, HOST);
   await ui.fromApp({ type: "host-retried", id: retry!.id, host: HOST });
   assert.equal(ui.button("Retrying…", card("Host Build Mac"))!.disabled, true);
-  await ui.click("Show Hosts Log", card("Host Build Mac"));
+  await ui.click("Show Hosts Log", desk().querySelector('article[aria-label="Hosts"]')!);
   assert.deepEqual(ui.opened, ["hivemind-server://hosts-log"], "no URL changes what runs");
 
   // Answered inline, the set leaves; the live count follows.
@@ -189,12 +272,12 @@ test("mounted app: a disconnected agent's session is stopped through the broker,
   const desk = () => ui.host.querySelector("main.desk")!;
   await ui.until(() => Boolean(desk().querySelector('article[aria-label^="Disconnected"]')), "the view loads");
   const card = () => desk().querySelector('article[aria-label^="Disconnected"]')!;
-  assert.equal(ui.button("Stop…", card())!.disabled, true, "without the broker's list nothing vouches for the session");
+  assert.equal(ui.button("Stop session…", card())!.disabled, true, "without the broker's list nothing vouches for the session");
 
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
   await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-idle", project: "acme", agent: f.idle.name, alive: true, attached: 0, createdAt: 0 }] });
-  assert.equal(ui.button("Stop…", card())!.disabled, false);
-  await ui.click("Stop…", card());
+  assert.equal(ui.button("Stop session…", card())!.disabled, false);
+  await ui.click("Stop session…", card());
   assert.match(card().querySelector('[aria-label="Confirm session stop"]')!.textContent!, /Stop hm-acme-idle\?/);
   await ui.click("Keep running", card());
   assert.equal(ui.posted.filter(message => message.type === "terminal-kill").length, 0, "keeping it sends nothing");
@@ -225,20 +308,21 @@ test("mounted app: a confirmation goes stale when the session changes, and the b
   const listed = (createdAt: number) => ui.fromApp({ type: "sessions",
     items: [{ name: "hm-acme-idle", project: "acme", agent: f.idle.name, alive: true, attached: 0, createdAt }] });
   await listed(0);
-  await ui.click("Stop…", card());
+  await ui.click("Stop session…", card());
   assert.ok(card().querySelector('[aria-label="Confirm session stop"]'));
   // Another session took the name meanwhile: the question no longer stands, and Stop no longer applies.
   await listed(5_000);
   await ui.settle();
   assert.equal(card().querySelector('[aria-label="Confirm session stop"]'), null);
   assert.match(card().textContent!, /The session changed while you were asked/);
-  assert.equal(ui.button("Stop…", card())!.disabled, true);
+  assert.equal(ui.button("Stop session…", card())!.disabled, true);
+  assert.equal(ui.button("Open terminal", card())!.disabled, true, "nor is the new session's terminal opened for the old one");
   assert.deepEqual(killOf(ui.posted), [], "nothing was sent");
 
   // Confirmed against the right session, the broker still checks: a refusal is reported and nothing else happens.
   await listed(0);
-  await ui.click("Stop…", card());
-  await ui.click("Confirm Stop", card());
+  await ui.click("Stop session…", card());
+  await ui.click("Confirm stop", card());
   await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
   const [kill] = killOf(ui.posted);
   await ui.fromApp({ type: "terminal-error", id: kill!.id, code: "no-such-session", stream: null,
@@ -256,7 +340,7 @@ test("mounted app: a session launched as a new agent can be stopped and resumed 
   await ui.until(() => Boolean(card()), "the view loads");
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
   await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-new-1", project: "acme", agent: null, alive: true, attached: 0, createdAt: 0 }] });
-  assert.equal(ui.button("Stop…", card())!.disabled, false);
+  assert.equal(ui.button("Stop session…", card())!.disabled, false);
   await ui.click("Resume…", card());
   assert.match(card().querySelector('[aria-label="Confirm resume"]')!.textContent!,
     new RegExp(`Hivemind cannot confirm that hm-acme-new-1 is ${f.idle.name}'s: it was launched as a new agent`));
@@ -313,7 +397,7 @@ test("mounted app: an empty hive still shows Needs you with a failing host", asy
   hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: false,
     problem: { kind: "unreachable", message: "The SSH connection timed out.", since: Date.now() - 10 * 60_000 } }] });
   const ui = await mount(t, hive, "#/needs-you", dir);
-  await ui.until(() => Boolean(ui.host.querySelector('main.desk article[aria-label="Host Build Mac"]')), "the host is listed");
+  await ui.until(() => Boolean(ui.host.querySelector('main.desk [aria-label="Host Build Mac"]')), "the host is listed");
   const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
   assert.equal(entry.getAttribute("aria-current"), "page");
   assert.equal(entry.querySelector("em")?.textContent, "1");
@@ -411,16 +495,23 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.until(() => Boolean(card()), "the view loads");
   assert.match(card().textContent!, new RegExp(`1 message queued for ${f.atlas.name}, and no wait in flight\\.`));
   assert.match(card().textContent!, /Session hm-acme-atlas/);
-  // No broker yet: nothing vouches for the session, so nothing can be typed into it, stopped or shown.
-  for (const label of ["Wake up", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, true, label);
-  assert.equal(ui.button("Wake up", card())!.title, "Wake up needs Hivemind Server's terminal broker");
+  // No broker yet: nothing vouches for the session, so nothing can be typed into it, stopped or shown; the card says why.
+  for (const label of ["Wake up", "Open terminal", "Resume…", "Stop session…"]) assert.equal(ui.button(label, card())!.disabled, true, label);
+  assert.equal(ui.button("Open agent", card())!.disabled, false);
+  assert.equal(card().querySelector(".agent-action-reasons")!.textContent,
+    "Wake up, Open terminal, Resume, Stop session: Hivemind Server's terminal broker is not connected.");
+  assert.equal(ui.button("Wake up", card())!.getAttribute("aria-describedby"), card().querySelector(".agent-action-reasons li")!.id);
 
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
   const listed = (createdAt: number, more: object[] = []) => ui.fromApp({ type: "sessions",
     items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt }, ...more] });
   await listed(0);
-  for (const label of ["Wake up", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, false, label);
+  for (const label of ["Wake up", "Resume…", "Open terminal", "Stop session…"]) assert.equal(ui.button(label, card())!.disabled, false, label);
   assert.match(ui.button("Wake up", card())!.title, /only while it waits at its prompt/);
+  assert.equal(card().querySelector(".agent-action-reasons"), null, "nothing is off, nothing to explain");
+  // The actions come in the order every view shares, the destructive one last.
+  assert.deepEqual(Array.from(card().querySelectorAll(".needs-you-actions button")).map(item => item.textContent),
+    ["Wake up", "Open terminal", "Resume…", "Open agent", "Stop session…"]);
 
   // A session made again under the name is not the card's: nothing to wake, stop or show.
   await listed(5_000);
@@ -429,7 +520,7 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   // Another session of that name on a host: the Terminals sheet, which opens by name, could show either.
   await listed(0, [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 9, host: HOST }]);
   assert.equal(ui.button("Open terminal", card())!.disabled, true);
-  assert.equal(ui.button("Open terminal", card())!.title, "Another session named hm-acme-atlas is listed too: open it from Terminals instead");
+  assert.equal(ui.button("Open terminal", card())!.title, "another session named hm-acme-atlas is listed too: open it from Terminals instead");
   await listed(0);
 
   // One click, no question: the broker types only while the CLI waits at its prompt, and says so when it does not.
@@ -462,6 +553,10 @@ test("mounted app: an agent not listening is listed with its mail, and one click
   await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[2]!.id, session: "hm-acme-atlas", outcome: "sent" });
   await ui.until(() => /Typed the wake-up line into hm-acme-atlas and pressed Return/.test(card().textContent!), "the card says it was sent");
   assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
+  // The pause is the session's, not the card's: the card mounted again by another order still holds it.
+  await ui.click("All, oldest first", ui.host.querySelector('main.desk [aria-label="Order"]')!);
+  assert.equal(ui.button("Woken", card())!.disabled, true, "still paused in the other order");
+  await ui.click("By project", ui.host.querySelector('main.desk [aria-label="Order"]')!);
 
   // Listening again, the agent leaves the view.
   f.hive.activity.waitStarted(f.atlas.id, "session-1");
@@ -517,10 +612,12 @@ test("mounted app: with no session known, a stalled agent's actions say why they
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
   await ui.fromApp({ type: "sessions", items: [] });
   assert.match(card().textContent!, /No terminal session known/);
-  for (const label of ["Wake up", "Resume…", "Open terminal"]) {
+  for (const label of ["Wake up", "Resume…", "Open terminal", "Stop session…"]) {
     assert.equal(ui.button(label, card())!.disabled, true, label);
     assert.match(ui.button(label, card())!.title, new RegExp(`Hivemind knows no terminal session of ${f.atlas.name}`));
   }
+  assert.match(card().querySelector(".agent-action-reasons")!.textContent!,
+    new RegExp(`^Wake up, Open terminal, Resume, Stop session: Hivemind knows no terminal session of ${f.atlas.name}`));
 
   const settings = ui.host.querySelector('section[aria-label="Needs you settings"]')!;
   const [stalled, disconnected] = Array.from(settings.querySelectorAll("select")) as unknown as HTMLSelectElement[];
@@ -534,4 +631,125 @@ test("mounted app: with no session known, a stalled agent's actions say why they
   await ui.until(() => f.hive.needsYou.settings().stalledAfterMs === 30 * 60_000, "the threshold is saved");
   assert.equal(f.hive.needsYou.settings().disconnectedAfterMs, 6 * HOUR, "the other one stays");
   await ui.until(() => !card(), "15 minutes is under the new threshold: the item leaves");
+});
+
+test("mounted app: one list oldest first or per project, filter chips, the running line opens Tasks, and a disconnected card says what its agent leaves", async t => {
+  const f = seed();
+  // The disconnected worker still has an open task, and its assignment waits in its inbox.
+  f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.idle.name, contract: { objective: "Write the docs",
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+  updateRows(f.hive, "agents", { last_seen_at: Date.now() - 8 * HOUR, online: 0 }, { id: f.idle.id });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const card = (label: string) => desk().querySelector(`[aria-label^="${label}"]`);
+  await ui.until(() => Boolean(card("Disconnected")), "the view loads");
+  assert.match(card("Disconnected")!.textContent!, new RegExp(`Open tasks: Write the docs \\(assigned\\) · \\d+ messages? queued for ${f.idle.name}`));
+  // Each project's header is one line: what runs, as a link to its Tasks view.
+  assert.match(desk().querySelector(".needs-you-group-head p")!.textContent!, /^2 active tasks · 1 worker and 1 brain online/);
+  const cards = () => Array.from(desk().querySelectorAll(".needs-you-stream > section article.needs-you-card"))
+    .map(item => item.getAttribute("aria-label")!.split(":")[0]);
+  // By project: the hosts come last, after what waits in the projects, in one card.
+  assert.deepEqual(Array.from(desk().querySelectorAll(".needs-you-stream > :is(section, article)")).map(item => item.getAttribute("aria-label")),
+    ["acme", "Hosts", "Needs you settings"]);
+
+  // A draft answer outlives the card: changing the order or a filter mounts the cards again, by the same items.
+  const hold = () => Array.from(card("Question")!.querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Hold")!
+    .querySelector("input") as unknown as HTMLInputElement;
+  await act(async () => hold().click());
+  assert.equal(hold().checked, true);
+  await ui.click("All, oldest first", desk().querySelector('[aria-label="Order"]')!);
+  assert.equal(hold().checked, true, "the draft is kept across the order");
+  assert.equal(localStorage.getItem("hivemind-needs-you-order"), "oldest");
+  assert.deepEqual(cards(), ["Disconnected", "Blocked task", "Question from " + f.brain.name]);
+  assert.equal(desk().querySelector(".needs-you-card .needs-you-project")!.textContent, "acme", "each card names its project");
+  assert.ok(desk().querySelector('section[aria-label="Running"] .needs-you-group-head'), "what runs follows, per project");
+
+  // A chip shows one kind; the hosts' card belongs to Hosts only.
+  assert.deepEqual(Array.from(desk().querySelectorAll('[aria-label="Item type"] button')).map(item => item.textContent),
+    ["All", "Questions", "Blocked", "Disconnected", "Hosts"]);
+  await ui.click("Blocked", desk().querySelector('[aria-label="Item type"]')!);
+  assert.deepEqual(cards(), ["Blocked task"]);
+  assert.equal(card("Hosts"), null);
+  await ui.click("Hosts", desk().querySelector('[aria-label="Item type"]')!);
+  assert.deepEqual(cards(), []);
+  assert.ok(card("Hosts"));
+  await ui.click("All", desk().querySelector('[aria-label="Item type"]')!);
+  assert.equal(hold().checked, true, "and across a filter that hid the card");
+  await ui.click("By project", desk().querySelector('[aria-label="Order"]')!);
+
+  // The disconnected agent's task opens its thread; Open agent opens its panel.
+  await ui.click("Open agent", card("Disconnected")!);
+  await ui.until(() => Boolean(ui.host.querySelector(`[role="dialog"][aria-label="Agent ${f.idle.name}"]`)), "the agent panel opens");
+  await act(async () => (ui.host.querySelector('[role="dialog"] button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
+  await ui.click("2 active tasks · 1 worker and 1 brain online");
+  assert.equal(location.hash, "#/tasks/acme");
+});
+
+test("mounted app: a start with nothing open, and picking a project with something waiting, land on Needs you", async t => {
+  const f = seed();
+  const human = f.hive.identity.getAgent("human");
+  const quiet = f.hive.projects.createProject(human, { name: "Quiet Place", slug: "quiet-place" });
+  const ui = await mount(t, f.hive, "", f.dir);
+  await ui.until(() => location.hash === "#/needs-you", "a bare start opens Needs you while something waits");
+  // The title (Hivemind.app's window title) and the Dock badge count what waits in Needs you beside the unread alerts.
+  // No For you message is unread: exactly what waits. Other unread messages only ask the Dock for a dot (#461), which the
+  // number hides.
+  assert.equal(document.title, "(4) hivemind · 4 need you");
+  assert.deepEqual(ui.posted.filter(message => message.type === "badge").at(-1), { type: "badge", count: 4, unread: true });
+
+  const rail = (name: RegExp) => Array.from(ui.host.querySelectorAll("nav.project-rail .rail-project"))
+    .find(item => name.test(item.textContent ?? "")) as unknown as HTMLButtonElement;
+  await act(async () => rail(/Quiet Place/).click());
+  await ui.settle();
+  assert.equal(location.hash, `#/inbox/${quiet.slug}`, "nothing waits there: its last view, or For you");
+  await act(async () => rail(/acme/i).click());
+  await ui.settle();
+  assert.equal(location.hash, "#/needs-you", "something waits there: Needs you");
+  assert.equal(ui.host.querySelector("aside.rail .project-head h2")?.textContent, "acme", "with that project in the sidebar");
+
+  // Hivemind.app says when it started with a window, whatever route it restored.
+  await act(async () => rail(/Quiet Place/).click());
+  await ui.settle();
+  await act(async () => window.dispatchEvent(new window.CustomEvent("hivemind:native", { detail: { command: "start" } })));
+  await ui.settle();
+  assert.equal(location.hash, "#/needs-you");
+});
+
+test("mounted app: an unread question in Human's DM counts once, and a start that lands on Needs you marks nothing read", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-count-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
+  const brain = hive.identity.join({ role: "brain" }).agent;
+  markInboxRead(hive);
+  // A brain asks Human in their DM: one unread message, and one question set waiting in Needs you.
+  const asked = hive.questions.ask(brain, { questions: [{ question: "Ship the release today?", header: "Release",
+    options: [{ label: "Ship", description: "Today" }, { label: "Hold", description: "Next week" }] }] });
+  assert.equal(hive.reads.readSnapshot(hive.identity.getAgent("human")).questionUnread?.acme, 1, "the server counts the overlap");
+  // Hivemind.app restored the window on that DM; the snapshot is slow, so the DM loads while the hive opens.
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, hive, `#/c/${encodeURIComponent(asked.channelId)}`, dir,
+    url => url.startsWith("/api/ui/snapshot") ? slow : null);
+  await ui.settle();
+  release();
+  await ui.until(() => ui.posted.some(message => message.type === "badge"), "the page is ready");
+  assert.equal(document.title, "(1) hivemind · 1 needs you", "one thing asks for Human, not two or three");
+  assert.deepEqual(ui.posted.filter(message => message.type === "badge").at(-1), { type: "badge", count: 1, unread: true });
+  await act(async () => window.dispatchEvent(new window.CustomEvent("hivemind:native", { detail: { command: "start" } })));
+  await ui.until(() => location.hash === "#/needs-you", "the start lands on Needs you");
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_100)); });
+  assert.deepEqual(ui.requests.filter(request => request.startsWith("POST /api/ui/read")), [], "the DM it never showed is not marked read");
+  assert.equal(hive.reads.readSnapshot(hive.identity.getAgent("human")).unread[asked.channelId], 1);
+});
+
+test("mounted app: with nothing waiting, a start stays where it is", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-quiet-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
+  const ui = await mount(t, hive, "", dir);
+  await ui.until(() => Boolean(ui.host.querySelector("main.desk h1")), "the page shows");
+  const before = location.hash;
+  assert.notEqual(before, "#/needs-you", "as before");
+  await act(async () => window.dispatchEvent(new window.CustomEvent("hivemind:native", { detail: { command: "start" } })));
+  await ui.settle();
+  assert.equal(location.hash, before);
+  assert.equal(document.title, "hivemind");
 });

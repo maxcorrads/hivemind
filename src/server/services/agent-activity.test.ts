@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
+import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_ACTIVE_PUBLISH_MS, ACTIVITY_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
 import type { RecordAgentLifecycleEvent } from './agent-lifecycle-log.ts';
 import type { Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
@@ -85,6 +85,59 @@ test("#258: continuing heartbeats cannot mask a stopped wait with queued mail", 
   assert.ok(f.published.length >= 3, "transitions are published as agent events");
   f.activity.waitStarted(f.agent.id, "session-1", queuedAt + ACTIVITY_STALL_MS + 60_001);
   assert.equal(f.activity.forAgent(f.agent, 1, queuedAt + ACTIVITY_STALL_MS + 60_001).state, "ready");
+});
+
+test("the last action is part of the projection and is published at most once a period, besides state changes", () => {
+  const f = fixture();
+  assert.equal(f.activity.forAgent(f.agent, 0, START).lastActiveAt, undefined, "none seen yet");
+  f.activity.action(f.agent.id, START + 1);
+  assert.equal(f.activity.forAgent(f.agent, 0, START + 1).lastActiveAt, START + 1);
+  const published = f.published.length;
+  assert.ok(published >= 1, "the first action is news");
+  f.activity.action(f.agent.id, START + 2);
+  f.activity.action(f.agent.id, START + ACTIVITY_ACTIVE_PUBLISH_MS);
+  assert.equal(f.published.length, published, "actions within a period publish nothing more");
+  assert.equal(f.activity.forAgent(f.agent, 0, START + ACTIVITY_ACTIVE_PUBLISH_MS).lastActiveAt, START + ACTIVITY_ACTIVE_PUBLISH_MS,
+    "but the projection has the latest");
+  f.activity.action(f.agent.id, START + 2 * ACTIVITY_ACTIVE_PUBLISH_MS);
+  assert.equal(f.published.length, published + 1, "a period after the last one, the action is news again");
+  // A wait that returns mail is an action too; an idle one is not.
+  const at = START + 3 * ACTIVITY_ACTIVE_PUBLISH_MS;
+  const idle = f.activity.waitStarted(f.agent.id, "session-1", at);
+  f.activity.waitEnded(f.agent.id, idle, "idle", at + 1);
+  assert.equal(f.activity.forAgent(f.agent, 0, at + 1).lastActiveAt, START + 2 * ACTIVITY_ACTIVE_PUBLISH_MS);
+  const mail = f.activity.waitStarted(f.agent.id, "session-1", at + 2);
+  f.activity.waitEnded(f.agent.id, mail, "mail", at + 3);
+  assert.equal(f.activity.forAgent(f.agent, 0, at + 3).lastActiveAt, at + 3);
+  // A new server has seen nothing.
+  assert.equal(f.make().forAgent(f.agent, 0, at + 4).lastActiveAt, undefined);
+});
+
+test("an agent acting more often than the period is still published once a period, and the sweep sends a burst's last action", () => {
+  const f = fixture();
+  const lastPublished = () => f.published.length;
+  f.activity.action(f.agent.id, START);
+  const first = lastPublished();
+  // An action every 30 seconds for three minutes: each period's first action after the last event goes out.
+  for (let at = START + 30_000; at <= START + 3 * ACTIVITY_ACTIVE_PUBLISH_MS; at += 30_000) {
+    f.heartbeat(at);
+    f.activity.action(f.agent.id, at);
+  }
+  assert.equal(lastPublished() - first, 3, "one event a period, however often it acts");
+  // A burst within one period, then quiet: the sweep publishes its last action once the period has passed, and only once.
+  const burst = START + 4 * ACTIVITY_ACTIVE_PUBLISH_MS;
+  f.heartbeat(burst);
+  f.activity.action(f.agent.id, burst);
+  f.activity.action(f.agent.id, burst + 10_000);
+  const afterBurst = lastPublished();
+  f.activity.sweep(burst + 20_000);
+  assert.equal(lastPublished(), afterBurst, "not before the period");
+  f.heartbeat(burst + ACTIVITY_ACTIVE_PUBLISH_MS);
+  f.activity.sweep(burst + ACTIVITY_ACTIVE_PUBLISH_MS);
+  assert.equal(lastPublished(), afterBurst + 1);
+  assert.equal(f.activity.forAgent(f.agent, 0, burst + ACTIVITY_ACTIVE_PUBLISH_MS).lastActiveAt, burst + 10_000);
+  f.activity.sweep(burst + 3 * ACTIVITY_ACTIVE_PUBLISH_MS);
+  assert.ok(lastPublished() <= afterBurst + 2, "nothing new to say: at most the state change to offline");
 });
 
 test("wait completion distinguishes an idle poll from delivered work and fences older cleanup", () => {

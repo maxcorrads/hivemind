@@ -1,10 +1,11 @@
-import { useId, useRef, useState, type FormEvent } from "react";
+import { useId, type FormEvent } from "react";
 import { AUTHORIZATION_ACTION_LABELS, authorizationOutcome, type AuthorizationOutcome } from "../src/shared/authorization.ts";
 import { OTHER_LABEL, QUESTION_LIMITS, type QuestionAnswerView, type QuestionChoice, type QuestionSetView, type QuestionView } from "../src/shared/questions.ts";
 import type { AttachmentMeta, Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
 import { AttachmentStrip, FileSet, PendingFiles } from "./AttachmentStrip.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
+import { useStickyState } from "./sticky-state.tsx";
 
 /** What Human has picked for one question so far: option labels, and whether the free-text answer is on. */
 export type QuestionDraft = { selected: string[]; other: boolean; text: string };
@@ -75,7 +76,8 @@ function refusedState(failure: unknown): QuestionSetView | undefined {
  * "Other" with a text field for a written answer. Native controls, so the keyboard works as in any form: Tab moves
  * between questions, the arrow keys between the options of a single selection, Space ticks, Enter in a text field
  * submits. Submit sends every answer at once; from then on the card shows the choices, read-only. A set answered or
- * closed meanwhile shows the server's state with its reason.
+ * closed meanwhile shows the server's state with its reason. Inside a StickyScope (Needs you), the draft and a submit in
+ * flight are kept by the set's message, so the card mounted again (another order or filter) has them still.
  */
 export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upload }: {
   m: Message;
@@ -85,15 +87,16 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
   upload?: (file: File) => Promise<{ id: string }>;
 }) {
   // The answer this card just sent, or the state a refusal carried, until the stream delivers the updated message.
-  const [sent, setSent] = useState<QuestionSetView | null>(null);
+  const key = `question:${m.id}`;
+  const [sent, setSent] = useStickyState<QuestionSetView | null>(`${key}:sent`, null);
   const set = m.questionSet?.status === "open" && sent ? sent : m.questionSet!;
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => set.questions.map(() => EMPTY));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // Human's files for the answer. A file uploaded once keeps its id for a while, so a retried answer does not upload
-  // it again; a file removed from the answer leaves the cache with it.
-  const [files, setFiles] = useState<File[]>([]);
-  const uploaded = useRef(new Map<File, { id: string; at: number }>());
+  const [drafts, setDrafts] = useStickyState<QuestionDraft[]>(`${key}:drafts`, () => set.questions.map(() => EMPTY));
+  const [busy, setBusy] = useStickyState(`${key}:busy`, false);
+  const [error, setError] = useStickyState<string | null>(`${key}:error`, null);
+  // Human's files for the answer, kept with the draft. A file uploaded once keeps its id for a while, so a retried answer
+  // does not upload it again; a file removed from the answer leaves the cache with it.
+  const [files, setFiles] = useStickyState<File[]>(`${key}:files`, []);
+  const [uploaded] = useStickyState(`${key}:uploaded`, () => ({ current: new Map<File, { id: string; at: number }>() }));
   const changeFiles = (next: File[]) => {
     for (const file of uploaded.current.keys()) if (!next.includes(file)) uploaded.current.delete(file);
     setFiles(next);

@@ -145,8 +145,9 @@ shows them on its card. The same card shows in the conversation, in For you and 
 
 ## Answering
 
-The set shows as a card wherever the message shows: in the channel or thread, in **For you** and in
-[Needs you](needs-you.md). Hivemind Server.app raises a macOS notification for a new set, once, that says who asks and
+The set shows as a card in the channel or thread and in [Needs you](needs-you.md). **For you** lists an open set in
+one line ("Atlas asks you a question", "Forge asks for authorization") with **Answer in Needs you**; once it is
+answered or closed, For you shows its card with the answer, as the conversation does. Hivemind Server.app raises a macOS notification for a new set, once, that says who asks and
 the first question; clicking it opens Needs you. The page itself raises no notification for a set.
 
 - Each question is a group: a radio button per option when one may be chosen, a checkbox per option when several may.

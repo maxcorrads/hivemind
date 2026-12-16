@@ -9,7 +9,8 @@ type AgentIdentity = Pick<Agent, "name" | "project" | "removedAt" | "terminalSes
 type Roster = { agents: readonly AgentIdentity[] };
 export type AgentSessionState = "unknown" | "absent" | "running" | "ended" | "reconnecting";
 
-const STATE_LABEL: Record<TaskState, string> = {
+/** A task state as the roster and Needs you say it: "working" for accepted, "in review" for a submitted result. */
+export const STATE_LABEL: Record<TaskState, string> = {
   sent: "assigned", delivered: "assigned", accepted: "working", blocked: "blocked",
   result_submitted: "in review", changes_requested: "changes requested", rejected: "rejected",
   accepted_complete: "done", cancelled: "cancelled", paused: "paused",

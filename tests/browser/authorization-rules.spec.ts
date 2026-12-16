@@ -53,7 +53,7 @@ test("Human adds authorization rules from Project settings, saves them, and the 
   const state = await install(page);
   await page.goto("/#/c/room");
   await page.getByRole("button", { name: "Settings for Alpha" }).first().click();
-  await page.getByRole("button", { name: "Authorization rules…" }).click();
+  await page.getByRole("button", { name: /^Authorization rules/ }).click();
   const sheet = page.getByRole("dialog", { name: "Authorization rules for Alpha" });
   await expect(sheet).toContainText("Nothing is allowed by default");
   await expect(sheet).toContainText("No rules: agents ask you before they merge");

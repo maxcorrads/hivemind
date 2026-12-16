@@ -28,16 +28,17 @@ const view = (revision: string, withQuestion = true): NeedsYouView => ({
   settings: { disconnectedAfterMs: 6 * 3_600_000, stalledAfterMs: 10 * 60_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
-  projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0,
+  projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0, moreAuthorizations: 0,
     running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
-      objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true } },
+      objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true,
+      task: "Ship the settings page" } },
     items: [
       { kind: "blocked", id: "blocked:t1:4", since: now - 900_000, needed: "Which settings backend should I use?",
         task: { id: "t1", channelId: room.id, objective: "Ship the settings page", revision: 5 },
         worker: { id: forge.id, name: forge.name }, brain: { id: atlas.id, name: atlas.name } },
       ...(withQuestion ? [{ kind: "question" as const, id: "question:q1", since: question.createdAt, message: question }] : []),
       { kind: "disconnected", id: "disconnected:idle:1", since: now - 8 * 3_600_000, agent: idle,
-        session: { name: "hm-alpha-quill", host: null, createdAt: 1 } },
+        session: { name: "hm-alpha-quill", host: null, createdAt: 1 }, tasks: [], moreTasks: 0, queued: { atLeast: 0, exact: true } },
       { kind: "stalled", id: "stalled:atlas:1", since: now - 15 * 60_000, agent: atlas, queued: 2,
         session: { name: "hm-alpha-atlas", host: null, createdAt: 1 } }] }],
 });
@@ -86,19 +87,21 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(page).toHaveURL(/#\/needs-you$/);
   await expect(page.getByRole("heading", { level: 1, name: "Needs you" })).toBeVisible();
   await expect(page.getByRole("article", { name: /Blocked task: Ship the settings page/ })).toContainText("Forge needs: Which settings backend");
-  await expect(page.getByRole("article", { name: "Host Build Mac" })).toContainText("cannot be reached");
+  await expect(page.getByRole("listitem", { name: "Host Build Mac" })).toContainText("cannot be reached");
   await expect(page.getByRole("article", { name: "Disconnected: Quill" })).toContainText("hm-alpha-quill");
   await expect(page.locator(".needs-you-checkpoint")).toContainText("saved before the task was revised or reassigned");
   // In a browser there is no broker to vouch for the session, and no Hivemind Server to ask for a retry.
-  await expect(page.getByRole("article", { name: "Disconnected: Quill" }).getByRole("button", { name: "Stop…" })).toBeDisabled();
-  await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Retry" })).toHaveCount(0);
-  await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Show Hosts Log" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "Disconnected: Quill" }).getByRole("button", { name: "Stop session…" })).toBeDisabled();
+  await expect(page.getByRole("article", { name: "Hosts" }).getByRole("button", { name: "Retry" })).toHaveCount(0);
+  await expect(page.getByRole("article", { name: "Hosts" }).getByRole("button", { name: "Show Hosts Log" })).toHaveCount(0);
   // An agent that is not listening: its mail and session; Wake up, Resume and Open terminal need Hivemind.app's broker.
   const stalled = page.getByRole("article", { name: "Not listening: Atlas" });
   await expect(stalled).toContainText("2 messages queued for Atlas, and no wait in flight.");
   await expect(stalled).toContainText("Session hm-alpha-atlas");
-  for (const name of ["Wake up", "Resume…", "Open terminal"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
-  await expect(stalled.getByRole("button", { name: "Wake up", exact: true })).toHaveAttribute("title", "Wake up needs Hivemind.app");
+  for (const name of ["Wake up", "Resume…", "Open terminal", "Stop session…"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
+  // Why, in words under the buttons, not only in a tooltip.
+  await expect(stalled.locator(".agent-action-reasons")).toHaveText(
+    "Wake up, Open terminal, Resume, Stop session: only in Hivemind.app, which has the terminal broker.");
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -125,7 +128,7 @@ test("Needs you is reachable with no project, for a host problem", async ({ page
     mentions: [], mentionsHasMore: false, mentionCounts: {}, you: human, projects: [], agents: [human], channels: [], queued: {},
     needsYou: { count: 1, revision: "r.1" } } satisfies Snapshot));
   await page.goto("/#/needs-you");
-  await expect(page.getByRole("article", { name: "Host Build Mac" })).toContainText("cannot be reached");
+  await expect(page.getByRole("listitem", { name: "Host Build Mac" })).toContainText("cannot be reached");
   await expect(page.getByRole("button", { name: /Needs you/ })).toContainText("1");
   await expectNoAxeViolations(page, "needs you without projects");
 });

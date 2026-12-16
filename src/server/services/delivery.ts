@@ -97,8 +97,14 @@ export class DeliveryService {
    * the end, so mail behind others' chatter still makes a stall (ADDRESSED_SCAN_MAX).
    */
   queuedCount(agentId: string): number {
+    return this.queuedEstimate(agentId).atLeast;
+  }
+
+  /** One agent's current inbox estimate, exact or a lower bound (Needs you's Disconnected card), past the first scan window too. */
+  queuedEstimate(agentId: string): QueueEstimate {
     const agent = this.deps.identity.getAgent(agentId);
-    return agent.role === "brain" || agent.role === "worker" ? this.deps.inboxReader.estimate(agent, ADDRESSED_SCAN_MAX).atLeast : 0;
+    return agent.role === "brain" || agent.role === "worker"
+      ? this.deps.inboxReader.estimate(agent, ADDRESSED_SCAN_MAX) : { atLeast: 0, exact: true };
   }
 
   private emitQueued(agentId: string, estimate?: QueueEstimate) {

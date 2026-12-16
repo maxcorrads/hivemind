@@ -121,6 +121,8 @@ test("the revision moves, and a needs-you event goes out, only when what the vie
   assert.equal(blocked.count, 1);
   assert.deepEqual(f.events, [running, blocked]);
   assert.match(blocked.revision, /^[0-9a-f]{8}\.\d+$/);
+  // Each project's share of the count, by project id, so picking a project with something waiting opens Needs you.
+  assert.deepEqual([running.projects, blocked.projects], [{}, { [f.alpha.id]: 1 }]);
   assert.equal(f.view().revision, blocked.revision, "the view carries the revision of what it shows");
   // Every set that waits counts, also beyond the ones the view lists inline.
   assert.deepEqual(f.hive.needsYou.summary(), blocked);
@@ -141,7 +143,34 @@ test("an open session whose agent has been disconnected past the threshold is li
   if (item.kind !== "disconnected") return;
   assert.deepEqual([item.agent.id, item.session, item.since, item.id],
     [f.workerA.id, { name: "hm-alpha-forge", host: null, createdAt: 0 }, now - 7 * HOUR, `disconnected:${f.workerA.id}:${now - 7 * HOUR}`]);
+  assert.deepEqual([item.tasks, item.moreTasks, item.queued], [[], 0, { atLeast: 0, exact: true }], "nothing left behind");
   assert.equal(listed.settings.disconnectedAfterMs, DEFAULT_DISCONNECTED_AFTER_MS);
+
+  // The card names the open tasks the agent works on, newest first and at most three, and the mail queued for it.
+  const objectives = ["Fix the build", "Write the docs", "Ship the importer", "Tag the release"];
+  const tasks = objectives.map(objective => f.assign(f.brainA, f.workerA, objective));
+  f.hive.messages.postMessage(f.brainA, { channel: f.hive.channels.openDm(f.brainA, f.workerA.name).id, body: "Status?" });
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  const busy = f.group(f.view(now), "alpha").items.find(entry => entry.kind === "disconnected");
+  assert.ok(busy?.kind === "disconnected");
+  assert.equal(busy.tasks.length, 3);
+  assert.deepEqual(new Set(busy.tasks.map(task => task.objective)).size, 3);
+  assert.ok(busy.tasks.every(task => objectives.includes(task.objective) && task.state === "sent" && task.as === "worker" &&
+    tasks.some(entry => entry.id === task.id && entry.channelId === task.channelId)));
+  assert.equal(busy.moreTasks, 1);
+  assert.ok(busy.queued.atLeast >= 1, "the brain's message waits for it");
+  // A disconnected brain leaves the work it delegated and reviews: the same tasks, as their assigner.
+  updateRows(f.hive, "agents", { terminal_session: "hm-alpha-lead" }, { id: f.brainA.id });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 },
+    { name: "hm-alpha-lead", project: "alpha", agent: f.brainA.name, createdAt: 0 }] });
+  f.lastSeen(f.brainA, now - 7 * HOUR);
+  const lead = f.group(f.view(now), "alpha").items.find(entry => entry.kind === "disconnected" && entry.agent.id === f.brainA.id);
+  assert.ok(lead?.kind === "disconnected", "the brain is listed with its session");
+  assert.deepEqual([lead.tasks.length, lead.moreTasks, lead.tasks.every(task => task.as === "assigner")], [3, 1, true]);
+  updateRows(f.hive, "agents", { terminal_session: null, last_seen_at: now, online: 1 }, { id: f.brainA.id });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  for (const task of tasks) f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(f.human, task.id).revision, action: { type: "cancel", reason: "Not needed" } });
 
   // Under the threshold, or with the session gone, nothing is listed.
   f.lastSeen(f.workerA, now - 5 * HOUR);
@@ -241,8 +270,9 @@ test("the newest checkpoint names the worker that saved it and is marked stale a
   f.hive.tasks.event(f.brainA, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
     action: { type: "revise", reason: "Reassigned", worker: next.name, contract: contract("Handle the revised input format") } });
   const stale = f.group(f.view(), "alpha").running.checkpoint!;
-  assert.deepEqual([stale.workerName, stale.objective, stale.nextAction, stale.stale],
-    [f.workerA.name, "Finish the parser", "Parse the header", true], "the old worker's checkpoint, for its old objective");
+  assert.deepEqual([stale.workerName, stale.objective, stale.nextAction, stale.stale, stale.task],
+    [f.workerA.name, "Finish the parser", "Parse the header", true, "Handle the revised input format"],
+    "the old worker's checkpoint, for its old objective, tied to the task as it is now");
   f.event(next, task, { type: "accept" });
   f.event(next, task, { type: "checkpoint", checkpoint: checkpoint("Inspect revised inputs") });
   const fresh = f.group(f.view(), "alpha").running.checkpoint!;
@@ -347,6 +377,13 @@ test("notices are bounded, oldest dropped first, cover every open question set, 
   assert.equal(view.count, 120);
   assert.equal(f.group(view, "beta").items.length, NEEDS_YOU_QUESTION_LIMIT, "the oldest of the project inline");
   assert.equal(f.group(view, "beta").moreQuestions, 120 - NEEDS_YOU_QUESTION_LIMIT);
+  assert.equal(f.group(view, "beta").moreAuthorizations, 0);
+  // An authorization request among the unlisted sets is counted by its kind, so the view can offer its chip.
+  const unlisted = f.hive.questions.open(f.human, { projectId: f.beta.id, afterSeq: 0, limit: 100 }).items.at(-1)!.message;
+  updateRows(f.hive, "question_sets", { authorization: JSON.stringify({ action: "merge_pull_request", request: "Merge #12" }) },
+    { message_id: unlisted.id });
+  assert.deepEqual([f.group(f.view(), "beta").moreQuestions, f.group(f.view(), "beta").moreAuthorizations],
+    [120 - NEEDS_YOU_QUESTION_LIMIT, 1]);
   const before = f.hive.needsYou.notices();
   assert.equal(before.notices.length, NEEDS_YOU_NOTICE_LIMIT);
   assert.equal(before.active.length, 120, "every open set by id");
@@ -385,7 +422,7 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
   const snapshot = await request("GET", "/api/ui/snapshot");
-  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision });
+  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, projects: { [f.alpha.id]: 1 } });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
   assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: DEFAULT_STALLED_AFTER_MS }]);
   const stalled = await request("PUT", "/api/ui/needs-you/settings", { stalledAfterMs: 30 * MINUTE });

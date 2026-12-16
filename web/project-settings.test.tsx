@@ -14,7 +14,7 @@ import type { Project } from "../src/shared/types.ts";
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = await import("react-dom/client");
-const { ProjectSettingsSheet } = await import("./ProjectSheets.tsx");
+const { ProjectSettingsSheet, rulesSummary, templatesSummary } = await import("./ProjectSheets.tsx");
 const { useProjectSheets } = await import("./use-sheets.ts");
 after(() => window.happyDOM.close());
 
@@ -24,7 +24,7 @@ function Harness({ project, onClosed, onError }: { project: Project; onClosed: (
   useEffect(() => form.editProject(project), []);
   useEffect(() => { if (form.editingProject === null) onClosed(); }, [form.editingProject]);
   return form.editingProject
-    ? <ProjectSettingsSheet form={form} project={form.editingProject} agents={[]} onWorkerTemplates={() => {}} onAuthorizationRules={() => {}}
+    ? <ProjectSettingsSheet form={form} project={form.editingProject} projectId={project.id} name={project.name} agents={[]} onWorkerTemplates={() => {}} onAuthorizationRules={() => {}}
       refreshSnap={async () => {}} setErr={onError} />
     : null;
 }
@@ -115,4 +115,37 @@ test("a save that leaves the maximum alone sends none, and a stale sheet cannot 
   assert.deepEqual([bodies.at(-1)!.maxPermissionProfile, bodies.at(-1)!.expectedMaxPermissionProfile], ["development", "full"]);
   assert.match(f.errors().at(-1)!, /The permission maximum was changed elsewhere; open Project settings again/);
   assert.equal(f.hive.projects.listProjects()[0]!.maxPermissionProfile, "read-only", "the lowered maximum stays");
+});
+
+test("the sheet is headed with the project's name, and What agents may do sums up its rules and templates", async t => {
+  const f = await fixture(t);
+  const human = f.hive.identity.getAgent("human");
+  const project = f.hive.projects.listProjects()[0]!;
+  const heading = () => document.querySelector("form.sheet h2")!.textContent;
+  const summaries = () => Array.from(document.querySelectorAll("section.settings-section button.settings-summary"))
+    .map(button => button.textContent);
+  await f.open();
+  assert.equal(heading(), `${project.name} · Settings`);
+  assert.equal(document.querySelector("section.settings-section h3")!.textContent, "What agents may do");
+  assert.deepEqual(summaries(), ["Authorization rulesNo rules: agents ask you first", "Worker templatesNone"]);
+
+  f.hive.authorization.update(human, project.id, { expectedRevision: 0, rules: [
+    { action: "deploy_non_production", decision: "allow" }, { action: "custom", decision: "ask", text: "Touch the production database" },
+    { action: "push_branch", decision: "allow" }] });
+  const spec = { label: "Codex senior", description: "Backend work.", software: "codex", model: "", effort: "", extraFlags: "",
+    environment: {}, secretNames: [], seniority: "senior" as const, focus: "backend", maxConcurrent: 2, enabled: true };
+  f.hive.workerTemplates.create(human, project.id, { slug: "codex-senior", spec: { ...spec, permissionProfile: "development" } });
+  f.hive.workerTemplates.create(human, project.id, { slug: "codex-free", spec: { ...spec, label: "Codex free", permissionProfile: "unmanaged" } });
+  f.hive.workerTemplates.create(human, project.id, { slug: "codex-read", spec: { ...spec, label: "Codex read", permissionProfile: "read-only" } });
+  await f.open();
+  assert.deepEqual(summaries(), ["Authorization rules3 rules", "Worker templates3, 1 Unmanaged"]);
+});
+
+test("each summary says only what it read: a failed or pending read never shows a count, and one failing leaves the other", () => {
+  assert.equal(rulesSummary({ state: "loading" }), "…");
+  assert.equal(rulesSummary({ state: "failed" }), "could not be loaded", "not 'No rules: agents ask you first'");
+  assert.equal(rulesSummary({ state: "ready", value: 0 }), "No rules: agents ask you first");
+  assert.equal(rulesSummary({ state: "ready", value: 1 }), "1 rule");
+  assert.equal(templatesSummary({ state: "failed" }), "could not be loaded");
+  assert.equal(templatesSummary({ state: "ready", value: { templates: 2, unmanaged: 0 } }), "2");
 });

@@ -3,8 +3,9 @@ import { validated } from "../../shared/api-contract.ts";
 import type { HostProblemKind } from "../../shared/hosts.ts";
 import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
-  DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT,
-  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouDisconnected, type NeedsYouHost,
+  DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_AGENT_TASK_LIMIT,
+  NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouAgentTask,
+  type NeedsYouDisconnected, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type ReportedSession,
 } from "../../shared/needs-you.ts";
@@ -13,6 +14,7 @@ import { HiveError, type Agent } from "../../shared/types.ts";
 import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
 import type { AgentActivityService } from "./agent-activity.ts";
+import type { DeliveryService } from "./delivery.ts";
 import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
 import type { QuestionService } from "./questions.ts";
 
@@ -24,12 +26,19 @@ export type NeedsYouDeps = Core & {
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
   /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
   readonly activity: Pick<AgentActivityService, "stall">;
+  /** The mail queued for a disconnected agent, on its card, as exactly as the inbox can count it. */
+  readonly delivery: Pick<DeliveryService, "queuedEstimate">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
 type QuestionDigest = ReturnType<QuestionService["openDigest"]>[number];
 /** The view, plus every open question set in brief: notices and the revision follow all of them, not only those listed. */
 type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
+/**
+ * Each agent's open tasks, most recently updated first: those it works on (`as: "worker"`) and, for a brain, those it
+ * delegated, whose results it reviews (`as: "assigner"`).
+ */
+type TasksByWorker = Map<string, Array<NeedsYouAgentTask & { updatedAt: number }>>;
 /** The broker's sessions as Needs you matches them to agents, once Server.app has reported them. */
 type SessionMatch = { sessions: ReportedSession[]; claims: Map<string, ReportedSession | undefined>; claimed: Set<string>;
   labels: Map<string, string> };
@@ -146,7 +155,12 @@ export class NeedsYouService {
       const changed = this.signature !== null;
       this.signature = signature;
       this.generation++;
-      this.last = { count: computed.count, revision: `${this.series}.${this.generation}` };
+      const projects: Record<string, number> = {};
+      for (const group of computed.projects) {
+        const waiting = group.items.length + group.moreQuestions;
+        if (waiting > 0) projects[group.project.id] = waiting;
+      }
+      this.last = { count: computed.count, revision: `${this.series}.${this.generation}`, projects };
       if (changed) this.deps.bus.emit("needs-you", this.last);
     }
     return this.last;
@@ -161,8 +175,9 @@ export class NeedsYouService {
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
         running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null }, items: [], moreQuestions: 0,
+        moreAuthorizations: 0,
       }]));
-      this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
+      const byWorker = this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
       for (const agent of agents) {
         const running = agent.projectId ? groups.get(agent.projectId)?.running : undefined;
         if (!running || !agent.online || agent.removedAt !== undefined || agent.archivedAt !== undefined || agent.pending) continue;
@@ -176,7 +191,7 @@ export class NeedsYouService {
       this.questions(human, groups, digest);
       const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
       const match = this.matchSessions(live);
-      this.disconnected(live, groups, settings, at, match);
+      this.disconnected(live, groups, settings, at, match, byWorker);
       this.stalled(live, groups, settings, at, match);
       const hosts = this.hostProblems(at);
       const list = [...groups.values()];
@@ -191,24 +206,34 @@ export class NeedsYouService {
    * checkpoint is shown with the worker that saved it and the objective it was saved for, never the task's current
    * ones: after a reassignment or revision the old checkpoint stays, marked stale (checkpointFreshness).
    */
-  private tasks(groups: Map<string, NeedsYouProject>, names: Map<string, string>, at: number): void {
+  private tasks(groups: Map<string, NeedsYouProject>, names: Map<string, string>, at: number): TasksByWorker {
     const rows = this.db.prepare(`SELECT t.id, t.channel_id, c.project_id, t.snapshot,
         CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_object('at', m.created_at, 'envelope', json(e.envelope))
           FROM task_events e JOIN messages m ON m.id = e.message_id
           WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block' ORDER BY e.rowid DESC LIMIT 1) END AS block
       FROM task_records t JOIN channels c ON c.id = t.channel_id
       WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).all() as OpenTaskRow[];
+    const byWorker: TasksByWorker = new Map();
     for (const row of rows) {
       const group = groups.get(row.project_id);
       if (!group) continue;
       const task = JSON.parse(row.snapshot) as TaskSnapshot, running = group.running;
+      const entry = { id: task.id, channelId: row.channel_id, objective: task.contract.objective, state: task.state, updatedAt: task.updatedAt };
+      const own = byWorker.get(task.workerId) ?? [];
+      own.push({ ...entry, as: "worker" });
+      byWorker.set(task.workerId, own);
+      if (task.assignerId !== task.workerId) {
+        const delegated = byWorker.get(task.assignerId) ?? [];
+        delegated.push({ ...entry, as: "assigner" });
+        byWorker.set(task.assignerId, delegated);
+      }
       if (task.state === "paused") running.paused++; else running.tasks++;
       const checkpoint = task.checkpoint;
       if (checkpoint && (!running.checkpoint || checkpoint.savedAt > running.checkpoint.savedAt)) {
         const workerName = checkpoint.workerId === task.workerId ? task.workerName : names.get(checkpoint.workerId) ?? "a former worker";
         running.checkpoint = { taskId: task.id, channelId: row.channel_id, workerName, objective: checkpoint.objective,
           nextAction: checkpoint.data.nextAction, savedAt: checkpoint.savedAt,
-          stale: checkpointFreshness(task, at).freshness !== "current" };
+          stale: checkpointFreshness(task, at).freshness !== "current", task: task.contract.objective };
       }
       if (task.state !== "blocked") continue;
       const block = row.block ? JSON.parse(row.block) as { at: number; envelope: TaskEnvelope } : null;
@@ -219,6 +244,8 @@ export class NeedsYouService {
         task: { id: task.id, channelId: row.channel_id, objective: task.contract.objective, revision: task.revision },
         worker: { id: task.workerId, name: task.workerName }, brain: { id: task.assignerId, name: task.assignerName }, needed });
     }
+    for (const own of byWorker.values()) own.sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    return byWorker;
   }
 
   /**
@@ -226,14 +253,22 @@ export class NeedsYouService {
    * count, and the view loads them on demand.
    */
   private questions(human: Agent, groups: Map<string, NeedsYouProject>, digest: QuestionDigest[]): void {
-    const counts = new Map<string, number>();
-    for (const set of digest) counts.set(set.projectId, (counts.get(set.projectId) ?? 0) + 1);
+    const counts = new Map<string, { all: number; authorizations: number }>();
+    for (const set of digest) {
+      const count = counts.get(set.projectId) ?? { all: 0, authorizations: 0 };
+      count.all++;
+      if (set.authorization) count.authorizations++;
+      counts.set(set.projectId, count);
+    }
     for (const [projectId, count] of counts) {
       const group = groups.get(projectId);
       if (!group) continue;
       const page = this.deps.questions.open(human, { projectId, limit: NEEDS_YOU_QUESTION_LIMIT }).items;
       for (const { message } of page) group.items.push({ kind: "question", id: `question:${message.id}`, since: message.createdAt, message });
-      group.moreQuestions = Math.max(0, count - page.length);
+      group.moreQuestions = Math.max(0, count.all - page.length);
+      // The unlisted sets by kind, so the view can offer the Authorizations chip for sets it has not loaded yet.
+      const listedAuthorizations = page.filter(({ message }) => message.questionSet?.authorization).length;
+      group.moreAuthorizations = Math.min(group.moreQuestions, Math.max(0, count.authorizations - listedAuthorizations));
     }
   }
 
@@ -242,10 +277,12 @@ export class NeedsYouService {
    * last join reported (agent.terminalSession), but only when the broker's own record agrees: the same project, no
    * other agent's name, created before the agent was last seen, and on one host only. Without a label, the only
    * unclaimed session launched for its project and name stands in for it, as in the Sessions sheet. A label the broker
-   * contradicts claims nothing, so it never hides the session from the agent it was launched for.
+   * contradicts claims nothing, so it never hides the session from the agent it was launched for. The card names the
+   * open tasks the agent works on, those a brain delegated and reviews, and the mail queued for it (as exactly as the
+   * inbox counts it), to decide whether to resume it.
    */
   private disconnected(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
-    match: SessionMatch | null): void {
+    match: SessionMatch | null, byWorker: TasksByWorker): void {
     if (!match) return;
     for (const agent of live) {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId ||
@@ -253,8 +290,11 @@ export class NeedsYouService {
       const group = groups.get(agent.projectId);
       const session = agentSession(agent, match);
       if (!group || !session) continue;
+      const own = byWorker.get(agent.id) ?? [];
       group.items.push({ kind: "disconnected", id: `disconnected:${agent.id}:${agent.lastSeenAt}`, since: agent.lastSeenAt, agent,
-        session: shownSession(session, match) });
+        session: shownSession(session, match),
+        tasks: own.slice(0, NEEDS_YOU_AGENT_TASK_LIMIT).map(({ updatedAt: _updatedAt, ...task }) => task),
+        moreTasks: Math.max(0, own.length - NEEDS_YOU_AGENT_TASK_LIMIT), queued: this.deps.delivery.queuedEstimate(agent.id) });
     }
   }
 

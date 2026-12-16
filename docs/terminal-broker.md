@@ -504,6 +504,12 @@ Brains, and workers with an open task, are selected; idle workers are offered
 unselected. A choice is about one lost session, by its name, host, creation and
 loss: a later session that reuses the name is offered afresh, with its own
 default.
+Each row also has the agent actions every view shares
+([Agent actions](needs-you.md#agent-actions)) that apply to a session that is
+gone: **Resume** resumes that employee alone, as Resume N agents does, and
+leaves the others offered; **Open agent** opens its panel above the offer. A
+line under the list says why Open terminal and Stop session are not offered:
+these sessions ended when Hivemind stopped.
 
 - **Resume N agents** resumes each selected employee where it ran, through the
   same path as **Resume same employees** ([Resuming conversations](#resuming-conversations)):

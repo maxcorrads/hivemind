@@ -122,9 +122,15 @@ Native parts of the app:
 - **`hivemind://needs-you`**: the only URL the app opens from outside, which
   Hivemind Server.app's notifications use. It shows Needs you in the frontmost
   window (or a new one); any other `hivemind://` URL is ignored.
-- **Dock badge**: shows the same For you count as the browser tab title, or a
-  dot when nothing is For you but an unmuted channel or a DM has unread
-  messages (see [Badges](unread-navigation.md#badges)).
+- **Dock badge**: shows the same count as the page title: the For you messages
+  plus what waits in [Needs you](needs-you.md#the-view), an unread question that
+  waits there counted once. When that count is zero, it shows a dot while an
+  unmuted channel or a DM has unread messages (see
+  [Badges](unread-navigation.md#badges)). The window title is the page's,
+  `(5) hivemind · 3 need you`.
+- **Start**: when the app starts, each window it opens or restores opens Needs you
+  while something waits there (the `start` command below); a route the app was
+  asked to open, such as a notification's, goes there instead.
 - **Window state**: macOS restores open windows when the app is reopened.
 
 The page and the app exchange a few small messages through a WebKit message
@@ -137,7 +143,8 @@ handler exists, so a normal browser behaves exactly as before. The contract is
   Only the main frame of the local server's origin is heard.
 - App → page: `window.dispatchEvent(new CustomEvent("hivemind:native", {detail:
   {command, hash?}}))` with `command` one of `jump`, `for-you`, `new-channel`,
-  `settings`, `toggle-theme` and `navigate` (with `hash`).
+  `settings`, `toggle-theme`, `navigate` (with `hash`) and `start` (sent once to
+  each window the app opens or restores as it starts).
 - Terminals: the `terminal-*` and `sessions-*` messages and the
   `hivemind:terminal` event are described in
   [Terminal broker](terminal-broker.md#bridge-hivemindapp--page). See

@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { hostIdSchema, type HostProblemKind } from "./hosts.ts";
 import { TERMINAL_SESSION_PATTERN } from "./terminal-session.ts";
-import type { Agent, Message } from "./types.ts";
+import type { TaskState } from "./tasks.ts";
+import type { Agent, Message, QueueEstimate } from "./types.ts";
 
 /**
  * Needs you (docs/needs-you.md): one view of what waits for Human, per project, with what is running there. The
@@ -87,7 +88,22 @@ export type NeedsYouDisconnected = {
   kind: "disconnected"; id: string; since: number;
   agent: Agent;
   session: { name: string; host: { id: string; label: string } | null; createdAt: number };
+  /**
+   * What the agent leaves behind, to decide whether to resume it: the open tasks it works on and, for a brain, those it
+   * delegated and reviews (most recently updated first, at most NEEDS_YOU_AGENT_TASK_LIMIT, with `moreTasks` the rest),
+   * and the mail queued for it: exact, or a lower bound when the inbox could not count it all.
+   */
+  tasks: NeedsYouAgentTask[];
+  moreTasks: number;
+  queued: QueueEstimate;
 };
+/**
+ * An open task of an agent a card names: enough to recognize it and open its thread, and the agent's part in it (`worker`:
+ * it does the task; `assigner`: it delegated it and reviews its result).
+ */
+export type NeedsYouAgentTask = { id: string; channelId: string; objective: string; state: TaskState; as?: "worker" | "assigner" };
+/** The most open tasks a Disconnected card lists by name; the rest are counted. */
+export const NEEDS_YOU_AGENT_TASK_LIMIT = 3;
 /**
  * An agent that is not listening: online, with mail queued and no wait in flight (its activity `stalled`), for longer
  * than the threshold. `since` is when the server saw it stop listening; `queued` how much mail waits for it. `session`
@@ -121,8 +137,8 @@ export type NeedsYouHost = {
 
 /**
  * What runs in a project now: open tasks, online agents and the newest saved checkpoint of an open task. The checkpoint
- * names the worker that saved it and the objective it was saved for; `stale` when the task was revised or reassigned
- * since (checkpointFreshness), so its next action may no longer hold.
+ * names the worker that saved it and the objective it was saved for, and `task` the task's objective now; `stale` when
+ * the task was revised or reassigned since (checkpointFreshness), so its next action may no longer hold.
  */
 export type NeedsYouRunning = {
   tasks: number;
@@ -132,6 +148,8 @@ export type NeedsYouRunning = {
   checkpoint: {
     taskId: string; channelId: string; workerName: string; objective: string; nextAction: string; savedAt: number;
     stale: boolean;
+    /** The task's objective now, which a revision may have changed since the checkpoint was saved. */
+    task: string;
   } | null;
 };
 
@@ -145,6 +163,8 @@ export type NeedsYouProject = {
    * loads them after the last listed set's seq (GET /api/ui/questions?project&afterSeq).
    */
   moreQuestions: number;
+  /** Of `moreQuestions`, the authorization requests: the view's Authorizations chip counts them before they are loaded. */
+  moreAuthorizations: number;
 };
 
 export type NeedsYouView = {
@@ -160,8 +180,11 @@ export type NeedsYouView = {
   at: number;
 };
 
-/** The sidebar's count, in the snapshot and in each `needs-you` event. */
-export type NeedsYouSummary = { count: number; revision: string };
+/**
+ * The sidebar's count, in the snapshot and in each `needs-you` event, with each project's share by project id (a project
+ * with nothing waiting is absent): picking a project with something waiting opens Needs you (docs/needs-you.md#the-view).
+ */
+export type NeedsYouSummary = { count: number; revision: string; projects?: Record<string, number> };
 
 /**
  * Of a snapshot's summary and a `needs-you` event received while that snapshot was being fetched, the current one: in

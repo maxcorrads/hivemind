@@ -52,15 +52,34 @@ public struct UIWindowState: Equatable, Sendable {
 
 /// Native → web commands wait here until the page has said `ready`, so a
 /// menu item or notification click during a load is delivered, not lost.
+///
+/// `start` (the app just started with this window) is the window's own, not
+/// the page's: it outlives a reload and the connect screen, so a server that
+/// is still starting does not lose it, and goes to the first page that is
+/// ready. A route asked for in the window (a notification, a URL) wins over
+/// it, whether it came before or after.
 public struct BridgeOutbox: Sendable {
   public private(set) var isReady = false
   private var queued: [BridgeCommand] = []
+  private var startPending = false
+  private var routeAsked = false
   static let capacity = 16
 
   public init() {}
 
   /// Commands to evaluate now: this one if the page is ready, else none.
   public mutating func send(_ command: BridgeCommand) -> [BridgeCommand] {
+    switch command {
+    case .start:
+      if routeAsked { return [] }
+      if isReady { return [command] }
+      startPending = true
+      return []
+    case .navigate:
+      routeRequested()
+    default:
+      break
+    }
     if isReady { return [command] }
     // Only the latest route matters; older ones would just flicker past.
     if case .navigate = command { queued.removeAll { if case .navigate = $0 { true } else { false } } }
@@ -69,16 +88,24 @@ public struct BridgeOutbox: Sendable {
     return []
   }
 
-  /// The page loaded web/native-bridge.ts and listens: flush.
+  /// The window was asked for a route it loads itself (not a queued
+  /// `navigate`): the app's `start` gives way to it.
+  public mutating func routeRequested() {
+    routeAsked = true
+    startPending = false
+  }
+
+  /// The page loaded web/native-bridge.ts and listens: flush, `start` first.
   public mutating func ready() -> [BridgeCommand] {
     isReady = true
-    defer { queued.removeAll() }
-    return queued
+    defer { queued.removeAll(); startPending = false }
+    return (startPending ? [.start] : []) + queued
   }
 
   /// A new document is loading; its listener is not there yet.
   public mutating func pageWillLoad() { isReady = false }
 
+  /// The connect screen: what the page was sent goes; a pending `start` stays for the page that follows.
   public mutating func discard() {
     isReady = false
     queued.removeAll()

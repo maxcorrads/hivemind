@@ -4,6 +4,7 @@ import type { FeedOptions, ReadState } from "../read-state.ts";
 import type { ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
+import { REACHABLE } from "./questions.ts";
 
 export type ReadServiceDeps = Core & {
   readonly readState: ReadState;
@@ -189,9 +190,12 @@ export class ReadService {
       const channels = this.deps.channels.listChannels(actor);
       const scope = this.unreadChannels(actor);
       const { unread, forYou } = this.deps.readState.tally(actor.id, scope.map((channel) => channel.id));
-      const page = this.deps.readState.page(actor.id, scope.filter((channel) => forYou[channel.id]).map((channel) => channel.id));
+      const withForYou = scope.filter((channel) => forYou[channel.id]).map((channel) => channel.id);
+      const page = this.deps.readState.page(actor.id, withForYou);
       const mentionCounts: Record<string, number> = Object.fromEntries(channels.map((channel) => [channel.project, 0]));
       for (const channel of scope) mentionCounts[channel.project] = (mentionCounts[channel.project] ?? 0) + (forYou[channel.id] ?? 0);
+      // An unread For you question set is in a channel that has For you messages, so only those are asked.
+      const open = actor.role === "human" && withForYou.length ? this.deps.readState.openQuestionCounts(actor.id, withForYou, REACHABLE) : {};
       return {
         ...this.deps.readState.stamp(),
         unread,
@@ -200,6 +204,7 @@ export class ReadService {
         mentions: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id),
         mentionsHasMore: page.hasMore,
         mentionCounts,
+        questionUnread: Object.fromEntries(channels.map((channel) => [channel.project, open[channel.projectId] ?? 0])),
       };
     });
   }

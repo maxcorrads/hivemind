@@ -81,7 +81,7 @@ function recorder() {
   const handlers: NativeCommandHandlers = {
     jump: () => calls.push("jump"), forYou: () => calls.push("for-you"), newChannel: () => calls.push("new-channel"),
     settings: () => calls.push("settings"), toggleTheme: () => calls.push("toggle-theme"),
-    navigate: sel => calls.push(`navigate ${JSON.stringify(sel)}`),
+    navigate: sel => calls.push(`navigate ${JSON.stringify(sel)}`), start: () => calls.push("start"),
   };
   return { calls, handlers };
 }
@@ -140,17 +140,17 @@ test("the badge is sent only when it changes, and retried after a refused post",
 
 test("every native command reaches its handler; malformed ones are ignored", () => {
   const { calls, handlers } = recorder();
-  for (const command of ["jump", "for-you", "new-channel", "settings", "toggle-theme"])
+  for (const command of ["jump", "for-you", "new-channel", "settings", "toggle-theme", "start"])
     assert.equal(runNativeCommand({ command }, handlers), true);
   assert.equal(runNativeCommand({ command: "navigate", hash: "#/inbox/acme/all" }, handlers), true);
-  assert.deepEqual(calls, ["jump", "for-you", "new-channel", "settings", "toggle-theme",
+  assert.deepEqual(calls, ["jump", "for-you", "new-channel", "settings", "toggle-theme", "start",
     `navigate ${JSON.stringify({ kind: "inbox", project: "acme", box: "all" })}`]);
 
   for (const detail of [null, "jump", {}, { command: "reload" }, { command: "navigate" }, { command: "navigate", hash: 7 },
     { command: "navigate", hash: "/c/general" }, { command: "navigate", hash: "#/" }, { command: "navigate", hash: "#/c/a b" },
     { command: "navigate", hash: "https://example.com/#/c/x" }, { command: "ready", platform: "ios" }])
     assert.equal(runNativeCommand(detail, handlers), false, JSON.stringify(detail));
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 7);
 });
 
 test("inside the app the page listens for commands, reports ready once it has a snapshot, and mirrors the badge", async () => {

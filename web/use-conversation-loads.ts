@@ -8,7 +8,7 @@ import type { ThreadPane } from "./use-thread-pane.ts";
  * (Re)loads the selected channel and thread whenever the selection or the
  * connection changes, and acknowledges only the panes React committed for it.
  */
-export function useConversationLoads({ selectedChannelId, threadId, missingChannel, query, hive, channel, thread, setErr }: {
+export function useConversationLoads({ selectedChannelId, threadId, missingChannel, query, hive, channel, thread, setErr, receipts = true }: {
   selectedChannelId: string | null;
   threadId: string | null;
   missingChannel: boolean;
@@ -17,6 +17,8 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   channel: ChannelPane;
   thread: ThreadPane;
   setErr: (error: string) => void;
+  /** False while nothing may be acknowledged yet: the start has not settled where it lands. */
+  receipts?: boolean;
 }) {
   const { channelReads, threadReads, reconnectTick } = hive;
   const { pane, setPane, channelLoad, channelJournal, channelRefreshIntent, loadChannel } = channel;
@@ -43,15 +45,16 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   }, [threadId, selectedChannelId, missingChannel, loadThread, reconnectTick]);
 
   // A read receipt is sent only after React committed a pane belonging to the
-  // current selection. HTTP GETs and obsolete panes cannot acknowledge content.
+  // current selection, and once the start has settled where it lands. HTTP GETs
+  // and obsolete panes cannot acknowledge content.
   useEffect(() => {
-    const valid = !isLiveSearchQuery(query) && !missingChannel && selectedChannelId && pane?.channel.id === selectedChannelId && pane.threadId === null;
+    const valid = receipts && !isLiveSearchQuery(query) && !missingChannel && selectedChannelId && pane?.channel.id === selectedChannelId && pane.threadId === null;
     channelReads.current?.update(valid ? { channelId: selectedChannelId, threadId: null } : null,
       valid ? pane.messages.filter((m) => m.authorId !== "human").map((m) => m.seq) : []);
-  }, [pane, selectedChannelId, missingChannel, query, reconnectTick]);
+  }, [pane, selectedChannelId, missingChannel, query, reconnectTick, receipts]);
   useEffect(() => {
-    const valid = !missingChannel && selectedChannelId && threadId && threadPane?.channel.id === selectedChannelId && threadPane.threadId === threadId;
+    const valid = receipts && !missingChannel && selectedChannelId && threadId && threadPane?.channel.id === selectedChannelId && threadPane.threadId === threadId;
     threadReads.current?.update(valid ? { channelId: selectedChannelId, threadId } : null,
       valid ? threadPane.messages.filter((m) => m.authorId !== "human").map((m) => m.seq) : []);
-  }, [threadPane, selectedChannelId, threadId, missingChannel, reconnectTick]);
+  }, [threadPane, selectedChannelId, threadId, missingChannel, reconnectTick, receipts]);
 }

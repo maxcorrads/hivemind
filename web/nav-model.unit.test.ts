@@ -3,8 +3,8 @@ import { test } from "node:test";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, Project } from "../src/shared/types.ts";
 import { noticeFor } from "./desktop-notifications.ts";
-import { agentStatusLine, attentionTotal, attentionUnread, channelMarks, documentTitle, projectAttention, projectInitials, projectLanding, projectTasks,
-  saveProjectView, saveTaskChannel, switcherItems } from "./nav-model.ts";
+import { agentStatusLine, attentionTotal, attentionUnread, channelMarks, dmPeerStatus, documentTitle, projectAttention, projectInitials,
+  projectLanding, projectTasks, saveProjectView, saveTaskChannel, switcherItems, unreadWaiting } from "./nav-model.ts";
 
 const project = (slug: string, name = slug): Project => ({ id: `p-${slug}`, slug, name, worktree: null, createdAt: 0 });
 const channel = (id: string, name: string, slug: string, type: Channel["type"] = "public", memberIds: string[] = []): Channel =>
@@ -20,6 +20,7 @@ const channels = [
 ];
 const snap = { projects, channels, archivedChannelIds: ["old"], agents: [agent("human", "human", null), agent("ada", "brain", "alpha"),
   agent("bo", "worker", "alpha"), agent("cy", "worker", "beta")],
+  // As the server counts them: For you (mentionCounts) holds the 3 unread messages of Human's DM with Ada and 1 mention.
   unread: { gen: 2, old: 9, "dm-ada": 3, "dm-agents": 5, release: 1 }, mentionCounts: { alpha: 4, beta: 0 } };
 
 test("project attention: a number for For you (Human DMs included, once), a dot for other unread messages", () => {
@@ -39,6 +40,14 @@ test("project attention: a number for For you (Human DMs included, once), a dot 
   assert.equal(documentTitle(0), "hivemind");
   assert.equal(documentTitle(4), "(4) hivemind");
   assert.equal(documentTitle(120), "(99+) hivemind");
+  // What waits in Needs you counts too, and is named.
+  assert.equal(documentTitle(2, 3), "(5) hivemind · 3 need you");
+  assert.equal(documentTitle(0, 1), "(1) hivemind · 1 needs you");
+  assert.equal(documentTitle(0, 0), "hivemind");
+  // An unread question set that waits in Needs you is counted there: the alerts leave it out.
+  assert.equal(unreadWaiting({ ...snap, questionUnread: { alpha: 1 } }), 1);
+  assert.equal(unreadWaiting({ ...snap, questionUnread: { alpha: 1 } }, "beta"), 0);
+  assert.equal(unreadWaiting(snap), 0, "an older server sends none");
 });
 
 test("a channel row is bold with a dot for unread messages, numbered for For you, and muted shows only the number", () => {
@@ -142,4 +151,28 @@ test("a project's Tasks entry opens the channel filter last shown there, per pro
   assert.deepEqual(projectLanding("alpha", { channels: [channel("ops", "ops", "beta")] }), { kind: "tasks", project: "alpha" },
     "a channel of another project never sends the project's tile elsewhere");
   assert.deepEqual(projectLanding("alpha", { channels: [] }), { kind: "tasks", project: "alpha" });
+});
+
+test("picking a project lands on Needs you while something of it waits there, else on For you", () => {
+  // No storage in this runner: no remembered view, so a project without anything waiting opens For you.
+  const needsYou = { count: 3, revision: "r.1", projects: { "p-beta": 2 } };
+  assert.deepEqual(projectLanding("beta", { channels, projects, needsYou }), { kind: "needs-you", project: null });
+  assert.deepEqual(projectLanding("alpha", { channels, projects, needsYou }), { kind: "inbox", project: "alpha" },
+    "what waits elsewhere (another project, a host) does not hold this one back");
+  assert.deepEqual(projectLanding("beta", { channels, projects, needsYou: { count: 0, revision: "r.2", projects: {} } }),
+    { kind: "inbox", project: "beta" });
+  assert.deepEqual(projectLanding("beta", { channels }), { kind: "inbox", project: "beta" }, "before the summary is known");
+});
+
+test("a DM's header says what its peer does and when it was last active, or when it was last seen", () => {
+  const now = 1_800_000_000_000;
+  const work: AgentWork = { assigned: 1, delegated: 0, toReview: 0,
+    task: { id: "t1", channelId: "c1", state: "accepted", objective: "Ship the settings page", needed: null } };
+  const forge = { ...agent("forge", "worker", "alpha"), activity: { state: "working" as const, since: now - 600_000, lastActiveAt: now - 4 * 60_000 } };
+  assert.equal(dmPeerStatus(forge, work, now), "working: Ship the settings page · active 4m ago");
+  assert.equal(dmPeerStatus({ ...forge, activity: { state: "ready", since: now } }, undefined, now), "ready",
+    "no action seen since the server started: no time to tell");
+  const away = { ...agent("quill", "worker", "alpha", false), lastSeenAt: now - 3 * 3_600_000 };
+  assert.equal(dmPeerStatus(away, undefined, now), "offline · last seen 3h ago");
+  assert.equal(dmPeerStatus({ ...away, removedAt: now }, undefined, now), "removed");
 });

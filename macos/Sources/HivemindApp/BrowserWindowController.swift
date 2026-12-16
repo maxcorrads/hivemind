@@ -366,9 +366,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     }
   }
 
+  /// The window opened at a route it was asked for (a notification): the app's `start` does not move it.
+  func keepRoute() {
+    outbox.routeRequested()
+  }
+
   func navigate(to hash: String) {
     guard let hash = BridgeCommand.validHash(hash) else { return }
     route = hash
+    // The route was asked for: the app's `start` no longer moves this window.
+    outbox.routeRequested()
     if outbox.isReady {
       send(.navigate(hash: hash))
     } else if endpoint != nil {

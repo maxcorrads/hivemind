@@ -780,6 +780,9 @@ public enum BridgeCommand: Equatable, Sendable {
   case toggleTheme
   /// Go to an in-app hash route ("#/…").
   case navigate(hash: String)
+  /// The app just started with this window, a restored one or its first (docs/needs-you.md#the-view): the page opens
+  /// Needs you when something waits there, and otherwise stays where it was. A route the app was asked to open follows.
+  case start
 
   public var name: String {
     switch self {
@@ -789,6 +792,7 @@ public enum BridgeCommand: Equatable, Sendable {
     case .settings: "settings"
     case .toggleTheme: "toggle-theme"
     case .navigate: "navigate"
+    case .start: "start"
     }
   }
 

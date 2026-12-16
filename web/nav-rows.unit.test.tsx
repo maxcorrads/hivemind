@@ -82,7 +82,7 @@ test("the project rail holds Help, Settings and the Human only when it is given 
   assert.match(bare, /class="rail-project active "[^>]*aria-current="page"[^>]*><span class="sr-only">Example Place<\/span>/);
   assert.doesNotMatch(bare, /rail-tools|tools-menu/);
   const settings = { theme: "light", onToggleTheme: noop, layout: "rail", onLayout: noop,
-    onLaunch: noop, onHelp: noop, notifications: { supported: false, enabled: false, blocked: false, toggle: async () => {} } } as unknown as SettingsMenuProps;
+    onHelp: noop, notifications: { supported: false, enabled: false, blocked: false, toggle: async () => {} } } as unknown as SettingsMenuProps;
   const full = renderToStaticMarkup(<ProjectRail snap={snap} selectedProject="example" onSelect={noop} onNewProject={noop} settings={settings} live />);
   assert.match(full, /class="rail-tools"><button type="button" class="icon-btn" title="How to join" aria-label="Help">/);
   assert.match(full, /class="tools-menu"/);
@@ -91,10 +91,21 @@ test("the project rail holds Help, Settings and the Human only when it is given 
 
 test("the settings menu shows the auto-archive toggle with its state once the snapshot knows it", () => {
   const base = { theme: "light", onToggleTheme: noop, layout: "rail", onLayout: noop,
-    onLaunch: noop, onHelp: noop, notifications: { supported: false, enabled: false, blocked: false, toggle: async () => {} } } as unknown as SettingsMenuProps;
+    onHelp: noop, notifications: { supported: false, enabled: false, blocked: false, toggle: async () => {} } } as unknown as SettingsMenuProps;
   assert.doesNotMatch(renderToStaticMarkup(<SettingsMenu {...base} />), /Auto-archive/);
   const on = renderToStaticMarkup(<SettingsMenu {...base} autoArchive={{ enabled: true, onToggle: noop }} />);
   assert.match(on, /aria-pressed="true"[^>]*>Auto-archive task channels: on</);
   const off = renderToStaticMarkup(<SettingsMenu {...base} autoArchive={{ enabled: false, onToggle: noop }} />);
   assert.match(off, /aria-pressed="false"[^>]*>Auto-archive task channels: off</);
+});
+
+test("the settings menu groups This device and Hive, and leaves Launch agent to the sidebar", () => {
+  const base = { theme: "light", onToggleTheme: noop, layout: "rail", onLayout: noop, onAccounts: noop,
+    onHelp: noop, notifications: { supported: false, enabled: false, blocked: false, toggle: async () => {} } } as unknown as SettingsMenuProps;
+  const html = renderToStaticMarkup(<SettingsMenu {...base} autoArchive={{ enabled: true, onToggle: noop }} />);
+  const sections = html.split('class="tool-section"').slice(1);
+  assert.equal(sections.length, 2);
+  assert.match(sections[0]!, /This device<\/span>.*Layout.*Dark theme/);
+  assert.match(sections[1]!, /Hive<\/span>.*Auto-archive task channels.*Accounts.*Help/);
+  assert.doesNotMatch(html, /Launch agent/);
 });

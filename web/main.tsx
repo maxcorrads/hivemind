@@ -12,6 +12,7 @@ import "./styles/terminal.css";
 import "./styles/task-views.css";
 import "./styles/needs-you.css";
 import "./styles/setup-flows.css";
+import "./styles/agent-actions.css";
 
 // Modals follow the on-screen keyboard (a touch keyboard shrinks only the visual viewport).
 trackVisualViewport();
