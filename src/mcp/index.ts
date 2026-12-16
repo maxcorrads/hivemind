@@ -26,6 +26,7 @@ import { subscriptionSchema } from '../shared/notifications.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { leanToolList } from "./lean-schema.ts";
+import { MCP_EXIT_GRACE_MS, watchClient, type ClientGoneReason } from "./client-watch.ts";
 import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, joinNext, type ToolName } from "./tool-text.ts";
@@ -64,6 +65,8 @@ export async function startMcp() {
   let sessionToken = process.env.HIVEMIND_TOKEN;
   const toolRole = configuredToolRole(process.env);
   let heartbeat: ReturnType<typeof setInterval> | undefined;
+  /** Set once the client is gone: nothing starts again while the process exits. */
+  let closing = false;
   
   function token(): string {
     if (!sessionToken) throw new Error("Join first with the join tool.");
@@ -71,7 +74,7 @@ export async function startMcp() {
   }
   
   function ensureHeartbeat() {
-    if (heartbeat) return;
+    if (heartbeat || closing) return;
     heartbeat = setInterval(() => {
       if (!sessionToken) return;
       agentRequest("POST", "/api/agent/ping", {}, sessionToken).catch(() => undefined);
@@ -115,7 +118,7 @@ export async function startMcp() {
   const cursorWaitView = (result: WaitResult) => ({ ...hookView(result), next: CURSOR_HOOK_NEXT });
   let idleServer: { close(): void } | undefined;
   const startIdleServer = () => {
-    if (idleServer || !sessionToken || !cursorHookMode()) return;
+    if (closing || idleServer || !sessionToken || !cursorHookMode()) return;
     try {
       idleServer = startCursorIdleServer(cursorIdleSocketPath(idleSession!), async (signal, maxMs) => {
         const deadline = AbortSignal.any([signal, AbortSignal.timeout(maxMs)]);
@@ -580,8 +583,22 @@ export async function startMcp() {
   if (toolRole === "brain") for (const tool of workerTools) tool.disable();
   if (toolRole === "worker") for (const tool of brainTools) tool.disable();
   if (sessionToken) ensureHeartbeat();
+  // Without a client nobody reads this agent's mail, so the process exits rather than keep it online (#439). Closing
+  // the server aborts every tool call in flight: a pending wait ends on the server now, so the agent stops looking
+  // ready, and with no more heartbeats the presence sweep marks it offline. The grace bounds whatever else is pending.
+  const close = (reason?: ClientGoneReason) => {
+    if (closing) return;
+    closing = true;
+    if (heartbeat) clearInterval(heartbeat);
+    idleServer?.close();
+    // Closing stdin is how a client normally ends its MCP server; the other reasons mean it died.
+    if (reason && reason !== "stdin-end" && reason !== "stdin-close") console.error(`hivemind: the MCP client is gone (${reason}); exiting`);
+    server.close().catch(() => undefined);
+    setTimeout(() => process.exit(0), MCP_EXIT_GRACE_MS).unref();
+  };
+  watchClient(close);
   const previousClose = server.server.onclose;
-  server.server.onclose = () => { if (heartbeat) clearInterval(heartbeat); idleServer?.close(); previousClose?.(); };
+  server.server.onclose = () => { previousClose?.(); close(); };
   const transport = new StdioServerTransport();
   // Every agent carries tools/list in its context: send its schemas without the keywords a model does not need.
   const send = transport.send.bind(transport);

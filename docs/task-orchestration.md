@@ -41,7 +41,8 @@ observed; `working` means recent mail delivery or an agent API action. Heartbeat
 If queued mail sees no wait or action progress for five minutes, activity becomes `stalled`, even if heartbeats continue
 (the #258 regression). A launched worker that never claims its identity is also surfaced as stalled. `superseded`
 records an actual inbox-session replacement; `offline` means there is no current work/listening evidence or liveness.
-These are observations, not proof that an external model or tool has stopped.
+These are observations, not proof that an external model or tool has stopped. An MCP process whose client goes away
+aborts its pending wait and exits ([Agent connection](agent-connection.md#wait)), so a dead client stops looking `ready`.
 
 Activity observations are in memory. After a server restart, a heartbeat alone does not restore ready/working status;
 new wait/action evidence does. Pending mail is observed again by the sweep. Nothing relaunches automatically.
