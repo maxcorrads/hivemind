@@ -128,8 +128,12 @@ export function App() {
   // A browser knows once the snapshot is in; Hivemind.app says `start` right after the page is ready, at its own start.
   const [native] = useState(() => inNativeApp());
   const [startSettled, setStartSettled] = useState(false);
+  // The channel whose messages are mounted but hidden behind its Terminal tab: they are not read while hidden.
+  const [hiddenMessages, setHiddenMessages] = useState<string | null>(null);
+  const onMessagesShown = useCallback((channelId: string, shown: boolean) =>
+    setHiddenMessages(current => shown ? (current === channelId ? null : current) : channelId), []);
   useConversationLoads({ selectedChannelId, threadId, missingChannel, query: search.query, hive,
-    channel: channelPane, thread: threadState, setErr, receipts: startSettled });
+    channel: channelPane, thread: threadState, setErr, receipts: startSettled, channelShown: hiddenMessages !== selectedChannelId });
   const [theme, setTheme] = useTheme();
   const { layout, setLayout, unified } = useLayout();
   const { stickBottom, threadOpenAnchor } = useThreadScrollAnchor({ channelStream: channelPane.channelStream,
@@ -449,7 +453,7 @@ export function App() {
               if (!hive.acceptRead(next, ticket)) hive.readRefresh.current?.request();
               return next.firstUnreadSeq;
             }}
-            onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} />
+            onBack={() => go(channelBack(activeChannel, lastList.current, selectedProject))} onMessagesShown={onMessagesShown} />
         )}
         {err && (
           <div className="err with-actions" role="alert">

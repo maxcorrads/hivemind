@@ -34,7 +34,7 @@ export type ChannelTab = "messages" | "terminal";
  */
 export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, agentWork = {}, channel, threadPaneId, stickBottom,
   threadOpenAnchor, unreadTarget, go, onReopenThread, channelTick, settledTick = 0, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr,
-  onBack }: {
+  onBack, onMessagesShown }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
   unreadTarget?: UnreadTarget | null;
@@ -68,6 +68,8 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   setErr: (error: string) => void;
   /** Phones only: leaves the full-screen channel for the list it was opened from. */
   onBack: () => void;
+  /** Whether this channel's messages are on screen (not behind the Terminal tab): only then are they read. */
+  onMessagesShown?: (channelId: string, shown: boolean) => void;
 }) {
   const { pane, setPane, channelStream, channelJournal, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
@@ -140,6 +142,14 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     ? peerRuntime.sessionName : null;
   const tab = requested === "terminal" && !terminalSession ? "messages" : requested;
   const work = useChannelWork(dm ? activeChannel : undefined, channelTick);
+  const messagesShownRef = useRef(onMessagesShown);
+  messagesShownRef.current = onMessagesShown;
+  const messagesShown = tab === "messages";
+  useEffect(() => {
+    messagesShownRef.current?.(channelId, messagesShown);
+    // Leaving the channel leaves nothing hidden behind.
+    return () => messagesShownRef.current?.(channelId, true);
+  }, [channelId, messagesShown]);
   // The hidden stream loses its scroll position; coming back to a live pane lands on its newest message.
   useLayoutEffect(() => {
     const stream = channelStream.current;
