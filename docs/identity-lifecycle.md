@@ -63,7 +63,10 @@ Human's overrides. An edit sends a control message asking the agent to reread `w
 editor must reload before another save.
 
 The panel combines identity, current template settings when available, current work/checkpoint, inbox, API response bytes,
-native terminal evidence and lifecycle history. Current template settings are labelled separately from the running process;
+native terminal evidence and lifecycle history. In the apps its Overview also shows the agent's CLI conversation and the
+size of its transcript file (`Conversation: <id> · 11.8 MB · claude2`), read where the conversation lives, on this Mac
+or on a remote host. It is information only: nothing warns or acts on a size. See
+[Conversation size](terminal-broker.md#conversation-size). Current template settings are labelled separately from the running process;
 they may have changed since launch. A deleted template retains only its saved label. Fixed agents have no persisted software/model profile: Resume asks
 Human to choose the launch settings. Stop is an explicit native broker action, available only for a verified running
 session. A missing broker connection means unknown, not stopped. Resume/Stop do not change an identity's role or

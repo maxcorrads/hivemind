@@ -5,8 +5,9 @@ import type { CliConversation } from "../shared/cli-conversations.ts";
 
 /**
  * The last conversation each agent had in its CLI, read from the CLIs' own local transcripts, so Resume same employees
- * can continue it (docs/terminal-broker.md#resuming-conversations). Only the session ID, its folder, its CLI home and
- * the agent name of its launch prompt are read; nothing else of a transcript leaves this module.
+ * can continue it (docs/terminal-broker.md#resuming-conversations) and the agent panel can show its size
+ * (docs/terminal-broker.md#conversation-size). Only the session ID, its folder, its CLI home, the agent name of its
+ * launch prompt and the file's size are read; nothing else of a transcript leaves this module.
  */
 type Found = CliConversation & { name: string };
 
@@ -46,10 +47,11 @@ async function entries(dir: string): Promise<string[]> {
   try { return await readdir(dir); } catch { return []; }
 }
 
-async function recent(file: string, since: number): Promise<number | null> {
+/** When `file` was last written and how large it is, or null when it is no file or older than `since`. */
+async function recent(file: string, since: number): Promise<{ at: number; size: number } | null> {
   try {
     const info = await stat(file);
-    return info.isFile() && info.mtimeMs >= since ? info.mtimeMs : null;
+    return info.isFile() && info.mtimeMs >= since ? { at: info.mtimeMs, size: info.size } : null;
   } catch { return null; }
 }
 
@@ -66,13 +68,13 @@ async function claude(home: string, since: number): Promise<Found[]> {
     for (const project of await entries(projects)) {
       for (const file of (await entries(path.join(projects, project))).filter((name) => name.endsWith(".jsonl"))) {
         const full = path.join(projects, project, file);
-        const at = await recent(full, since);
-        if (at === null) continue;
+        const written = await recent(full, since);
+        if (written === null) continue;
         const text = await head(full, HEAD_BYTES).catch(() => "");
         const name = identity(text);
         if (!name) continue;
         const cwd = /"cwd"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(text)?.[1] ?? null;
-        found.push({ cli: "claude", software, id: file.slice(0, -".jsonl".length), cwd, at, name });
+        found.push({ cli: "claude", software, id: file.slice(0, -".jsonl".length), cwd, ...written, name });
       }
     }
   }
@@ -99,8 +101,8 @@ async function codex(home: string, since: number): Promise<Found[]> {
       const real = await realpath(file).catch(() => file);
       if (seen.has(real)) continue;
       seen.add(real);
-      const at = await recent(file, since);
-      if (at === null) continue;
+      const written = await recent(file, since);
+      if (written === null) continue;
       const text = await head(file, HEAD_BYTES).catch(() => "");
       const name = identity(text);
       if (!name) continue;
@@ -115,7 +117,7 @@ async function codex(home: string, since: number): Promise<Found[]> {
         cwd = typeof meta.payload?.cwd === "string" ? meta.payload.cwd : null;
       } catch { /* not a session_meta line */ }
       id ??= /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/.exec(file)?.[1] ?? null;
-      if (id) found.push({ cli: "codex", software, id, cwd, at, name });
+      if (id) found.push({ cli: "codex", software, id, cwd, ...written, name });
     }
   }
   return found;
@@ -147,10 +149,11 @@ async function cursor(home: string, since: number): Promise<Found[]> {
   for (const workspace of await entries(chats)) {
     for (const chat of await entries(path.join(chats, workspace))) {
       const store = path.join(chats, workspace, chat, "store.db");
-      const at = await recent(store, since);
-      if (at === null || !/^[A-Za-z0-9-]{8,80}$/.test(chat)) continue;
+      const written = await recent(store, since);
+      if (written === null || !/^[A-Za-z0-9-]{8,80}$/.test(chat)) continue;
       const name = await cursorName(store).catch(() => null);
-      if (name) found.push({ cli: "cursor", software: "agent", id: chat, cwd: null, at, name });
+      // No size: the store is a database, whose file says little about the chat in it.
+      if (name) found.push({ cli: "cursor", software: "agent", id: chat, cwd: null, at: written.at, name });
     }
   }
   return found;
@@ -172,7 +175,10 @@ export async function lastConversations(
     const inProject = (cwd: string | null) => !cwd || !agent.worktree || cwd === agent.worktree || cwd.startsWith(`${agent.worktree}/`);
     const best = all.filter((found) => found.name.toLowerCase() === agent.name.toLowerCase() && inProject(found.cwd))
       .sort((a, b) => b.at - a.at)[0];
-    if (best) out[agent.id] = { cli: best.cli, software: best.software, id: best.id, cwd: best.cwd, at: Math.round(best.at) };
+    if (best) {
+      out[agent.id] = { cli: best.cli, software: best.software, id: best.id, cwd: best.cwd, at: Math.round(best.at),
+        ...(best.size === undefined ? {} : { size: best.size }) };
+    }
   }
   return out;
 }

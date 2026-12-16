@@ -64,6 +64,27 @@ test("each agent gets its newest conversation in its own CLI home, by the first 
   assert.equal(found.atlas!.at, NOW - 2 * HOUR);
 });
 
+test("a Claude or Codex conversation carries its transcript's size in bytes, a Cursor chat none", async t => {
+  // What the agent panel shows next to the conversation (docs/terminal-broker.md#conversation-size).
+  const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const claude = `{"type":"user","cwd":"/Users/me/acme","message":"resume=Atlas"}\n` + "x".repeat(3000) + "\n";
+  write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-000000000001.jsonl"), claude, NOW - HOUR);
+  // The older, larger transcript of the same agent is not the one measured.
+  write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-000000000002.jsonl"), claude + "y".repeat(9000), NOW - 2 * HOUR);
+  const codex = `{"type":"session_meta","payload":{"id":"01a13757-5872-7e90-8bde-22d6bdb43926","cwd":"/Users/me/acme"}}\n` +
+    `{"type":"message","content":"You are the Hivemind worker Bea, reserved for one task. héllo"}\n`;
+  write(path.join(home, ".codex/sessions/2026/10/13/rollout-2026-10-13T22-00-00-01a13757-5872-7e90-8bde-22d6bdb43926.jsonl"), codex, NOW - HOUR);
+  write(path.join(home, ".cursor/chats/ws1/b14326cc-7c9d-455d-8960-ada07cb85589/store.db"),
+    "SQLite format 3\0You are the Hivemind worker Cy, reserved", NOW - HOUR);
+  const agents = ["Atlas", "Bea", "Cy"].map(name => ({ id: name.toLowerCase(), name, worktree: "/Users/me/acme" }));
+  const found = await lastConversations(home, agents, NOW);
+  assert.equal(found.atlas!.size, Buffer.byteLength(claude));
+  assert.equal(found.bea!.size, Buffer.byteLength(codex), "bytes, not characters");
+  assert.equal(found.cy!.id, "b14326cc-7c9d-455d-8960-ada07cb85589");
+  assert.equal("size" in found.cy!, false);
+});
+
 test("hivemind conversations answers the same scan for the agents on stdin, and refuses anything else", async t => {
   // What Hivemind Server.app runs on a remote host (docs/remote-hosts.md#conversations), with that host's home.
   const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
@@ -73,7 +94,7 @@ test("hivemind conversations answers the same scan for the agents on stdin, and 
   const input = JSON.stringify({ agents: [{ id: "a1", name: "Atlas", worktree: "/Users/me/acme" }, { id: "b1", name: "Bea", worktree: null }] });
   const answer = await conversationsAnswer(input, home, NOW);
   assert.deepEqual(answer, { conversations: { a1: { cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
-    cwd: "/Users/me/acme", at: NOW - HOUR } } });
+    cwd: "/Users/me/acme", at: NOW - HOUR, size: 64 } } });
   // The answer never names a host: the app adds the host it ran on.
   assert.equal("host" in answer.conversations.a1!, false);
   for (const bad of ["", "not json", "[]", JSON.stringify({ agents: [{ id: "a1", name: "Atlas" }] }),

@@ -110,9 +110,9 @@ export const HELD_INPUT_BYTES = 64 * 1024;
 const BROWSER_STATE: TerminalState = { native: false, tmux: null, broker: null, sessions: null,
   lastKnownSessions: null, lastError: null };
 const NO_ANSWER = "Hivemind did not answer. Is Hivemind Server running?";
-/** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's transcripts. */
+/** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's or this Mac's transcripts. */
 const HOST_PREPARE_TIMEOUT = 16 * 60_000;
-const HOST_SCAN_TIMEOUT = 60_000;
+const SCAN_TIMEOUT = 60_000;
 
 export type TerminalHub = ReturnType<typeof createTerminalHub>;
 
@@ -120,10 +120,12 @@ export type TerminalHub = ReturnType<typeof createTerminalHub>;
  * The hub for `win`'s bridge. `timeouts.request` bounds how long a launch, kill or attach waits for its
  * answer (the app answers a throttled one with an error, but drops a malformed one silently); `timeouts.linger` keeps the
  * sessions subscription a moment after the last viewer leaves, so remounts do not churn it; `timeouts.batchGap` spaces
- * the batches of a Terminate all of more sessions than one batch takes.
+ * the batches of a Terminate all of more sessions than one batch takes; `timeouts.scan` bounds a scan of transcripts.
  */
-export function createTerminalHub(win: Win, timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number } = {}) {
+export function createTerminalHub(win: Win,
+  timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number; scan?: number } = {}) {
   const requestTimeout = timeouts.request ?? 15_000;
+  const scanTimeout = timeouts.scan ?? SCAN_TIMEOUT;
   /** Between two batch kills: past the app's one-kill-a-second throttle. */
   const batchGap = timeouts.batchGap ?? 1_100;
   const attachTimeout = timeouts.attach ?? 10_000;
@@ -431,10 +433,18 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
         { type: "account-prepare", id: newId(), account: { id: account.id, driver, label, homePath, shadowPath }, ...(host ? { host } : {}) },
         host ? HOST_PREPARE_TIMEOUT : requestTimeout);
     },
-    /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); each one carries the host. */
-    findConversations(host: string, agents: ConversationAgent[]): Promise<Record<string, CliConversation>> {
-      return request<Record<string, CliConversation>>("conversations", { type: "conversations-find", id: newId(), host, agents },
-        HOST_SCAN_TIMEOUT);
+    /**
+     * Find last conversations where they live: on a remote host (docs/remote-hosts.md#conversations), each one carrying
+     * the host, or with `host` null on this Mac, none carrying one (docs/terminal-broker.md#conversation-size). An
+     * answer from anywhere else is refused. An older app drops a find with no host, and nothing answers.
+     */
+    async findConversations(host: string | null, agents: ConversationAgent[]): Promise<Record<string, CliConversation>> {
+      const found = await request<Record<string, CliConversation>>("conversations",
+        { type: "conversations-find", id: newId(), ...(host ? { host } : {}), agents }, scanTimeout);
+      if (Object.values(found).some(conversation => (conversation.host ?? null) !== host)) {
+        throw new TerminalRequestError("bad-message", "The conversations are not from where they were asked for");
+      }
+      return found;
     },
     attach(session: string, cols: number, rows: number, handlers: TerminalStreamHandlers): TerminalAttachment {
       const entry: StreamEntry = {

@@ -162,10 +162,8 @@ extension TerminalBroker {
       return .failure(BrokerProtocolError(.internal, "That host is not configured in Hivemind Server"))
     }
     guard host.ready, let folder = host.runtimeFolder else { return .failure(BrokerProtocolError(.internal, "\(host.label) is offline")) }
-    struct Input: Encodable { let agents: [ConversationAgent] }
-    let input = (try? JSONEncoder().encode(Input(agents: agents))) ?? Data("{}".utf8)
-    let ran = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.conversations(runtimeFolder: folder), stdin: input,
-                                    timeout: RemoteAccountScripts.identityTimeout)
+    let ran = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.conversations(runtimeFolder: folder),
+                                    stdin: ConversationScan.input(agents), timeout: RemoteAccountScripts.identityTimeout)
     guard ran.succeeded else { return .failure(BrokerProtocolError(.internal, "\(host.label): \(ran.reason ?? "ssh failed")")) }
     switch RemoteAccountScripts.parseConversations(ran.stdout, host: host.id) {
     case .failure(let error):

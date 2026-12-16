@@ -1558,6 +1558,11 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   await action.click();
   await menu.getByRole("menuitem", { name: "Remove", exact: true }).click();
   await expect(page.getByRole("heading", { name: "LongWorkerNameForLayout", exact: true })).toBeVisible();
+  // A browser has no terminal broker to read a conversation's size with: the panel shows the session line and no
+  // Conversation line (docs/terminal-broker.md#conversation-size).
+  const overview = page.getByRole("region", { name: "Agent status", exact: true });
+  await expect(overview).toContainText("Session:");
+  await expect(overview).not.toContainText("Conversation:");
   await page.getByRole("button", { name: "Review removal impact…", exact: true }).click();
   await expect(page.getByText("Removing LongWorkerNameForLayout will cancel 0 tasks and leave 0 tasks without a reviewer.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();

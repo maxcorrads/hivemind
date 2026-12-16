@@ -54,6 +54,11 @@ public final class TerminalBroker {
     public var accountIdentity: (any AccountIdentityReading)?
     /// How a host runs `codex app-server` for that check (RemoteCodexLookup.standard; the tests give a fake).
     public var remoteCodex: RemoteCodexLookup
+    /// This Mac's transcript scan (docs/terminal-broker.md#conversation-size): runs `hivemind conversations` of the
+    /// server this app bundles with the agents (JSON) on stdin, and gives what it printed. Nil by default: this Mac's
+    /// conversations cannot be read, and `conversations.find` with no host says so. Server.app gives
+    /// ConversationScan on SSHProcessRunner.
+    public var localConversations: (@MainActor (Data) async -> SSHResult)?
     /// Never given a secret or a variable's value: the broker logs names,
     /// counts and paths only.
     public var log: (String) -> Void
@@ -67,7 +72,8 @@ public final class TerminalBroker {
       processStart: @escaping (Int32) -> String? = ClaudeLiveSessions.systemProcessStart,
       remoteHosts: (any BrokerRemoteHosts)? = nil, originURL: @escaping @MainActor (String) async -> String? = { _ in nil },
       remoteTmux: RemoteTmuxLookup = .standard, accountIdentity: (any AccountIdentityReading)? = nil,
-      remoteCodex: RemoteCodexLookup = .standard, log: @escaping (String) -> Void = { _ in }
+      remoteCodex: RemoteCodexLookup = .standard, localConversations: (@MainActor (Data) async -> SSHResult)? = nil,
+      log: @escaping (String) -> Void = { _ in }
     ) {
       self.tmux = tmux
       self.terminals = terminals
@@ -87,6 +93,7 @@ public final class TerminalBroker {
       self.remoteTmux = remoteTmux
       self.accountIdentity = accountIdentity
       self.remoteCodex = remoteCodex
+      self.localConversations = localConversations
       self.log = log
     }
   }
@@ -559,10 +566,17 @@ public final class BrokerConnection {
         self?.send(.accountPrepared(preparation), id: id)
       }
     case .conversationsFind(let host, let agents):
+      // A scan of transcripts, over SSH for a host's: in a task of its own, as a Prepare on a host.
       guard let broker else { return }
       broker.track { [weak self, weak broker] in
         guard let broker else { return }
-        self?.reply(await broker.conversationsOnHost(host, agents: agents).map { .conversations($0) }, id: id)
+        // Where the conversations live: on the host named, or with none on this Mac.
+        let found = if let host {
+          await broker.conversationsOnHost(host, agents: agents)
+        } else {
+          await broker.conversationsHere(agents: agents)
+        }
+        self?.reply(found.map { .conversations($0) }, id: id)
       }
     case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
       enqueue(frame)

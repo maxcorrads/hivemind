@@ -44,7 +44,7 @@ final class ServerMenuModel: ObservableObject {
       log: RotatingLog(file: paths.serverLog), dependencies: .live())
     loginItem = MainAppLoginItem()
     installer = CommandLineInstaller(paths: paths)
-    let terminals = TerminalBrokerService(paths: paths)
+    let terminals = TerminalBrokerService(paths: paths, server: server)
     self.terminals = terminals
     // The moment the supervisor sees the server exit or become ready.
     controller.onStateChange = { [weak self] _ in

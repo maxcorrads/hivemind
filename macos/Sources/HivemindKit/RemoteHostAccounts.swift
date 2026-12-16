@@ -217,7 +217,8 @@ public struct ConversationAgent: Codable, Equatable, Sendable {
   }
 }
 
-/// An agent's last conversation on a host (src/shared/cli-conversations.ts, CliConversation), with its host.
+/// An agent's last conversation (src/shared/cli-conversations.ts, CliConversation): on a host with its host, on this
+/// Mac with none (docs/terminal-broker.md#conversation-size).
 public struct BrokerConversation: Codable, Equatable, Sendable {
   public let cli: String
   public let software: String
@@ -225,25 +226,29 @@ public struct BrokerConversation: Codable, Equatable, Sendable {
   public let cwd: String?
   public let at: Int64
   public let host: String?
+  /// The transcript file's size in bytes; nil when the scan gives none (a Cursor chat, or an older runtime's answer).
+  public let size: Int64?
 
-  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?) {
+  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?, size: Int64? = nil) {
     self.cli = cli
     self.software = software
     self.id = id
     self.cwd = cwd
     self.at = at
     self.host = host
+    self.size = size
   }
 
   /// As the page takes it: a CLI it knows and short plain fields.
   public var isValid: Bool {
     ["claude", "codex", "cursor"].contains(cli) && (1...64).contains(software.utf8.count) && (1...128).contains(id.utf8.count)
-      && (cwd?.utf8.count ?? 0) <= 4096 && at >= 0 && host.map(RemoteHost.isID) != false
+      && (cwd?.utf8.count ?? 0) <= 4096 && at >= 0 && (size ?? 0) >= 0 && host.map(RemoteHost.isID) != false
       && ![software, id, cwd ?? ""].contains(where: BrokerText.hasControlCharacters)
   }
 
-  func on(host id: String) -> BrokerConversation {
-    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id)
+  /// The same conversation on host `id`, or on this Mac with nil.
+  func on(host id: String?) -> BrokerConversation {
+    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id, size: size)
   }
 }
 
@@ -631,7 +636,6 @@ public enum RemoteAccountScripts {
 
   /// The conversations a host's scan found, each carrying the host; or why the scan failed.
   public static func parseConversations(_ output: String, host: String) -> Result<[String: BrokerConversation], BrokerFiles.Failure> {
-    struct Answer: Decodable { let conversations: [String: BrokerConversation] }
     let lines = output.split(whereSeparator: \.isNewline).map(String.init)
     guard let marker = lines.lastIndex(where: { $0.hasPrefix("hivemind-conversations ") }) else {
       return .failure(.init(SSHTransport.reason(in: lines) ?? "the host did not answer"))
@@ -640,11 +644,18 @@ public enum RemoteAccountScripts {
     guard lines[marker] == "hivemind-conversations 0" else {
       return .failure(.init(String((after.first ?? "the scan failed").prefix(200))))
     }
-    guard let json = after.last(where: { $0.hasPrefix("{") }),
-          let answer = try? JSONDecoder().decode(Answer.self, from: Data(json.utf8)) else {
-      return .failure(.init("the host's scan could not be read"))
-    }
-    return .success(answer.conversations.mapValues { $0.on(host: host) }.filter { $0.value.isValid })
+    guard let found = scannedConversations(in: after, host: host) else { return .failure(.init("the host's scan could not be read")) }
+    return .success(found)
+  }
+
+  /// What `hivemind conversations` printed among `lines`: its JSON answer is the last line that starts one (Node.js
+  /// may print warnings before it). Each valid conversation is placed on `host`, nil for this Mac; nil when no line
+  /// is that answer.
+  static func scannedConversations(in lines: [String], host: String?) -> [String: BrokerConversation]? {
+    struct Answer: Decodable { let conversations: [String: BrokerConversation] }
+    guard let json = lines.last(where: { $0.hasPrefix("{") }),
+          let answer = try? JSONDecoder().decode(Answer.self, from: Data(json.utf8)) else { return nil }
+    return answer.conversations.mapValues { $0.on(host: host) }.filter { $0.value.isValid }
   }
 }
 

@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
 import { agentLabel } from '../src/shared/types.ts';
+import { conversationSize, useAgentConversation, type AgentConversation } from './agent-conversation.ts';
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
 import { Modal } from './Modal.tsx';
@@ -17,6 +18,20 @@ type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '
 
 function identityDraft(agent: Agent): IdentityDraft {
   return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
+}
+
+/**
+ * The agent's CLI conversation and the size of its transcript file (docs/terminal-broker.md#conversation-size).
+ * Information only: nothing warns or acts on it. The apps read it through the terminal broker, so a browser shows no
+ * such line. `host` is the label of the remote host that has the conversation, null on this Mac.
+ */
+function ConversationLine({ conversation, host }: { conversation: AgentConversation; host: string | null }) {
+  if (conversation.state === 'hidden') return null;
+  if (conversation.state === 'looking') return <p>Conversation: looking…</p>;
+  if (conversation.state === 'unknown') return <p>Conversation: unknown{conversation.reason ? ` · ${conversation.reason}` : ''}</p>;
+  const { id, size, software } = conversation.conversation;
+  return <p>Conversation: <code>{id}</code> · {size === undefined ? 'size unknown' : conversationSize(size)} · {software}
+    {host ? ` on ${host}` : ''}</p>;
 }
 
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
@@ -77,8 +92,13 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   // The session's host when it runs on one (docs/remote-hosts.md#sessions-and-terminals); Stop ends it there.
   const sessionName = stopSession ?? runtime?.sessionName ?? null;
   const sessionHostId = (terminals.sessions ?? terminals.lastKnownSessions)?.find(item => item.name === sessionName)?.host;
-  const hosts = useHosts(Boolean(sessionHostId));
+  // The agent's CLI conversation and its size, read where it lives (docs/terminal-broker.md#conversation-size).
+  const conversation = useAgentConversation(active && agent && agent.role !== 'human' ? agent : null,
+    projects.find(item => item.id === agent?.projectId)?.worktree ?? null, terminals, sessionName);
+  const found = conversation.state === 'found' ? conversation.conversation : null;
+  const hosts = useHosts(Boolean(sessionHostId ?? found?.host));
   const sessionHost = hostLabel(hosts, sessionHostId);
+  const conversationHost = hostLabel(hosts, found?.host);
 
   const saveIdentity = async (event: FormEvent) => {
     event.preventDefault();
@@ -167,6 +187,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               {agent.activity?.hint ? ` · ${agent.activity.hint}` : ''}</p>
             <p>Session: {stopSession ? 'running' : runtime?.sessionState ?? 'unknown'}{sessionName ? ` · ${sessionName}` : ''}
               {sessionHost ? ` on ${sessionHost}` : ''}</p>
+            <ConversationLine conversation={conversation} host={conversationHost} />
             {agent.activity && <p>Activity since <RelativeTime at={agent.activity.since} /></p>}
             {fixed ? <p>Software and model: unknown. Choose launch settings when you resume this agent.</p> :
               <p>{overview.profile.type === 'task_bound' && 'configurationSource' in overview.profile && overview.profile.configurationSource === 'current_template'

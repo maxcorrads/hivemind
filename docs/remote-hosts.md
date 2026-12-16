@@ -434,6 +434,12 @@ When an agent's conversation is on another Mac than the sheet's Host, the sheet 
 Mac: pick that Host to resume there, or copy the conversation's files first."), and a host it could not ask is named
 too. Copying a conversation between hosts is not built. With no host the sheet asks the server only, as before.
 
+The same scan gives each conversation the size of its transcript file, which the agent panel shows
+([Conversation size](terminal-broker.md#conversation-size)). The panel asks the broker for one agent: the host that runs
+the agent's session, so the size is read on the host that has the file, or this Mac (`conversations.find` with no
+`host`, which runs the same command with the server Hivemind Server.app bundles). An agent with no session is looked
+for on this Mac and on every online host.
+
 ## Security
 
 - **A host can run anything as the user**, and so can whoever controls it. Add only
