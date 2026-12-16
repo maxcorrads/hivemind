@@ -101,20 +101,17 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
       if (scope === scopeVersion.current) void load();
     } catch (failure) {
       const message = String((failure as Error).message || failure);
-      if (scope !== scopeVersion.current) {
-        setPending(current => ({ ...current, [id]: { body, state: 'unknown', message, checked: false } }));
-        return;
-      }
+      // Network loss or a server error may have happened after commit. Reuse the exact body on an explicit retry.
+      const unknown = () => setPending(current => ({ ...current, [id]: { body, state: 'unknown', message, checked: false } }));
+      if (scope !== scopeVersion.current) { unknown(); return; }
       let changed = false;
       try { changed = (await refreshItem(id)).task.revision !== body.expectedRevision; } catch { /* keep unknown outcome */ }
-      if (scope !== scopeVersion.current) return;
+      // The scope changed while the task was checked (another project or channel): its card waits for Check status.
+      if (scope !== scopeVersion.current) { unknown(); return; }
       if (changed || failure instanceof ApiError && failure.status < 500) {
         setPending(current => { const next = { ...current }; delete next[id]; return next; });
         setError({ scope, message: changed ? 'Task changed. Review its current state before another action.' : message });
-      } else {
-        // Network loss or a server error may have happened after commit. Reuse the exact body on an explicit retry.
-        setPending(current => ({ ...current, [id]: { body, state: 'unknown', message, checked: false } }));
-      }
+      } else unknown();
     }
   };
 
@@ -160,7 +157,8 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
         </> : projects.map(item => <button type="button" className="btn" key={item.id} onClick={() => onProject(item.slug)}>{item.name}</button>)}
       </nav>
       {visibleError && <p className="err" role="alert">{visibleError} <button type="button" onClick={() => void load()}>Refresh</button></p>}
-      {(loading || pageScope !== scopeKey) && !visiblePage && <p role="status" className="empty">Loading tasks…</p>}
+      {/* A scope whose load failed shows its error, not a loading line that never ends. */}
+      {(loading || (pageScope !== scopeKey && !visibleError)) && !visiblePage && <p role="status" className="empty">Loading tasks…</p>}
       {!loading && !visiblePage && visibleError && <p className="empty">Tasks could not be loaded. Refresh to try again.</p>}
       {!loading && visiblePage && groups.length === 0 && <p className="empty">
         {filter ? 'No tasks in this channel yet.' : 'No tasks or active jobs in this scope.'}</p>}

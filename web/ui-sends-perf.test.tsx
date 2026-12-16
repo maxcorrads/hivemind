@@ -226,7 +226,7 @@ test('the @ and emoji buttons type at the caret: @ opens the mention list, emoji
 test('typing re-renders only the composer; a live update re-renders only the changed message', async t => {
   let rendered = 0;
   t.mock.method(api, 'fileUrl', (id: string) => { rendered++; return `/files/${id}`; });
-  t.mock.method(api, 'channelTasks', async () => ({ items: [], hasMore: false }));
+  t.mock.method(api, 'channelTasks', async () => ({ items: [], hasMore: false, open: 0 }));
   const f = mount(t);
   const go = () => {};
   const compose = { sendChannel: async () => true, sendThread: async () => true };

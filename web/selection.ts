@@ -46,8 +46,10 @@ export function parseHash(hash: string = location.hash): Sel {
 export function hashFor(sel: Sel): string {
   return sel.kind === "inbox"
     ? `${sel.project ? `/inbox/${encodeURIComponent(sel.project)}` : "/inbox"}${sel.box === "all" ? "/all" : ""}`
-    : sel.kind === "tasks" ? `/tasks${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}${
-      sel.project && sel.channel ? `/c/${encodeURIComponent(sel.channel)}` : ""}`
+    : sel.kind === "tasks" ? (sel.channel && !sel.project
+      // An old channel tasks link keeps its form until repairSel finds the channel's project.
+      ? `/c/${encodeURIComponent(sel.channel)}/tasks`
+      : `/tasks${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}${sel.channel ? `/c/${encodeURIComponent(sel.channel)}` : ""}`)
     : sel.kind === "needs-you" ? "/needs-you"
     : sel.kind !== "channel"
       ? `/${sel.kind}${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}`

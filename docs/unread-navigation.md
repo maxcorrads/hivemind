@@ -72,5 +72,5 @@ live navigation and a subsequent badge click. Further coverage checks completed
 anchors through automatic refresh and late reflow, paging during lookup, and
 empty/failed replacement lookups after pending/failed target loads. Tests use
 isolated fixtures, not real Human receipts. Mobile DM tests cover roots, replies
-and system messages; tab-switch tests cover repeated root and reply jumps from
-Tasks and Contract while preserving drafts.
+and system messages; tab-switch tests cover repeated root and reply jumps from a
+DM's Terminal tab while preserving drafts.

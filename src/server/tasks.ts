@@ -58,7 +58,7 @@ export class TaskStore {
     const agent = this.deps.identity.findAgent(agentId);
     return agent ? agentLabel({ name: agent.name, removedAt: agent.removedAt, archivedAt: agent.archivedAt }) : name;
   }
-  /** The newest 100 tasks of one channel, most recently updated first (the Human UI's open-task count in a DM header). */
+  /** The newest 100 tasks of one channel, most recently updated first, and how many of all its tasks are open (a DM header's count). */
   listForChannel(actor: Agent, channelRef: string): ChannelTaskPage {
     const channel = this.deps.channels.getChannel(channelRef);
     if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, 'Cannot read this channel');
@@ -70,7 +70,9 @@ export class TaskStore {
         revision: task.revision, updatedAt: task.updatedAt, objective: task.contract.objective,
         state: task.state === 'sent' && row.received_at !== null ? 'delivered' as const : task.state };
     });
-    return { items, hasMore: rows.length > 100 };
+    const { open } = this.db.prepare(`SELECT COUNT(*) AS open FROM task_records WHERE channel_id = ?
+      AND json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).get(channel.id) as { open: number };
+    return { items, hasMore: rows.length > 100, open };
   }
   handoff(actor: Agent, id: string) {
     validated(z.string().uuid(), id);

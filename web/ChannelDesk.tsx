@@ -14,7 +14,6 @@ import { StreamDivider } from "./StreamCards.tsx";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { Popover } from "./Popover.tsx";
 import type { Sel } from "./selection.ts";
-import { isOpenTask } from "./task-progress.ts";
 import { TerminalPanel } from "./TerminalView.tsx";
 import type { ChannelPane } from "./use-channel-pane.ts";
 import { useChannelWork } from "./use-channel-work.ts";
@@ -117,7 +116,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     const stream = channelStream.current;
     if (tab === "messages" && stream && pane?.historyThrough === undefined) stream.scrollTop = stream.scrollHeight;
   }, [tab]);
-  const openTasks = work.tasks?.items.filter((task) => isOpenTask(task.state)).length ?? 0;
+  const openTasks = work.tasks?.open ?? 0;
   // Only a DM with a running session has views to switch between; any other channel shows its messages alone.
   const tabs: Array<{ id: ChannelTab; label: string }> | null = terminalSession
     ? [{ id: "messages", label: "Messages" }, { id: "terminal", label: "Terminal" }] : null;
@@ -239,17 +238,14 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
 
 /**
  * A DM's title: the other side's avatar with presence, the name, its role and a status line. A DM between two
- * agents shows both. The heading keeps the channel name, which is how the DM is listed. The open-task count opens the
- * project's Tasks view filtered to the DM.
+ * agents shows both. The heading keeps the channel name, which is how the DM is listed. The open-task count, of any
+ * DM (task DMs are between a brain and a worker), opens the project's Tasks view filtered to the DM.
  */
 function DmTitle({ channel, agents, openTasks, onTasks }: { channel: Channel; agents: Agent[]; openTasks: number; onTasks: () => void }) {
   const peers = dmPeers(channel, agents);
   const peer = peers.length === 1 ? peers[0] : undefined;
   const status = peer && [peer.role === "worker" ? peer.seniority : null, peer.focus, peer.removedAt != null ? "removed" : peer.online ? "online" : "offline"]
     .filter(Boolean).join(" · ");
-  const tasks = peer && openTasks > 0 && (
-    <button type="button" className="dm-tasks" onClick={onTasks}>{openTasks} open {openTasks === 1 ? "task" : "tasks"}</button>
-  );
   return (
     <div className="channel-h-title dm-title">
       {peers.length > 0 && (
@@ -259,7 +255,11 @@ function DmTitle({ channel, agents, openTasks, onTasks }: { channel: Channel; ag
       )}
       <h1>{channel.name}</h1>
       {peer && <span className="role-pill">{peer.role}</span>}
-      {(status || tasks) && <p>{status}{status && tasks ? " · " : null}{tasks}</p>}
+      {status && <p>{status}</p>}
+      {/* Outside the status line, which gives way first and hides on a phone. */}
+      {openTasks > 0 && (
+        <button type="button" className="dm-tasks" onClick={onTasks}>{openTasks} open {openTasks === 1 ? "task" : "tasks"}</button>
+      )}
     </div>
   );
 }

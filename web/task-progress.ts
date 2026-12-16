@@ -38,8 +38,3 @@ export function taskTone(state: TaskState): 'done' | 'warn' | 'fail' | 'active' 
   if (state === 'rejected' || state === 'cancelled') return 'fail';
   return 'active';
 }
-
-/** Tasks someone still has to act on: everything but accepted-complete, rejected and cancelled. */
-export function isOpenTask(state: TaskState): boolean {
-  return state !== 'accepted_complete' && state !== 'rejected' && state !== 'cancelled';
-}

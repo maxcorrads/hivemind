@@ -254,6 +254,51 @@ test('a project\'s tasks filter by channel: the list reloads for the channel and
   assert.deepEqual(scopes, [['alpha', null], ['alpha', 'ops'], [null, null]]);
 });
 
+/** TaskViews with a channel filter the test changes; the same props otherwise. */
+async function mountFiltered(t: TestContext) {
+  const host = document.createElement('div'); document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => { await act(async () => root.unmount()); host.remove(); });
+  const render = (channel: string | null) => act(async () => root.render(<TaskViews project="alpha" channel={channel}
+    channels={[room('general', 'general'), room('ops', 'ops')]} onChannel={() => {}}
+    tick={0} projects={[project]} agents={[brain, worker]} traffic={{}} onProject={() => {}} onBack={() => {}} onAll={() => {}}
+    onOpenThread={() => {}} onMessageBrain={() => {}} />));
+  await render(null);
+  const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find(element => element.textContent?.trim() === label);
+  return { host, render, button };
+}
+
+test('a failed control checked while the channel filter changes ends as an unknown outcome, not a send that never ends', async t => {
+  let answer!: (value: { item: TaskOverview }) => void;
+  const checked = new Promise<{ item: TaskOverview }>(resolve => { answer = resolve; });
+  t.mock.method(api, 'tasks', async () => page());
+  t.mock.method(api, 'task', async () => checked);
+  t.mock.method(api, 'controlTask', async () => { throw new Error('connection lost'); });
+  const view = await mountFiltered(t);
+  await act(async () => view.button('Pause soft')!.click());
+  assert.match(view.host.textContent!, /Sending task control/);
+  await view.render('ops');
+  await act(async () => { answer({ item: overview() }); await checked; });
+  await view.render(null);
+  assert.doesNotMatch(view.host.textContent!, /Sending task control/);
+  assert.match(view.host.textContent!, /Outcome unknown: connection lost/);
+  assert.equal(view.button('Pause soft')?.disabled, true, 'the controls wait for Check status');
+  assert.equal(view.button('Check status')?.disabled, false);
+});
+
+test('a channel whose list fails to load shows its error, not an endless loading line', async t => {
+  t.mock.method(api, 'tasks', async (_scope: string | null, _cursor?: string | null, channel?: string | null) => {
+    if (channel) throw new Error('server unavailable');
+    return page();
+  });
+  const view = await mountFiltered(t);
+  assert.match(view.host.textContent!, /Draft the API/);
+  await view.render('ops');
+  assert.match(view.host.querySelector('[role="alert"]')!.textContent!, /server unavailable/);
+  assert.match(view.host.textContent!, /Tasks could not be loaded/);
+  assert.equal(view.host.querySelector('[role="status"]')?.textContent, undefined, 'no loading line once the load failed');
+});
+
 test('HTTP methods and bodies match task list, detail and control routes', async t => {
   const calls: Array<{ url: string; method: string; body: unknown }> = [];
   t.mock.method(globalThis, 'fetch', async (url: string, init?: RequestInit) => {

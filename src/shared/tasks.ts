@@ -169,11 +169,12 @@ export type AgentWork = {
   /** Submitted results waiting for this agent's review. */
   toReview: number;
 };
-/** One row of a channel's task list (the Human UI counts a DM's open tasks with it); the thread holds the full snapshot. */
+/** One row of a channel's task list; the thread holds the full snapshot. */
 export type TaskSummary = Pick<TaskSnapshot, 'id' | 'channelId' | 'state' | 'workerName' | 'assignerName' | 'revision' | 'updatedAt'> & {
   objective: string;
 };
-export type ChannelTaskPage = { items: TaskSummary[]; hasMore: boolean };
+/** A channel's newest tasks, and `open`: its unfinished tasks, counted over all of them (a DM header shows it). */
+export type ChannelTaskPage = { items: TaskSummary[]; hasMore: boolean; open: number };
 
 /**
  * A brain's text in a readable contract: every line after the first is indented and marked as quoted, so nothing in it

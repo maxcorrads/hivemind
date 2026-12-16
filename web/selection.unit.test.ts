@@ -43,6 +43,7 @@ test("hashFor round-trips through parseHash", () => {
     { kind: "tasks", project: "all" },
     { kind: "tasks", project: null },
     { kind: "tasks", project: "a b", channel: "ch/1" },
+    { kind: "tasks", project: "", channel: "ch 1" },
     { kind: "home", project: "a b" },
     { kind: "dms", project: "alpha" },
     { kind: "channel", id: "ch/1", thread: undefined },
@@ -52,7 +53,10 @@ test("hashFor round-trips through parseHash", () => {
   assert.equal(hashFor({ kind: "home", project: "" }), "/home");
   assert.equal(hashFor({ kind: "inbox", project: "alpha" }), "/inbox/alpha");
   assert.equal(hashFor({ kind: "channel", id: "ch", thread: null }), "/c/ch");
-  assert.equal(hashFor({ kind: "tasks", project: null, channel: "ch" }), "/tasks", "a channel filters a project's tasks only");
+  // Until repairSel resolves its project, an old channel tasks link keeps its own form, so navigating to it adds a history
+  // entry for the redirect to replace instead of replacing the page it was opened from.
+  assert.equal(hashFor({ kind: "tasks", project: "", channel: "ch" }), "/c/ch/tasks");
+  assert.equal(hashFor({ kind: "tasks", project: null, channel: "ch" }), "/c/ch/tasks");
 });
 
 test("repairSel keeps valid selections and falls back to the first project", () => {

@@ -22,7 +22,7 @@ const channelOf = (type: Channel["type"]): Channel => ({ id: "c1", name: "sensor
 
 async function mount(t: TestContext, channel: Channel, archived: boolean) {
   const calls: Array<{ channel: string; archived: boolean }> = [];
-  t.mock.method(api, "channelTasks", async () => ({ items: [], hasMore: false }));
+  t.mock.method(api, "channelTasks", async () => ({ items: [], hasMore: false, open: 0 }));
   t.mock.method(api, "setChannelArchived", async (channel: string, next: boolean) => { calls.push({ channel, archived: next }); return { archived: next }; });
   const ref = <T,>(current: T) => ({ current });
   const errors: string[] = [];

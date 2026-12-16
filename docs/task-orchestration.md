@@ -78,8 +78,10 @@ worker and brain, native terminal access when available, and the actions allowed
 A project's Tasks view has a **Channel** filter: All channels, or one of the project's channels and DMs (archived ones
 are marked). The filter is part of the route (`#/tasks/<project>/c/<channel>`), and each project remembers in this
 browser the filter its Tasks view showed last: its **Tasks** entry opens with it. Channels have no Tasks tab of their
-own. A DM's header counts the open tasks of the DM, and the count opens this view filtered to the DM. An old link to a
-channel's Tasks tab (`#/c/<channel>/tasks`) opens the view filtered to that channel, and Back skips the old link.
+own. A DM's header, a task DM between a brain and a worker included, counts all the open tasks of the DM, and the count
+opens this view filtered to the DM. An old link to a channel's Tasks tab (`#/c/<channel>/tasks`) opens the view
+filtered to that channel, and Back skips the old link. A route naming a channel of another project moves to that
+project and is never remembered as the first project's view.
 
 **Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.

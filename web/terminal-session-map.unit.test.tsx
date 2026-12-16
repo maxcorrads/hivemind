@@ -124,7 +124,7 @@ test("the roster marks an unlabelled agent by the session recorded for it", asyn
 
 test("a DM with an unlabelled agent has a Terminal tab for its recorded session, kept while the broker reconnects", async () => {
   const original = api.channelTasks;
-  api.channelTasks = (async () => ({ items: [], hasMore: false })) as unknown as typeof api.channelTasks;
+  api.channelTasks = (async () => ({ items: [], hasMore: false, open: 0 })) as unknown as typeof api.channelTasks;
   unmounts.push(() => { api.channelTasks = original; });
   const human = agent("Human", { role: "human", seniority: null });
   const atlas = agent("Atlas", { role: "brain", seniority: null });

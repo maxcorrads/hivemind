@@ -105,7 +105,10 @@ test("a project's Tasks entry opens the channel filter last shown there, per pro
   assert.deepEqual(projectTasks("beta"), { kind: "tasks", project: "beta", channel: "general" });
   store.set("hivemind-task-channels", "{broken");
   assert.deepEqual(projectTasks("beta"), { kind: "tasks", project: "beta" });
-  // A project's last view keeps its filter too.
+  // A project's last view keeps its filter too, while the channel is still in that project.
   saveProjectView("alpha", { kind: "tasks", project: "alpha", channel: "ops" });
-  assert.deepEqual(projectLanding("alpha", { channels: [] }), { kind: "tasks", project: "alpha", channel: "ops" });
+  assert.deepEqual(projectLanding("alpha", { channels: [channel("ops", "ops", "alpha")] }), { kind: "tasks", project: "alpha", channel: "ops" });
+  assert.deepEqual(projectLanding("alpha", { channels: [channel("ops", "ops", "beta")] }), { kind: "tasks", project: "alpha" },
+    "a channel of another project never sends the project's tile elsewhere");
+  assert.deepEqual(projectLanding("alpha", { channels: [] }), { kind: "tasks", project: "alpha" });
 });

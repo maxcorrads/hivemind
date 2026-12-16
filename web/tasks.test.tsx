@@ -8,7 +8,7 @@ import type { ChannelPayload } from './api.ts';
 import { selectThread, beginThreadLoad, failThreadLoad, receiveThreadMessage, receiveThreadTask, receiveThreadSnapshot, reconcileTask, threadRedirect } from './thread-state.ts';
 import { ApiError } from './api.ts';
 import { relativeTime } from './RelativeTime.tsx';
-import { isOpenTask, taskSteps } from './task-progress.ts';
+import { taskSteps } from './task-progress.ts';
 
 const task: TaskSnapshot = { id: 'fixture', channelId: 'room', assignerId: 'b', assignerName: 'Brain', workerId: 'w', workerName: 'Worker',
   revision: 1, contractVersion: 1, state: 'sent', dispatchSeq: 1, receivedAt: null, lastEventSeq: 1, updatedAt: 0,
@@ -266,8 +266,6 @@ test('task stepper walks sent → accepted → blocked/result → reviewed and n
   assert.match(html, /class="task-chip tone-warn">blocked</);
   // The disclaimers live in one info tooltip instead of repeating under every section.
   assert.equal(html.match(/role="note"/g)?.length, 1);
-  assert.equal(isOpenTask('blocked'), true); assert.equal(isOpenTask('accepted_complete'), false); assert.equal(isOpenTask('rejected'), false);
-  assert.equal(isOpenTask('cancelled'), false);
   const cancelled = renderToStaticMarkup(<TaskCard task={{ ...task, state: 'cancelled', cancellation: { reason: 'Superseded by #12', at: 1 } }} />);
   assert.match(cancelled, /tone-fail">cancelled</); assert.match(cancelled, /Cancelled: Superseded by #12/);
 });

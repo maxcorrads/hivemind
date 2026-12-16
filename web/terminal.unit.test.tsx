@@ -995,7 +995,7 @@ test("the roster marks agents running in a live session, inside the app only", a
 
 test("a DM with an agent whose session runs has a Terminal tab, inside the app only", async () => {
   const original = api.channelTasks;
-  api.channelTasks = (async () => ({ items: [], hasMore: false })) as unknown as typeof api.channelTasks;
+  api.channelTasks = (async () => ({ items: [], hasMore: false, open: 0 })) as unknown as typeof api.channelTasks;
   unmounts.push(() => { api.channelTasks = original; });
   const human = agent("human", "Human", { role: "human" });
   const atlas = agent("a1", "Atlas", { terminalSession: "hm-acme-atlas" });
@@ -1036,14 +1036,28 @@ test("a DM with an agent whose session runs has a Terminal tab, inside the app o
   assert.ok(host.querySelector("#channel-panel-terminal .term"));
   await fromApp(connected);
 
-  // A jump to this DM's last unread message reveals Messages; Terminal stays selectable.
-  unreadTarget = { channelId: "dm1", threadId: null, seq: 5 };
-  await view.rerender();
-  assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, false);
-  assert.equal(host.querySelector("#channel-panel-terminal"), null);
-  await act(async () => { (Array.from(host.querySelectorAll("[role=tab]")).find(tab => tab.textContent === "Terminal") as unknown as HTMLButtonElement).click(); });
-  assert.ok(host.querySelector("#channel-panel-terminal"));
-  assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, true);
+  // Repeated jumps to this DM's last unread message, a root and then a reply, each reveal Messages from the Terminal
+  // tab and keep the composer's draft; Terminal stays selectable after each.
+  const draft = host.querySelector("#channel-panel-messages textarea") as unknown as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")!.set!.call(draft, "Keep my draft");
+    draft.dispatchEvent(new window.Event("input", { bubbles: true }) as unknown as Event);
+  });
+  const pickTerminal = () => act(async () => {
+    (Array.from(host.querySelectorAll("[role=tab]")).find(tab => tab.textContent === "Terminal") as unknown as HTMLButtonElement).click();
+  });
+  for (const threadId of [null, "root", null, "root"]) {
+    await pickTerminal();
+    assert.ok(host.querySelector("#channel-panel-terminal"));
+    assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, true);
+    unreadTarget = { channelId: "dm1", threadId, seq: 5 };
+    await view.rerender();
+    assert.equal((host.querySelector("#channel-panel-messages") as unknown as HTMLElement).hidden, false, `jump to ${threadId ?? "a root"}`);
+    assert.equal(host.querySelector("#channel-panel-terminal"), null);
+    assert.equal((host.querySelector("#channel-panel-messages textarea") as unknown as HTMLTextAreaElement).value, "Keep my draft");
+  }
+  await pickTerminal();
+  assert.equal(Array.from(host.querySelectorAll("[role=tab]")).find(tab => tab.textContent === "Terminal")?.getAttribute("aria-selected"), "true");
 
   await fromApp({ type: "sessions", items: [] });
   assert.deepEqual(tabs(host), [], "the session ended");

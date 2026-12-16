@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hive } from './hive.ts';
 import { createApp } from './app.ts';
-import { storedSnapshot, updateRows } from './test-fixtures.ts';
+import { insertRow, storedSnapshot, updateRows } from './test-fixtures.ts';
 import { HiveError } from '../shared/types.ts';
 import type { TaskSnapshot } from '../shared/tasks.ts';
 import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
@@ -98,6 +98,21 @@ test('a channel filter lists one channel\'s tasks, binds the cursor and keeps on
   assert.deepEqual((await listed('project=alpha&channel=ops')).body.items.map(item => item.task.id), [o1.id, o2.id, o3.id], 'by name in the project');
   assert.equal((await listed('project=beta&channel=ops')).status, 404);
   assert.equal((await listed('channel=missing')).status, 404);
+});
+
+test('a channel filter by id is never shadowed by a channel named after that id', async t => {
+  const f = fixture(t);
+  const id = randomUUID();
+  // The channel named after the id exists first, so a lookup that takes any id-or-name match in table order finds it.
+  const shadow = f.hive.channels.createChannel(f.brainA, { name: id, type: 'private', memberNames: [f.workerA.name] });
+  assert.equal(shadow.name, id);
+  insertRow(f.hive, 'channels', { id, name: 'target', type: 'private', topic: null, created_by: 'human', created_at: Date.now(),
+    project_id: f.alpha.id });
+  f.hive.tasks.assign(f.brainA, { requestId: randomUUID(), worker: f.workerA.name, channel: shadow.id, contract: contract('In the shadow') });
+  assert.equal(f.hive.channels.getChannel(id, f.alpha.id).id, id);
+  assert.equal(f.hive.channels.getChannel(id).id, id);
+  const response = await createApp(f.hive).request(`/api/ui/tasks?project=alpha&channel=${id}`);
+  assert.deepEqual((await response.json() as { items: unknown[] }).items, [], 'the shadowing channel\'s task is not listed');
 });
 
 test('page jobs include referenced jobs and active empty jobs in scope', t => {

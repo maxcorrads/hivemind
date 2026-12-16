@@ -35,8 +35,8 @@
 .dm-avatars .avatar:not(.sm) { width: 28px; height: 28px; border-radius: 7px; font-size: 11px; }
 .dm-avatars .avatar + .avatar { margin-left: -4px; box-shadow: 0 0 0 2px var(--surface); }
 .dm-title > h1 { flex: 0 1 auto; }
-/* The open-task count opens the project's Tasks view filtered to this DM. */
-.dm-tasks { padding: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+/* The open-task count opens the project's Tasks view filtered to this DM; it keeps its place when the status line gives way. */
+.dm-tasks { flex: none; padding: 0; font-size: 13px; white-space: nowrap; color: var(--mute); text-decoration: underline; text-underline-offset: 2px; }
 .dm-tasks:hover { color: var(--ink); }
 .role-pill { flex: none; padding: 1px 6px; border: 1px solid var(--line); border-radius: 4px; font-family: var(--mono); font-size: 11px; line-height: 1.4; color: var(--ink2); }
 
