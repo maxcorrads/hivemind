@@ -1304,6 +1304,52 @@ test("mounted app: requests loaded with Show more join the inline ones, under on
   assert.deepEqual(f.hive.messageQueries.getMessageById(pushes[20]!.id).questionSet!.answers, [{ selected: ["Approve"] }]);
 });
 
+test("mounted app: a failed reload of the sets loaded with Show more says so, keeps what is new findable, and loads them again", async t => {
+  const f = queueSeed();
+  f.hive.questions.answer(f.human, f.first.id, { answers: [{ selected: ["Approve"] }] });
+  f.hive.questions.answer(f.human, f.second.id, { answers: [{ selected: ["Approve"] }] });
+  // 21 open push requests: 20 inline, one loaded with Show more, which is then the last.
+  const push = (agent: typeof f.forge, n: number) => f.hive.questions.ask(agent, { authorization: { action: "push_branch", request: `Push branch ${n}` },
+    ...(agent === f.forge ? { channel: f.importer.channelId, threadId: f.importer.id } : {}) });
+  for (let n = 0; n < 21; n++) push(n < 11 ? f.forge : f.brain, n + 1);
+  let failing = false;
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url =>
+    failing && url.startsWith("/api/ui/questions?") ? Promise.reject(new TypeError("Load failed")) : null);
+  const { desk } = queueKeys(ui);
+  const requests = () => desk().querySelectorAll('article[aria-label^="Authorization from"]').length;
+  const questions = () => desk().querySelectorAll('article[aria-label^="Question from"]').length;
+  const more = () => desk().querySelector(".needs-you-more")?.textContent ?? null;
+  const alert = () => desk().querySelector('.needs-you-group [role="alert"]')?.textContent ?? null;
+  await ui.until(() => requests() === 20, "the view lists 20 inline");
+  await ui.click("Show more");
+  await ui.until(() => requests() === 21 && more() === null, "Show more loads the last one");
+
+  // A new question set comes, and the reload of the loaded page fails: the view says so, and the new set stays findable.
+  failing = true;
+  f.hive.questions.ask(f.quill, { questions: [{ question: "Which docs site?", header: "Docs", options: [
+    { label: "Astro", description: "Static" }, { label: "Docusaurus", description: "React" }] }], channel: f.docs.channelId, threadId: f.docs.id });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => /Could not load more question sets: Load failed/.test(alert() ?? ""), "the failed reload is shown");
+  assert.match(more() ?? "", /^1 more question set waiting\. Show more$/, "what is left is offered again");
+  assert.ok(Array.from(desk().querySelectorAll('[aria-label="Item type"] button')).some(item => item.textContent === "Questions"),
+    "the new kind has its chip");
+  failing = false;
+  await ui.click("Show more");
+  await ui.until(() => questions() === 1 && requests() === 21 && more() === null && alert() === null, "loaded again from the inline ones");
+
+  // The loaded request is answered elsewhere and the reload fails again: nothing counts as left, yet Retry loads them again.
+  const last = Array.from(desk().querySelectorAll<HTMLElement>('article[aria-label^="Authorization from"]')).at(-1)!.dataset.card!;
+  f.hive.questions.answer(f.human, last.slice("question:".length), { answers: [{ selected: ["Deny"] }] });
+  failing = true;
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => /Could not load more question sets/.test(alert() ?? ""), "the failed reload is shown");
+  failing = false;
+  await ui.click("Retry", desk().querySelector(".needs-you-group")!);
+  await ui.until(() => requests() === 20 && alert() === null, "the answered request leaves");
+});
+
 test("mounted app: a rule drafted for a project that is then deleted never shows in another project's rules", async t => {
   const f = queueSeed();
   const gamma = f.hive.projects.createProject(f.human, { name: "Gamma", slug: "gamma" });

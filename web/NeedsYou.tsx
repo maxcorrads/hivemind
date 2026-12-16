@@ -121,9 +121,10 @@ const questionKind = (message: Message): NeedsYouKind => message.questionSet?.au
 
 /**
  * The question sets of a project the view has loaded beyond those listed inline (Show more), with the task each was
- * asked in, by message id.
+ * asked in, by message id. `stale`: loaded for an earlier revision, whose reload failed; what is left is not known, so
+ * Show more loads them again from the inline ones.
  */
-export type LoadedQuestions = { messages: Message[]; tasks?: Readonly<Record<string, QuestionTask>>; hasMore: boolean };
+export type LoadedQuestions = { messages: Message[]; tasks?: Readonly<Record<string, QuestionTask>>; hasMore: boolean; stale?: boolean };
 
 /**
  * A project as the view shows it: its inline items and the question sets loaded on demand, in one list oldest first, and
@@ -146,7 +147,7 @@ export function withLoaded(view: NeedsYouView, loaded: Readonly<Record<string, L
     return { ...group, items, left: {
       authorization: Math.max(0, moreAuthorizations - authorizations),
       question: Math.max(0, group.moreQuestions - moreAuthorizations - (more.length - authorizations)),
-    }, canLoad: !extra || extra.hasMore };
+    }, canLoad: !extra || extra.hasMore || extra.stale === true };
   });
 }
 
@@ -307,9 +308,12 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
     });
   };
   const hosts = view && view.hosts.length > 0 && shows(filter, "host") ? <HostsCard hosts={view.hosts} /> : null;
-  const moreLine = (group: ShownProject, project?: string) => leftFor(group, filter) > 0 &&
-    <MoreLine key={`more-${group.project.id}`} group={group} filter={filter} project={project} busy={more.busy[group.project.id] ?? false}
-      error={more.errors[group.project.id] ?? null} onMore={() => more.fetch(group)} />;
+  const moreLine = (group: ShownProject, project?: string) => {
+    // A failed load says so, with a way to try again, under every filter that shows question sets.
+    const error = filter === "all" || filter === "authorization" || filter === "question" ? more.errors[group.project.id] ?? null : null;
+    return (leftFor(group, filter) > 0 || error !== null) && <MoreLine key={`more-${group.project.id}`} group={group} filter={filter}
+      project={project} busy={more.busy[group.project.id] ?? false} error={error} onMore={() => more.fetch(group)} />;
+  };
   return <>
     <header className="desk-h inbox-header needs-you-head">
       <div className="inbox-title">
@@ -393,6 +397,7 @@ function useLoadedQuestions(view: NeedsYouView | null) {
   const tickets = useRef<Record<string, number>>({});
   const after = (group: NeedsYouProject) =>
     Math.max(0, ...group.items.flatMap(item => item.kind === "question" ? [item.message.seq] : []));
+  /** Loads the page after `from`, following `keep`; with nothing kept, it is the first page, loaded again. */
   const fetchPage = useCallback(async (group: NeedsYouProject, from: number, keep: Message[]) => {
     const id = group.project.id;
     const mine = tickets.current[id] = (tickets.current[id] ?? 0) + 1;
@@ -405,8 +410,10 @@ function useLoadedQuestions(view: NeedsYouView | null) {
           tasks: { ...(keep.length ? current[id]?.tasks : {}), ...tasks }, hasMore: page.hasMore } }));
       }
     } catch (failure) {
-      if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: `Could not load more question sets: ${reasonOf(failure)}. ` +
-        "Try Show more again." }));
+      if (mine !== tickets.current[id]) return;
+      setErrors(current => ({ ...current, [id]: `Could not load more question sets: ${reasonOf(failure)}. Try again.` }));
+      // A reload for a new revision failed: what was loaded is an earlier revision's, and its end says nothing of now.
+      if (!keep.length) setLoaded(current => current[id] ? { ...current, [id]: { ...current[id], stale: true } } : current);
     } finally { if (mine === tickets.current[id]) setBusy(current => ({ ...current, [id]: false })); }
   }, []);
   const latest = useRef(loaded);
@@ -422,9 +429,15 @@ function useLoadedQuestions(view: NeedsYouView | null) {
     // Only a new revision reloads; the view it belongs to comes with it.
   }, [revision, fetchPage]);
   useEffect(() => () => { for (const id of Object.keys(tickets.current)) tickets.current[id]!++; }, []);
+  /**
+   * Show more: the next page after those loaded, or the first again, after the sets listed inline, when they are stale
+   * (`group` may hold the loaded ones too: the inline ones are the view's).
+   */
   const fetch = (group: NeedsYouProject) => {
     const shown = latest.current[group.project.id];
-    void fetchPage(group, shown?.messages.at(-1)?.seq ?? after(group), shown?.messages ?? []);
+    const inline = view?.projects.find(entry => entry.project.id === group.project.id) ?? group;
+    if (!shown || shown.stale) void fetchPage(inline, after(inline), []);
+    else void fetchPage(inline, shown.messages.at(-1)?.seq ?? after(inline), shown.messages);
   };
   return { loaded, busy, errors, fetch };
 }
@@ -435,11 +448,13 @@ function MoreLine({ group, filter, project, busy, error, onMore }: { group: Show
   const left = leftFor(group, filter);
   const what = filter === "authorization" ? plural(left, "more authorization request") : plural(left, "more question set");
   return <>
-    <p className="needs-you-more">
+    {left > 0 && <p className="needs-you-more">
       {what} waiting{project ? ` in ${project}` : ""}.{" "}
       <button type="button" className="btn" disabled={busy} onClick={onMore}>{busy ? "Loading…" : "Show more"}</button>
-    </p>
-    {error && <p className="err" role="alert">{error}</p>}
+    </p>}
+    {/* With nothing counted as left to load (the sets loaded before may have been answered), Retry loads them again. */}
+    {error && <p className="err with-actions" role="alert"><span>{error}</span>
+      {left === 0 && <button type="button" className="text-btn" disabled={busy} onClick={onMore}>Retry</button>}</p>}
   </>;
 }
 
