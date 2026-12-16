@@ -167,6 +167,27 @@ test("a pane's rows go at once, live arrivals wait out the gap, and a backlog co
   assert.deepEqual(timers.map((timer) => timer.delay), [0], "after a quiet spell the next row goes at once");
 });
 
+test("older rows the pane now shows (a jump) go at once, even while live rows wait out the gap (#479)", async (t) => {
+  let now = 1_000;
+  const timers: Array<{ run: () => void; delay: number }> = [];
+  const sent: number[][] = [];
+  const queue = createReceiptQueue(async (_scope, seqs) => { sent.push(seqs); }, (run, delay) => {
+    const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
+  }, (error) => assert.fail(String(error)), { gapMs: 5_000, now: () => now });
+  t.after(queue.dispose);
+  const fire = async () => { timers.shift()!.run(); await setImmediate(); await setImmediate(); };
+  const scope = { channelId: "A", threadId: null };
+  queue.update(scope, [500, 501]);
+  await fire();
+  now += 1_000;
+  queue.update(scope, [500, 501, 502]);
+  assert.deepEqual(timers.map((timer) => timer.delay), [4_000]);
+  queue.update(scope, [300, 301, 502]);
+  assert.deepEqual(timers.map((timer) => timer.delay), [0], "the waiting timer gives way");
+  await fire();
+  assert.deepEqual(sent, [[500, 501], [300, 301, 502]]);
+});
+
 test("leaving a pane sends what it owes; reset and dispose drop it and abort what is in flight (#479)", async () => {
   const clock = scheduler();
   const calls: Array<{ scope: ReadScope; seqs: number[]; signal: AbortSignal; done: ReturnType<typeof deferred> }> = [];

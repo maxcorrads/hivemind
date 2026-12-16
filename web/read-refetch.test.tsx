@@ -54,7 +54,7 @@ async function mount(t: TestContext, hash: string) {
   });
   const originalSocket = globalThis.WebSocket;
   globalThis.WebSocket = BrowserSocket as unknown as typeof WebSocket;
-  const events = ['message', 'activity', 'read-state', 'channel'] as const;
+  const events = ['message', 'activity', 'read-state', 'channel', 'channel-archive'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => {
       BrowserSocket.current?.event(type, payload);
@@ -139,4 +139,20 @@ test('For you takes new entries live and does not load its page again for each m
   for (let waited = 0; waited < 4_000 && !f.requests('GET /api/ui/activity'); waited += 100) await wait(100);
   assert.equal(f.requests('GET /api/ui/read-state'), 1);
   assert.equal(f.requests('GET /api/ui/activity'), 1);
+});
+
+test('the sidebar builds archived channel rows only while the Archived section is open (#479)', async t => {
+  const f = await mount(t, '#/inbox/{project}');
+  await act(async () => { f.hive.archives.setArchived(f.hive.identity.getAgent('human'), f.side.id, true); });
+  await wait(100);
+  const section = () => f.host.querySelector<HTMLDetailsElement>('.archived-channels');
+  const row = () => [...f.host.querySelectorAll('button')].find(button => button.textContent?.includes('# side-room'));
+  assert.ok(section(), 'the Archived section is there');
+  assert.ok(section()!.textContent?.includes('Archived'), 'with its count');
+  assert.equal(row(), undefined, 'closed, it holds no rows');
+  await act(async () => {
+    section()!.open = true;
+    section()!.dispatchEvent(new window.Event('toggle') as unknown as Event);
+  });
+  assert.ok(row(), 'open, it lists the archived channel');
 });

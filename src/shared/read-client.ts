@@ -41,8 +41,9 @@ const RECEIPT_BATCH = 200;
 
 /**
  * One request and one replaceable pending window per rendered pane. A pane's rows are acknowledged at once; after
- * that, rows that arrive live wait until `gapMs` passed since the receipt that caught up, so a burst of messages into
- * the open pane costs one receipt (each answers with the whole read state) per gap instead of one per message.
+ * that, rows that arrive live (newer than any it acknowledged) wait until `gapMs` passed since the receipt that caught
+ * up, so a burst of messages into the open pane costs one receipt (each answers with the whole read state) per gap
+ * instead of one per message. Older rows the pane now shows (a jump, older history) go at once.
  * Leaving the pane (`leave`, or an update for another pane) sends what it rendered and did not acknowledge yet at
  * once, since those rows were seen, and lets a receipt in flight finish. `reset` (a reconnect) drops both.
  */
@@ -63,6 +64,8 @@ export function createReceiptQueue(
   let stopped = false;
   /** When the last receipt that left nothing behind was sent; the next one waits out `gapMs` from there. */
   let caughtUp = -Infinity;
+  /** The newest row this pane acknowledged or has in flight, and whether the pending timer waits out the gap. */
+  let highest = -Infinity, paced = false;
   /** Receipts a left pane still owes or has in flight: they finish on their own; `reset` and `dispose` abort them. */
   const leftBehind = new Set<AbortController>();
   const unsent = () => pending.filter((seq) => !seen.has(seq));
@@ -73,7 +76,7 @@ export function createReceiptQueue(
     else if (active) leftBehind.add(active);
     active = null; sending = [];
     seen.clear(); pending = [];
-    caughtUp = -Infinity;
+    caughtUp = -Infinity; highest = -Infinity; paced = false;
   };
   const reset = () => {
     clear(true);
@@ -94,16 +97,23 @@ export function createReceiptQueue(
     }
   };
   const schedule = () => {
-    if (stopped || cancel || active || !scope || !unsent().length) return;
+    if (stopped || active || !scope) return;
+    const waiting = unsent();
+    if (!waiting.length) return;
+    const wait = waiting.every((seq) => seq > highest) ? Math.max(0, caughtUp + gapMs - now()) : 0;
+    // A timer waiting out the gap gives way to rows that need no wait.
+    if (cancel) { if (!paced || wait > 0) return; cancel(); cancel = null; }
+    paced = wait > 0;
     const version = generation;
     cancel = defer(() => {
       if (stopped || version !== generation || !scope) return;
-      cancel = null;
+      cancel = null; paced = false;
       const rows = unsent();
       const batch = rows.slice(0, RECEIPT_BATCH);
       if (!batch.length) return;
       // A longer backlog (a pane's first rows) goes on at once; the receipt that catches up starts the gap.
       if (rows.length <= RECEIPT_BATCH) caughtUp = now();
+      highest = Math.max(highest, ...batch);
       const controller = new AbortController();
       const selected = scope;
       active = controller; sending = batch;
@@ -122,7 +132,7 @@ export function createReceiptQueue(
         active = null; sending = [];
         onError(error); // A new visible update/reconnect retries; no infinite error loop.
       });
-    }, Math.max(0, caughtUp + gapMs - now()));
+    }, wait);
   };
   return {
     update: (next: ReadScope | null, seqs: number[]) => {

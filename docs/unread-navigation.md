@@ -43,7 +43,8 @@ every channel only when they do not hold the page: the result is the same.
 
 - **Receipts.** The open channel or thread acknowledges the rows it shows: at
   once when it opens or after a quiet spell, then at most one receipt every 5
-  seconds while messages keep arriving. Each receipt answers with the whole
+  seconds while new messages keep arriving (older rows it now shows, after a
+  jump or from older history, go at once). Each receipt answers with the whole
   read state. Leaving the pane (another channel or thread, a search) sends what
   it showed and had not acknowledged yet at once; a reconnect drops it.
 - **New messages.** A root message that lands in the open channel's live view
