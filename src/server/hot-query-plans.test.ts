@@ -49,6 +49,16 @@ function planOf(hive: Hive, calls: Call[], fragment: string): string {
   return queryPlan(hive, call.sql, call.args);
 }
 
+/**
+ * How the plan names an index on expressions that covers the query. SQLite reports it as such from 3.48 ("Improved
+ * EXPLAIN QUERY PLAN output for covering indexes"); 3.47 (bundled with Node 22.13, the engines floor) says only INDEX
+ * for the same use of the same index.
+ */
+function coveringExpressionIndex(hive: Hive, index: string): string {
+  const [major, minor] = String((hive.db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v).split(".").map(Number);
+  return `USING ${major! > 3 || minor! >= 48 ? "COVERING " : "(?:COVERING )?"}INDEX ${index}`;
+}
+
 test("open-task reads walk the task_open index: work status, the hard-pause sweep and Needs you", t => {
   const { hive } = setup(t);
   const calls = statements(t, hive, () => { hive.tasks.workStatus(); hive.tasks.sweepHardPauses(); hive.needsYou.refresh(); });
@@ -64,7 +74,7 @@ test("the Tasks page walks idx_task_updated_page newest first, with or without a
   for (const scope of [{}, { projectId: brain.agent.projectId! }]) {
     const calls = statements(t, hive, () => { hive.taskViews.list(human, scope); });
     const page = planOf(hive, calls, "CROSS JOIN channels c");
-    assert.match(page, /^SCAN t USING COVERING INDEX idx_task_updated_page$/m);
+    assert.match(page, new RegExp(`^SCAN t ${coveringExpressionIndex(hive, "idx_task_updated_page")}$`, "m"));
     assert.doesNotMatch(page, /TEMP B-TREE/);
     // Each task's newest kill command (its close state) is found by its launch request.
     assert.match(planOf(hive, calls, "k.kind='kill'"), /SEARCH k USING (?:COVERING )?INDEX idx_launcher_commands_request \(request_id=\? AND kind=\?\)/);
@@ -73,7 +83,11 @@ test("the Tasks page walks idx_task_updated_page newest first, with or without a
 
 test("a timeline reads its trace's candidates by index, never every message", t => {
   const { hive, human, task } = setup(t);
-  const trace = planOf(hive, statements(t, hive, () => { hive.timeline.traceForTask(human, task.id); }), "m.id IN (SELECT message_id FROM message_provenance");
+  const calls = statements(t, hive, () => { hive.timeline.traceForTask(human, task.id); });
+  const fragment = "m.id IN (SELECT message_id FROM message_provenance";
+  const trace = planOf(hive, calls, fragment);
+  assert.doesNotMatch(calls.find(c => c.sql.includes(fragment))!.sql, /\?\d/,
+    "anonymous parameters only: Node 22.13's positional binding skips numbered ones (?1)");
   assert.match(trace, /SEARCH m USING INDEX sqlite_autoindex_messages_1 \(id=\?\)/);
   assert.match(trace, /SEARCH message_provenance USING COVERING INDEX timeline_trace_created \(trace_id=\?\)/);
   assert.match(trace, /SEARCH messages USING (?:COVERING )?INDEX idx_messages_thread_author_seq \(thread_id=\?\)/);
@@ -97,5 +111,5 @@ test("agent lookups read the live agents' indexes: token, roster and name", t =>
 test("a job's task states are read from idx_tasks_job_state alone", t => {
   const { hive, human, job } = setup(t);
   const states = planOf(hive, statements(t, hive, () => { hive.jobs.get(human, job.id); }), "FROM task_records WHERE job_id=?");
-  assert.match(states, /SEARCH task_records USING COVERING INDEX idx_tasks_job_state \(job_id=\?\)/);
+  assert.match(states, new RegExp(`SEARCH task_records ${coveringExpressionIndex(hive, "idx_tasks_job_state")} \\(job_id=\\?\\)`));
 });

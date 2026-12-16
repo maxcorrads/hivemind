@@ -426,6 +426,7 @@ export class MessageQueries implements MessageReader {
    * those without provenance whose thread root is the trace id. Includes author and task envelope.
    * The `m.id IN` candidates (provenance naming the trace, replies in its thread, the root itself) are found by index;
    * the COALESCE term still decides which of them belong, so the trace is read without scanning every message.
+   * Anonymous `?` only: Node 22.13's positional binding skips numbered (`?1`) parameters.
    */
   traceMessages(traceId: string, limit: number): Array<Record<string, any>> {
     return this.db.prepare(`SELECT m.id,m.seq,m.channel_id,m.author_id,m.body,m.event_type,m.created_at,
@@ -437,10 +438,10 @@ export class MessageQueries implements MessageReader {
       LEFT JOIN agents a ON a.id=m.author_id LEFT JOIN task_events te ON te.message_id=m.id
       LEFT JOIN question_sets qs ON qs.message_id=m.id LEFT JOIN question_sets qa ON qa.answer_message_id=m.id
       LEFT JOIN messages qm ON qm.id=qa.message_id
-      WHERE m.id IN (SELECT message_id FROM message_provenance WHERE trace_id=?1
-          UNION SELECT id FROM messages WHERE thread_id=?1 UNION SELECT ?1)
-        AND COALESCE(p.trace_id,COALESCE(m.thread_id,m.id))=?1
-      ORDER BY m.seq LIMIT ?2`).all(traceId, limit) as Array<Record<string, any>>;
+      WHERE m.id IN (SELECT message_id FROM message_provenance WHERE trace_id=?
+          UNION SELECT id FROM messages WHERE thread_id=? UNION SELECT ?)
+        AND COALESCE(p.trace_id,COALESCE(m.thread_id,m.id))=?
+      ORDER BY m.seq LIMIT ?`).all(traceId, traceId, traceId, traceId, limit) as Array<Record<string, any>>;
   }
 
   /** Stored status of each thread among `ids` that has one (null when it was cleared). */

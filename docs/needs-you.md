@@ -73,8 +73,10 @@ Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
   agent only in a channel it can see: chatter elsewhere never fills its window. For the stall, an agent's queued mail is
   counted on the server's 15-second sweep past the first window of 256 of those messages (up to 8192), so mail behind
   the chatter of its own channels still makes a stall; between sweeps, a window that does not reach the end only
-  bounds the count from below and never lowers it. The sweep counts only for an agent that is online and has been
-  heard from in the last 10 minutes: any other cannot be stalled, so it keeps the count it has until it is back.
+  bounds the count from below and never lowers it. The first sweep after a server start counts every agent's mail, so
+  mail already waiting dates from then; after that the sweep counts only for an agent that is online and has been
+  heard from in the last 10 minutes: any other cannot be stalled, so it keeps the count it has (new mail still raises
+  it) until it is back.
 - **Open terminal** opens the Terminals sheet on the agent's session, as the agent panel's Open terminal does. The sheet
   opens a session by its name, so the button is on only while the broker lists exactly one live session of that name,
   the card's (the same host and creation time); a session made again under the name, or one of the same name on

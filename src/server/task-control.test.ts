@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { Hive } from './hive.ts';
+import { listRows, readValue, rowsContaining } from './test-fixtures.ts';
 import { HiveError } from '../shared/types.ts';
 import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
 
@@ -168,4 +169,32 @@ test('accepted review archives the task-bound worker automatically; Human cancel
     { requestId: randomUUID(), expectedRevision: task.revision, action: { type: 'cancel', reason: 'No longer needed' } });
   assert.equal(cancelled.task.state, 'cancelled');
   assert.equal(f.hive.identity.getAgent(fixed.id).archivedAt, undefined);
+});
+
+test('the hard-pause sweep stops due tasks in the order they were stored, whatever their last update', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const f = fixture(t);
+  // A second launched task-bound worker, from a template of its own.
+  const template = f.hive.workerTemplates.create(f.human, f.activeBrain.projectId!, { slug: 'second', spec });
+  const requested = f.hive.workerOrchestration.request(f.activeBrain, { requestId: randomUUID(), template: template.slug, contract });
+  const launch = f.hive.launcherQueue.next('http://127.0.0.1:7520');
+  assert.ok(launch && launch.kind === 'launch');
+  f.hive.launcherQueue.result(launch.id, { status: 'launched', session: launch.session });
+  f.hive.identity.join({ role: 'worker', claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] });
+  const tasks = [f.requested.task.id, requested.task.id];
+  // The first paused first: the second's last update is newer, so the open-task index lists it first.
+  const deadlines = tasks.map(id => {
+    t.mock.timers.setTime(Date.now() + 1_000);
+    return f.hive.tasks.control(f.human, id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, id).revision,
+      action: { type: 'pause', mode: 'hard' } }).task.pause!.graceUntil!;
+  });
+  assert.equal(f.hive.tasks.sweepHardPauses(Math.max(...deadlines)), 2);
+  // Their stop messages and their workers' closes come in the order the tasks were stored.
+  const stops = rowsContaining(f.hive, 'task_events', 'envelope', 'hard_stop_requested', ['task_id', 'message_id'])
+    .map(row => ({ task: row.task_id, seq: Number(readValue(f.hive, 'messages', 'seq', { id: String(row.message_id) })) }))
+    .sort((a, b) => a.seq - b.seq).map(stop => stop.task);
+  assert.deepEqual(stops, tasks);
+  const closes = listRows(f.hive, 'launcher_commands', { where: { kind: 'kill' }, columns: 'request_id', orderBy: 'rowid' })
+    .map(row => readValue(f.hive, 'launch_requests', 'task_id', { id: String(row.request_id) }));
+  assert.deepEqual(closes, tasks);
 });

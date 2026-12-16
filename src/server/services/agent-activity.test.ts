@@ -228,7 +228,7 @@ test("an estimate that did not reach the end of the inbox never lowers the queue
   assert.equal(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS + 1), null);
 });
 
-test("the sweep counts the queue only of agents whose activity reads it, and again once one is back", () => {
+test("the sweep counts every queue once, then only those of agents whose activity reads it, and again once one is back", () => {
   const base = { seniority: "mid", focus: null, online: true, lastSeenAt: START, createdAt: START, projectId: "project-1", project: "acme" } as const;
   const present: Agent = { ...base, id: "present", name: "Present", role: "worker" };
   const offline: Agent = { ...base, id: "offline", name: "Offline", role: "brain", online: false };
@@ -244,17 +244,21 @@ test("the sweep counts the queue only of agents whose activity reads it, and aga
     launcherQueue: { launchPresence: () => null },
     bus: { emit: () => {} },
   });
-  // What each held before the sweep: the count of its last committed queue change.
-  activity.queueChanged(offline.id, 2, START);
-  activity.queueChanged(silent.id, 3, START);
+  // The first sweep (as after a server start: nothing observed yet) counts every brain's and worker's queue, whatever
+  // its presence, so mail already waiting dates from it.
   activity.sweep(START);
-  assert.deepEqual(counted, [present.id], "only the present, joined agent's inbox is scanned");
+  assert.deepEqual(counted.splice(0), [present.id, offline.id, silent.id, pending.id]);
   assert.deepEqual([offline, silent, pending, human].map(agent => activity.forAgent(agent, undefined, START).state),
     ["offline", "offline", "offline", "offline"], "the others are offline whatever their mail");
-  // Back: the first sweep after that counts its queue, and a stall is told from that count.
+  // From then on only the present, joined agent's inbox is scanned; the others keep their count, which new mail raises.
+  activity.sweep(START + 15_000);
+  assert.deepEqual(counted.splice(0), [present.id]);
+  queued.set(offline.id, 6);
+  activity.queueChanged(offline.id, 6, START + 30_000);
+  // Back with its heartbeat alone: the first sweep after that counts its queue, and the stall dates from the first count.
   offline.online = true;
   offline.lastSeenAt = START + ACTIVITY_STALL_MS;
   activity.sweep(START + ACTIVITY_STALL_MS);
-  assert.deepEqual(counted, [present.id, present.id, offline.id]);
-  assert.deepEqual(activity.stall(offline, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 4, quietSince: START });
+  assert.deepEqual(counted.splice(0), [present.id, offline.id]);
+  assert.deepEqual(activity.stall(offline, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 6, quietSince: START });
 });

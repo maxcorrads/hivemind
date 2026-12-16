@@ -615,6 +615,51 @@ test("a remote host's session gets no allowance for the host's clock when a stal
   assert.equal(other.stalled(other.stalledAt + DEFAULT_STALLED_AFTER_MS)[0]!.session, null);
 });
 
+test("after a restart, mail already waiting for an offline agent dates from the first sweep, and a session made while it was away is not its", t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const home = mkdtempSync(path.join(os.tmpdir(), "hive-needs-you-restart-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const file = path.join(home, "hive.db");
+  // Before the restart: the worker's heartbeat stopped an hour ago, and mail waits for it.
+  const before = new Hive(file, { routineBatchMs: 0 });
+  const owner = before.identity.getAgent("human");
+  const alpha = before.projects.createProject(owner, { name: "Alpha", slug: "alpha", worktree: home });
+  const worker = before.identity.join({ role: "worker", seniority: "mid", project: alpha.slug, terminalSession: "hm-alpha-forge" }).agent;
+  markInboxRead(before);
+  before.messages.postMessage(owner, { channel: before.channels.openDm(owner, worker.name).id, body: "Where are you with the migration?" });
+  const start = Date.now();
+  updateRows(before, "agents", { online: 0, last_seen_at: start - HOUR }, { id: worker.id });
+  before.close();
+  // The restarted server has observed nothing. It sweeps each minute; two minutes in, Server.app reports a session made
+  // then under the worker's name (a replacement, not the one it ran in); ten minutes in, its heartbeat alone comes back.
+  const hive = new Hive(file, { routineBatchMs: 0 });
+  t.after(() => hive.close());
+  const human = hive.identity.getAgent("human");
+  const stalledItems = (at: number) => hive.needsYou.view(human, at).projects.flatMap(group => group.items)
+    .filter((item): item is NeedsYouStalled => item.kind === "stalled");
+  const firstStall: number[] = [];
+  let listedAt: number | undefined, listed: NeedsYouStalled[] = [];
+  for (let at = start; at <= start + 20 * MINUTE; at += MINUTE) {
+    t.mock.timers.setTime(at);
+    if (at >= start + 10 * MINUTE) updateRows(hive, "agents", { online: 1, last_seen_at: at }, { id: worker.id });
+    hive.activity.sweep(at);
+    if (at === start + 2 * MINUTE) {
+      hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: worker.name, createdAt: at }] });
+    }
+    const stall = hive.activity.stall(hive.identity.getAgent(worker.id), at);
+    if (stall && !firstStall.length) firstStall.push(at, stall.since, stall.quietSince);
+    if (listedAt === undefined && (listed = stalledItems(at)).length) listedAt = at;
+  }
+  // Its mail has waited since the first sweep: stalled as soon as it is back, listed the threshold after.
+  assert.deepEqual(firstStall, [start + 10 * MINUTE, start + 10 * MINUTE, start], "stalled at once, quiet since the first sweep");
+  assert.equal(listedAt, start + 10 * MINUTE + DEFAULT_STALLED_AFTER_MS);
+  assert.deepEqual(listed.map(item => [item.since, item.queued, item.session]), [[start + 10 * MINUTE, 1, null]],
+    "naming no session: the one made while it was away never answered for it");
+  // A session made before its mail started waiting is the one it ran in, and is named.
+  hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: worker.name, createdAt: start - 1 }] });
+  assert.equal(stalledItems(start + 20 * MINUTE + 1)[0]?.session?.createdAt, start - 1);
+});
+
 test("mail behind a full scan window of others' chatter still makes a stall, and a snapshot does not reset it", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const f = fixture(t);

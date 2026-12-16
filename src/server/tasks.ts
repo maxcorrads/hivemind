@@ -374,13 +374,16 @@ export class TaskStore {
 
   /**
    * Durable grace sweep: a restart reads the deadline from the task snapshot. A paused task is open, so the open-task
-   * term changes no result: it lets the sweep read the few open tasks (index task_open), not every task's JSON.
+   * term changes no result: it lets the sweep read the few open tasks (index task_open), not every task's JSON. The
+   * index gives them newest first; they are stopped in the order they were stored, as before it, so their stop messages
+   * and worker closes keep that order.
    */
   sweepHardPauses(at = Date.now()): number {
-    const rows = this.db.prepare(`SELECT id FROM task_records WHERE json_extract(snapshot,'$.state')='paused'
+    const rows = (this.db.prepare(`SELECT rowid AS row_order, id FROM task_records WHERE json_extract(snapshot,'$.state')='paused'
       AND json_extract(snapshot,'$.pause.mode')='hard'
       AND CAST(json_extract(snapshot,'$.pause.graceUntil') AS INTEGER) <= ?
-      AND json_extract(snapshot,'$.pause.stopRequestedAt') IS NULL AND ${OPEN_TASK_SQL}`).all(at) as { id: string }[];
+      AND json_extract(snapshot,'$.pause.stopRequestedAt') IS NULL AND ${OPEN_TASK_SQL}`).all(at) as { row_order: number; id: string }[])
+      .sort((a, b) => a.row_order - b.row_order);
     for (const row of rows) this.transaction(() => {
       const task = this.get(this.deps.identity.getAgent(HUMAN_ID), row.id);
       if (task.state !== 'paused' || task.pause?.mode !== 'hard' || task.pause.stopRequestedAt ||

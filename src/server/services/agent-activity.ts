@@ -29,6 +29,8 @@ type Observation = {
   lastProgressAt: number | null;
   queueSince: number | null;
   queued: number;
+  /** Whether a sweep has counted this queue since the server started (see sweep). */
+  queueCounted: boolean;
   current: AgentActivity | null;
   lastLoggedState: AgentActivity['state'] | null;
 };
@@ -49,7 +51,7 @@ export class AgentActivityService {
     if (!value) {
       value = { nextWaitToken: 0, activeWaitToken: null, superseded: false,
         lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null,
-        queueSince: null, queued: 0, current: null, lastLoggedState: null };
+        queueSince: null, queued: 0, queueCounted: false, current: null, lastLoggedState: null };
       this.observations.set(id, value);
     }
     return value;
@@ -175,18 +177,25 @@ export class AgentActivityService {
   }
 
   /**
-   * Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. Only a brain or worker that
-   * classify() reads the queue of (joined, not removed or archived, and present) has its inbox counted: any other is
-   * offline or pending whatever its mail, so it keeps the count it holds rather than scanning up to ADDRESSED_SCAN_MAX
-   * rows each sweep. Its queue is counted again at the first sweep after it is present again.
+   * Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. A brain or worker's inbox is
+   * counted at the first sweep that lists it, whatever its presence: mail already waiting when the server started (or
+   * before it was observed) dates from then, so a stall and its `quietSince` are told from that evidence. After that,
+   * only one that classify() reads the queue of (joined, not removed or archived, and present) is counted again: any
+   * other is offline or pending whatever its mail, so it keeps the count it holds, which its queue changes still move,
+   * rather than scanning up to ADDRESSED_SCAN_MAX rows each sweep. Its queue is counted again at the first sweep after
+   * it is present again.
    */
   sweep(at = Date.now()): void {
     const agents = this.deps.identity.listAgents();
     const active = new Set(agents.map(agent => agent.id));
     for (const agent of agents) {
-      const counted = (agent.role === "brain" || agent.role === "worker") && agent.removedAt === undefined &&
-        agent.archivedAt === undefined && !agent.pending && present(agent, at);
-      this.refresh(agent.id, at, counted ? this.deps.delivery.queuedCount(agent.id) : undefined);
+      if (agent.role !== "brain" && agent.role !== "worker") continue;
+      const entry = this.observation(agent.id);
+      const count = !entry.queueCounted || (agent.removedAt === undefined && agent.archivedAt === undefined &&
+        !agent.pending && present(agent, at));
+      const queued = count ? this.deps.delivery.queuedCount(agent.id) : undefined;
+      if (count) entry.queueCounted = true;
+      this.refresh(agent.id, at, queued);
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }
