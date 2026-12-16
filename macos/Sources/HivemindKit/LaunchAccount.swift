@@ -7,10 +7,10 @@ import Foundation
 // only receives the result and never reads the catalog. HiveMind keeps paths
 // only: the login itself stays in the account's directory or the Keychain.
 
-/// The account a launch resolved to. `homePath` is the shared tree ("" =
-/// the CLI's default, `~/.codex` / `~/.claude`); `shadowPath` is this
-/// account's own directory ("" = a primary account); `command` is what the
-/// account runs ("" = its driver's own `codex` / `claude`).
+/// The account a launch resolved to. `homePath` is the account's own
+/// directory, where its login lives ("" = the CLI's default, `~/.codex` /
+/// `~/.claude`); `command` is what the account runs ("" = its driver's own
+/// `codex` / `claude`).
 public struct LaunchAccount: Codable, Equatable, Sendable {
   public enum Driver: String, Codable, Sendable, CaseIterable {
     case codex, claude
@@ -33,7 +33,7 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
       }
     }
 
-    /// The shared tree when `homePath` is empty.
+    /// The directory when `homePath` is empty.
     public var defaultHome: String {
       switch self {
       case .codex: "~/.codex"
@@ -55,7 +55,6 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
   public let driver: Driver
   public let label: String
   public let homePath: String
-  public let shadowPath: String
   /// The command the account names (docs/accounts.md, "Command"): a CLI
   /// wrapper or an alias that a launch under it runs in place of its
   /// driver's own. "" is the driver's own; the driver's name is kept as "",
@@ -63,25 +62,24 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
   /// before the field.
   public let command: String
 
-  public init(id: String, driver: Driver, label: String, homePath: String, shadowPath: String, command: String = "") {
+  public init(id: String, driver: Driver, label: String, homePath: String, command: String = "") {
     self.id = id
     self.driver = driver
     self.label = label
     self.homePath = homePath
-    self.shadowPath = shadowPath
     self.command = command == driver.rawValue ? "" : command
   }
 
-  private enum Keys: String, CodingKey { case id, driver, label, homePath, shadowPath, command }
+  private enum Keys: String, CodingKey { case id, driver, label, homePath, command }
 
-  /// The five fields are required strings; `command` may be absent, and is
-  /// a string when it is there.
+  /// The four fields are required strings; `command` may be absent, and is
+  /// a string when it is there. A `shadowPath` an older sender adds is not
+  /// read: shadow accounts are removed.
   public init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: Keys.self)
     self.init(
       id: try container.decode(String.self, forKey: .id), driver: try container.decode(Driver.self, forKey: .driver),
       label: try container.decode(String.self, forKey: .label), homePath: try container.decode(String.self, forKey: .homePath),
-      shadowPath: try container.decode(String.self, forKey: .shadowPath),
       command: container.contains(.command) ? try container.decode(String.self, forKey: .command) : "")
   }
 
@@ -94,7 +92,6 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
     try container.encode(driver, forKey: .driver)
     try container.encode(label, forKey: .label)
     try container.encode(homePath, forKey: .homePath)
-    try container.encode(shadowPath, forKey: .shadowPath)
     if !command.isEmpty { try container.encode(command, forKey: .command) }
   }
 
@@ -132,7 +129,7 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
     return nil
   }
 
-  /// Why `path` cannot be a home or shadow path, or nil; the page's
+  /// Why `path` cannot be a home path, or nil; the page's
   /// accountPathProblem, message for message. "" is the default. Otherwise
   /// absolute or `~/…`, at most 1024 bytes, no control characters, no
   /// trailing `/`, no `//` and no `.` or `..` segment: Claude keys its
@@ -158,10 +155,8 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
     return nil
   }
 
-  /// Throws bad-message naming the field when the id, the label, a path or
-  /// the command breaks the page's rules, or when the shadow is the shared tree itself
-  /// (compared canonically, as Swift compares strings: the page compares
-  /// NFC forms, APFS ignores normalization and Claude hashes the NFC form).
+  /// Throws bad-message naming the field when the id, the label, the path or
+  /// the command breaks the page's rules.
   public func validate() throws(BrokerProtocolError) {
     try validate(field: "account")
   }
@@ -173,59 +168,37 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
       throw .invalid("\(field).label", "must be 1–\(Self.maxLabelLength) characters")
     }
     if let problem = Self.pathProblem(homePath) { throw .invalid("\(field).homePath", problem) }
-    if let problem = Self.pathProblem(shadowPath) { throw .invalid("\(field).shadowPath", problem) }
-    if !shadowPath.isEmpty, shadowPath == (homePath.isEmpty ? driver.defaultHome : homePath) {
-      throw .invalid("\(field).shadowPath", "a shadow is its own directory, not the shared tree")
-    }
     if let problem = Self.commandProblem(command) { throw .invalid("\(field).command", problem) }
   }
 
   /// The driver's controlled variables, for the launch script's `unset`.
   public var controlledNames: [String] { driver.controlledNames }
 
-  /// Why a launch's variables or secret names cannot go with this account,
-  /// or nil: any of the controlled names, compared without case, even for an
-  /// account that sets no variable (nil = a launch with no variables). Names
-  /// the variable as it was written, never a value; the page's
-  /// accountEnvironmentConflict, message for message. The variables come in
-  /// name order, the page's in insertion order: with two conflicts the two
-  /// sides may name different ones (src/shared/account-environment.vectors.json).
-  public func environmentConflict(in environment: LaunchEnvironment?, secretNames: [String]) -> String? {
+  /// Why a launch's variables cannot go with this account, or nil: any of
+  /// the controlled names, compared without case, even for an account that
+  /// sets no variable (nil = a launch with no variables). Names the variable
+  /// as it was written, never a value; the page's accountEnvironmentConflict,
+  /// message for message. The variables come in name order, the page's in
+  /// insertion order: with two conflicts the two sides may name different
+  /// ones (src/shared/account-environment.vectors.json).
+  public func environmentConflict(in environment: LaunchEnvironment?) -> String? {
     let controlled = Set(controlledNames)
-    let names = (environment?.names ?? []) + secretNames
-    guard let name = names.first(where: { controlled.contains($0.uppercased()) }) else { return nil }
+    guard let name = environment?.names.first(where: { controlled.contains($0.uppercased()) }) else { return nil }
     return "\(name) is managed by the account \(label); remove it."
   }
 
-  /// The variables for the launch file, with a leading `~/` expanded with
-  /// `home`; the page's accountEnvironment, pair for pair:
-  /// - Codex shadow: `CODEX_HOME=<shadowPath>`, `CODEX_SQLITE_HOME=<homePath or ~/.codex>`;
-  /// - Codex primary: `CODEX_HOME=<homePath>` when set;
-  /// - Claude: `CLAUDE_CONFIG_DIR=<shadowPath or homePath>` when one is set.
-  ///
-  /// A primary with an empty `homePath` sets nothing, since an explicit
-  /// `CLAUDE_CONFIG_DIR=~/.claude` is another login than the default.
+  /// The variable for the launch file, with a leading `~/` expanded with
+  /// `home`; the page's accountEnvironment, pair for pair: `CODEX_HOME` or
+  /// `CLAUDE_CONFIG_DIR` set to `homePath` when it is set. An empty
+  /// `homePath` sets nothing, since an explicit `CLAUDE_CONFIG_DIR=~/.claude`
+  /// is another login than the default.
   public func environment(home: String) -> [(name: String, value: String)] {
-    // By scalar, as pathProblem checks it: "~/" then a combining mark is still "~/".
-    func expanded(_ path: String) -> String {
-      guard path.unicodeScalars.starts(with: "~/".unicodeScalars) else { return path }
-      return (home.hasSuffix("/") ? String(home.dropLast()) : home) + String(path.unicodeScalars.dropFirst())
-    }
-    switch driver {
-    case .codex:
-      if !shadowPath.isEmpty {
-        return [(driver.variable, expanded(shadowPath)), ("CODEX_SQLITE_HOME", expanded(homePath.isEmpty ? driver.defaultHome : homePath))]
-      }
-      return homePath.isEmpty ? [] : [(driver.variable, expanded(homePath))]
-    case .claude:
-      let directory = shadowPath.isEmpty ? homePath : shadowPath
-      return directory.isEmpty ? [] : [(driver.variable, expanded(directory))]
-    }
+    homePath.isEmpty ? [] : [(driver.variable, expandingHome(homePath, home: home))]
   }
 
-  /// Whether a variable needs the Mac's home: a path written `~/…`, or a
-  /// Codex shadow's default shared tree. With "~" standing in for the home,
-  /// what the broker would expand still starts with `~/`.
+  /// Whether the variable needs the Mac's home: a path written `~/…`. With
+  /// "~" standing in for the home, what the broker would expand still starts
+  /// with `~/`.
   public var usesHome: Bool {
     environment(home: "~").contains { $0.value.unicodeScalars.starts(with: "~/".unicodeScalars) }
   }

@@ -7,12 +7,12 @@ private let commandID = "22222222-2222-4222-8222-222222222222"
 private let requestID = "33333333-3333-4333-8333-333333333333"
 private let workerSession = SessionName(project: "acme", agent: "forge-task")
 
-private let codexWork = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "~/.codex-work", shadowPath: "")
+private let codexWork = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "~/.codex-work")
 
 private func launchCommand(account: LaunchAccount? = nil) -> LauncherCommand {
   LauncherCommand(id: commandID, kind: .launch, requestId: requestID, templateId: templateID,
                   project: "acme", agent: "forge-task", title: "Forge task", session: workerSession.rawValue,
-                  cwd: "/tmp/acme", command: "codex task\n", environment: ["MODE": "test"], account: account)
+                  cwd: "/tmp/acme", command: "codex task\n", account: account)
 }
 
 @MainActor private final class JournalFake: LauncherJournaling {
@@ -97,7 +97,7 @@ private actor HTTPFake: LauncherHTTP {
                     http: http, broker: broker, journal: journal)
   }
 
-  @Test func launchesWithTemplateOnceAndReplaysSavedResult() async throws {
+  @Test func launchesOnceAndReplaysSavedResult() async throws {
     let broker = BrokerFake(), journal = JournalFake()
     let sut = service(broker, journal)
     let first = try await sut.execute(launchCommand())
@@ -105,15 +105,14 @@ private actor HTTPFake: LauncherHTTP {
     #expect(first == .launched(workerSession))
     #expect(second == first)
     #expect(broker.launches.count == 1)
-    #expect(broker.launches.first?.template?.rawValue == templateID)
     #expect(journal.writes.count == 2)
     #expect(journal.writes.first?.result == nil)
   }
 
-  @Test func omittedEnvironmentLaunchesAfterDurableIntentAndReplaysResult() async throws {
+  @Test func aLaunchWithNoEnvironmentLaunchesAfterDurableIntentAndReplaysResult() async throws {
     let broker = BrokerFake(), journal = JournalFake()
-    // Node omits the field for an empty template environment. Decode its wire shape,
-    // rather than passing a native-only nil directly to execute.
+    // Node sends no environment: a template has none. Decode its wire shape, rather than passing a native-only value
+    // directly to execute.
     let command = LauncherCommand(id: commandID, kind: .launch, requestId: requestID, templateId: templateID,
                                   project: "acme", agent: "forge-task", title: "Forge task",
                                   session: workerSession.rawValue, cwd: "/tmp/acme", command: "codex task\n")
@@ -148,15 +147,15 @@ private actor HTTPFake: LauncherHTTP {
     #expect(command.digest != launchCommand().digest)
 
     // A command from before accounts: no key on the wire, and the digest its journal entry was written with.
-    let old = #"{"agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","environment":{"MODE":"test"},"id":"\#(commandID)","#
+    let old = #"{"agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","id":"\#(commandID)","#
       + #""kind":"launch","project":"acme","requestId":"\#(requestID)","session":"hm-acme-forge-task","templateId":"\#(templateID)","#
       + #""title":"Forge task"}"#
     let decoded = try JSONDecoder().decode(LauncherCommand.self, from: Data(old.utf8))
     #expect(decoded == launchCommand())
     #expect(!String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self).contains("account"))
-    #expect(decoded.digest == "6aa761a0dccd83e1c77ebf79cdf080abb0117773f6ca127944bf8be7e2c4f455")
+    #expect(decoded.digest == "df0325a8e2057dc605027ccbc0fff98ca2c3e708f8651e60024ab0ceafe442c3")
     let fresh = BrokerFake(), saved = JournalFake()
-    let entry = #"{"digest":"6aa761a0dccd83e1c77ebf79cdf080abb0117773f6ca127944bf8be7e2c4f455","session":"hm-acme-forge-task","#
+    let entry = #"{"digest":"df0325a8e2057dc605027ccbc0fff98ca2c3e708f8651e60024ab0ceafe442c3","session":"hm-acme-forge-task","#
       + #""kind":"launch","result":{"status":"launched","session":"hm-acme-forge-task"}}"#
     saved.values[commandID] = try JSONDecoder().decode(LauncherJournalEntry.self, from: Data(entry.utf8))
     #expect(try await service(fresh, saved).execute(decoded) == .launched(workerSession))
@@ -168,12 +167,12 @@ private actor HTTPFake: LauncherHTTP {
     // the same wire and the same digest, so a journal entry written then still matches.
     let plain = launchCommand(account: codexWork)
     let sameAsPlain = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
-                                    shadowPath: codexWork.shadowPath, command: "codex")
+                                    command: "codex")
     #expect(launchCommand(account: sameAsPlain).digest == plain.digest)
     #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("\"command\":\"codex\""))
 
     let wrapped = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
-                                shadowPath: codexWork.shadowPath, command: "codex-work")
+                                command: "codex-work")
     let command = launchCommand(account: wrapped)
     #expect(command.digest != plain.digest)
     #expect(try JSONDecoder().decode(LauncherCommand.self, from: JSONEncoder().encode(command)) == command)
@@ -181,14 +180,15 @@ private actor HTTPFake: LauncherHTTP {
     #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
     #expect(broker.launches.map(\.account?.command) == ["codex-work"])
     // As the server sends it.
-    let wire = #"{"account":{"command":"codex-work","driver":"codex","homePath":"\#(codexWork.homePath)","id":"\#(codexWork.id)","label":"\#(codexWork.label)","#
-      + #""shadowPath":"\#(codexWork.shadowPath)"},"agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","environment":{"MODE":"test"},"#
+    let account = #"{"command":"codex-work","driver":"codex","homePath":"\#(codexWork.homePath)","id":"\#(codexWork.id)","#
+      + #""label":"\#(codexWork.label)"}"#
+    let wire = #"{"account":"# + account + #","agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","#
       + #""id":"\#(commandID)","kind":"launch","project":"acme","requestId":"\#(requestID)","session":"hm-acme-forge-task","#
       + #""templateId":"\#(templateID)","title":"Forge task"}"#
     #expect(try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8)) == command)
 
     // A command that is not one plain word launches nothing.
-    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", shadowPath: "", command: "codex; rm -rf ~")
+    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", command: "codex; rm -rf ~")
     let refused = BrokerFake(), untouched = JournalFake()
     #expect(try await service(refused, untouched).execute(launchCommand(account: bad)) == .failed("invalid launcher launch fields"))
     #expect(refused.launches.isEmpty)
@@ -200,7 +200,7 @@ private actor HTTPFake: LauncherHTTP {
     let base = launchCommand()
     let command = LauncherCommand(id: base.id, kind: .launch, requestId: base.requestId, templateId: base.templateId,
                                   project: base.project, agent: base.agent, title: base.title, session: base.session, cwd: base.cwd,
-                                  command: base.command, environment: base.environment, host: host)
+                                  command: base.command, host: host)
     #expect(try JSONDecoder().decode(LauncherCommand.self, from: JSONEncoder().encode(command)) == command)
     #expect(command.digest != base.digest)
     #expect(!String(decoding: try JSONEncoder().encode(base), as: UTF8.self).contains("host"), "no host, no key: the digest is as before")
@@ -215,7 +215,7 @@ private actor HTTPFake: LauncherHTTP {
 
   @Test func anAccountTheBrokerWouldRefuseLaunchesNothing() async throws {
     let broker = BrokerFake(), journal = JournalFake()
-    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "codex-work", shadowPath: "")
+    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "codex-work")
     #expect(try await service(broker, journal).execute(launchCommand(account: bad)) == .failed("invalid launcher launch fields"))
     #expect(broker.launches.isEmpty)
     #expect(journal.writes.isEmpty)

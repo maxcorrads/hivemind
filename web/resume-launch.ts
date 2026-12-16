@@ -14,9 +14,9 @@ import type { TerminalHub } from "./use-terminal.ts";
 // employee's last conversation with the account folder that holds it, the card that follows it (its host, its account,
 // the command that reaches its CLI home), why a card cannot resume there, and the command each one runs.
 
-/** What a scan needs of the catalog: each account's paths, as stored. */
+/** What a scan needs of the catalog: each account's path, as stored. */
 export function conversationAccounts(catalog: readonly AgentAccount[]): ConversationAccount[] {
-  return catalog.map(({ id, driver, homePath, shadowPath }) => ({ id, driver, homePath, shadowPath }));
+  return catalog.map(({ id, driver, homePath }) => ({ id, driver, homePath }));
 }
 
 /** Each agent's newest conversation of `lists`. */
@@ -51,11 +51,11 @@ export async function findLastConversations(input: {
 }
 
 /**
- * The config folder a driver's CLI reads with `account`, as stored (`~/…`): its shadow, else its home, else the
- * driver's default. The scan finds conversations there (src/server/cli-conversations.ts, configDir).
+ * The config folder a driver's CLI reads with `account`, as stored (`~/…`): its home, else the driver's default. The
+ * scan finds conversations there (src/server/cli-conversations.ts, configDir).
  */
-export function accountFolder(account: Pick<AgentAccount, "driver" | "homePath" | "shadowPath">): string {
-  return account.shadowPath || account.homePath || (account.driver === "codex" ? "~/.codex" : "~/.claude");
+export function accountFolder(account: Pick<AgentAccount, "driver" | "homePath">): string {
+  return account.homePath || (account.driver === "codex" ? "~/.codex" : "~/.claude");
 }
 
 /**

@@ -58,7 +58,7 @@ const templates = [
   ['verification', 'Focused verification', 'claude', 'claude-sonnet-5-5', 'medium', 'mid', 2, 'Check a well-defined set of acceptance criteria. Record outcomes and flag any gaps before the task is closed.'],
 ].map(([slug, label, software, model, effort, seniority, maxConcurrent, description], i) => ({
   id: id(40 + i), projectId: project.id, slug, revision: 1, createdAt: now, updatedAt: now,
-  spec: { label, description, software, model, effort, extraFlags: '', environment: {}, secretNames: [], seniority,
+  spec: { label, description, software, model, effort, extraFlags: '', seniority,
     focus: slug, maxConcurrent, enabled: true },
 }));
 const jobId = id(50);
@@ -81,7 +81,7 @@ const taskItems = taskRows.map(([worker, state, objective, templateIndex], i) =>
 }));
 const taskPage = { items: taskItems, jobs: [{ id: jobId, projectId: project.id, brainId: atlas.id,
   originMessageId: id(100), title: 'Ship saved reading lists', state: 'active', revision: 1, createdAt: now - 3600000,
-  updatedAt: now - 120000, closedAt: null, counts: { total: 3, completed: 1, cancelled: 0, paused: 0, active: 2 } }],
+  updatedAt: now - 120000, counts: { total: 3, completed: 1, cancelled: 0, paused: 0, active: 2 } }],
   hasMore: false, nextCursor: null };
 
 /** The channel page the UI reads; `snapshotSeq` fences live replies at or below it. */

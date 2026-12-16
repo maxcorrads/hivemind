@@ -266,7 +266,7 @@ test('explicit Human recipients populate For you on live ingress, snapshot and r
   f.reopen(); app = createApp(f.hive);
   const restored = await (await app.request('/api/ui/mentions')).json() as { messages: Message[] };
   assert.deepEqual(restored.messages.map(m => m.id), expected);
-  f.hive.reads.markRead(human, general.id, sent.seq);
+  f.hive.reads.markMessagesRead(human, general.id, [sent.seq]);
   assert.deepEqual(f.hive.reads.mentionInbox(human).messages.map(m => m.id), [other.id, alsoMentioned.id]);
   await app.request('/api/ui/mentions/seen', { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ project: f.room.project }) });

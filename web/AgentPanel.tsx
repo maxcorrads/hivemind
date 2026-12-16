@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
 import { agentLabel } from '../src/shared/types.ts';
 import { conversationSize, useAgentConversation, type AgentConversation } from './agent-conversation.ts';
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
-import { api, ApiError } from './api.ts';
+import { api } from './api.ts';
 import { Modal } from './Modal.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
@@ -13,12 +13,6 @@ import { TaskChip } from './TaskCard.tsx';
 import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
-
-type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
-
-function identityDraft(agent: Agent): IdentityDraft {
-  return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
-}
 
 /**
  * The agent's CLI conversation and the size of its transcript file (docs/terminal-broker.md#conversation-size).
@@ -45,9 +39,6 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [identity, setIdentity] = useState<IdentityDraft | null>(null);
-  const [identityConflict, setIdentityConflict] = useState(false);
-  const identityBase = useRef<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [impact, setImpact] = useState<AgentRemoveImpact | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
@@ -61,7 +52,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const terminals = useTerminalState();
   const generation = useRef(0);
 
-  const load = useCallback(async (resetDraft = false) => {
+  const load = useCallback(async () => {
     const ticket = ++generation.current;
     setLoading(true);
     try {
@@ -70,18 +61,12 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
       setOverview(result);
       setLifecycle(result.lifecycle);
       setOlderBefore(result.lifecycle.at(-1)?.seq ?? null);
-      if (resetDraft) {
-        setIdentity(identityDraft(result.agent)); identityBase.current = result.identityRevision; setIdentityConflict(false);
-      } else {
-        setIdentity(value => value ?? identityDraft(result.agent));
-        if (identityBase.current !== null && identityBase.current !== result.identityRevision) setIdentityConflict(true);
-      }
       setError(null);
     } catch (failure) { if (ticket === generation.current) setError(String((failure as Error).message || failure)); }
     finally { if (ticket === generation.current) setLoading(false); }
   }, [agentId]);
-  useEffect(() => { void load(true); return () => { generation.current++; }; }, [load]);
-  // Realtime events refresh observations, but never replace an in-progress edit.
+  useEffect(() => { void load(); return () => { generation.current++; }; }, [load]);
+  // Realtime events refresh observations.
   useEffect(() => { if (tick) void load(); }, [tick, load]);
 
   const agent = overview?.agent;
@@ -100,25 +85,6 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const sessionHost = hostLabel(hosts, sessionHostId);
   const conversationHost = hostLabel(hosts, found?.host);
 
-  const saveIdentity = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!agent || !identity || !overview || identityConflict) return;
-    const body: { expectedRevision: number; focus?: string | null; seniority?: 'junior' | 'mid' | 'senior' } =
-      { expectedRevision: identityBase.current ?? overview.identityRevision };
-    if (identity.focus.trim() !== (agent.focus ?? '')) body.focus = identity.focus.trim() || null;
-    if (identity.seniority && identity.seniority !== agent.seniority) body.seniority = identity.seniority;
-    if (Object.keys(body).length === 1) return;
-    setBusy('identity'); setActionError(null);
-    try {
-      await api.editAgentIdentity(agentId, body);
-      await onChanged(); await load(true);
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) {
-        setIdentityConflict(true); await load();
-        setActionError('Identity changed elsewhere. Review the current values, then reload the form before editing again.');
-      } else setActionError(String((failure as Error).message || failure));
-    } finally { setBusy(null); }
-  };
   const requestImpact = async () => {
     setImpactLoading(true); setActionError(null);
     try { setImpact(await api.agentRemoveImpact(agentId)); }
@@ -185,6 +151,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             <h3>Overview</h3>
             <p>{fixed ? 'Fixed agent' : 'Task-bound worker'} · {runtime?.statusLine ?? 'Status unknown'}
               {agent.activity?.hint ? ` · ${agent.activity.hint}` : ''}</p>
+            {agent.focus && <p>Focus: {agent.focus}</p>}
             <p>Session: {stopSession ? 'running' : runtime?.sessionState ?? 'unknown'}{sessionName ? ` · ${sessionName}` : ''}
               {sessionHost ? ` on ${sessionHost}` : ''}</p>
             <ConversationLine conversation={conversation} host={conversationHost} />
@@ -227,17 +194,6 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             <button type="button" className="btn" onClick={() => setStopConfirm(false)}>Keep running</button>
             <button type="button" className="btn btn-danger" disabled={!stopSession || Boolean(busy)} onClick={() => void stop()}>Confirm Stop</button>
           </div>}
-          {active && identity && <form className="agent-panel-section" onSubmit={event => void saveIdentity(event)}>
-            <h3>Identity</h3>
-            <label>Focus<input value={identity.focus} maxLength={200} onChange={event => setIdentity({ ...identity, focus: event.target.value })} /></label>
-            {agent.role === 'worker' && <label>Seniority<select value={identity.seniority} onChange={event => setIdentity({ ...identity, seniority: event.target.value as IdentityDraft['seniority'] })}>
-              <option value="">Unspecified</option><option value="junior">Junior</option><option value="mid">Mid</option><option value="senior">Senior</option>
-            </select></label>}
-            {identityConflict && <p role="status">Current saved focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
-            <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || identityConflict}>Save identity</button>
-              <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
-                setIdentityConflict(false); }}>Reload saved values</button></div>
-          </form>}
           <section className="agent-panel-section" aria-label="Lifecycle"><h3>Lifecycle</h3>
             {lifecycle.length === 0 && <p>No events recorded yet.</p>}
             <ol className="agent-panel-log">{lifecycle.map(event => <li key={event.seq}><strong>{event.summary}</strong>

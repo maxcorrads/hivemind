@@ -280,7 +280,7 @@ test("template statistics read a template's workers, their tasks and the tasks' 
   const project = hive.projects.createProject(human, { name: "Stats", slug: "stats", worktree: dir });
   const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
-    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
     maxConcurrent: 8, enabled: true } });
   for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
     template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });

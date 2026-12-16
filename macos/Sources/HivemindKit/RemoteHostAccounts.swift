@@ -44,22 +44,17 @@ public enum AccountIdentity: Equatable, Sendable {
 
 /// Where an account's login lives under `home` (this Mac's or a host's), as the CLI looks for it.
 public struct AccountLogin: Equatable, Sendable {
-  /// The account's own directory: its shadow, else its home, else the driver's default.
+  /// The account's own directory: its home, else the driver's default.
   public let directory: String
-  /// Claude's `.claude.json`: in the directory, or `~/.claude.json` for a primary with neither path (no
+  /// Claude's `.claude.json`: in the directory, or `~/.claude.json` for an account with no `homePath` (no
   /// CLAUDE_CONFIG_DIR). Nil for Codex.
   public let configFile: String?
 
   public init(_ account: LaunchAccount, home: String) {
+    directory = expandingHome(account.homePath.isEmpty ? account.driver.defaultHome : account.homePath, home: home)
     switch account.driver {
-    case .codex:
-      directory = expandingHome(account.shadowPath.isEmpty ? (account.homePath.isEmpty ? account.driver.defaultHome : account.homePath)
-                                  : account.shadowPath, home: home)
-      configFile = nil
-    case .claude:
-      directory = ClaudeLiveSessions.directory(of: account, home: home)
-      configFile = account.homePath.isEmpty && account.shadowPath.isEmpty
-        ? expandingHome("~/.claude.json", home: home) : directory + "/.claude.json"
+    case .codex: configFile = nil
+    case .claude: configFile = account.homePath.isEmpty ? expandingHome("~/.claude.json", home: home) : directory + "/.claude.json"
     }
   }
 
@@ -68,7 +63,7 @@ public struct AccountLogin: Equatable, Sendable {
 }
 
 extension LaunchAccount {
-  /// The command that logs the account in, its paths as stored (src/shared/accounts.ts, accountLoginCommand): the shell
+  /// The command that logs the account in, its path as stored (src/shared/accounts.ts, accountLoginCommand): the shell
   /// expands a leading `~/` with the home of the Mac it runs on. It runs the account's own command when it names one
   /// (a plain word once validated, shown as written), else the driver's.
   public var loginCommand: String {
@@ -76,15 +71,10 @@ extension LaunchAccount {
     let cli = loginExecutable
     switch driver {
     case .codex:
-      guard shadowPath.isEmpty else {
-        let dir = word(shadowPath), home = word(homePath.isEmpty ? driver.defaultHome : homePath)
-        return "mkdir -p \(dir) && CODEX_HOME=\(dir) CODEX_SQLITE_HOME=\(home) \(cli) -c cli_auth_credentials_store=file login"
-      }
       return homePath.isEmpty ? "\(cli) login" : "CODEX_HOME=\(word(homePath)) \(cli) login"
     case .claude:
-      let directory = shadowPath.isEmpty ? homePath : shadowPath
-      guard !directory.isEmpty else { return "\(cli) auth login" }
-      return "mkdir -p \(word(directory)) && CLAUDE_CONFIG_DIR=\(word(directory)) \(cli) auth login"
+      guard !homePath.isEmpty else { return "\(cli) auth login" }
+      return "mkdir -p \(word(homePath)) && CLAUDE_CONFIG_DIR=\(word(homePath)) \(cli) auth login"
     }
   }
 
@@ -92,8 +82,8 @@ extension LaunchAccount {
   /// driver's. A hint is text Human pastes into a shell, so a command that is not a plain word never reaches it.
   var loginExecutable: String { Self.commandProblem(command) == nil ? executable : driver.rawValue }
 
-  /// The directory the account logs in to, as stored, for messages: its shadow, else its home, else the default.
-  var storedDirectory: String { shadowPath.isEmpty ? (homePath.isEmpty ? driver.defaultHome : homePath) : shadowPath }
+  /// The directory the account logs in to, as stored, for messages: its home, else the default.
+  var storedDirectory: String { homePath.isEmpty ? driver.defaultHome : homePath }
 }
 
 /// Reads this Mac's side of the same-account check: LocalAccountIdentity in the app, a fake in the tests.
@@ -224,7 +214,7 @@ public struct ConversationAgent: Codable, Equatable, Sendable {
 }
 
 /// An account home a transcript scan reads besides `~/.claude*` and `~/.codex*` (src/shared/cli-conversations.ts,
-/// ConversationHome): an account's `homePath` or `shadowPath` as the catalog stores it, absolute or `~/…`, which the
+/// ConversationHome): an account's `homePath` as the catalog stores it, absolute or `~/…`, which the
 /// scan expands with the home of the Mac it runs on (docs/terminal-broker.md#conversation-size).
 public struct ConversationHome: Codable, Equatable, Sendable {
   public let driver: LaunchAccount.Driver
@@ -245,21 +235,19 @@ public struct ConversationAccount: Codable, Equatable, Sendable {
   public let id: String
   public let driver: LaunchAccount.Driver
   public let homePath: String
-  public let shadowPath: String
 
   /// The catalog's 8 per driver.
   public static let maxCount = 16
 
-  public init(id: String, driver: LaunchAccount.Driver, homePath: String, shadowPath: String) {
+  public init(id: String, driver: LaunchAccount.Driver, homePath: String) {
     self.id = id
     self.driver = driver
     self.homePath = homePath
-    self.shadowPath = shadowPath
   }
 
   public var isValid: Bool {
     (1...LaunchAccount.maxIDBytes).contains(id.utf8.count) && !BrokerText.hasControlCharacters(id)
-      && LaunchAccount.pathProblem(homePath) == nil && LaunchAccount.pathProblem(shadowPath) == nil
+      && LaunchAccount.pathProblem(homePath) == nil
   }
 }
 
@@ -518,35 +506,6 @@ public enum RemoteAccountScripts {
   /// The block alone, for a launch: puts it in `config` when it differs, and says nothing else.
   public static func ensureCodexBlock(config: String, block: String) -> String {
     "/usr/bin/perl -e \(q(codexBlockProgram)) \(q(config)) \(q(block)) >/dev/null 2>&1 || printf 'hivemind-mcp-failed\\n'\n"
-  }
-
-  // MARK: shadow
-
-  /// The writes a shadow's steps recorded on the host's snapshot (SnapshotShadowFiles), each refused when something
-  /// appeared there meanwhile. Shared with the launch's start.
-  static func applying(_ actions: [SnapshotShadowFiles.Action], again: String) -> String {
-    actions.map { action in
-      switch action {
-      case .makeFolder(let folder):
-        "if [ -e \(q(folder)) ] || [ -L \(q(folder)) ]; then fail \(q("`\(folder)` appeared on the host meanwhile; \(again).")); fi\n"
-          + "mkdir -m 700 -- \(q(folder)) || fail \(q("Cannot create `\(folder)`"))\n"
-      case .link(let link, let target):
-        "if [ -e \(q(link)) ] || [ -L \(q(link)) ]; then fail \(q("`\(link)` appeared on the host meanwhile; \(again).")); fi\n"
-          + "ln -s -- \(q(target)) \(q(link)) || fail \(q("Cannot link `\(link)` to `\(target)`"))\n"
-      }
-    }.joined()
-  }
-
-  /// Applies a prepare's recorded shadow writes on the host.
-  public static func applyShadow(_ actions: [SnapshotShadowFiles.Action]) -> String {
-    "fail() { printf 'hivemind-error %s\\n' \"$1\"; exit 0; }\n" + applying(actions, again: "Prepare again") + "echo hivemind-applied\n"
-  }
-
-  /// Nil when the writes were made, else why not; a script that answered nothing is a failure too.
-  public static func parseApplied(_ output: String) -> String? {
-    let lines = output.split(whereSeparator: \.isNewline).map(String.init)
-    if let error = lines.last(where: { $0.hasPrefix("hivemind-error ") }) { return String(error.dropFirst("hivemind-error ".count)) }
-    return lines.contains("hivemind-applied") ? nil : "the host did not answer"
   }
 
   // MARK: identity

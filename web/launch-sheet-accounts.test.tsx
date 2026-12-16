@@ -22,7 +22,7 @@ const { resetTerminalHub } = await import("./use-terminal.ts");
 const { LaunchSheet } = await import("./LaunchSheet.tsx");
 after(() => window.happyDOM.close());
 
-const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", shadowPath: "", ...patch });
+const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", ...patch });
 /** A second Codex account: only one primary may use the default home. */
 const personal = spec({ label: "Personal", homePath: "~/.codex-personal" });
 
@@ -155,7 +155,7 @@ test("the Account select lists the driver's accounts in order, and Launch starts
   await f.click("Start in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
-  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[1]!.id, driver: "codex", label: "Personal", homePath: "~/.codex-personal", shadowPath: "" });
+  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[1]!.id, driver: "codex", label: "Personal", homePath: "~/.codex-personal" });
   assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: f.accounts[1]!.id, record: true }]);
   assert.match(f.host.textContent!, /Account: Personal · usage unknown/, "no usage yet, so the account reads as unknown");
   assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).accountPins.codex, f.accounts[1]!.id);
@@ -180,7 +180,7 @@ test("on Auto the account the server picks decides the command: the launch runs 
   assert.ok(launch && "launches" in launch);
   const [item] = launch.launches;
   assert.ok(item!.command.startsWith("HIVEMIND_ROLE='brain' codex-work '"), item!.command.slice(0, 80));
-  assert.deepEqual(item!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" });
+  assert.deepEqual(item!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", command: "codex-work" });
   // Everything but the word that runs is what the preview showed.
   assert.equal(item!.command, shown.trimEnd().replace("cd -- '/Users/me/acme' && HIVEMIND_ROLE='brain' codex ", "HIVEMIND_ROLE='brain' codex-work "));
   assert.equal(item!.cwd, "/Users/me/acme");
@@ -203,7 +203,7 @@ test("a pinned account's command shows in the preview, and an account without on
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
   assert.ok(launch.launches[0]!.command.startsWith("HIVEMIND_ROLE='brain' codex '"));
-  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[1]!.id, driver: "codex", label: "Personal", homePath: "~/.codex-personal", shadowPath: "" },
+  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[1]!.id, driver: "codex", label: "Personal", homePath: "~/.codex-personal" },
     "no command of its own: the launch is as before the field");
   assert.match(f.host.textContent!, /Account: Personal · usage unknown/);
   assert.doesNotMatch(f.host.textContent!, /· runs /);
@@ -252,7 +252,7 @@ test("Resume gives the Codex overrides to each card that resumes on a host, what
 
 test("a command that is not one plain word never launches: the sheet shows why", async t => {
   // The catalog refuses such a command; this stands for a stored one that slipped through.
-  const account = { id: "a1", driver: "codex" as const, label: "Work", homePath: "", shadowPath: "", command: "codex; touch /tmp/never", order: 0,
+  const account = { id: "a1", driver: "codex" as const, label: "Work", homePath: "", command: "codex; touch /tmp/never", order: 0,
     revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 };
   const f = await fixture(t, true, { resolution: { kind: "account", account, reason: "sequential", stale: false, warning: null } });
   await f.click("Start in background");
@@ -577,7 +577,7 @@ test("Find last conversations resumes a conversation in an account's folder unde
   const [atlas, bea] = launch.launches;
   assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 80));
   assert.match(bea!.command, new RegExp(`--resume ${beaConversation} `));
-  assert.deepEqual(bea!.account, { id: f.accounts[1]!.id, driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "",
+  assert.deepEqual(bea!.account, { id: f.accounts[1]!.id, driver: "claude", label: "Claude work", homePath: "~/.claude-work",
     command: "/opt/work" });
   // Atlas has no conversation of its own: the sheet's Auto picks, Sequential takes the first account.
   assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' claude "), atlas!.command.slice(0, 80));

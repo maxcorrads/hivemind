@@ -416,14 +416,14 @@ test("aborted wait keeps the agent online and does not consume mail", async () =
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("For you hides mentions after the channel is read", () => {
+test("For you hides mentions once they are read", () => {
   const { hive, dir } = tempHive();
   const human = hive.identity.getAgent("human");
   const brain = hive.identity.join({ role: "brain" });
   const msg = hive.messages.postMessage(brain.agent, { channel: "general", body: "need a goal @Human" });
   const open = hive.reads.mentionInbox(human, 30);
   assert.equal(open.messages.length, 1);
-  hive.reads.markRead(human, "general", msg.seq);
+  hive.reads.markMessagesRead(human, "general", [msg.seq]);
   const seen = hive.reads.mentionInbox(human, 30);
   assert.equal(seen.messages.length, 0);
   const again = hive.messages.postMessage(brain.agent, { channel: "general", body: "another ask @Human" });

@@ -17,7 +17,7 @@ import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 const SERVER = "http://127.0.0.1:7520";
 const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Codex", description: "Implement a task",
-  software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "", environment: {}, secretNames: [], seniority: "mid",
+  software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "", seniority: "mid",
   focus: "", maxConcurrent: 8, enabled: true, ...patch });
 const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [],
   evidenceSeqs: [] });

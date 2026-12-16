@@ -1,8 +1,7 @@
 import { ChevronRight, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
 import { buildLaunchCommand, effectiveSoftware, softwareFamily } from "../src/shared/launch-prompt.ts";
-import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -14,30 +13,12 @@ import { DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_P
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
-import { templateSecretValueProblem } from "./native-bridge.ts";
-import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
 import { blockSummary, formatDuration, formatRate, formatShare, MIXED_REVISIONS_LABEL, revisionLabel, statsSummary }
   from "./template-stats.ts";
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
-  return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
-    secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
-}
-
-/**
- * The Environment variables field's text for saved variables, one NAME=value per line. The field strips one pair of
- * matching outer quotes, so a value that has them is wrapped in the other kind to come back unchanged.
- */
-export function environmentText(environment: Record<string, string>): string {
-  return Object.entries(environment).map(([name, value]) => {
-    const quoted = value.length >= 2 && value[0] === value.at(-1) && (value[0] === '"' || value[0] === "'");
-    return `${name}=${quoted ? (value[0] === '"' ? `'${value}'` : `"${value}"`) : value}`;
-  }).join("\n");
-}
-
-/** Secret names from the field's text: one per line, blank lines ignored. */
-export function secretNamesFrom(text: string): string[] {
-  return text.split("\n").map(line => line.trim()).filter(Boolean);
+  return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "",
+    seniority: "senior", focus: "", maxConcurrent: 2, enabled: true, permissionProfile: DEFAULT_TEMPLATE_PROFILE };
 }
 
 /**
@@ -51,8 +32,7 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
       extraFlags: spec.extraFlags, workspacePath: project.worktree, cdWorktree: Boolean(project.worktree),
       projectSlug: project.slug, passProject: true, role: "worker", seniority: spec.seniority, focus: spec.focus || null,
       adoptUntrusted: true, account, permissionProfile: spec.permissionProfile });
-    const prefix = launchEnvironmentPrefix(spec.environment);
-    return { ok: true, text: prefix ? `${prefix} ${command}` : command };
+    return { ok: true, text: command };
   } catch (error) {
     return { ok: false, error: (error as Error).message };
   }
@@ -104,11 +84,6 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
       await api.deleteWorkerTemplate(deleting.id, deleting.revision);
       setDeleting(null);
       setReload(value => value + 1);
-      const hub = terminalHub();
-      if (hub && deleting.spec.secretNames.length > 0) {
-        await hub.deleteTemplateSecrets(deleting.id, null).catch(failure =>
-          setError(`The template is deleted, but its secret values are still in the Keychain: ${secretsErrorText(failure)}`));
-      }
     } catch (failure) {
       setError(String((failure as Error).message || failure));
       setDeleting(null);
@@ -168,9 +143,6 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
                 <p className="help-p">{template.spec.description}</p>
                 <TemplateStatsLine stats={statsOf(template)} window={statsWindow} />
                 <LaunchProblem spec={template.spec} project={project} />
-                {template.spec.secretNames.length > 0 && (
-                  <p className="help-p">Secrets: {template.spec.secretNames.join(", ")}</p>
-                )}
               </section>
             ))}
           </>}
@@ -285,95 +257,6 @@ function LaunchProblem({ spec, project }: { spec: WorkerTemplateSpec; project: P
   return launch.ok ? null : <p className="err">{launch.error}. Brains cannot use this template until it is edited.</p>;
 }
 
-/** What the page says when the app cannot keep template secrets, from the hub's error. */
-export function secretsErrorText(error: unknown): string {
-  if (error instanceof TerminalRequestError && error.code === "unknown-type") return "Update Hivemind Server to keep template secrets.";
-  return String((error as Error)?.message || error);
-}
-
-/**
- * The saved template's secret values, kept by Hivemind Server.app in the macOS Keychain: whether each declared name has
- * one, and a write-only field to set or replace it. Values never come back to the page.
- */
-function SecretValues({ template }: { template: WorkerTemplate }) {
-  const terminals = useTerminalState();
-  const hub = terminalHub();
-  const declared = template.spec.secretNames;
-  const [stored, setStored] = useState<string[] | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-  const connected = terminals.native && terminals.broker === "connected";
-  useEffect(() => {
-    if (!hub || !connected) return;
-    let active = true;
-    hub.templateSecrets(template.id)
-      .then(names => { if (active) setStored(names); })
-      .catch(failure => { if (active) setError(secretsErrorText(failure)); });
-    return () => { active = false; };
-  }, [hub, connected, template.id]);
-
-  if (declared.length === 0) return null;
-  if (!terminals.native) {
-    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac, and kept in Hivemind
-      Server's Keychain. Hivemind never stores them.</p>;
-  }
-  const run = async (work: () => Promise<string[]>) => {
-    setBusy(true);
-    setError("");
-    try { setStored(await work()); } catch (failure) { setError(secretsErrorText(failure)); } finally { setBusy(false); }
-  };
-  const unused = (stored ?? []).filter(name => !declared.includes(name));
-  return (
-    <fieldset className="template-secrets">
-      <legend>Secret values</legend>
-      <p className="help-p">Kept by Hivemind Server in the macOS Keychain and handed only to the workers it launches. They are never
-        shown again.</p>
-      {!connected && <p className="help-p" role="status">Connecting to Hivemind Server…</p>}
-      {error && <p className="err" role="alert">{error}</p>}
-      {declared.map(name => {
-        const saved = stored?.includes(name) ?? false;
-        const draft = drafts[name] ?? "";
-        const problem = draft ? templateSecretValueProblem(draft) : null;
-        return (
-          <div key={name} className="template-secret">
-            <label>
-              {name} <small>{stored === null ? "" : saved ? "saved" : "not set"}</small>
-              <input className="mono" type="password" value={draft} autoComplete="off" autoCapitalize="off" autoCorrect="off"
-                spellCheck={false} data-1p-ignore="true" data-lpignore="true" aria-label={`Value of ${name}`}
-                aria-invalid={problem ? true : undefined}
-                placeholder={saved ? "enter a new value to replace it" : "value"}
-                onChange={event => setDrafts(old => ({ ...old, [name]: event.target.value }))} />
-            </label>
-            {problem && <p className="err">{problem}</p>}
-            <button type="button" className="btn" disabled={busy || !connected || !draft || Boolean(problem)} aria-label={`Save ${name}`}
-              onClick={() => void run(async () => {
-                const names = await hub!.setTemplateSecret(template.id, name, draft);
-                setDrafts(old => ({ ...old, [name]: "" }));
-                return names;
-              })}>Save</button>
-            {saved && (
-              <button type="button" className="btn btn-danger" disabled={busy || !connected} aria-label={`Remove ${name}`}
-                onClick={() => void run(() => hub!.deleteTemplateSecrets(template.id, name))}>Remove</button>
-            )}
-          </div>
-        );
-      })}
-      {unused.length > 0 && (
-        <p className="help-p">
-          Also kept for names this template no longer declares: {unused.join(", ")}.{" "}
-          <button type="button" className="text-btn" disabled={busy || !connected}
-            onClick={() => void run(async () => {
-              let names = stored ?? [];
-              for (const name of unused) names = await hub!.deleteTemplateSecrets(template.id, name);
-              return names;
-            })}>Remove them</button>
-        </p>
-      )}
-    </fieldset>
-  );
-}
-
 function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, onSaved }: {
   project: Project;
   editing: Editing;
@@ -386,20 +269,16 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
 }) {
   const [slug, setSlug] = useState(editing.slug);
   const [spec, setSpec] = useState(editing.spec);
-  const [envText, setEnvText] = useState(() => environmentText(editing.spec.environment));
-  const [secretsText, setSecretsText] = useState(() => editing.spec.secretNames.join("\n"));
   const [error, setError] = useState("");
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
-  const parsedEnv = useMemo(() => parseLaunchEnvironment(envText), [envText]);
-  const draft: WorkerTemplateSpec = { ...spec, environment: parsedEnv.environment, secretNames: secretNamesFrom(secretsText) };
   const set = (patch: Partial<WorkerTemplateSpec>) => setSpec(old => ({ ...old, ...patch }));
   const driver = accountDriverForSoftware(spec.software);
   // A driver without accounts shows no select: its launches run as they did before accounts.
   const driverAccounts = driver ? accounts?.accounts.filter(account => account.driver === driver) ?? [] : [];
   // The pinned account decides the command the preview shows; without a pin the policy picks when a worker starts.
   const pinnedAccount = driverAccounts.find(account => account.id === spec.accountId) ?? null;
-  const preview = templateCommandPreview(draft, project, pinnedAccount);
+  const preview = templateCommandPreview(spec, project, pinnedAccount);
   const commandNote = driver && !pinnedAccount ? autoCommandNote(driverAccounts, driver) : null;
   // A hint only: an alias such as codex2 still saves and launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(spec.software, new Set<AccountDriver>(accounts?.accounts.map(account => account.driver) ?? []));
@@ -423,7 +302,7 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
     const moved = pinned !== undefined && accountDriverForSoftware(software) !== pinned.driver;
     return { ...old, software, ...(moved ? { accountId: null } : {}) };
   });
-  const canSave = !busy && slug.trim() && spec.label.trim() && spec.description.trim() && parsedEnv.errors.length === 0 && preview.ok;
+  const canSave = !busy && slug.trim() && spec.label.trim() && spec.description.trim() && preview.ok;
   // A template saved before profiles reads as Unmanaged, which stays on offer; a new one starts with Development.
   const profile = templatePermissionProfile(spec);
 
@@ -431,8 +310,8 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
     onBusy(true);
     setError("");
     try {
-      if (editing.template) await api.updateWorkerTemplate(editing.template.id, { expectedRevision: editing.template.revision, slug: slug.trim(), spec: draft });
-      else await api.createWorkerTemplate(project.slug, { slug: slug.trim(), spec: draft });
+      if (editing.template) await api.updateWorkerTemplate(editing.template.id, { expectedRevision: editing.template.revision, slug: slug.trim(), spec });
+      else await api.createWorkerTemplate(project.slug, { slug: slug.trim(), spec });
       onSaved();
     } catch (failure) {
       setError(String((failure as Error).message || failure));
@@ -535,23 +414,6 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
         <input type="number" min={1} max={8} step={1} value={spec.maxConcurrent}
           onChange={event => set({ maxConcurrent: Math.max(1, Math.min(8, Math.trunc(Number(event.target.value) || 1))) })} />
       </label>
-      <label className="launch-env">
-        Environment variables
-        <textarea className="mono" rows={3} value={envText} onChange={event => setEnvText(event.target.value)}
-          placeholder={"optional — one NAME=value per line"} autoComplete="off" spellCheck={false}
-          aria-invalid={parsedEnv.errors.length ? true : undefined} />
-      </label>
-      {parsedEnv.errors.length > 0 && (
-        <p className="err" role="alert">{parsedEnv.errors.map((line, i) => <span key={i}>{i > 0 && <br />}{line}</span>)}</p>
-      )}
-      <label>
-        Secret names
-        <textarea className="mono" rows={2} value={secretsText} onChange={event => setSecretsText(event.target.value)}
-          placeholder={"optional — one per line, e.g. GITHUB_TOKEN"} autoComplete="off" spellCheck={false} />
-      </label>
-      {editing.template
-        ? <SecretValues template={editing.template} />
-        : <p className="help-p">Only the names are saved with the template. Save it, then enter their values here.</p>}
       <label className="check">
         <input type="checkbox" checked={spec.enabled} onChange={event => set({ enabled: event.target.checked })} />
         Brains may use this template

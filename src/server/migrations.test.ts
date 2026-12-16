@@ -185,7 +185,7 @@ for (const table of ["telegram_hold", "telegram_out", "telegram_topics"]) {
 for (const mutation of [
   "PRAGMA user_version = 99",
   "DROP TABLE reactions",
-  "ALTER TABLE reads RENAME TO old_reads; CREATE TABLE reads AS SELECT * FROM old_reads; DROP TABLE old_reads",
+  "ALTER TABLE threads RENAME TO old_threads; CREATE TABLE threads AS SELECT * FROM old_threads; DROP TABLE old_threads",
   "CREATE TABLE _hive_migrate_messages (unexpected TEXT)",
 ]) {
   test(`reject inconsistent/version-unknown current schemas without mutations: ${mutation}`, (t) => {

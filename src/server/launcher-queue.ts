@@ -6,7 +6,7 @@ import { UNMANAGED_PROFILE, isPermissionProfile, isTemplatePermissionProfile, pe
 import { terminalSessionName } from "../shared/terminal-session.ts";
 import type { WorkerTemplate } from "../shared/worker-templates.ts";
 import { templateLaunchSnapshot } from "../shared/template-stats.ts";
-import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
+import { accountDriverForSoftware, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
 import type { AccountStore } from "./accounts.ts";
 import { launchContext } from "./launch-context.ts";
 import type { HostCatalog } from "./host-catalog.ts";
@@ -53,7 +53,7 @@ export const RELAUNCH_STARTUP_MS = 10 * 60_000;
  */
 export type LauncherCommand = { id: string; kind: "launch"; requestId: string; templateId: string;
   project: string; agent: string; title: string; session: string; command: string; cwd: string | null;
-  environment?: Record<string, string>; account?: LaunchAccount; host?: string } | { id: string; kind: "kill"; session: string };
+  account?: LaunchAccount; host?: string } | { id: string; kind: "kill"; session: string };
 
 export type LauncherQueueDeps = Core & { readonly home: string;
   readonly identity: { getAgent(id: string): Agent; archiveTaskWorker(agentId: string): Agent; suspendSession(agentId: string): Agent;
@@ -402,7 +402,7 @@ export class LauncherQueue {
       if (!latest) throw new HiveError(409, "This worker was not launched from the queue");
       if (latest.state === "approved" || latest.state === "launching")
         throw new HiveError(409, "A launch of this worker is still in progress");
-      // The conversation, the account and the secrets belong where the worker last ran (docs/remote-hosts.md#launch).
+      // The conversation and the account belong where the worker last ran (docs/remote-hosts.md#launch).
       if ((template.spec.hostId ?? null) !== latest.host_id)
         throw new HiveError(409, "The worker's template now runs on another host: a relaunch would move it there. Ask Human.");
       for (const id of this.openSessions(input.agent.id)) this.kill(id);
@@ -514,8 +514,7 @@ export class LauncherQueue {
 
   /**
    * The account a template launch runs under, or undefined when Software has no driver or the driver has no accounts.
-   * Exhausted or a missing pin, or a variable the account manages, fails like a missing worktree: the command stays
-   * queued, so the next poll tries again.
+   * Exhausted or a missing pin fails like a missing worktree: the command stays queued, so the next poll tries again.
    */
   private launchAccount(template: WorkerTemplate, preferred?: string | null): LaunchAccount | undefined {
     const driver = accountDriverForSoftware(template.spec.software);
@@ -525,8 +524,7 @@ export class LauncherQueue {
     // A relaunch keeps the account whose CLI home holds its conversation while that account can still run it.
     if (preferred) {
       const kept = this.deps.accounts.resolve(human, { driver, accountId: preferred, record: true }, Date.now());
-      if (kept.kind === "account" && !accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(kept.account)))
-        return toLaunchAccount(kept.account);
+      if (kept.kind === "account") return toLaunchAccount(kept.account);
     }
     const selection = this.deps.accounts.resolve(human,
       { driver, accountId: template.spec.accountId ?? null, record: true }, Date.now());
@@ -534,10 +532,7 @@ export class LauncherQueue {
     if (selection.kind === "exhausted") throw new HiveError(409, selection.earliestReset === null
       ? `Every ${name} account is used up` : `Every ${name} account is used up until ${new Date(selection.earliestReset).toLocaleString()}`);
     if (selection.kind === "unknown-pin") throw new HiveError(409, "The pinned account no longer exists");
-    const account = toLaunchAccount(selection.account);
-    const conflict = accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, account);
-    if (conflict) throw new HiveError(409, conflict);
-    return account;
+    return toLaunchAccount(selection.account);
   }
 
   /**
@@ -646,7 +641,6 @@ export class LauncherQueue {
     return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
       project: project.slug, agent: agent.name, title: template.spec.label,
       session, command: built.command, cwd: built.cwd,
-      ...(Object.keys(template.spec.environment).length ? { environment: template.spec.environment } : {}),
       ...(account ? { account } : {}), ...(row.host_id ? { host: row.host_id } : {}) };
   }
 

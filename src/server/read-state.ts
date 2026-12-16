@@ -17,7 +17,7 @@ export type FeedOptions = {
 };
 type FeedRow = { id: string; channel_id: string; reason: ActivityReason; read: number };
 
-/** Explicit seen-message receipts complement, but never reinterpret, legacy reads. */
+/** Read state is explicit seen-message receipts (`message_reads`): a message is read once its receipt exists. */
 export class ReadState {
   private readonly instance = randomUUID();
   constructor(private readonly db: DatabaseSync) {}
@@ -42,17 +42,15 @@ export class ReadState {
   }
 
   private scope(actorId: string, channelIds: string[], projectId?: string) {
-    const params: SQLInputValue[] = [actorId, actorId, ...channelIds, actorId];
+    const params: SQLInputValue[] = [actorId, ...channelIds, actorId];
     let where = `m.channel_id IN (${channelIds.map(() => "?").join(",") || "NULL"})
-      AND m.author_id != ?
-      AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL`;
+      AND m.author_id != ? AND seen.message_id IS NULL`;
     if (projectId !== undefined) {
       where += " AND c.project_id = ?";
       params.push(projectId);
     }
     return {
       from: `FROM messages m JOIN channels c ON c.id = m.channel_id
-        LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
         LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id`,
       where,
       params,
@@ -84,10 +82,10 @@ export class ReadState {
   /** For you rows of the visible channels, newest first; `unreadOnly` applies the same unread test as `counts`. */
   private forYou(actorId: string, channelIds: string[], options: FeedOptions) {
     const reason = this.reason(actorId);
-    const params: SQLInputValue[] = [...reason.params, actorId, actorId, actorId, ...channelIds];
+    const params: SQLInputValue[] = [...reason.params, actorId, actorId, ...channelIds];
     let where = `m.channel_id IN (${channelIds.map(() => "?").join(",") || "NULL"})`;
     if (options.unreadOnly) {
-      where += " AND m.author_id != ? AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL";
+      where += " AND m.author_id != ? AND seen.message_id IS NULL";
       params.push(actorId);
     }
     if (options.projectId !== undefined) { where += " AND c.project_id = ?"; params.push(options.projectId); }
@@ -100,9 +98,8 @@ export class ReadState {
     }
     return {
       sql: `SELECT * FROM (SELECT m.id, m.seq, m.channel_id, c.project_id, ${reason.sql} AS reason,
-          (m.author_id = ? OR m.seq <= COALESCE(r.last_read_seq, 0) OR seen.message_id IS NOT NULL) AS read
+          (m.author_id = ? OR seen.message_id IS NOT NULL) AS read
         FROM messages m JOIN channels c ON c.id = m.channel_id
-          LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
           LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
         WHERE ${where}) WHERE ${outer}`,
       params,

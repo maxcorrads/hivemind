@@ -9,7 +9,7 @@ import { HiveError } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 const spec = (cap = 1): WorkerTemplateSpec => ({ label: "Codex", description: "Implement a task", software: "codex2",
-  model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation",
+  model: "", effort: "", extraFlags: "", seniority: "mid", focus: "implementation",
   maxConcurrent: cap, enabled: true });
 const contract = (objective = "Build a settings view") => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["View works"],
   dependencies: [], evidenceSeqs: [] });

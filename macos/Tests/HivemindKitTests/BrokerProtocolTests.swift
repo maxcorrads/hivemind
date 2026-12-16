@@ -35,7 +35,7 @@ private func launch(project: String = "acme", agent: String? = "Atlas", title: S
   try BrokerLaunch(project: project, agent: agent, title: title, cwd: cwd, command: command, account: account)
 }
 
-private let claudeWork = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude-work")
+private let claudeWork = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
 
 struct BrokerVersionTests {
   @Test func negotiatesTheHighestCommonVersion() {
@@ -74,7 +74,7 @@ struct BrokerRequestTests {
       .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)],
                                         homes: [ConversationHome(driver: .codex, path: "~/accounts/codex")])),
       .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [],
-                                        accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")])),
+                                        accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")])),
       .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [], since: 1_700_000_000_000)),
       .init(id: "r", .recoveryList),
       .init(id: "d", .recoveryDismiss(sessions: [atlas])),
@@ -168,25 +168,23 @@ struct BrokerRequestTests {
       (#"{"project":"acme","title":"\#(String(repeating: "t", count: 201))","cwd":"/x","command":"c"}"#, "launches[1].title"),
       (#"{"project":"acme","cwd":"/x","command":"c"}"#, "launches[1].title: is missing"),
       (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":"a1"}"#, "launches[1].account: must be an object"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"cursor","label":"x","homePath":"","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"cursor","label":"x","homePath":""}}"#,
        "launches[1].account: must be an object"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x"}}"#,
        "launches[1].account: must be an object"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","homePath":null,"shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","homePath":null}}"#,
        "launches[1].account: must be an object"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"","driver":"codex","label":"x","homePath":"","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"","driver":"codex","label":"x","homePath":""}}"#,
        "launches[1].account.id: must be 1–64 bytes"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":" ","homePath":"","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":" ","homePath":""}}"#,
        "launches[1].account.label: must be 1–80 characters"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","homePath":"~/.codex/","shadowPath":""}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"codex","label":"x","homePath":"~/.codex/"}}"#,
        "launches[1].account.homePath: a path cannot end with /"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"~/.claude"}}"#,
-       "launches[1].account.shadowPath: a shadow is its own directory, not the shared tree"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"claude --yolo"}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","command":"claude --yolo"}}"#,
        "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":"$(id)"}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","command":"$(id)"}}"#,
        "launches[1].account.command: a command is one name or path (letters, digits, . _ + - /)"),
-      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","shadowPath":"","command":7}}"#,
+      (#"{"project":"acme","title":"t","cwd":"/x","command":"c","account":{"id":"a1","driver":"claude","label":"x","homePath":"","command":7}}"#,
        "launches[1].account: must be an object"),
     ]
     for (item, reason) in bad {
@@ -204,7 +202,7 @@ struct BrokerRequestTests {
     let object = try JSONSerialization.jsonObject(with: line) as? [String: Any]
     let items = object?["launches"] as? [[String: Any]]
     #expect(items?[0]["account"] as? [String: String]
-      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "", "shadowPath": "~/.claude-work"], "~/ is not expanded")
+      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "~/.claude-work"], "~/ is not expanded")
     #expect(items?[1].keys.contains("account") == false)
     let decoded = try BrokerRequestFrame.decode(line.dropLast())
     guard case .launch(let launches) = decoded.request else { Issue.record("not a launch"); return }
@@ -214,19 +212,19 @@ struct BrokerRequestTests {
     for extra in ["", #","account":null"#] {
       #expect(try request(#"{"type":"launch","launches":["# + String(format: item, extra) + "]}") == .init(.launch([try launch()])))
     }
-    #expect(throws: BrokerProtocolError.invalid("launch.account.shadowPath", "a path starts with / or ~/")) {
-      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "codex"))
+    #expect(throws: BrokerProtocolError.invalid("launch.account.homePath", "a path starts with / or ~/")) {
+      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "codex"))
     }
     // The command an account names (docs/accounts.md, "Command") travels with it; the driver's own is not on the wire.
-    let wrapped = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude-work", command: "claude-work")
+    let wrapped = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "~/.claude-work", command: "claude-work")
     let named = try BrokerRequestFrame(id: "l", .launch([try launch(command: "claude-work", account: wrapped)])).line()
     let sent = (try JSONSerialization.jsonObject(with: named) as? [String: Any])?["launches"] as? [[String: Any]]
     #expect(sent?[0]["account"] as? [String: String]
-      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "", "shadowPath": "~/.claude-work", "command": "claude-work"])
+      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "~/.claude-work", "command": "claude-work"])
     guard case .launch(let back) = try BrokerRequestFrame.decode(named.dropLast()).request else { Issue.record("not a launch"); return }
     #expect(back.map(\.account) == [wrapped])
     #expect(throws: BrokerProtocolError.invalid("launch.account.command", "a command is one name or path (letters, digits, . _ + - /)")) {
-      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", shadowPath: "", command: "codex work"))
+      try launch(account: LaunchAccount(id: "a1", driver: .codex, label: "x", homePath: "", command: "codex work"))
     }
   }
 
@@ -258,20 +256,18 @@ struct BrokerRequestTests {
     let object = try JSONSerialization.jsonObject(with: line) as? [String: Any]
     #expect(object?["type"] as? String == "account.prepare")
     #expect(object?["account"] as? [String: String]
-      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "", "shadowPath": "~/.claude-work"], "~/ is not expanded")
-    let account = #"{"id":"a1","driver":"codex","label":"Codex work","homePath":"","shadowPath":"%@"}"#
+      == ["id": "a1", "driver": "claude", "label": "Claude work", "homePath": "~/.claude-work"], "~/ is not expanded")
+    let account = #"{"id":"a1","driver":"codex","label":"Codex work","homePath":"%@"}"#
     #expect(try request(#"{"type":"account.prepare","id":"p","account":"# + String(format: account, "~/.codex_work") + "}")
-      == .init(id: "p", .accountPrepare(account: LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", shadowPath: "~/.codex_work"))))
+      == .init(id: "p", .accountPrepare(account: LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "~/.codex_work"))))
     let bad: [(String, String)] = [
       (#"{"type":"account.prepare"}"#, "account: is missing"),
       (#"{"type":"account.prepare","account":null}"#, "account: is missing"),
       (#"{"type":"account.prepare","account":"a1"}"#, "account: must be an object"),
-      (#"{"type":"account.prepare","account":{"id":"a1","driver":"cursor","label":"x","homePath":"","shadowPath":""}}"#,
+      (#"{"type":"account.prepare","account":{"id":"a1","driver":"cursor","label":"x","homePath":""}}"#,
        "account: must be an object"),
-      (#"{"type":"account.prepare","account":"# + String(format: account, "codex_work") + "}", "account.shadowPath: a path starts with / or ~/"),
-      (#"{"type":"account.prepare","account":"# + String(format: account, "~/.codex") + "}",
-       "account.shadowPath: a shadow is its own directory, not the shared tree"),
-      (#"{"type":"account.prepare","account":{"id":"","driver":"codex","label":"x","homePath":"","shadowPath":""}}"#, "account.id"),
+      (#"{"type":"account.prepare","account":"# + String(format: account, "codex_work") + "}", "account.homePath: a path starts with / or ~/"),
+      (#"{"type":"account.prepare","account":{"id":"","driver":"codex","label":"x","homePath":""}}"#, "account.id"),
     ]
     for (json, reason) in bad {
       let error = refusal(json)
@@ -399,8 +395,8 @@ struct BrokerEventTests {
       #"{"type":"clone","host":"\#(host)","cwd":"/x"}"#,
       #"{"type":"clone","host":"\#(host)","cwd":"/x","tag":""}"#,
       #"{"type":"clone.cancel"}"#,
-      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"cursor","homePath":"","shadowPath":""}]}"#,
-      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"rel","shadowPath":""}]}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"cursor","homePath":""}]}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"rel"}]}"#,
     ]
     for line in bad {
       #expect(throws: BrokerProtocolError.self, "\(line)") { try BrokerRequestFrame.decode(Data(line.utf8)) }

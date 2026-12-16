@@ -6,8 +6,9 @@ Subsequent requests use `job: {id}`. The origin must be a Human message visible 
 sees all jobs; a brain sees only its own. Job metadata never grants access to a private conversation.
 
 Task changes update job counts and state in the same transaction: active work wins, then paused work; once every task
-is terminal the job is done or cancelled. Human can close a settled job; a closed job cannot receive another task.
-Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
+is terminal the job is done or cancelled. A settled job can still receive another task, which makes it active again.
+Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind. Migration 58
+drops `jobs.closed_at`: closing a job is removed, and a job a release closed keeps its state.
 
 ## Human actions
 

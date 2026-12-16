@@ -264,15 +264,10 @@ extension TerminalBroker {
       request.codexLock = .init(directory: CodexThreadLock(home: CodexThreadLock.sharedHome(for: launch.account, home: home)).directory,
                                 thread: thread)
     }
-    if let account = launch.account { noteClaudeAccount(account) }
     let resume = launch.account != nil ? ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) : nil
-    let directories = resume != nil ? ClaudeLiveSessions.directories(for: launch.account, known: claudeAccounts, home: home) : []
+    let directories = resume != nil ? ClaudeLiveSessions.directories(for: launch.account, home: home) : []
     if resume != nil { request.claude = .init(directories: directories.map(\.path)) }
     if launch.account?.driver == .claude { request.projectSettings = BrokerConnection.projectSettingsFiles(cwd: launch.cwd) }
-    if let account = launch.account, !account.shadowPath.isEmpty {
-      request.shadow = .init(home: expandingHome(account.homePath.isEmpty ? account.driver.defaultHome : account.homePath, home: home),
-                             shadow: expandingHome(account.shadowPath, home: home), driver: account.driver.rawValue)
-    }
     // The account's login there, for the same-account check below (docs/remote-hosts.md#accounts).
     if let account = launch.account { request.login = .init(AccountLogin(account, home: home), driver: account.driver) }
     let preparing = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.prepare(cwd: launch.cwd),
@@ -318,14 +313,14 @@ extension TerminalBroker {
       }
     }
 
-    // The account: the same variables and unset names as here, its paths expanded with the host's home.
+    // The account: the same variable and unset names as here, its path expanded with the host's home.
     var accountVariables: [(name: String, value: String)] = []
     var fileEnvironment = launch.environment
     var unsetNames: [String] = []
     let tap = launch.account?.driver == .claude && deps.claudeTap != nil
       ? ClaudeStatusTap(folder: URL(fileURLWithPath: "\(home)/\(RemoteHostScripts.supportFolder)/accounts", isDirectory: true)) : nil
     if let account = launch.account {
-      if let message = account.environmentConflict(in: launch.environment, secretNames: []) {
+      if let message = account.environmentConflict(in: launch.environment) {
         return failed(.badMessage, "account", message)
       }
       if let message = BrokerConnection.projectOverride(of: account, settings: facts.projectSettings ?? []) {
@@ -348,28 +343,9 @@ extension TerminalBroker {
                                                               message: BrokerConnection.tooLongForTmux(index: index, bytes: bytes)))
     }
     guard facts.cwd.directory else { return failed(.cwdMissing, "cwd", "not a folder on \(host.label)") }
-    // The template's secrets come from this Mac's vault, never from the client.
-    var templateSecrets: [String: String] = [:]
-    if let template = launch.template, let vault = deps.templateSecrets {
-      do { templateSecrets = try vault.values(for: template) } catch {
-        deps.log("[broker] \(name): cannot read template \(template)'s secrets: \(error.message)")
-        return failed(.internal, "template", error.message)
-      }
-      if !templateSecrets.isEmpty { deps.log("[broker] \(name): template secrets \(templateSecrets.keys.sorted())") }
-    }
-    var actions: [SnapshotShadowFiles.Action] = []
     var tapFiles: [RemoteHostScripts.PrivateFile] = []
     var codexConfig: (path: String, block: String)?
     if let account = launch.account {
-      if let message = account.environmentConflict(in: nil, secretNames: templateSecrets.keys.sorted()) {
-        return failed(.badMessage, "account", message)
-      }
-      // The shadow is checked and linked by the same steps as here, on the host's files; its writes are made there.
-      let files = SnapshotShadowFiles(facts.shadow ?? ShadowFacts(paths: [:]))
-      do { try deps.shadowHomes.prepare(account, home: home, files: files) } catch {
-        return failed(.internal, "account", error.localizedDescription)
-      }
-      actions = files.actions
       // Logged in there to the same provider account as here, before anything is written there.
       if let problem = await sameAccountProblem(account, on: host, login: facts.login, home: home, fresh: false) {
         return failed(.internal, "account", problem)
@@ -390,18 +366,17 @@ extension TerminalBroker {
         }
       }
     }
-    let contents = environmentFile == nil ? []
-      : LaunchSecretStore.contents(environment: fileEnvironment, templateSecrets: templateSecrets)
+    let contents = environmentFile == nil ? [] : LaunchSecretStore.contents(environment: fileEnvironment)
     let starting = await remoteHosts.run(
       onHost: host.id,
-      script: RemoteHostScripts.start(actions: actions, tapFiles: tapFiles, file: environmentFile, tmux: tmux, arguments: arguments, name: name,
+      script: RemoteHostScripts.start(tapFiles: tapFiles, file: environmentFile, tmux: tmux, arguments: arguments, name: name,
                                       codexConfig: codexConfig),
       stdin: Data(contents), timeout: RemoteHostScripts.stepTimeout)
     remoteListings[host.id]?.listedAt = .distantPast
     guard starting.succeeded, let started = RemoteHostScripts.parseStart(starting.stdout) else {
       return failed(.internal, "host", "\(host.label): \(starting.reason ?? "the launch did not answer")")
     }
-    if let error = started.error { return failed(.internal, launch.account != nil && !actions.isEmpty ? "account" : "host", error) }
+    if let error = started.error { return failed(.internal, "host", error) }
     if started.tap == false { deps.log("[broker] \(name): no Claude status-line tap on \(host.label): its files could not be written") }
     if started.mcpFailed { deps.log("[broker] \(name): the Codex home on \(host.label) kept its MCP block: config.toml could not be written") }
     guard started.started else {

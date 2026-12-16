@@ -41,7 +41,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   hive.hosts.replace({ hosts: options.hosts ?? [buildMac] });
   const app = createApp(hive);
   const human = hive.identity.getAgent("human");
-  const claudeWork = hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "" });
+  const claudeWork = hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
   const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
   const agent = (name: string, patch: Partial<Agent> = {}): Agent => ({ ...human, id: name.toLowerCase(), name, role: "worker",
     seniority: "mid", focus: "frontend", project: project.slug, projectId: project.id, ...patch });
@@ -143,7 +143,7 @@ test("after a restart the agents that ran are offered, all selected, and the sel
   const find = f.of("conversations-find")[0]!;
   assert.equal(find.host, buildMac.id);
   assert.deepEqual(find.agents, [{ id: "bea", name: "Bea", worktree: "/Users/me/acme" }]);
-  assert.deepEqual(find.accounts, [{ id: f.claudeWork.id, driver: "claude", homePath: "~/.claude-work", shadowPath: "" }]);
+  assert.deepEqual(find.accounts, [{ id: f.claudeWork.id, driver: "claude", homePath: "~/.claude-work" }]);
   // As far back as the oldest of their sessions ran, a day more: a session that ran for weeks is still found.
   assert.ok(f.requested.includes(`/api/ui/agents/conversations?since=${1_700_000_000_000 - 24 * 3_600_000}`));
   assert.equal(find.since, 1_700_000_000_000 - 24 * 3_600_000);

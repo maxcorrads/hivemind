@@ -9,7 +9,7 @@ import { HiveError } from '../shared/types.ts';
 import type { WorkerTemplateSpec } from '../shared/worker-templates.ts';
 
 const spec: WorkerTemplateSpec = { label: 'Worker', description: 'Task worker', software: 'codex2', model: '', effort: '',
-  extraFlags: '', environment: {}, secretNames: [], seniority: 'mid', focus: 'implementation', maxConcurrent: 1, enabled: true };
+  extraFlags: '', seniority: 'mid', focus: 'implementation', maxConcurrent: 1, enabled: true };
 const contract = { objective: 'Build a view', scope: [], nonGoals: [], acceptanceCriteria: ['View works'], dependencies: [], evidenceSeqs: [] };
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
 

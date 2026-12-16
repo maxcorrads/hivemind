@@ -129,7 +129,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       .map(agent => ({ id: agent.id, name: agent.name,
         worktree: agent.projectId ? hive.projects.getProject(agent.projectId).worktree ?? null : null }));
     // Each conversation names the accounts whose folder holds it (docs/accounts.md#resuming-a-conversation).
-    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath, shadowPath }) => ({ id, driver, homePath, shadowPath }));
+    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath }) => ({ id, driver, homePath }));
     // `since` (Unix ms) looks further back than the last week: restart recovery, for sessions that ran long.
     const since = Number(c.req.query("since"));
     return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
@@ -153,8 +153,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ ok: true, name: agent.name });
   });
   ui.get('/agents/:id/overview', c => c.json(hive.management.overview(hive.identity.getAgent('human'), c.req.param('id'))));
-  ui.patch('/agents/:id/identity', async c => c.json(hive.management.editIdentity(hive.identity.getAgent('human'),
-    c.req.param('id'), await requestJson(c.req.raw))));
   ui.get('/agents/:id/remove-impact', c => c.json(hive.management.removeImpact(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/agents/:id/remove', async c => c.json({ agent: hive.management.remove(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw)) }));
@@ -170,10 +168,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/tasks/:id', c => c.json({ item: hive.taskViews.get(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/jobs', c => c.json({ jobs: hive.jobs.list(hive.identity.getAgent('human'),
     c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined) }));
-  ui.post('/jobs/:id/close', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ job: hive.jobs.close(hive.identity.getAgent('human'), c.req.param('id'), body.expectedRevision) });
-  });
   ui.post('/tasks/:id/control', async c => c.json(hive.tasks.control(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
   ui.delete("/projects/:slug", c => {
@@ -349,14 +343,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/read', async c => {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw);
-    if (body.messageSeqs !== undefined) hive.reads.markMessagesRead(human, String(body.channelId), body.messageSeqs, body.threadId ?? null);
-    else {
-      const seq = Number(body.seq);
-      if (!Number.isSafeInteger(seq) || seq < 1) throw new HiveError(400, 'Invalid read-through sequence');
-      const channel = hive.channels.getChannel(String(body.channelId));
-      if (seq > hive.messageQueries.latestSeq(channel.id)) throw new HiveError(400, 'Read-through sequence is beyond the channel history');
-      hive.reads.markRead(human, channel.id, seq);
-    }
+    hive.reads.markMessagesRead(human, String(body.channelId), body.messageSeqs, body.threadId ?? null);
     return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
   });
   ui.post('/unread', async c => {

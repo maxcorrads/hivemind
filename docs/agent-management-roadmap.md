@@ -35,7 +35,7 @@ Taken by Human on 2026-09-27. Do not reopen them without a new Human decision.
 | Limits | A maximum number of concurrent instances **per template**. No other cap. |
 | Auto vs approval | A toggle **per brain**. A new brain starts in **Approval** mode. |
 | Approvals | In Hivemind.app on the Mac (card plus native notification). |
-| Template secrets | Human enters them in the template like any other field. They go only to Hivemind Server.app, which keeps them in the macOS Keychain and hands them to the session through the existing private launch file. They are never stored in the Node database. |
+| Template secrets | Removed (#475): a template has no secrets or environment variables. |
 | Worker lifecycle | A task-bound worker is created for one task. When its task is accepted-complete (or cancelled) its session is closed and the worker is **archived**: gone from the roster, history kept. |
 | Worker names | Tied to the task, e.g. `Forge-settings-page` (mentionable, valid in a tmux session name; a numeric suffix on collision). |
 | Isolation | Each task-bound worker creates its own git worktree and branch for its task as its first action. |
@@ -45,7 +45,7 @@ Taken by Human on 2026-09-27. Do not reopen them without a new Human decision.
 | Talking about a task | Both: post in the **task thread** (brain and worker read it) or open the **brain's DM** with the task referenced. |
 | Fixed workers | Workers launched by hand as today **stay** and coexist with task-bound workers. |
 | Auto-resume | Hivemind never relaunches an agent by itself because mail arrived. The only automatic launches are brain requests from templates, gated by the brain's mode. |
-| Identity editing by Human | Human may rename, change focus and seniority, and edit a worker's capability card (Phase 3). |
+| Identity editing by Human | Human may rename, change focus and seniority, and edit a worker's capability card (Phase 3). Rename and focus/seniority editing were later removed (#475). |
 | Work order | Phase T first (done), then the orchestration phases A1–A5 in order; Phase 0 refactors happen where each phase needs them. |
 
 ## Development safety rules
@@ -124,7 +124,7 @@ Where the waste is, in code:
 - Tasks are listed only per channel, in the channel's Tasks tab (`web/ChannelDesk.tsx`, `web/TaskCard.tsx`); `agentWork` gives one status line per agent. There is no cross-channel or cross-project task view.
 - Only the terminal broker inside Hivemind Server.app can start a terminal. Today it takes requests only from a page in Hivemind.app ([Terminal broker](terminal-broker.md)). The Node server has no terminal API.
 - Hivemind Server.app starts the Node server with a per-start instance secret (`HIVEMIND_INSTANCE_SECRET`, read and deleted by `src/server/instance-proof.ts`; kept by the app in memory and in the `0600` `server.json`). Only Hivemind Server.app and that server know it ([Verifying the server](macos.md#verifying-the-server)).
-- A launch's environment variables and a template's secrets reach a session through a private `0600` file the session reads and deletes (`LaunchSecrets.swift`).
+- A launch's environment variables reach a session through a private `0600` file the session reads and deletes (`LaunchSecrets.swift`). Template secrets were added later and removed by #475.
 
 ## Phases
 
@@ -148,7 +148,7 @@ Implemented in #275: compact JSON for MCP tool results and the CLI `wait`; the M
 
 - Table `worker_templates` (migration): `id`, `project_id`, `slug` (unique per project), `label`, `description` ("when to use", shown to brains), `software`, `model`, `effort`, `extra_flags`, `environment` (non-secret, rules of `src/shared/launch-environment.ts`), `secret_names` (names only), `seniority`, `focus`, `max_concurrent` (required, ≥1), `enabled`, `revision`, timestamps.
 - Human-only API: `GET/POST/PATCH/DELETE /api/ui/projects/:id/worker-templates` with revision checks. Deleting a template with running instances is refused.
-- Secrets: the template editor sends secret values only to Hivemind Server.app over the native bridge (new messages, e.g. `template-secret-set {templateId, name, value}` / `template-secret-delete`, relayed to the broker or the launcher service). Server.app stores them in the Keychain under `hivemind.template.<templateId>.<NAME>`. The Node server stores only `secret_names`. Generalize `LaunchSecrets` from the single `OPENCODE_API_KEY` to template-declared names (same value rules, same denylist as environment variables).
+- Secrets (built, then removed by #475): the template editor sends secret values only to Hivemind Server.app over the native bridge (new messages, e.g. `template-secret-set {templateId, name, value}` / `template-secret-delete`, relayed to the broker or the launcher service). Server.app stores them in the Keychain under `hivemind.template.<templateId>.<NAME>`. The Node server stores only `secret_names`. Generalize `LaunchSecrets` from the single `OPENCODE_API_KEY` to template-declared names (same value rules, same denylist as environment variables).
 - Launch command: built by the Node server from the template with the shared launch builder (`src/shared/launch-prompt.ts`), the reserved name and a one-time claim ticket. The prompt never contains brain-supplied text: the worker reads its task with `get_task` after joining.
 - Task-bound identity: a **pending** agent row (new state; no session, invisible to agents, excluded from roster, mentions and delivery) with a reserved name `<Base>-<task-slug>` (numeric suffix on collision) and `template_id`, `task_id`, `origin` (`template`). The launch prompt joins with `claim=<ticket>` (random, single-use, expires after 30 minutes; stored hashed). Claiming turns the pending row into a normal worker and records its tmux session. An unclaimed identity expires and its launch request fails.
 - The tmux session is `hm-<project>-<name>` from the start, so no `new-<n>` session and no dependency on Codex `env_vars` for mapping.
@@ -207,7 +207,7 @@ wait/action-based activity projection is also completed in A4. MCP clients must 
 
 **Design.**
 
-- Table `jobs` (migration): `id`, `project_id`, `brain_id`, `origin_message_id` (the Human request), `title`, `state` (`active`, `paused`, `done`, `cancelled`), timestamps. Brains create one with `job_event {type:"open", title, originMessageId}` or implicitly with `request_worker {job:{title}}`; tasks get an optional `job_id`. A job is done when all its tasks are finished; Human can close it.
+- Table `jobs` (migration): `id`, `project_id`, `brain_id`, `origin_message_id` (the Human request), `title`, `state` (`active`, `paused`, `done`, `cancelled`), timestamps. Brains create one with `job_event {type:"open", title, originMessageId}` or implicitly with `request_worker {job:{title}}`; tasks get an optional `job_id`. A job is done when all its tasks are finished.
 - Task states added: `paused` with `pauseMode` (`soft`/`hard`). Human actions (UI API): **Pause soft** (control message: checkpoint, then stop and wait), **Pause hard** (control message asking for a checkpoint, then after a grace period a `kill` launcher command; for fixed workers only soft is offered unless their session is known), **Resume** (soft: control message; hard: a launch request for the same identity with `resume=Name` and its handoff, subject to the brain's mode), **Cancel** (task `cancelled` with Human as actor, then close and archive a task-bound worker; a fixed worker gets a control message). The brain is notified of each as a task event.
 - Worker lifecycle: when a task-bound worker's task becomes `accepted_complete` or `cancelled`, enqueue `kill` and archive the identity (`archived` label in history, like the removal tombstone but without cancelling anything).
 - Real presence (was Phase 1, #258): activity state `ready | working | stalled | offline | superseded` with `since`, from wait bursts, recent actions and queued mail; published on the snapshot and `agent` events. A launched worker that never claims its identity, or that stalls, is surfaced on its task and to its brain. No automatic relaunch.

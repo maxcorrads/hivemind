@@ -22,23 +22,23 @@ export type CliConversation = {
    */
   folder?: string;
   /**
-   * The accounts (docs/accounts.md) whose config folder holds the conversation, by id: a shadow sees its shared tree's
-   * transcripts, so several can. Empty when no account's folder holds it; absent from an older scan.
+   * The accounts (docs/accounts.md) whose config folder holds the conversation, by id: folders linked to one another
+   * share their transcripts, so several can. Empty when no account's folder holds it; absent from an older scan.
    */
   accounts?: string[];
 };
 
 /**
  * An account home a transcript scan reads besides `~/.claude*` and `~/.codex*` (docs/accounts.md): an account's
- * `homePath` or `shadowPath` as the catalog stores it, absolute or `~/…` for the home of the Mac that scans.
+ * `homePath` as the catalog stores it, absolute or `~/…` for the home of the Mac that scans.
  */
 export type ConversationHome = { driver: "claude" | "codex"; path: string };
 
-/** The most account homes one scan takes: two paths for each of a driver's eight accounts (ACCOUNT_LIMITS.perDriver). */
+/** The most account homes one scan takes: more than the catalog's accounts (ACCOUNT_LIMITS.perDriver for each driver). */
 export const CONVERSATION_HOMES_MAX = 32;
 
 /** What a scan needs of an account: where its CLI keeps the transcripts (docs/accounts.md#an-account). */
-export type ConversationAccount = { id: string; driver: AccountDriver; homePath: string; shadowPath: string };
+export type ConversationAccount = { id: string; driver: AccountDriver; homePath: string };
 
 /** The most accounts a scan takes: the whole catalog (HivemindKit ConversationAccount.maxCount). */
 export const MAX_CONVERSATION_ACCOUNTS = ACCOUNT_LIMITS.perDriver * ACCOUNT_DRIVERS.length;

@@ -46,7 +46,7 @@ public struct ClaudeStatusTap: Equatable, Sendable {
   public func limitErrorFile(_ id: String) -> URL? { accountFolder(id)?.appendingPathComponent("limit-error") }
 
   /// The settings file of a Claude `account`, or nil for an id that names no folder. `statusLine` runs the tap's
-  /// `status` with the account's folder and its own `settings.json` (in its shadow, its shared tree or ~/.claude, with
+  /// `status` with the account's folder and its own `settings.json` (in its `homePath` or ~/.claude, with
   /// a leading `~/` expanded with `home`); a `StopFailure` hook with matcher `rate_limit` runs its `limit-error`. Each
   /// path is single-quoted for the shell Claude runs a command in.
   public func settings(for account: LaunchAccount, home: String) -> Data? {

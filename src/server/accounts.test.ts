@@ -11,7 +11,7 @@ import { ACCOUNT_LIMITS, type AccountPolicy, type AccountSpec } from "../shared/
 // Agent accounts (phase 1, #321): Human-only catalog with revision checks. In-process only: no server or socket is started.
 
 const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({
-  driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "", ...patch,
+  driver: "codex", label: "Codex work", homePath: "~/.codex-work", ...patch,
 });
 
 const refused = (status: number, message?: RegExp) => (error: unknown) =>
@@ -29,7 +29,7 @@ function fixture(t: TestContext) {
 test("create appends to the driver's list, and the list is sorted by driver, then position", t => {
   const { hive, human } = fixture(t);
   const first = hive.accounts.create(human, spec());
-  const second = hive.accounts.create(human, spec({ label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal" }));
+  const second = hive.accounts.create(human, spec({ label: "Codex personal", homePath: "~/.codex_personal" }));
   const claude = hive.accounts.create(human, spec({ driver: "claude", label: "Claude work", homePath: "~/.claude-work" }));
   assert.equal(first.order, 0);
   assert.equal(second.order, 1);
@@ -60,8 +60,9 @@ test("the driver cannot change, and a bad path is refused with its field and rea
   assert.throws(() => hive.accounts.update(human, account.id, { expectedRevision: 1, driver: "claude" }), refused(400, /driver/));
   assert.throws(() => hive.accounts.create(human, spec({ label: "Relative", homePath: "codex" })), refused(400, /homePath: a path starts with/));
   assert.throws(() => hive.accounts.create(human, spec({ label: "Trailing", homePath: "~/.codex/" })), refused(400, /homePath: a path cannot end with/));
-  assert.throws(() => hive.accounts.create(human, spec({ label: "Same", homePath: "", shadowPath: "~/.codex" })), refused(400, /shadowPath: a shadow is its own directory/));
-  assert.throws(() => hive.accounts.update(human, account.id, { expectedRevision: 1, shadowPath: "~/.codex-work" }), refused(400, /shadowPath/));
+  // A shadow path is no longer a field: it is refused as an unknown key, on create and on edit.
+  assert.throws(() => hive.accounts.create(human, { ...spec({ label: "Shadow" }), shadowPath: "~/.codex-shadow" }), refused(400, /shadowPath/));
+  assert.throws(() => hive.accounts.update(human, account.id, { expectedRevision: 1, shadowPath: "~/.codex-shadow" }), refused(400, /shadowPath/));
   assert.equal(hive.accounts.get(account.id).revision, 1, "refused edits change nothing");
 });
 
@@ -162,25 +163,25 @@ test("a driver holds at most 8 accounts; the ninth is refused with 429", t => {
   hive.accounts.create(human, spec({ driver: "claude", label: "Claude 0", homePath: "~/.claude-0" }));
 });
 
-test("label is unique per driver and shadowPath across the catalog, on create and on edit", t => {
+test("label is unique per driver, on create and on edit", t => {
   const { hive, human } = fixture(t);
   const work = hive.accounts.create(human, spec({ label: "Codex work", homePath: "~/.codex-work" }));
-  const personal = hive.accounts.create(human, spec({ label: "Codex personal", homePath: "~/.codex-personal", shadowPath: "~/.codex_personal" }));
+  const personal = hive.accounts.create(human, spec({ label: "Codex personal", homePath: "~/.codex_personal" }));
   assert.throws(() => hive.accounts.create(human, spec({ label: "Codex work", homePath: "~/.codex-other" })), refused(409, /label/));
-  assert.throws(() => hive.accounts.create(human, spec({ label: "Codex shadow", homePath: "~/.codex-shadow", shadowPath: "~/.codex_personal" })), refused(409, /shadowPath/));
   assert.throws(() => hive.accounts.update(human, work.id, { expectedRevision: 1, label: "Codex personal" }), refused(409, /label/));
   hive.accounts.create(human, spec({ driver: "claude", label: "Codex work", homePath: "~/.claude-work" }));
   assert.equal(hive.accounts.list().accounts.length, 3, "the same label under the other driver is fine");
   assert.equal(hive.accounts.update(human, personal.id, { expectedRevision: 1, label: "Codex personal" }).revision, 2, "keeping its own label is not a duplicate");
 });
 
-test("one primary account per driver and homePath", t => {
+test("one account per driver and homePath", t => {
   const { hive, human } = fixture(t);
   const primary = hive.accounts.create(human, spec({ label: "Codex default", homePath: "" }));
-  assert.throws(() => hive.accounts.create(human, spec({ label: "Codex again", homePath: "" })), refused(409, /primary/));
+  assert.throws(() => hive.accounts.create(human, spec({ label: "Codex again", homePath: "" })), refused(409, /homePath/));
   hive.accounts.create(human, spec({ label: "Codex work", homePath: "~/.codex-work" }));
-  const shadow = hive.accounts.create(human, spec({ label: "Codex shadow", homePath: "", shadowPath: "~/.codex_shadow" }));
-  assert.throws(() => hive.accounts.update(human, shadow.id, { expectedRevision: 1, shadowPath: "" }), refused(409, /primary/));
+  const other = hive.accounts.create(human, spec({ label: "Codex other", homePath: "~/.codex_other" }));
+  assert.throws(() => hive.accounts.update(human, other.id, { expectedRevision: 1, homePath: "~/.codex-work" }), refused(409, /homePath/));
+  hive.accounts.create(human, spec({ driver: "claude", label: "Claude default", homePath: "" }));
   assert.equal(primary.order, 0);
 });
 

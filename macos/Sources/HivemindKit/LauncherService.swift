@@ -81,7 +81,6 @@ public struct LauncherCommand: Codable, Equatable, Sendable {
   public let session: String
   public let cwd: String?
   public let command: String?
-  public let environment: [String: String]?
   /// The template launch's resolved account (BrokerLaunch.account). Absent
   /// on the wire and in the digest when nil, so a journal entry written
   /// before accounts still matches its command.
@@ -92,11 +91,10 @@ public struct LauncherCommand: Codable, Equatable, Sendable {
 
   public init(id: String, kind: Kind, requestId: String? = nil, templateId: String? = nil,
               project: String? = nil, agent: String? = nil, title: String? = nil,
-              session: String, cwd: String? = nil, command: String? = nil,
-              environment: [String: String]? = nil, account: LaunchAccount? = nil, host: String? = nil) {
+              session: String, cwd: String? = nil, command: String? = nil, account: LaunchAccount? = nil, host: String? = nil) {
     self.id = id; self.kind = kind; self.requestId = requestId; self.templateId = templateId
     self.project = project; self.agent = agent; self.title = title; self.session = session
-    self.cwd = cwd; self.command = command; self.environment = environment; self.account = account; self.host = host
+    self.cwd = cwd; self.command = command; self.account = account; self.host = host
   }
 
   public var digest: String {
@@ -280,7 +278,6 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
     if command.kind == .launch {
       guard let project = command.project, let agent = command.agent, let title = command.title,
             let cwd = command.cwd, let text = command.command,
-            let template = command.templateId.flatMap(TemplateID.init),
             BrokerLaunch.isProjectSlug(project), SessionName(project: project, agent: agent) == session else {
         return .failed("invalid launcher launch fields")
       }
@@ -290,10 +287,8 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
       } else {
         let launch: BrokerLaunch
         do {
-          let environment = try command.environment.map { try LaunchEnvironment($0) }
           launch = try BrokerLaunch(project: project, agent: agent, title: title, cwd: cwd, command: text,
-                                    session: session, environment: environment, template: template, account: command.account,
-                                    host: command.host)
+                                    session: session, account: command.account, host: command.host)
         } catch { return .failed("invalid launcher launch fields") }
         try Task.checkCancellation()
         try journal.write(.init(digest: digest, session: session.rawValue, kind: .launch), id: command.id)

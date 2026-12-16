@@ -8,27 +8,18 @@ import { act } from "react";
 import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
 import { insertRow } from "../src/server/test-fixtures.ts";
-import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
-import { emptyTemplateSpec, environmentText, secretNamesFrom, templateCommandPreview, WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
+import { emptyTemplateSpec, templateCommandPreview, WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
 const { createRoot } = await import("react-dom/client");
 after(() => window.happyDOM.close());
 
-test("environment text round-trips through the field's parser, quotes included", () => {
-  const environment = { PLAIN: "1", JSON: '{"snapshot":false}', DOUBLE: '"quoted"', SINGLE: "'quoted'", EMPTY: "", SPACES: "  a b  " };
-  assert.deepEqual(parseLaunchEnvironment(environmentText(environment)).environment, environment);
-  assert.deepEqual(secretNamesFrom(" GITHUB_TOKEN \n\nOTHER_KEY\n"), ["GITHUB_TOKEN", "OTHER_KEY"]);
-});
-
 test("the command preview uses the launch builder and reports what it refuses", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
-  const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high",
-    environment: { TOOL_DISABLE_CACHE: "1" } }, project);
+  const ok = templateCommandPreview({ ...emptyTemplateSpec(), software: "codex2", model: "gpt-6-sol", effort: "high" }, project);
   assert.ok(ok.ok);
-  assert.match(ok.text, /^TOOL_DISABLE_CACHE='1' /);
-  assert.match(ok.text, /codex2/);
+  assert.match(ok.text, /^HIVEMIND_ROLE='worker' codex2 /);
   assert.match(ok.text, /gpt-6-sol/);
   const refused = templateCommandPreview({ ...emptyTemplateSpec(), extraFlags: "--x $(whoami)" }, project);
   assert.equal(refused.ok, false);
@@ -99,22 +90,17 @@ test("Human creates, edits, duplicates and deletes a template from the sheet", a
   await f.type("Slug", "codex-senior");
   await f.type("When to use it", "Backend work that needs care.");
   await f.type("Software", "codex2");
-  await f.type("Environment variables", "TOOL_DISABLE_CACHE=1");
-  await f.type("Secret names", "GITHUB_TOKEN");
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /TOOL_DISABLE_CACHE='1' .*codex2/);
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /HIVEMIND_ROLE='worker' codex2 /);
+  assert.doesNotMatch(f.host.textContent!, /Environment variables|Secret/, "a template has no variables or secrets");
   await f.submit();
 
   const [saved] = f.hive.workerTemplates.list(f.project.id);
   assert.ok(saved);
   assert.equal(saved.slug, "codex-senior");
-  assert.deepEqual(saved.spec.environment, { TOOL_DISABLE_CACHE: "1" });
-  assert.deepEqual(saved.spec.secretNames, ["GITHUB_TOKEN"]);
+  assert.equal("environment" in saved.spec || "secretNames" in saved.spec, false);
   assert.match(f.host.textContent!, /Codex senior/);
-  assert.match(f.host.textContent!, /Secrets: GITHUB_TOKEN/);
 
   await f.click("Edit Codex senior");
-  assert.match(f.host.textContent!, /Secret values are entered in Hivemind\.app on the Mac, and kept/,
-    "a browser has no bridge to Hivemind Server's Keychain");
   await f.type("At most at once", "4");
   await f.submit();
   assert.equal(f.hive.workerTemplates.get(saved.id).spec.maxConcurrent, 4);
@@ -156,23 +142,24 @@ test("a template left with OpenCode says why it is off, and saves again with ano
 });
 
 test("the server's reason is shown and nothing is saved", async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-taken", project_id: projectId,
+    slug: "taken", revision: 1, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(), label: "Taken",
+      description: "Already here." }) }));
   await f.click("New template");
   await f.type("Name", "Bad");
-  await f.type("Slug", "bad");
+  await f.type("Slug", "taken");
   await f.type("When to use it", "Never.");
-  await f.type("Secret names", "HIVEMIND_TOKEN");
   await f.submit();
-  assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /secretNames: HIVEMIND_TOKEN/);
-  assert.deepEqual(f.hive.workerTemplates.list(f.project.id), []);
+  assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /A worker template named taken already exists/);
+  assert.deepEqual(f.hive.workerTemplates.list(f.project.id).map(template => template.slug), ["taken"]);
 });
 
 test("the Account select follows Software: a pin saves, clears, and moves off when the driver changes", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  const codex = f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex personal", homePath: "", shadowPath: "~/.codex-personal" });
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "" });
+  const codex = f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex personal", homePath: "~/.codex-personal" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {
@@ -220,7 +207,7 @@ test("the Account select follows Software: a pin saves, clears, and moves off wh
 test("the Account select names the driver's policy and stays hidden for a driver without accounts", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
   f.hive.accounts.setPolicy(human, "codex", "balanced");
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
@@ -241,7 +228,7 @@ test("the Account select names the driver's policy and stays hidden for a driver
 test("an alias of a driver with accounts shows a hint that never blocks Save", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work" });
   const hint = "codex2 launches without a Codex account: accounts apply only when Software is exactly codex. " +
     "To run codex2 under an account, set Software to codex and put codex2 in an account's Command (Settings → Accounts).";
   const until = async (check: () => boolean) => {
@@ -269,7 +256,7 @@ test("an alias of a driver with accounts shows a hint that never blocks Save", a
 test("an alias hint names its own driver, and an alias of a driver without accounts shows none", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {
@@ -289,8 +276,8 @@ test("an alias hint names its own driver, and an alias of a driver without accou
 test("a template pinned to an account that names its command previews that command; without a pin it says which accounts would run theirs", async t => {
   const f = await fixture(t);
   const human = f.hive.identity.getAgent("human");
-  const wrapped = f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "claude-work" });
-  f.hive.accounts.create(human, { driver: "claude", label: "Claude plain", homePath: "", shadowPath: "" });
+  const wrapped = f.hive.accounts.create(human, { driver: "claude", label: "Claude work", homePath: "~/.claude-work", command: "claude-work" });
+  f.hive.accounts.create(human, { driver: "claude", label: "Claude plain", homePath: "" });
   const accountSelect = () => Array.from(f.host.querySelectorAll("label"))
     .find(label => label.firstChild?.textContent?.trim() === "Account")?.querySelector("select") ?? null;
   const until = async (check: () => boolean) => {

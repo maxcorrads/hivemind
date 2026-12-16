@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
-import { accountCommandProblem, accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
-import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
+import { accountCommandProblem, accountPathProblem, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { MAX_CONVERSATION_ACCOUNTS, type CliConversation, type ConversationAccount, type ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
@@ -176,9 +175,6 @@ export const TERMINAL_BROKER_LIMITS = {
   requestBytes: 1024 * 1024,
 } as const;
 
-/** A template secret's value (HivemindKit TemplateSecretValue): 1–512 printable ASCII characters, no space, tab, newline or NUL. */
-const SECRET_VALUE = /^[\x21-\x7e]{1,512}$/;
-
 /** One agent session to start, or reuse when it already runs (the same project + agent). */
 export type TerminalSessionLaunch = {
   /** Project slug. */
@@ -201,8 +197,6 @@ export type TerminalSessionLaunch = {
    * private file, never argv. Ignored when the launch reuses a running session. Absent when none.
    */
   environment?: Record<string, string>;
-  /** The worker template launched: Hivemind Server adds the template's secrets from its Keychain (docs/terminal-broker.md#template-secrets). */
-  template?: string;
   /**
    * The account the server resolved for this launch (docs/accounts.md), paths as stored: the broker expands their
    * `~/`. Its `command`, when it names one, is the word `command` above runs (docs/accounts.md#command). Ignored when
@@ -248,16 +242,8 @@ export type TerminalMessage =
   | { type: "sessions-subscribe" }
   | { type: "sessions-unsubscribe" }
   /**
-   * Worker template secrets, kept by Hivemind Server.app in the Keychain (docs/worker-templates.md#secrets). Each is
-   * answered with template-secrets (the template's secret names, never a value) or terminal-error.
-   */
-  | { type: "template-secrets-list"; id: string; template: string }
-  | { type: "template-secrets-set"; id: string; template: string; name: string; value: string }
-  /** `name` null: every secret of the template. */
-  | { type: "template-secrets-delete"; id: string; template: string; name: string | null }
-  /**
-   * The Accounts sheet's Prepare (docs/accounts.md#sheet): Hivemind Server.app builds a shadow's folder and links before
-   * its login, and checks a primary's login. Paths as stored: the app expands their `~/`. Answered with account-prepared.
+   * The Accounts sheet's Prepare (docs/accounts.md#sheet): Hivemind Server.app checks the account's login. Paths as
+   * stored: the app expands their `~/`. Answered with account-prepared.
    * With `host`, on that remote host (docs/remote-hosts.md#accounts): its directories get this Mac's configuration, and
    * its login there is checked against this Mac's.
    */
@@ -370,8 +356,6 @@ export type TerminalEvent =
   | { type: "terminal-killed"; id: string | null; session: string }
   /** The answer to a batch terminal-kill: the sessions that ended, in order, and why the others did not. */
   | { type: "terminal-killed"; id: string | null; sessions: string[]; errors: TerminalKillFailure[] }
-  /** A template's secret names, answering a template-secrets-* message. */
-  | { type: "template-secrets"; id: string | null; template: string; names: string[] }
   /** The answer to account-prepare: `error` (never a token or file contents) exactly when not `ok`. */
   | { type: "account-prepared"; id: string | null; ok: boolean; loggedIn: boolean; error?: string }
   /** The answer to conversations-find: each agent's last conversation, by agent id; a host's carries the host, this Mac's none. */
@@ -454,17 +438,6 @@ function recoveredSession(value: unknown): RecoveredSession | null {
     ...(driver ? { driver } : {}), ...(typeof lostAt === "number" ? { lostAt } : {}) };
 }
 
-/** A worker template's id as the server issues it (crypto.randomUUID). */
-const TEMPLATE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-/** Why a template secret's name would be refused (the app's TemplateSecrets.isValidName), or null. */
-export const templateSecretNameProblem = workerSecretNameProblem;
-
-/** Why the app would refuse a template secret's value, or null. Never quotes it. */
-export function templateSecretValueProblem(value: string): string | null {
-  return SECRET_VALUE.test(value) ? null : "A secret is 1–512 printable ASCII characters, without spaces.";
-}
-
 /** A terminal event the page can act on, or null for anything unknown or malformed. */
 export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
   if (!isRecord(detail)) return null;
@@ -517,12 +490,6 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       }
       const session = terminalSessionName(detail.session);
       return session ? { type: "terminal-killed", id, session } : null;
-    }
-    case "template-secrets": {
-      const { template, names } = detail;
-      if (typeof template !== "string" || !TEMPLATE_ID.test(template)) return null;
-      if (!Array.isArray(names) || !names.every(name => typeof name === "string" && templateSecretNameProblem(name) === null)) return null;
-      return { type: "template-secrets", id, template, names: names as string[] };
     }
     case "account-prepared": {
       const { ok, loggedIn, error } = detail;
@@ -619,17 +586,14 @@ const ACCOUNT_ID_MAX_BYTES = 64;
 /** Why the app would refuse a launch's or a Prepare's account (HivemindKit LaunchAccount.validate), or null. */
 export function launchAccountProblem(value: unknown): string | null {
   if (!isRecord(value)) return "Not a Codex or Claude account";
-  const { id, driver, label, homePath, shadowPath, command } = value;
+  const { id, driver, label, homePath, command } = value;
   if (typeof id !== "string" || !id || utf8Length(id) > ACCOUNT_ID_MAX_BYTES || typeof driver !== "string" ||
       !(ACCOUNT_DRIVERS as readonly string[]).includes(driver) || typeof label !== "string" ||
-      typeof homePath !== "string" || typeof shadowPath !== "string" ||
-      (command !== undefined && typeof command !== "string")) return "Not a Codex or Claude account";
+      typeof homePath !== "string" || (command !== undefined && typeof command !== "string")) return "Not a Codex or Claude account";
   // UTF-16 code units, as the app counts them.
   if (!label.trim() || label.length > ACCOUNT_LIMITS.label) return `An account's label is 1–${ACCOUNT_LIMITS.label} characters`;
-  // The paths, then the catalog's own rule left: a shadow is not the shared tree. Then the command, when it names one.
-  const problem = accountPathProblem(homePath) ?? accountPathProblem(shadowPath) ??
-    accountSpecSchema.safeParse({ driver, label, homePath, shadowPath }).error?.issues[0]?.message ??
-    accountCommandProblem(command ?? "");
+  // The path, then the command, when it names one.
+  const problem = accountPathProblem(homePath) ?? accountCommandProblem(command ?? "");
   return problem ? `The account ${label}: ${problem}` : null;
 }
 
@@ -652,7 +616,6 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
       const problem = launchEnvironmentProblem(launch.environment);
       if (problem) return problem;
     }
-    if (launch.template !== undefined && !TEMPLATE_ID.test(launch.template)) return "Not a worker template";
     if (launch.host !== undefined && !HOST_ID_PATTERN.test(launch.host)) return "Not a host";
     if (launch.account !== undefined) {
       const problem = launchAccountProblem(launch.account);
@@ -674,8 +637,7 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
 
 /** The launches as a terminal-launch message carries them: absent fields left out. */
 export function terminalLaunchItems(launches: readonly TerminalSessionLaunch[]) {
-  return launches.map(({ project, agent, title, cwd, command, session, environment, template, account, host }) =>
+  return launches.map(({ project, agent, title, cwd, command, session, environment, account, host }) =>
     ({ project, agent, title, ...(cwd ? { cwd } : {}), command, ...(session ? { session } : {}),
-      ...(environment ? { environment } : {}), ...(template ? { template } : {}), ...(account ? { account } : {}),
-      ...(host ? { host } : {}) }));
+      ...(environment ? { environment } : {}), ...(account ? { account } : {}), ...(host ? { host } : {}) }));
 }

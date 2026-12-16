@@ -1,7 +1,7 @@
 import type { z } from "zod";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { buildLaunchCommand } from "../shared/launch-prompt.ts";
-import { ACCOUNT_ERRORS, accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount } from "../shared/accounts.ts";
+import { ACCOUNT_ERRORS, accountDriverForSoftware } from "../shared/accounts.ts";
 import {
   createWorkerTemplateSchema, updateWorkerTemplateSchema, WORKER_TEMPLATE_LIMITS,
   type WorkerTemplate, type WorkerTemplateSpec,
@@ -20,7 +20,7 @@ export type WorkerTemplateDeps = Core & {
   readonly hosts: Pick<HostCatalog, "get">;
 };
 
-/** Field paths and reasons, never values: a template's environment may hold anything Human typed. */
+/** Field paths and reasons, never values: a template's text is Human's own. */
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
   const result = schema.safeParse(raw);
   if (result.success) return result.data;
@@ -41,7 +41,7 @@ function assertLaunchable(spec: WorkerTemplateSpec, accounts: WorkerTemplateDeps
   assertAccountFits(spec, accounts);
 }
 
-/** A pinned account must exist, belong to Software's driver, and keep the template's variables and secrets clear of it. */
+/** A pinned account must exist and belong to Software's driver. */
 function assertAccountFits(spec: WorkerTemplateSpec, accounts: WorkerTemplateDeps["accounts"]): void {
   if (!spec.accountId) return;
   const account = accounts.list().accounts.find(candidate => candidate.id === spec.accountId);
@@ -49,8 +49,6 @@ function assertAccountFits(spec: WorkerTemplateSpec, accounts: WorkerTemplateDep
   if (accountDriverForSoftware(spec.software) !== account.driver) {
     throw new HiveError(400, `${ACCOUNT_ERRORS.driverMismatch}: Pin an account only when Software is exactly codex or claude.`);
   }
-  const conflict = accountEnvironmentConflict(spec.environment, spec.secretNames, toLaunchAccount(account));
-  if (conflict) throw new HiveError(400, `${ACCOUNT_ERRORS.conflict}: ${conflict}`);
 }
 
 /**

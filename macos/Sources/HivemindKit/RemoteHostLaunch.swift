@@ -8,11 +8,11 @@ import Foundation
 //
 //   probe     the host's home and tmux, and its Hivemind sessions (tmux -L hivemind list-sessions)
 //   prepare   reads the host's facts with its own perl: the folder, the Codex writer lock, Claude's live sessions, the
-//             project's Claude settings, the shadow account's files and the account's login (its check, and for Claude
-//             the digest of its account; RemoteHostAccounts.swift)
+//             project's Claude settings and the account's login (its check, and for Claude the digest of its account;
+//             RemoteHostAccounts.swift)
 //   clone     only after Human confirmed it (`clone`): clones a missing project folder from this Mac's origin (read
 //             from stdin) with git's progress relayed, and stops it, removing what it cloned, when stdin ends
-//   start     applies the shadow's links, puts a Codex account's MCP block in its config.toml, installs the Claude
+//   start     puts a Codex account's MCP block in its config.toml, installs the Claude
 //             status-line tap, writes the launch file from stdin (0600, O_EXCL, in the host's launch-secrets folder)
 //             and runs the same TmuxCommand there
 //   kill      tmux kill-session on the host
@@ -115,12 +115,6 @@ public struct RemoteFactsRequest: Codable, Equatable, Sendable {
     public let directories: [String]
   }
 
-  public struct Shadow: Codable, Equatable, Sendable {
-    public let home: String
-    public let shadow: String
-    public let driver: String
-  }
-
   /// Where an account's login lives on the host (AccountLogin): its login check, and for Claude its identity.
   public struct Login: Codable, Equatable, Sendable {
     public let driver: String
@@ -139,16 +133,13 @@ public struct RemoteFactsRequest: Codable, Equatable, Sendable {
   public var claude: Claude?
   /// The project's Claude settings files whose `apiKeyHelper` and `env` names are read.
   public var projectSettings: [String]?
-  public var shadow: Shadow?
   public var login: Login?
 
-  public init(cwd: String, codexLock: CodexLock? = nil, claude: Claude? = nil, projectSettings: [String]? = nil, shadow: Shadow? = nil,
-              login: Login? = nil) {
+  public init(cwd: String, codexLock: CodexLock? = nil, claude: Claude? = nil, projectSettings: [String]? = nil, login: Login? = nil) {
     self.cwd = cwd
     self.codexLock = codexLock
     self.claude = claude
     self.projectSettings = projectSettings
-    self.shadow = shadow
     self.login = login
   }
 }
@@ -199,7 +190,6 @@ public struct RemoteFacts: Codable, Equatable, Sendable {
   public let codexLock: String?
   public let claude: ClaudeSessions?
   public let projectSettings: [ProjectSettings]?
-  public let shadow: ShadowFacts?
   public let login: Login?
 }
 
@@ -586,9 +576,9 @@ public struct RemoteHostScripts: Sendable {
     """#
 
   /// The host's perl reads the facts of a request on stdin and prints them as one JSON line. It follows the checks of
-  /// CodexThreadLock, ClaudeLiveSessions, TerminalBroker.projectOverride and LocalShadowFiles, and reads of each file
-  /// only what they compare: names, kinds, link targets, `cleanupPeriodDays`, the credential store line, whether a
-  /// login is there, the five keys of a session record. macOS ships perl and its JSON::PP.
+  /// CodexThreadLock, ClaudeLiveSessions, TerminalBroker.projectOverride and FileAccountLogins, and reads of each file
+  /// only what they compare: kinds, whether a login is there, the five keys of a session record. macOS ships perl and
+  /// its JSON::PP.
   static let factsProgram = #"""
     use strict; use warnings;
     use Fcntl qw(:flock :mode O_RDWR O_CREAT);
@@ -606,27 +596,6 @@ public struct RemoteHostScripts: Sendable {
       my $mode = $info[2];
       return S_ISDIR($mode) ? 'dir' : S_ISREG($mode) ? 'file' : S_ISLNK($mode) ? 'link' : 'other';
     }
-    sub entry {
-      my ($path) = @_;
-      my %entry = (kind => kind($path));
-      $entry{link} = readlink($path) if $entry{kind} eq 'link';
-      my $real = realpath($path);
-      $entry{real} = $real if defined $real;
-      if ($entry{kind} eq 'dir') {
-        my %entries;
-        if (opendir(my $dh, $path)) {
-          for my $name (readdir($dh)) {
-            next if $name eq '.' || $name eq '..';
-            my %child = (kind => kind("$path/$name"));
-            $child{link} = readlink("$path/$name") if $child{kind} eq 'link';
-            $entries{$name} = \%child;
-          }
-          closedir($dh);
-          $entry{entries} = \%entries;
-        } else { $entry{kind} = "error:$!"; }
-      }
-      return \%entry;
-    }
     sub read_json {
       my ($path) = @_;
       return undef unless -e $path;
@@ -635,15 +604,6 @@ public struct RemoteHostScripts: Sendable {
       close($fh);
       my $value = eval { JSON::PP->new->decode(defined $data ? $data : '') };
       return ref($value) eq 'HASH' ? $value : 0;
-    }
-    sub cleanup {
-      my ($path) = @_;
-      my $settings = read_json($path);
-      return 'default' unless defined $settings;
-      return 'invalid' unless ref $settings;
-      my $days = $settings->{cleanupPeriodDays};
-      return 'default' unless defined $days;
-      return ref($days) && !JSON::PP::is_bool($days) ? $json->encode($days) : "$days";
     }
     sub codex_lock {
       my ($dir, $id) = @_;
@@ -702,27 +662,6 @@ public struct RemoteHostScripts: Sendable {
       }
       $out{projectSettings} = \@found;
     }
-    if (my $shadow = $request->{shadow}) {
-      my ($home, $own) = ($shadow->{home}, $shadow->{shadow});
-      my %facts = (paths => { $home => entry($home), $own => entry($own) },
-                   cleanup => { "$home/settings.json" => cleanup("$home/settings.json"), "$own/settings.json" => cleanup("$own/settings.json") },
-                   loggedIn => JSON::PP::false);
-      if ($shadow->{driver} eq 'codex') {
-        if (open(my $fh, '<', "$home/config.toml")) {
-          while (my $line = <$fh>) {
-            last if $line =~ /\A\s*\[/;
-            if ($line =~ /\A\s*cli_auth_credentials_store\s*=\s*["']?(keyring|auto|ephemeral)["']?/) { $facts{credentialStore} = $1; last; }
-          }
-          close($fh);
-        }
-        $facts{loggedIn} = kind("$own/auth.json") eq 'file' ? JSON::PP::true : JSON::PP::false;
-      } else {
-        my $login = kind("$own/.credentials.json") eq 'file';
-        if (!$login && kind("$own/.claude.json") eq 'file') { my $config = read_json("$own/.claude.json"); $login = ref($config) && exists $config->{oauthAccount}; }
-        $facts{loggedIn} = $login ? JSON::PP::true : JSON::PP::false;
-      }
-      $out{shadow} = \%facts;
-    }
     if (my $login = $request->{login}) {
       my ($dir, $config) = ($login->{directory}, $login->{configFile});
       my $file = $login->{driver} eq 'codex' ? "$dir/auth.json" : $config;
@@ -755,12 +694,12 @@ public struct RemoteHostScripts: Sendable {
     }
   }
 
-  /// Applies `actions`, writes `tapFiles` (a failure only drops the tap's variable from the launch file), writes the
-  /// launch file at `file` from stdin, then runs `arguments` with `tmux`. A launch file nobody will read (tmux failed,
-  /// or the name was another launch's) is deleted at once; leftovers older than 10 minutes go before each launch.
-  public static func start(actions: [SnapshotShadowFiles.Action], tapFiles: [PrivateFile], file: LaunchEnvironmentFile?,
-                           tmux: TmuxCommand, arguments: [String], name: SessionName, codexConfig: (path: String, block: String)? = nil) -> String {
-    var script = path + "fail() { printf 'hivemind-error %s\\n' \"$1\"; exit 0; }\n" + RemoteAccountScripts.applying(actions, again: "launch again")
+  /// Writes `tapFiles` (a failure only drops the tap's variable from the launch file), writes the launch file at `file`
+  /// from stdin, then runs `arguments` with `tmux`. A launch file nobody will read (tmux failed, or the name was another
+  /// launch's) is deleted at once; leftovers older than 10 minutes go before each launch.
+  public static func start(tapFiles: [PrivateFile], file: LaunchEnvironmentFile?, tmux: TmuxCommand, arguments: [String],
+                           name: SessionName, codexConfig: (path: String, block: String)? = nil) -> String {
+    var script = path + "fail() { printf 'hivemind-error %s\\n' \"$1\"; exit 0; }\n"
     // A Codex account's home gets this runtime's MCP block back when it differs (docs/remote-hosts.md#accounts); a
     // failure leaves the session to start with what the file has.
     if let codexConfig { script += RemoteAccountScripts.ensureCodexBlock(config: codexConfig.path, block: codexConfig.block) }

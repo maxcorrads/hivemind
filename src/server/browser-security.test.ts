@@ -106,7 +106,7 @@ async function browser(t: TestContext, executable: string) {
 }
 
 const SPEC: WorkerTemplateSpec = { label: "Browser worker", description: "Browser acceptance", software: "codex", model: "",
-  effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "", maxConcurrent: 1, enabled: true };
+  effort: "", extraFlags: "", seniority: "mid", focus: "", maxConcurrent: 1, enabled: true };
 
 async function instance(t: TestContext) {
   const home = mkdtempSync(path.join(os.tmpdir(), "hive-browser-server-"));

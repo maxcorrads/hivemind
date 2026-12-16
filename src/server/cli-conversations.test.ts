@@ -109,9 +109,9 @@ test("each agent gets its newest conversation in its own CLI home, by the first 
   assert.equal(scanSince(NOW, 0), NOW - MAX_LOOKBACK_MS);
 });
 
-test("each conversation names its folder and the accounts whose config folder holds it, shadows included", async t => {
-  // docs/accounts.md#resuming-a-conversation: a Claude shadow links `projects` to its shared tree, a Codex shadow links
-  // `sessions` to its home, so a conversation is in every account on that tree; an account folder named nothing like
+test("each conversation names its folder and the accounts whose config folder holds it, linked folders included", async t => {
+  // docs/accounts.md#resuming-a-conversation: an account folder whose `projects` (Claude) or `sessions` (Codex) links to
+  // another tree, as a former shadow's does, holds that tree's conversations too; an account folder named nothing like
   // ~/.claude* is scanned too, and reached only with its account.
   const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -129,10 +129,10 @@ test("each conversation names its folder and the accounts whose config folder ho
   mkdirSync(path.join(home, ".codex_personal"));
   symlinkSync(path.join(home, ".codex/sessions"), path.join(home, ".codex_personal/sessions"));
   const accounts = [
-    { id: "claude-main", driver: "claude" as const, homePath: "", shadowPath: "" },
-    { id: "claude-personal", driver: "claude" as const, homePath: "", shadowPath: "~/.claude-personal" },
-    { id: "claude-work", driver: "claude" as const, homePath: path.join(home, "work/claude-config"), shadowPath: "" },
-    { id: "codex-personal", driver: "codex" as const, homePath: "", shadowPath: "~/.codex_personal" },
+    { id: "claude-main", driver: "claude" as const, homePath: "" },
+    { id: "claude-personal", driver: "claude" as const, homePath: "~/.claude-personal" },
+    { id: "claude-work", driver: "claude" as const, homePath: path.join(home, "work/claude-config") },
+    { id: "codex-personal", driver: "codex" as const, homePath: "~/.codex_personal" },
   ];
   const agents = ["Atlas", "Bea", "Cy", "Dee"].map(name => ({ id: name.toLowerCase(), name, worktree: repo }));
   const found = await lastConversations(home, agents, NOW, accounts);
@@ -226,7 +226,7 @@ test("a conversation that only mentions an agent is not that agent's, however ne
 });
 
 test("account homes elsewhere are read too, each transcript once, under the first home that has it", async t => {
-  // docs/accounts.md: an account's home may be any absolute or ~/ path; a shadow shares its tree's transcripts.
+  // docs/accounts.md: an account's home may be any absolute or ~/ path; a folder linked to another tree shares its transcripts.
   const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const repo = "/Users/me/acme";
@@ -238,7 +238,7 @@ test("account homes elsewhere are read too, each transcript once, under the firs
     claudeTranscript("c1a2b3c4-0000-4000-8000-000000000032", repo, resumed("Atlas")), NOW - HOUR);
   write(rolloutPath(elsewhere, "codex", "01a13757-5872-7e90-8bde-22d6bdb43931"),
     codexRollout("01a13757-5872-7e90-8bde-22d6bdb43931", repo, reserved("Bea")), NOW - HOUR);
-  // A shadow of the Claude account, its transcripts linked to the account's tree.
+  // A second Claude account folder, its transcripts linked to the first account's tree.
   mkdirSync(path.join(home, "accounts/claude-work"), { recursive: true });
   symlinkSync(path.join(home, "accounts/claude/projects"), path.join(home, "accounts/claude-work/projects"));
   const agents = [{ id: "a1", name: "Atlas", worktree: repo }, { id: "b1", name: "Bea", worktree: repo }];
@@ -266,7 +266,7 @@ test("hivemind conversations answers the same scan for the agents on stdin, and 
     cwd: "/Users/me/acme", at: NOW - HOUR, size: Buffer.byteLength(transcript), folder: "~/.claude", accounts: [] } } });
   // With the catalog's accounts, the one whose folder holds it is named; paths expand with this home.
   const withAccounts = await conversationsAnswer(JSON.stringify({ agents: [{ id: "a1", name: "Atlas", worktree: null }],
-    accounts: [{ id: "acc-1", driver: "claude", homePath: "", shadowPath: "" }] }), home, NOW);
+    accounts: [{ id: "acc-1", driver: "claude", homePath: "" }] }), home, NOW);
   assert.deepEqual(withAccounts.conversations.a1!.accounts, ["acc-1"]);
   // `since` looks further back than the week.
   write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-000000000009.jsonl"),
@@ -284,8 +284,8 @@ test("hivemind conversations answers the same scan for the agents on stdin, and 
     JSON.stringify({ agents: [], homes: [{ driver: "claude", path: "/Users/me/../x" }] }),
     JSON.stringify({ agents: [], homes: [{ driver: "claude", path: "" }] }),
     JSON.stringify({ agents: [], homes: Array.from({ length: 33 }, (_, i) => ({ driver: "codex", path: `/a/${i}` })) }),
-    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "claude", homePath: "relative", shadowPath: "" }] }),
-    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "cursor", homePath: "", shadowPath: "" }] }),
+    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "claude", homePath: "relative" }] }),
+    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "cursor", homePath: "" }] }),
     JSON.stringify({ agents: [], since: -1 }), JSON.stringify({ agents: [], since: "yesterday" })]) {
     await assert.rejects(conversationsAnswer(bad, home, NOW), /conversations: stdin/);
   }

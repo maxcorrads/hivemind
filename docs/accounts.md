@@ -12,8 +12,9 @@ The design is [#319](https://github.com/maxcorrads/hivemind/issues/319); this pa
 ([#321](https://github.com/maxcorrads/hivemind/issues/321)) stores the [Catalog](#catalog); phase 2
 ([#322](https://github.com/maxcorrads/hivemind/issues/322)) lets a launch pick one
 ([Choosing an account](#choosing-an-account)); phases 3 and 4 ([#323](https://github.com/maxcorrads/hivemind/issues/323),
-[#324](https://github.com/maxcorrads/hivemind/issues/324)) build the [Codex shadow](#codex-shadow) and the
-[Claude shadow](#claude-shadow); phase 5 ([#325](https://github.com/maxcorrads/hivemind/issues/325)) reads each account's
+[#324](https://github.com/maxcorrads/hivemind/issues/324)) added the checks of [Codex accounts](#codex-accounts) and
+[Claude accounts](#claude-accounts), and shadow accounts, which [#475](https://github.com/maxcorrads/hivemind/issues/475)
+removed ([Decisions](#decisions)); phase 5 ([#325](https://github.com/maxcorrads/hivemind/issues/325)) reads each account's
 [Usage](#usage). [#428](https://github.com/maxcorrads/hivemind/issues/428) adds the account's [Command](#command). The
 rules live in `src/shared/accounts.ts` and, for the broker, HivemindKit's `LaunchAccount`. Both read
 `src/shared/account-paths.vectors.json`, so the page and the app check paths and commands and build variables the same
@@ -28,7 +29,8 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Catalog storage | SQLite, migration v41 (`agent_accounts`, `agent_account_policies`), revision rules as in `worker_templates`. |
 | Who resolves an account | The Node server. The broker receives the resolved paths and never reads the catalog (`TerminalBrokerService` does not know `HIVEMIND_HOME`). |
 | Empty catalog | A driver with no accounts launches exactly as today. |
-| Account paths | Same shape for both drivers. `homePath` is the shared tree (`""` = the CLI default `~/.codex` / `~/.claude`). `shadowPath` is this account's own directory (`""` = a primary account). The variable is `shadowPath` if set, else `homePath` if set, else not set. A primary with an empty `homePath` sets nothing: `CLAUDE_CONFIG_DIR=~/.claude` set explicitly changes which `.claude.json` and keychain item Claude uses. |
+| Account paths | Same shape for both drivers. `homePath` is the account's directory, where its login lives (`""` = the CLI default `~/.codex` / `~/.claude`). The variable is `homePath` if set, else not set. An account with an empty `homePath` sets nothing: `CLAUDE_CONFIG_DIR=~/.claude` set explicitly changes which `.claude.json` and keychain item Claude uses. |
+| Shadow accounts (#475, 2026-12) | Removed. A shadow was a second login in its own folder (`shadowPath`) linked to a shared tree's transcripts; no account used one. Migration 58 (`drop_unused_configuration`) turns a stored shadow into an account whose `homePath` is the shadow's folder, so its login is still found there; the links a shadow had stay on disk and are not checked any more. A request that sends `shadowPath` is refused with 400. |
 | Aliases | Keep working. When `software` is in the codex/claude family (`softwareFamily`) but is not exactly `codex`/`claude`, and that driver has accounts, the Launch sheet and the template editor show a warning. Such a launch skips accounts. Since #428 the warning says how to keep the alias and use accounts: set Software to the driver and put the alias in an account's [Command](#command). |
 | Command (#428, 2026-12-15) | An account may name the command it runs. Software stays exactly `codex` or `claude` in the Launch sheet and in templates, and decides the flags and the prompt; the account's command is only the word that runs, with the account's variables as before. It is stored in `agent_accounts.command` (migration v51), `''` for the driver's own. The one place that puts it in a launch is `buildLaunchCommand`, which every launch path calls. |
 | Exhaustion | From usage snapshots only. Spikes 0.2/0.3 found no reliable limit-error source: Claude's `rate_limit` stop is shown next to the snapshot but not used by the policy, and Codex's limit errors cannot be tied to an account without reading the session. HiveMind does not read terminal output. |
@@ -37,10 +39,9 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | Pin on an exhausted account | The pin wins (it skips the policy). The result carries a warning the UI shows. |
 | Usage probe | Runs in Hivemind Server.app, on the Mac that launches. Snapshots go to Node over the signed launcher channel. Policy and dashboard read the same stored snapshot. |
 | A browser | Launches nothing, so it picks no account: the Launch sheet only says that launching needs the macOS app. |
-| Claude `~/.claude.json` | Confirmed by [Findings: Claude](#findings-claude): with `CLAUDE_CONFIG_DIR` set, Claude reads and writes `$CLAUDE_CONFIG_DIR/.claude.json` and never `~/.claude.json`. The swap in #319 and the "one Claude account at a time" limit are dropped. `.claude.json` is a private real file in each shadow, and parallel Claude accounts are allowed. |
-| Variables an account controls | Codex: `CODEX_HOME`, `CODEX_SQLITE_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`. Claude: `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`. With an account, none of them may appear in the free-form environment or among the secret names. The broker sets the account's own variables and unsets the rest, because a login shell's `.zshrc` could export them and they override the directory's login ([Claude](#findings-claude), [Codex](#findings-codex)). |
-| Codex shadow runs | `CODEX_HOME=<shadow>` and `CODEX_SQLITE_HOME=<absolute home>`. With the second variable, every SQLite database stays in the home and none is linked ([Findings: Codex](#findings-codex)). The shared `config.toml` must not set `cli_auth_credentials_store` to `keyring`, `auto` or `ephemeral`. Each shadow runs its own Codex daemon, as separate homes do today. |
-| Prepare before login | The Accounts sheet asks Server.app to create the shadow and its links **before** Human runs the login command. A login on an empty folder would create real files that later conflict with the links. |
+| Claude `~/.claude.json` | Confirmed by [Findings: Claude](#findings-claude): with `CLAUDE_CONFIG_DIR` set, Claude reads and writes `$CLAUDE_CONFIG_DIR/.claude.json` and never `~/.claude.json`. The swap in #319 and the "one Claude account at a time" limit are dropped. `.claude.json` is a private real file in each account's folder, and parallel Claude accounts are allowed. |
+| Variables an account controls | Codex: `CODEX_HOME`, `CODEX_SQLITE_HOME`, `CODEX_API_KEY`, `CODEX_ACCESS_TOKEN`. Claude: `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`. With an account, none of them may appear in the free-form environment. The broker sets the account's own variables and unsets the rest, because a login shell's `.zshrc` could export them and they override the directory's login ([Claude](#findings-claude), [Codex](#findings-codex)). |
+| Prepare | The Accounts sheet asks Server.app to check an account's login. It creates nothing ([Sheet](#sheet)). |
 | Exact paths | Claude keys its keychain login to the exact `CLAUDE_CONFIG_DIR` string. Paths are stored and exported exactly: no trailing `/`, no `//`, no `.` or `..` segments. The broker expands only a leading `~/`. |
 
 ## An account
@@ -52,8 +53,7 @@ Taken while splitting #319 into phases (2026-10-12). Where #319 says otherwise, 
 | `label` | 1–80 characters, trimmed; shown in the pickers and in messages |
 | `command` | The command a launch under the account runs: the driver itself (`codex` or `claude`) unless Human names another ([Command](#command)) |
 | `order` | Position in the driver's list, from 0. Human reorders it |
-| `homePath` | The shared tree. `""` is the CLI's default (`~/.codex`, `~/.claude`) |
-| `shadowPath` | This account's own directory, where its login lives. `""` for a primary account, which logs in to `homePath` itself. Never the shared tree |
+| `homePath` | The account's directory, where its login lives. `""` is the CLI's default (`~/.codex`, `~/.claude`) |
 | `revision` | Bumped by every edit; an edit names the revision it started from |
 | `lastSelectedAt` | Unix ms of the last launch that picked it, or `null`; balanced round-robin starts from the oldest |
 | `createdAt`, `updatedAt` | Unix ms |
@@ -65,17 +65,15 @@ A path is `""` or written exactly as it will be exported: it starts with `/` or 
 control characters, no trailing `/`, no `//` and no `.` or `..` segment. `accountPathProblem` gives the reason a
 path is refused, and `LaunchAccount.validate()` refuses the same paths with the same words.
 
-| Account | `homePath` | `shadowPath` | Login lives in |
-| --- | --- | --- | --- |
-| Codex, the default | `""` | `""` | `~/.codex` |
-| Codex, a second login on the same sessions | `""` | `~/.codex_personal` | the shadow |
-| Codex, its own sessions | `~/.codex-work` | `""` | `~/.codex-work` |
-| Claude, the default | `""` | `""` | `~/.claude` |
-| Claude, its own directory | `~/.claude-work` | `""` | `~/.claude-work` |
-| Claude, a second login on the same transcripts | `""` | `~/.claude-personal` | the shadow |
+| Account | `homePath` | Login lives in |
+| --- | --- | --- |
+| Codex, the default | `""` | `~/.codex` |
+| Codex, its own directory | `~/.codex-work` | `~/.codex-work` |
+| Claude, the default | `""` | `~/.claude` |
+| Claude, its own directory | `~/.claude-work` | `~/.claude-work` |
 
 Error codes the later phases answer with: `accounts_exhausted`, `account_pinned`, `account_unknown`,
-`account_env_conflict`, `account_driver_mismatch` (`ACCOUNT_ERRORS`).
+`account_driver_mismatch` (`ACCOUNT_ERRORS`).
 
 ## Variables
 
@@ -84,9 +82,8 @@ A launch with an account gets these variables, values as stored (`accountEnviron
 
 | Account | Variables |
 | --- | --- |
-| Codex shadow | `CODEX_HOME=<shadowPath>`, `CODEX_SQLITE_HOME=<homePath, or ~/.codex>` |
-| Codex primary | `CODEX_HOME=<homePath>` when it is set, otherwise none |
-| Claude | `CLAUDE_CONFIG_DIR=<shadowPath, or homePath>` when one is set, otherwise none |
+| Codex | `CODEX_HOME=<homePath>` when it is set, otherwise none |
+| Claude | `CLAUDE_CONFIG_DIR=<homePath>` when it is set, otherwise none |
 
 Each driver's controlled variables (`ACCOUNT_CONTROLLED_ENV`, `LaunchAccount.controlledNames`) belong to the account:
 
@@ -94,8 +91,7 @@ Each driver's controlled variables (`ACCOUNT_CONTROLLED_ENV`, `LaunchAccount.con
 - Claude: `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`,
   `CLAUDE_SECURESTORAGE_CONFIG_DIR`.
 
-With an account, none of them may be set in the launch's environment variables or named as a template secret,
-compared without case, even when the account itself sets no variable. `accountEnvironmentConflict` names the first
+With an account, none of them may be set in the launch's environment variables, compared without case, even when the account itself sets no variable. `accountEnvironmentConflict` names the first
 one: "`CODEX_API_KEY` is managed by the account Codex work; remove it." The broker sets the account's variables and
 unsets the other controlled names, since a login shell could export them and a token variable outranks the
 directory's login. `HOME` is never set.
@@ -163,9 +159,9 @@ refuses an account whose driver is not Software. The broker receives the command
 absent for the driver's own) and uses it for the checks and reads above; it never rewrites a launch's command.
 
 **The login the command uses.** HiveMind sets the account's variables and then runs the command. If the command sets
-`CLAUDE_CONFIG_DIR` or `CODEX_HOME` itself, its value wins over the account's, and Prepare, the shadow and Claude's
-usage files would look at another folder than the one the session logs in to. Give the account the same folder as its
-`homePath` (or `shadowPath`), or take the variable out of the wrapper and let the account set it.
+`CLAUDE_CONFIG_DIR` or `CODEX_HOME` itself, its value wins over the account's, and Prepare and Claude's usage files
+would look at another folder than the one the session logs in to. Give the account the same folder as its `homePath`,
+or take the variable out of the wrapper and let the account set it.
 
 **The preview.** The Launch sheet's and the template sheets' command preview shows the command of the pinned account.
 With **Auto**, or a template without a pin, the account is chosen only when the launch starts, so the preview shows
@@ -178,7 +174,7 @@ Before the field, the only way to launch a wrapper was to type it as Software (`
 still works and still takes no account: no policy, no usage, no pin. To use accounts with it:
 
 1. In **Settings → Accounts**, add an account for the driver (or edit one), and put the alias in **Command**. Set its
-   paths to the folder the alias logs in to: for an alias `claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`, a
+   home path to the folder the alias logs in to: for an alias `claude-work='CLAUDE_CONFIG_DIR=~/.claude-work claude'`, a
    home path of `~/.claude-work`. **Prepare** then checks that login.
 2. In each worker template that has the alias as **Software**, set Software to `claude` (or `codex`), and choose the
    account in **Account** if every worker of the template must use it. Leave Account on the policy to let the account
@@ -188,7 +184,7 @@ still works and still takes no account: no policy, no usage, no pin. To use acco
 
 Templates are not rewritten by the upgrade: a template whose Software is an alias keeps launching it, without an
 account, and its editor shows the hint until Software is the driver. If the alias only pointed the CLI at another
-folder, the account's paths already do that: leave Command empty and stop using the alias.
+folder, the account's home path already does that: leave Command empty and stop using the alias.
 
 ## Logging in
 
@@ -196,24 +192,20 @@ Each account logs in once, in a terminal on the Mac that launches (`accountLogin
 
 | Account | Command |
 | --- | --- |
-| Codex shadow | `mkdir -p <dir> && CODEX_HOME=<dir> CODEX_SQLITE_HOME=<home> codex -c cli_auth_credentials_store=file login` |
-| Codex primary | `codex login`, or `CODEX_HOME=<home> codex login` for a home other than the default |
+| Codex | `codex login`, or `CODEX_HOME=<home> codex login` for a home other than the default |
 | Claude | `mkdir -p <dir> && CLAUDE_CONFIG_DIR=<dir> claude auth login`, or `claude auth login` for the default |
 
 An account that names its [command](#command) logs in with it, in place of `codex` or `claude`: `CODEX_HOME=<home>
 codex-work login`, `CLAUDE_CONFIG_DIR=<dir> claude-work auth login`.
 
-For example `mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex -c
-cli_auth_credentials_store=file login`. A path with spaces or quotes is single-quoted after its leading `~/`, so the
-shell still expands `~` to `$HOME`, as the broker does later: Claude then finds the keychain item it logged in with.
-`-c cli_auth_credentials_store=file` keeps a Codex shadow's login in its own `auth.json` whatever the shared
-`config.toml` says. A shadow is prepared by HiveMind before its login; a login into an empty folder creates real
-files where the shared links belong.
+For example `CODEX_HOME=~/.codex_personal codex login`. A path with spaces or quotes is single-quoted after its leading
+`~/`, so the shell still expands `~` to `$HOME`, as the broker does later: Claude then finds the keychain item it
+logged in with.
 
 ## Catalog
 
 Human keeps the catalog in the server's database, from migration v41 (v51, `agent_account_command`, adds the
-`command` column): `agent_accounts` has one row per account, and `agent_account_policies` one row per driver that has
+`command` column; v58, `drop_unused_configuration`, drops `shadow_path` as in [Decisions](#decisions)): `agent_accounts` has one row per account, and `agent_account_policies` one row per driver that has
 a chosen policy. Only Human changes it. Like the other Human
 routes, a request with an `Authorization` header gets 403. Launches pick their account from it
 ([Choosing an account](#choosing-an-account)).
@@ -225,7 +217,6 @@ routes, a request with an `Authorization` header gets 403. Launches pick their a
 | `label` | `label` | create, edit |
 | `order` | `position` | create (the end of the list), reorder, remove |
 | `homePath` | `home_path` | create, edit |
-| `shadowPath` | `shadow_path` | create, edit |
 | `command` | `command`, `''` for the driver's own | create, edit; an existing account has `''` after the upgrade |
 | `revision` | `revision` | 1 at create; +1 on each edit, on each reorder that moves the account, and on each remove that moves it up |
 | `lastSelectedAt` | `last_selected_at` | a launch that picks the account (internal, no event) |
@@ -235,17 +226,15 @@ The API answers `command` as the command that runs, so an account on its driver'
 driver with no policy row is `sequential`. A policy change names the driver and the policy only; it has no revision
 check, so the last change wins.
 
-The agent panel's conversation size reads each account's `homePath` and `shadowPath` too, wherever they are, as the
+The agent panel's conversation size reads each account's `homePath` too, wherever it is, as the
 Mac that has the conversation resolves them ([Conversation size](terminal-broker.md#conversation-size)).
 
 Rules:
 
 - At most 8 accounts per driver. The ninth is refused with 429.
-- `label` is unique per driver (409). A non-empty `shadowPath` is unique across the catalog (409). At most one primary
-  account (empty `shadowPath`) per driver and `homePath` (409).
-- `shadowPath` cannot be the shared tree: the same as `homePath`, or the CLI default when `homePath` is empty (400,
-  compared after Unicode NFC).
-- Paths follow the rules in [An account](#an-account) and are checked on create and on edit (400).
+- `label` is unique per driver (409). At most one account per driver and `homePath` (409).
+- `homePath` follows the rules in [An account](#an-account) and is checked on create and on edit (400). A body with
+  `shadowPath` is refused (400).
 - `command` follows [the rule](#command) and is checked on create and on edit, after trimming (400). It need not be
   unique: two accounts may run the same wrapper under different logins.
 - A refusal names the field or the rule. It never shows file contents or a token.
@@ -266,13 +255,13 @@ Rules:
 | `PUT /api/ui/accounts/order` | `{driver, ids}` | `{accounts, policies}` |
 | `PUT /api/ui/accounts/policy` | `{driver, policy}` | `{accounts, policies}` |
 | `POST /api/ui/accounts/resolve` | `{driver, accountId?, record?}` | `{selection}`, see [Choosing an account](#choosing-an-account) |
-| `PUT /api/ui/accounts/:id` | `{expectedRevision, label?, homePath?, shadowPath?, command?}` | the account |
+| `PUT /api/ui/accounts/:id` | `{expectedRevision, label?, homePath?, command?}` | the account |
 | `DELETE /api/ui/accounts/:id?revision=N` | | `{ok: true}` |
 
-`AccountSpec` is `{driver, label, homePath, shadowPath, command?}`; a missing `command` is the driver's own.
+`AccountSpec` is `{driver, label, homePath, command?}`; a missing `command` is the driver's own.
 
 Errors: `400` for a bad body, path or command, a changed driver, a reorder with the wrong ids, or an unknown policy; `404` for an
-unknown account id; `409` for a stale revision, a duplicate label, shadow or primary, and a pinned remove; `429` for a
+unknown account id; `409` for a stale revision, a duplicate label or home path, and a pinned remove; `429` for a
 ninth account in one driver; `403` for an `Authorization` header.
 
 ### Sheet
@@ -281,19 +270,18 @@ Settings → **Accounts** opens the sheet. It has one section per driver:
 
 - **Policy**: a Sequential / Balanced control. Each policy has one line saying what it does, as in
   [An account](#an-account).
-- The ordered list: label, home path and shadow path (`default` and `none` when empty), the command when the account
+- The ordered list: label, home path (`default` when empty), the command when the account
   names one, **Up**, **Down**, **Edit** and **Remove**. Remove asks first. It says HiveMind forgets the account and
   that its folders and login stay where they are.
-- **Add account**, disabled at 8 accounts: label, home path, shadow path and **Command**, with the path or command
+- **Add account**, disabled at 8 accounts: label, home path and **Command**, with the path or command
   problem shown under the field. Command is empty for the driver's own; its placeholder reads "empty for claude, or a
-  wrapper such as claude-work" ([Command](#command)). Once both paths and the command are valid, the login command for
+  wrapper such as claude-work" ([Command](#command)). Once the path and the command are valid, the login command for
   them appears with a **Copy** button and the line "Log in once in a terminal; HiveMind never stores tokens." Editing
   an account does not show the login command.
-- **Prepare**, in the apps only, on each account: Hivemind Server.app builds a shadow's folder and links before its
-  login, and only checks a primary's login
+- **Prepare**, in the apps only, on each account: Hivemind Server.app checks the account's login and creates nothing
   ([Preparing an account](terminal-broker.md#preparing-an-account)). The row then shows "Ready", "Not logged in" or
   the error text, which names the fix. After a successful Prepare the row shows the account's login command with
-  **Copy**. Editing either path hides the status. In a browser the sheet says "Prepare needs the Mac app".
+  **Copy**. Editing the path hides the status. In a browser the sheet says "Prepare needs the Mac app".
   With [remote hosts](remote-hosts.md#accounts), Prepare runs on each online host too, and the row lists each host's
   status: ready, what is wrong, or the login command to run in a terminal there.
 - Under each account, its quota windows and the age of their read ([In the Accounts sheet](#in-the-accounts-sheet)).
@@ -303,10 +291,8 @@ A server error shows as text in the sheet. An `accounts` event refetches the lis
 ### Login commands
 
 Each account logs in once, in a terminal on the Mac that launches; the commands are in [Logging in](#logging-in). The
-sheet shows the command for the paths typed in **Add account**, before a label is typed.
-
-For a Codex or Claude shadow, **Prepare** first, then run the command the row shows: the login then finds the links in
-place, as [Logging in](#logging-in) describes.
+sheet shows the command for the path typed in **Add account**, before a label is typed. **Prepare** then says whether
+the login is there.
 
 ## Choosing an account
 
@@ -400,13 +386,13 @@ found". So a resumed conversation brings its account.
 **Find last conversations** ([Resuming conversations](terminal-broker.md#resuming-conversations)) is given the catalog's
 accounts, as stored: the server's scan on this Mac, and the broker's on each [remote host](remote-hosts.md#conversations)
 (`conversations.find` with `accounts`), where `~/` expands with that host's home. Besides the `~/.claude*` and `~/.codex*`
-homes it scans each account's config folder (its shadow path, else its home path, else `~/.claude` or `~/.codex`), and
+homes it scans each account's config folder (its home path, else `~/.claude` or `~/.codex`), and
 each conversation says:
 
 - `folder`: the CLI home it was found in, as `~/…`;
 - `accounts`: the ids of the accounts of its driver whose transcripts folder (`projects` for Claude, `sessions` for Codex,
-  links followed) holds it. A shadow's transcripts are its shared tree's, so a conversation in a shared tree is in every
-  account on it.
+  links followed) holds it. Two accounts whose transcripts folders lead to the same folder both hold its
+  conversations.
 
 **The card follows it.** The Resume card pins the first of those accounts (the one the employee last ran under when that
 is one of them, else the card's own pin when it is), and its Software becomes the driver's own command, so the launch
@@ -431,7 +417,7 @@ does not hold the conversation, the card shows why under it and Launch is disabl
 | The holder's config folder changed since it was found | The config folder of Personal changed since this conversation was found in `~/.claude-personal`: Find last conversations again, or clear Conversation to start a new one. |
 | The catalog cannot be read | Cannot read the accounts (…), so the account that reaches this conversation cannot be checked. |
 
-Auto is fine when every account of the driver holds it (they share one tree). An explicit pin, the card's or the
+Auto is fine when every account of the driver holds it (their transcripts folders are one). An explicit pin, the card's or the
 sheet's, is always resolved, even while the catalog cannot be read or after the last account of its driver was removed:
 a removed one is refused ("That account was removed; pick another.") rather than skipped, and the card's Account still
 offers **Same as above** to clear it. While the catalog is not read, every launch's account is resolved by the server.
@@ -441,146 +427,52 @@ accounts, is not checked. [Restart recovery](terminal-broker.md#restart-recovery
 session started under stays pinned unless the conversation lives in another account's folder, and an employee whose
 account cannot be checked is not started.
 
-## Codex shadow
+## Codex accounts
 
-A second Codex login on one home's threads. The shadow links the shared entries (sessions, history, config, writer
-locks) from the home and keeps its own `auth.json`. The account's `homePath` is the home and its `shadowPath` is the
-shadow folder ([An account](#an-account)). Hivemind Server.app builds the shadow when the account is prepared and checks
-it again before each launch. It deletes, moves and chmods nothing, and it never reads a login.
-
-### Layout
-
-Only the entries the home has are linked. The writes are the shadow's links, the shadow folder, and the home's
-`sessions` and `thread-writer-locks` folders, which are created (0700) before the links when missing. A second run on a
-good shadow changes nothing.
-
-| Class | Names | In the shadow |
-| --- | --- | --- |
-| Shared | `sessions`, `archived_sessions`, `session_index.jsonl`, `history.jsonl`, `thread-writer-locks`, `rollout-migrations`, `external_agent_session_imports.json`, `attachments`, `generated_images`, `visualizations`, `tui-thread-reference-capabilities`, `config.toml`, `AGENTS.md`, `AGENTS.override.md`, `hooks.json`, `prompts`, `skills`, `rules`, `memories`, `plugins`, `pets`, `.sandbox_migration`, `.personality_migration`, `mcp-oauth-locks`, `.credentials.json`, and `<profile>.config.toml` (any name matching `^[A-Za-z0-9_-]+\.config\.toml$`) | A link to the home's entry. A name the home does not have is not linked |
-| Private | `auth.json`, `installation_id`, `models_cache.json`, `version.json`, `cache`, `.tmp`, `tmp`, `shell_snapshots`, `log`, `app-server-control`, `app-server-daemon`, `packages`, `ipc`, `process_manager` | Real, kept by the shadow. Never linked |
-| Home only | `<name>_<N>.sqlite`, also with `-wal`, `-shm` or `-journal` (`^[a-z][a-z0-9_]*_[0-9]+\.sqlite(-wal\|-shm\|-journal)?$`); `.sqlite-maintenance.lock`; `db-backups` | Never. A real one is a conflict, because Codex keeps these in the home |
-| Ignored | names ending in `.tmp`, containing `.tmp-` or `.bak`, starting with `.tmp`, and `.DS_Store` | Skipped. Never linked, never a conflict |
-| Other | any name in none of the lists | Fine when it is in one tree only. A conflict when it is in both, as a real file or a link |
-
-### The two variables
-
-A launch under a Codex shadow sets two variables, with a leading `~/` expanded by the broker ([Variables](#variables)):
-
-- `CODEX_HOME=<shadowPath>`, the shadow, which holds its own `auth.json`;
-- `CODEX_SQLITE_HOME=<homePath, or ~/.codex>`, the shared home. Every database stays there and is never linked or copied.
+A Codex account is one Codex home: `CODEX_HOME=<homePath>` when the account has one, else Codex's own `~/.codex`. Its
+threads, databases, config and login all live there, as with a separate home before accounts. Hivemind never makes or
+links anything in it.
 
 ### Prepare, then log in
 
-1. In **Settings → Accounts**, use **Add account** with the shared home as `homePath` (empty for `~/.codex`) and the
-   folder as `shadowPath`.
-2. Click **Prepare** on its row. It works in the apps only. Hivemind Server.app checks the shared `config.toml`, creates
-   the shadow folder (0700) when it is missing, and links the shadow. The row then shows **Ready** when the shadow's
-   `auth.json` is a regular file, **Not logged in** when it is not, or the error text with its fix.
+1. In **Settings → Accounts**, use **Add account** with the home as `homePath` (empty for `~/.codex`).
+2. Click **Prepare** on its row. It works in the apps only. Hivemind Server.app checks whether the home's `auth.json` is
+   a regular file and creates nothing. The row then shows **Ready**, **Not logged in**, or the error text.
 3. After a successful Prepare the row shows the login command. Click **Copy** and run it in a terminal on the same Mac:
 
    ```sh
-   mkdir -p <shadow> && CODEX_HOME=<shadow> CODEX_SQLITE_HOME=<home> codex -c cli_auth_credentials_store=file login
+   CODEX_HOME=<home> codex login
    ```
-
-Prepare comes first because Codex creates files on its first run in a home, login included. A login into a folder whose
-links are not in place yet leaves real files where the links belong, and they conflict later. A launch checks the shadow
-again; with no login it is refused with the command above, and nothing runs.
-
-### Shared config
-
-The shared `config.toml` must not set `cli_auth_credentials_store` to `keyring`, `auto` or `ephemeral`. Hivemind Server.app reads its
-lines up to the first table header, and refuses a shadow on that home when one of them sets any of these values. The login
-command passes `-c cli_auth_credentials_store=file`, which applies to that login only. The fix is to remove the line or
-set it to `file`. The setting is shared by every account on that home, the primary included. With `file`, Codex reads
-`auth.json` and not the keychain, so a primary whose login is in the keychain has to log in again.
 
 ### Errors and fixes
 
-A launch that fails here refuses only its own item, with `internal` and `launches[<i>].account: <message>`; the other
-items start. Prepare shows the same message on the row, without the prefix.
+A launch that fails here refuses only its own item; the other items start.
 
 | Message | Fix |
 | --- | --- |
-| "`<home>` must be an existing folder, not a symlink." | The shared home is missing or is a symlink. Run `codex` once to create `~/.codex`, or set `homePath` to a real folder. |
-| "`<shadow>` does not exist yet. Prepare the account in the Accounts sheet, then log in with `<login command>`." | A launch found no shadow folder. Click **Prepare** on the row, then launch again. |
-| "`<shadow>` must be a folder, not a symlink or a file." | Move that entry out of the way and Prepare, or choose another `shadowPath`. |
-| "`<shadow>` is the shared home itself; a shadow needs a folder of its own." | The shadow leads to the home folder, for example `/Users/<you>/.codex` with an empty `homePath`, or through a symlinked parent folder. The catalog compares the typed paths only, so choose a folder that is not the home. |
-| "`<link>` is a real file; HiveMind shares it from `<home>`. Move it away, then launch again." | A shared name is real in the shadow, or a link to anywhere else; usually a copied home. Move it out of the shadow (to a folder outside both homes if it holds threads), then Prepare or launch again. The home's copy is the one used. |
-| "`<path>` should not be here: Codex keeps its databases in `<home>` (CODEX_SQLITE_HOME). Move it away." | A database, a `-wal`/`-shm`/`-journal` file, the lock or `db-backups` is in the shadow (real or a link), usually from a copied home or an earlier run. Move it out of the shadow. |
-| "Unknown Codex file `<name>` in both homes; HiveMind's shadow layout needs an update." | The name is in both trees (in the shadow as a real file or a link) and is in no list. `ShadowLayout.codex` needs it, shared or private: a HiveMind code change. Until then, move the shadow's copy out of the way. |
-| "`<shadow>` has no login yet. Run `<login command>` to log in." | Log in with the row's command, then launch again. |
-| "`<home>/config.toml` sets cli_auth_credentials_store = `<value>`; shadow accounts need `file` (or no setting)." | Remove the line or set it to `file`, as in [Shared config](#shared-config). |
-| "Cannot link `<link>` to `<target>`", "Cannot create `<path>`", "Cannot read `<path>`", each with the system's reason | The Mac user cannot write there, or the volume refuses. Fix the folder's permissions or the volume, then Prepare. |
 | "Codex thread `<id>` is already open in another process. Close it there, or start a new session." (`launches[<i>].command`) | A `codex resume <id>` or `codex exec resume <id>` launch with an account found the thread's writer lock held by another process. Without an account nothing is checked. Close the thread there, or start a new session. `--last`, names and `fork` are not checked. Codex refuses a second writer by itself. |
-| "Cannot check `<path>`: <reason>" (`launches[<i>].command`) | The thread's lock folder in the shared home cannot be read or locked. Fix its permissions, then launch again. |
+| "Cannot check `<path>`: <reason>" (`launches[<i>].command`) | The thread's lock folder in the account's home cannot be read or locked. Fix its permissions, then launch again. |
 
-### Known replacements of a link
+## Claude accounts
 
-Codex replaces a link in a shadow in one known case. Deleting a thread rewrites `session_index.jsonl` through a temp file
-and a rename, which puts a real file where the shared link was, and the next launch refuses it ("is a real file" above).
-Move the shadow's copy out of the way and launch again. The home's `session_index.jsonl` keeps its old content. Database
-recovery also replaces a link, but it cannot happen in a shadow, because its databases stay in the home. A write to the
-shared `config.toml` through a shadow's link changes it for every account on that home.
-
-### Daemons
-
-Each shadow runs its own `codex app-server` daemon. Its `app-server-control` and `app-server-daemon` are private, as each
-separate home's already are. A shared daemon would run the shadow under the primary's login.
-
-### Turning an existing home into a shadow
-
-An existing separate home, such as a `~/.codex2` that an alias sets as `CODEX_HOME`, can stay a primary or become a
-shadow of the shared home.
-
-- **Stay a primary.** Set its `homePath` to that folder and leave `shadowPath` empty. Its threads and databases stay
-  where they are, separate from the shared home's threads.
-- **Become a shadow.** First move out of that folder everything the layout shares (`sessions`, `archived_sessions`,
-  `history.jsonl`, `session_index.jsonl`, `thread-writer-locks`, `config.toml` and the other shared names above), and its
-  databases (`*_N.sqlite` with their `-wal`, `-shm` or `-journal`, `.sqlite-maintenance.lock`, `db-backups`). Put them in
-  a folder outside both homes. Moving them into the shared home would add those threads to it. Leave `auth.json` and the
-  other private names: the shadow keeps its own login, so an existing file login still counts. Then add the account with
-  that folder as `shadowPath`, Prepare it, and launch `codex` under that account ([Choosing an
-  account](#choosing-an-account)). Stop using the alias for that folder: it sets only `CODEX_HOME`, not
-  `CODEX_SQLITE_HOME`, so Codex would create its databases in the shadow and the next launch would refuse them.
-
-## Claude shadow
-
-A second Claude login on one shared tree's transcripts. The shadow links the transcripts, history, file history, pastes,
-plans and tasks from the shared tree and keeps its own login, settings and live-session state. The account's `homePath`
-is the shared tree and its `shadowPath` is the shadow folder ([An account](#an-account)). Hivemind Server.app builds the
-shadow when the account is prepared and checks it again before each launch. It deletes, moves and chmods nothing, and it
-never reads a login.
-
-### Layout
-
-A shared name is linked when the shared tree has it. Five folders are created in the shared tree (0700) when missing, so
-those are always linked. A second run on a good shadow changes nothing.
-
-| Class | Names | In the shadow |
-| --- | --- | --- |
-| Shared | `projects`, `history.jsonl`, `file-history`, `paste-cache`, `plans`, `tasks` | A link to the shared tree's entry. `projects`, `file-history`, `paste-cache`, `plans` and `tasks` are always linked; `history.jsonl` only when the shared tree has it |
-| Private: login and settings | `.claude.json`, `.claude.json.lock`, `.config.json`, `.credentials.json`, `backups`, `settings.json`, `settings.local.json`, `settings.json.bak`, `policy-limits.json`, `policy-limits.json.stamp.json`, `remote-settings.json`, `mcp-needs-auth-cache.json` | Real, kept by the shadow. Never linked |
-| Private: sessions and daemon | `sessions`, `session-env`, `shell-snapshots`, `daemon`, `daemon.log`, `daemon-auth-status.json`, `daemon-auth-cooldown`, `jobs`, `debug`, `state`, `ide` | Real, kept by the shadow. Never linked |
-| Private: plugins and caches | `plugins`, `skills`, `chrome`, `telemetry`, `feedback`, `feedback-bundles`, `statusline-command.sh`, `cache`, `stats-cache.json`, `gh-pr-status-cache.json`, `.last-cleanup`, `.last-update-result.json`, `usage-data`, `downloads` | Real, kept by the shadow. Never linked |
-| Ignored | `.DS_Store` | Skipped. Never linked, never a conflict |
-| Other | any name in none of the lists | Kept private: real in the shadow, never linked, never an error |
-
-Only the shared row is linked. A shadow does not see the shared tree's own `CLAUDE.md`, `agents`, `commands`, `skills` or
-`plugins`; it starts without them and keeps its own.
+A Claude account is one config folder: `CLAUDE_CONFIG_DIR=<homePath>` when the account has one, else Claude's own
+`~/.claude`. Its transcripts, login, settings and live-session state all live there. Hivemind never makes or links
+anything in it, and it never reads a login.
 
 ### Login check and command
 
 An account is logged in when its folder has a regular file `.credentials.json`, or a regular file `.claude.json` that
-parses as a JSON object with a top-level `oauthAccount` key. Hivemind looks only at that key, never at its value. A
-primary account is checked the same way in its shared tree. Log in once, in a terminal on the same Mac:
+parses as a JSON object with a top-level `oauthAccount` key. Hivemind looks only at that key, never at its value. An
+account with no `homePath` is also logged in when `~/.claude.json` has that key, where Claude keeps it without
+`CLAUDE_CONFIG_DIR`. Log in once, in a terminal on the same Mac:
 
 ```sh
-mkdir -p <shadow> && CLAUDE_CONFIG_DIR=<shadow> claude auth login
+mkdir -p <dir> && CLAUDE_CONFIG_DIR=<dir> claude auth login
 ```
 
 ### Why `CLAUDE_CONFIG_DIR`, never `HOME`
 
-With `CLAUDE_CONFIG_DIR` set, Claude reads and writes `<shadow>/.claude.json` and never `~/.claude.json`, and its keychain
+With `CLAUDE_CONFIG_DIR` set, Claude reads and writes `<dir>/.claude.json` and never `~/.claude.json`, and its keychain
 item is keyed by the same folder. The login, settings and live-session state therefore follow the folder. `HOME` is never
 set: it would move every `~/` for the session, including the git and ssh settings other tools read, and Claude does not
 need it. Claude still reads two things from the real home: `~/.claude/ide/` (IDE lockfiles, read only) and
@@ -591,24 +483,13 @@ apart.
 
 Claude keys its keychain login to the exact `CLAUDE_CONFIG_DIR` string: the item is `Claude Code-credentials-<first 8 hex
 of the sha256 of that string>`. It does not resolve symlinks or trim a trailing `/`, so another spelling of the same folder
-is another item, and the account looks logged out. Hivemind therefore exports the shadow exactly as the account stores it,
-with only a leading `~/` expanded, and Prepare and each launch refuse a shadow with a trailing `/` or a symlink in it: "Use
-the real path of `<dir>`: Claude keys its login to the exact folder name." `<dir>` is the path to store instead. A
-primary's `homePath` is exported the same way and is not checked for a symlink, so log in with the same string the
-account stores.
-
-### cleanupPeriodDays
-
-Each config folder runs Claude's retention sweep over the shared `projects/`, with its own `cleanupPeriodDays` and its own
-`.last-cleanup`. So the shadow's `settings.json` and the shared tree's must set the same top-level `cleanupPeriodDays`; a
-missing file or key means the default. Otherwise the smallest value deletes every account's transcripts. Hivemind reads only
-this key in each file. It refuses a shadow whose two values differ, and a `settings.json` that is not a JSON object. Prepare
-gives a new shadow that has no `settings.json` the shared tree's value: it writes a `settings.json` (0600) holding only
-`cleanupPeriodDays`. A launch never writes it.
+is another item, and the account looks logged out. Hivemind therefore exports `homePath` exactly as the account stores it,
+with only a leading `~/` expanded, and the [path rules](#an-account) refuse a trailing `/`. A symlink in the path is not
+checked, so log in with the same string the account stores.
 
 ### Variables and project settings
 
-With an account, Claude gets `CLAUDE_CONFIG_DIR=<shadowPath, or homePath>` when one is set ([Variables](#variables)). Its
+With an account, Claude gets `CLAUDE_CONFIG_DIR=<homePath>` when it is set ([Variables](#variables)). Its
 controlled names are `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and
 `CLAUDE_SECURESTORAGE_CONFIG_DIR` (undocumented; it overrides the keychain's hash input). The broker unsets the ones the
 account does not set. These variables and an `apiKeyHelper` outrank the folder's login.
@@ -619,11 +500,6 @@ key named as a controlled name (without case): "`<file>` sets `<KEY>`, which ove
 that file." Only key names are read, never values, and no value is logged. The account's own `settings.json` in its folder
 is not checked, so keep the same keys out of it too.
 
-### Same API
-
-Share a tree only between first-party Claude logins. Never share one with a login that goes through a proxy or OpenRouter
-(see [pingdotgg/t3code#2365](https://github.com/pingdotgg/t3code/issues/2365)).
-
 ### One writer per transcript
 
 A launch of `claude` with an account that resumes a transcript is refused while another process has it open. A launch
@@ -632,11 +508,9 @@ refused when a live session has the launch's folder, compared by real path. New 
 `--fork-session`. `--resume` with no id opens Claude's picker and is not checked.
 
 Claude keeps live sessions in `sessions/<pid>.json` in each config folder, and sees only its own. Hivemind reads only the
-`pid`, `sessionId`, `procStart`, `pidDomain` and `cwd` of each `sessions/[0-9]*.json`, in the shared tree and in each shadow
-it knows, and never opens `sessions/*.key`. A record is live when `pidDomain` is `darwin`, `kill(pid, 0)` succeeds, and the
-process start time equals `procStart`. The broker never reads the catalog itself: it learns a shadow when an account of it
-launches or is prepared, and from the [usage probe](#usage-probe), which passes it the catalog's Claude accounts at start
-and every 5 minutes. After Hivemind Server.app restarts, a shadow counts again from the probe's first round.
+`pid`, `sessionId`, `procStart`, `pidDomain` and `cwd` of each `sessions/[0-9]*.json` in the launch account's config
+folder, and never opens `sessions/*.key`. A record is live when `pidDomain` is `darwin`, `kill(pid, 0)` succeeds, and the
+process start time equals `procStart`. The broker never reads the catalog itself.
 
 ### Parallel accounts
 
@@ -645,43 +519,22 @@ at once. The `~/.claude.json` swap and the "one Claude account at a time" limit 
 
 ### Prepare, then log in
 
-1. In **Settings → Accounts**, use **Add account** with the shared tree as `homePath` (empty for `~/.claude`) and the folder
-   as `shadowPath`, written as its real path.
-2. `cleanupPeriodDays` must match between the shared tree's `settings.json` and the shadow's. For a new shadow with no
-   `settings.json`, Prepare writes one holding only the shared tree's value. If the shadow already has a `settings.json`,
-   set the same value there yourself.
-3. Click **Prepare** on its row. It works in the apps only. Hivemind Server.app checks the path and `cleanupPeriodDays`,
-   creates the shadow folder (0700) and links the shared names. The row then shows **Ready** when the shadow has a login, or
-   **Not logged in** when it does not, or the error text with its fix. A primary account only gets its login checked; for
-   the default primary (empty `homePath`) that is `~/.claude.json` in the Mac home, where Claude keeps it without
-   `CLAUDE_CONFIG_DIR`.
-4. After a successful Prepare the row shows the login command. Click **Copy** and run it in a terminal on the same Mac.
-
-Prepare comes first so the shared names are links before anything runs in the folder. A login into a folder whose links are
-not in place yet can leave a real `projects/` or `history.jsonl` there, and that conflicts later. A launch checks the shadow
-again; with no login it is refused with the command above, and nothing runs.
+1. In **Settings → Accounts**, use **Add account** with the folder as `homePath` (empty for `~/.claude`), written as its
+   real path.
+2. Click **Prepare** on its row. It works in the apps only. Hivemind Server.app checks the login as above and creates
+   nothing. The row then shows **Ready**, **Not logged in**, or the error text.
+3. After a successful Prepare the row shows the login command. Click **Copy** and run it in a terminal on the same Mac.
 
 ### Errors and fixes
 
-A launch that fails here refuses only its own item; the other items start. A shadow fails with `internal` and
-`launches[<i>].account: <message>`, a project setting with `bad-message` and the same prefix, and an open session with
-`internal` and `launches[<i>].command: <message>`. Prepare shows the same message on the row, without the prefix.
+A launch that fails here refuses only its own item; the other items start. A project setting fails with `bad-message`
+and `launches[<i>].account: <message>`, and an open session with `internal` and `launches[<i>].command: <message>`.
 
 | Message | Fix |
 | --- | --- |
-| "`<home>` must be an existing folder, not a symlink." | The shared tree is missing or is a symlink. Create `~/.claude` or set `homePath` to a real folder. |
-| "`<shadow>` does not exist yet. Prepare the account in the Accounts sheet, then log in with `<login command>`." | A launch found no shadow folder. Click **Prepare** on the row, then launch again. |
-| "`<shadow>` must be a folder, not a symlink or a file." | Move that entry out of the way and Prepare, or choose another `shadowPath`. |
-| "`<shadow>` is the shared home itself; a shadow needs a folder of its own." | Choose a folder that is not the shared tree. A symlinked parent folder can lead to it too. |
-| "Use the real path of `<dir>`: Claude keys its login to the exact folder name." | Set `shadowPath` to the real path shown, then Prepare. A login made under another spelling is not found there. |
-| "`<shadow>/settings.json` has cleanupPeriodDays `<a>` but `<home>/settings.json` has `<b>`. Set the same value: each account cleans the shared transcripts with its own value." | Set the same top-level `cleanupPeriodDays` in both files, or leave it out of both, then Prepare or launch again. |
-| "`<path>` is not a readable JSON object; fix it before launching a shadow account." | Fix that file so its top level is a JSON object, then launch again. |
-| "`<link>` is a real file; HiveMind shares it from `<home>`. Move it away, then launch again." | A shared name (for example `projects` or `history.jsonl`) is real in the shadow, usually from a copied folder. Move it out of the shadow, then Prepare or launch again. The shared tree's copy is the one used. |
-| "`<shadow>` has no login yet. Run `<login command>` to log in." | Log in with the row's command, then launch again. |
 | "`<file>` sets `<KEY>`, which overrides the account `<label>`. Remove it from that file." (`launches[<i>].account`) | Remove that key from the project's `.claude/settings.json` or `settings.local.json`, then launch again. |
 | "Claude session `<id>` is already open in another process (account `<label>`)." (`launches[<i>].command`) | Close that session where it runs, or start a new session. |
 | "Cannot check `<path>`: <reason>" (`launches[<i>].command`) | The session folder cannot be read. Fix its permissions, then launch again. |
-| "Cannot link `<link>` to `<target>`", "Cannot create `<path>`", "Cannot read `<path>`", each with the system's reason | The Mac user cannot write there, or the volume refuses. Fix the folder's permissions or the volume, then Prepare. |
 
 ## Usage
 
@@ -725,7 +578,7 @@ that input for its account. It costs no quota and reads no login.
 The folders are 0700, and `<id>` is the account's id; an id that is not a plain file name (letters, digits, `-`, `_`) gets
 no tap.
 
-**The settings.** Before a created session of a Claude account starts, after its other checks and its shadow, the broker
+**The settings.** Before a created session of a Claude account starts, after its other checks, the broker
 writes `<id>/settings.json` and the script, and puts `HIVEMIND_CLAUDE_SETTINGS=<that file>` in the launch file. The launch
 command of exactly `claude` carries `${HIVEMIND_CLAUDE_SETTINGS:+--settings} ${HIVEMIND_CLAUDE_SETTINGS:+"$HIVEMIND_CLAUDE_SETTINGS"}`,
 so Claude gets `--settings <file>` only then: the same command run outside such a session, an alias as Software
@@ -736,7 +589,7 @@ refused in its environment. When the files cannot be written, the session starts
 says why. The file holds:
 
 - `statusLine`: `/bin/sh <tap> status <account folder> <own settings>`, where the own settings are the account's
-  `settings.json`: `<shadowPath, else homePath, else ~/.claude>/settings.json`.
+  `settings.json`: `<homePath, else ~/.claude>/settings.json`.
 - `hooks.StopFailure`: one entry with matcher `rate_limit` that runs `/bin/sh <tap> limit-error <account folder>`. Claude
   merges it with the other hooks.
 
@@ -761,11 +614,9 @@ launch with an account records nothing. A `rate_limit` stop is a suspected limit
 While its server runs, Hivemind Server.app reads every account's quota windows: once at start, then 5 minutes after each
 round (`UsageProbeService`). A round fetches the catalog from `GET /api/launcher/accounts`, reads the accounts one at a
 time in catalog order, then posts every snapshot in one `POST /api/launcher/usage`. Both requests are signed like the rest
-of the launcher channel, and a server that does not prove its secret is asked nothing. The round also gives the broker the
-catalog's Claude accounts, so the [open-transcript check](#one-writer-per-transcript) sees a shadow after a restart.
+of the launcher channel, and a server that does not prove its secret is asked nothing.
 
-**Codex.** A shadow is first prepared as before a launch (its links, no new folder, a login required). When that fails
-the snapshot says "Shadow not ready: use Prepare in the Accounts sheet" and nothing runs. Then `codex app-server` runs in
+**Codex.** `codex app-server` runs in
 the login shell the sessions run (`/bin/zsh -lic`, in the home folder), so it is the `codex` a session finds. After the
 startup files the shell sets only the account's [variables](#variables), unsets the other controlled names and execs
 `'codex' app-server`. An account that names its [command](#command) is read through it, as its sessions run: the last
@@ -780,7 +631,7 @@ failed"; an API-key login is plan `api-key` with no windows.
 - the tap's `<id>/statusline.json`, as of its modification time: the newest of this Mac's and each
   [remote host's](remote-hosts.md#usage);
 - `cachedUsageUtilization` in the account's `.claude.json`, as of its `fetchedAtMs`. The file is
-  `<shadowPath, else homePath>/.claude.json`, or `~/.claude.json` for a primary with neither. The cache counts only when
+  `<homePath>/.claude.json`, or `~/.claude.json` for an account with no home path. The cache counts only when
   its `accountUuid` is the login's (`oauthAccount.accountUuid`) and it is at most 8 days old. Claude refreshes it rarely,
   so it is usually stale; it is sent with its own `fetchedAtMs`, and its windows that have reset since are left out.
 
@@ -815,7 +666,7 @@ unsigned request as `GET /api/launcher/next` does:
 
 | Method and path | Body | Answer |
 | --- | --- | --- |
-| `GET /api/launcher/accounts` | | `{accounts}`: each catalog entry as a launch carries it (`{id, driver, label, homePath, shadowPath}`), nothing more |
+| `GET /api/launcher/accounts` | | `{accounts}`: each catalog entry as a launch carries it (`{id, driver, label, homePath, command?}`), nothing more |
 | `POST /api/launcher/usage` | `{snapshots}`: at most 16 `UsageSnapshot`s, 64 KiB in all | `{ok: true}` |
 
 A snapshot is strict (`usageSnapshotSchema`): `accountId`, `capturedAt` (Unix ms), `source`, `plan`, at most 8 `windows`
@@ -879,15 +730,15 @@ runners), so none needs a login.
 
 | #319 test plan | Covered by |
 | --- | --- |
-| Two Codex accounts share session files and keep different `auth.json` files. A copied full home is rejected. | `ShadowHomeTests`: `freshShadowGetsItsLinksAndTheHomeFoldersFirst`, `theLoginsOfThePrimaryAndTheShadowAreNeverTouched`, `aCopiedHomeIsRefusedAndLeftAsItWas`, `aRealSessionsFolderInTheShadowIsAConflict`, `aRealDatabaseInTheShadowIsAConflict`; `BrokerAccountTests`: `aPreparedAndLoggedInCodexShadowLaunchesAndItsConfigIsReadOnlyToTheFirstTable` |
-| Two Claude accounts share `projects/` and keep different `.credentials.json` files. A second launch against a live transcript is refused. | `ShadowHomeTests`: `aClaudeShadowSharesTheSixNamesAndKeepsItsLoginAndSettingsReal`; `ClaudeLiveSessionsBrokerTests`: `resumingASessionLiveUnderAPreparedShadowFailsOnlyItsItem`, `aShadowsLaunchSeesTheSharedTreesSessionsAndNothingOfItRuns`, `continuingInTheFolderOfALiveSessionFailsAndANewSessionThereStarts` |
-| A second Claude account does not start while another Claude process is running (`~/.claude.json` swap). | Dropped ([Decisions](#decisions)): each account keeps its own `.claude.json`, so parallel accounts are allowed. `ClaudeLiveSessionsBrokerTests`: `aSecondAccountStartsANewSessionWhileAnotherAccountsSessionIsLive`; `ShadowHomeTests`: `aClaudeShadowSharesTheSixNamesAndKeepsItsLoginAndSettingsReal` (`.claude.json` stays real) |
+| Two Codex accounts share session files and keep different `auth.json` files. A copied full home is rejected. | Dropped by #475 with shadow accounts ([Decisions](#decisions)): each Codex account is its own home, with its own sessions and `auth.json`. `BrokerAccountTests`: `prepareReportsACodexAccountsLoginAndBuildsNothing`, `aCodexAccountsHomeIsNeverMade` |
+| Two Claude accounts share `projects/` and keep different `.credentials.json` files. A second launch against a live transcript is refused. | Sharing `projects/` was dropped by #475 with shadow accounts. `BrokerAccountTests`: `aClaudeAccountLaunchesUnderItsConfigDirAndNothingIsLinked`; `ClaudeLiveSessionsBrokerTests`: `resumingASessionLiveUnderItsAccountFailsOnlyItsItem`, `continuingInTheFolderOfALiveSessionFailsAndANewSessionThereStarts` |
+| A second Claude account does not start while another Claude process is running (`~/.claude.json` swap). | Dropped ([Decisions](#decisions)): each account keeps its own `.claude.json`, so parallel accounts are allowed. `ClaudeLiveSessionsBrokerTests`: `aSecondAccountStartsANewSessionWhileAnotherAccountsSessionIsLive` |
 | Sequential uses account 1 until its window is exhausted, then account 2, and returns to account 1 after the reset. | `src/shared/account-selection.test.ts`: "sequential uses the first account…", "a past reset is not exhausted"; `src/server/accounts-http.test.ts`: "the policy and the exhausted set agree on stored snapshots…" |
 | Balanced picks the account with more remaining percent; equal remaining follows the configured order. | `src/shared/account-selection.test.ts`: "balanced picks the account with the most quota left…", "balanced ties go by order…", "with no snapshots, balanced round-robins…" |
 | A pinned template ignores the policy. | `src/shared/account-selection.test.ts`: "a pin ignores the policy", "a pin on an exhausted account wins…"; `src/server/launcher-channel.test.ts`: "a Codex template launch runs under the policy's account or its pin…"; `web/template-launch.test.tsx`: "in the apps, Start under the template's pinned account…" |
 | Resuming a tmux session does not change `CODEX_HOME` or `CLAUDE_CONFIG_DIR`. | `BrokerAccountTests`: `aReusedSessionKeepsItsAccountAndWritesAndRunsNothing`; `web/launch-sheet-accounts.test.tsx`: "an employee whose session still runs keeps its account…" |
 | The dashboard shows used percent, reset time and countdown, and labels a stale snapshot with its age. | `web/account-usage.test.tsx` (fixed clock): all four tests; `src/server/accounts-http.test.ts` for the stored snapshot both read |
-| Logs and UI snapshots contain no token, `auth.json` body or keychain secret. | `src/server/account-redaction.test.ts` (usage post, Human routes the sheet renders, launches, every table); `AccountRedactionTests` (parsers, a probe round, a refused post, a shadow launch's journal, logs and files); `ClaudeUsageTests.parsedWindowsHoldNoEmailMcpValueOrUuid`, `CodexUsageTests.parsedResultHoldsNoEmail` |
+| Logs and UI snapshots contain no token, `auth.json` body or keychain secret. | `src/server/account-redaction.test.ts` (usage post, Human routes the sheet renders, launches, every table); `AccountRedactionTests` (parsers, a probe round, a refused post, an account launch's journal, logs and files); `ClaudeUsageTests.parsedWindowsHoldNoEmailMcpValueOrUuid`, `CodexUsageTests.parsedResultHoldsNoEmail` |
 
 #428, the account's [command](#command):
 
@@ -896,17 +747,17 @@ runners), so none needs a login.
 | Storage: the column, the upgrade and the catalog | `src/server/migrations/agent-account-command.test.ts`; `src/server/migrations/runner.test.ts`: "agent_account_command upgrades a hive with accounts…"; `src/server/accounts.test.ts`: "an account names the command it runs…"; `src/server/accounts-http.test.ts`: "an account's command is added, edited and listed over HTTP…" |
 | Validation: one plain word, the same on both sides | `src/shared/account-paths.vectors.json` (`validCommands`, `invalidCommands`), read by `src/shared/accounts.test.ts` and `LaunchAccountTests.followsTheSameCommandRulesAsThePage`; `web/native-bridge.unit.test.ts`; `BrokerProtocolTests`, `BridgeTerminalTests` |
 | Launch wiring: every path runs the account's command | `src/shared/launch-prompt.test.ts`: "an account's command runs in place of Software…", "an account runs only its own driver's Software…"; `src/server/launcher-channel.test.ts`: "a queued launch runs the command its account names, for a template, a brain's request, a resume and a host"; `web/launch-sheet-accounts.test.tsx`: "on Auto the account the server picks decides the command…", "a pinned account's command shows in the preview…", "Resume gives each new session its own driver's account and command…"; `web/template-launch.test.tsx`: "a pinned account's command shows in the preview and is what Start runs…" |
-| The broker's checks and reads | `ClaudeLiveSessionsTests`, `CodexThreadLockTests` (a resume through the account's command is checked); `CodexAppServerProbeTests.anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns`; `UsageProbeServiceTests.anAccountIsReadThroughTheCommandItNames`; `RemoteHostLaunchTests.anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs`; `ShadowHomeTests.theLoginHintsRunTheAccountsOwnCommand`; `LauncherServiceTests.anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne` |
+| The broker's checks and reads | `ClaudeLiveSessionsTests`, `CodexThreadLockTests` (a resume through the account's command is checked); `CodexAppServerProbeTests.anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns`; `UsageProbeServiceTests.anAccountIsReadThroughTheCommandItNames`; `RemoteHostLaunchTests.anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs`; `RemoteHostAccountsTests.theIdentitiesAreDigestsAndTheLoginCommandsMatchThePages`; `LauncherServiceTests.anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne` |
 | The editor and the hint | `web/accounts-sheet.test.tsx`: "an account's Command is checked as typed, saved, shown on its row and run by its login command"; `web/worker-templates.test.tsx`: "an alias of a driver with accounts shows a hint…", "a template pinned to an account that names its command previews that command…" |
 | A name or an absolute path, never a relative one | the `invalidCommands` vectors; `src/shared/launch-prompt.test.ts`: "an account runs only its own driver's Software…"; `src/server/accounts-http.test.ts`; `web/accounts-sheet.test.tsx`; `LaunchAccountTests.followsTheSameCommandRulesAsThePage` |
 | Resume and the catalog | `src/shared/accounts.test.ts`: "a conversation's CLI home is reached by the account whose folder it is…"; `web/launch-sheet-accounts.test.tsx`: "Find last conversations resumes a conversation of an account's home under that account…", "a conversation only some accounts reach…", "in the fixed-agent panel Find last conversations sets the Software field…", "a card's own account wins over the sheet's…", "until the catalog loads…", "a catalog that cannot load blocks a launch…", "a pin whose driver has no account left…", "a running employee's launch never names a pinned account's command…" |
 
 Manual checks, on the Mac with real logins, after the apps are installed; the fakes cannot prove what the CLIs do:
 
-- **Codex.** Add a Codex shadow, **Prepare**, run its login command, then launch `codex` once under each account and
-  `codex resume` a thread of one under the other. Both `auth.json` files stay where they were and differ. Within 5
+- **Codex.** Add two Codex accounts with their own home paths, **Prepare** each, run its login command, then launch
+  `codex` once under each account. Both `auth.json` files stay where they were and differ. Within 5
   minutes each row shows its windows; compare them with `/status` in each session.
-- **Claude.** Same with a Claude shadow and `claude --resume`. Run both accounts at once. After one answer in a session
+- **Claude.** Same with two Claude accounts and `claude --resume`. Run both accounts at once. After one answer in a session
   the row shows "Session (5 h)" and "Week" as `/usage` does, and the account's own status line still shows. An account
   with no session says "No usage yet", unless Claude's cache of the last 8 days has a window still running.
 - **A wrapper.** Put a script `claude-work` on the `PATH` that runs `exec claude "$@"`, add a Claude account with it
@@ -920,6 +771,9 @@ Manual checks, on the Mac with real logins, after the apps are installed; the fa
   error at".
 
 ## Findings: Claude
+
+The two spikes below proposed the shadow accounts that phases 3 and 4 built and #475 removed. They stay as the record
+of what the CLIs do.
 
 Spike 0.2: Claude Code 2.1.296 on macOS, 2026-10-12 ([full report and parser
 fixtures](https://github.com/maxcorrads/hivemind/issues/320#issuecomment-6123057980)). Every run used a fresh

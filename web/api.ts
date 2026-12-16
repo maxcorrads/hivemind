@@ -141,7 +141,7 @@ export const api = {
     req<{ ok: true }>(`/api/ui/worker-templates/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   accounts: () => req<AccountsWithUsage>("/api/ui/accounts"),
   createAccount: (body: AccountSpec) => req<AgentAccount>("/api/ui/accounts", { method: "POST", body: JSON.stringify(body) }),
-  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; shadowPath?: string; command?: string }) =>
+  updateAccount: (id: string, body: { expectedRevision: number; label?: string; homePath?: string; command?: string }) =>
     req<AgentAccount>(`/api/ui/accounts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
   deleteAccount: (id: string, revision: number) =>
     req<{ ok: true }>(`/api/ui/accounts/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
@@ -195,10 +195,6 @@ export const api = {
     req<{ ok: true; name: string }>(`/api/ui/agents/${encodeURIComponent(name)}`, { method: "DELETE" }),
   agentOverview: (id: string, signal?: AbortSignal) =>
     req<AgentOverview>(`/api/ui/agents/${encodeURIComponent(id)}/overview`, { signal }),
-  editAgentIdentity: (id: string, body: { expectedRevision: number; focus?: string | null;
-    seniority?: 'junior' | 'mid' | 'senior' }) =>
-    req<{ agent: Agent; identityRevision: number }>(`/api/ui/agents/${encodeURIComponent(id)}/identity`,
-      { method: 'PATCH', body: JSON.stringify(body) }),
   agentRemoveImpact: (id: string) => req<AgentRemoveImpact>(
     `/api/ui/agents/${encodeURIComponent(id)}/remove-impact`),
   removeAgentWithImpact: (id: string, impactToken: string) =>

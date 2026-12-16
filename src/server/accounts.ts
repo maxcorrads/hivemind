@@ -8,7 +8,7 @@ import { selectAccount, type AccountSelection } from "../shared/account-selectio
 import type { Core } from "./services/ports.ts";
 
 type Row = {
-  id: string; driver: AccountDriver; label: string; position: number; home_path: string; shadow_path: string;
+  id: string; driver: AccountDriver; label: string; position: number; home_path: string;
   /** "" is the driver's own command (migration `agent_account_command`). */
   command: string;
   revision: number; last_selected_at: number | null; created_at: number; updated_at: number;
@@ -22,7 +22,6 @@ const updateAccountSchema = z.object({
   driver: z.enum(ACCOUNT_DRIVERS).optional(),
   label: z.string().optional(),
   homePath: z.string().optional(),
-  shadowPath: z.string().optional(),
   command: z.string().optional(),
 }).strict();
 
@@ -50,7 +49,7 @@ export class AccountStore {
   private get db() { return this.deps.storage.db; }
 
   private view(row: Row): AgentAccount {
-    return { id: row.id, driver: row.driver, label: row.label, homePath: row.home_path, shadowPath: row.shadow_path,
+    return { id: row.id, driver: row.driver, label: row.label, homePath: row.home_path,
       command: row.command || row.driver, order: row.position, revision: row.revision, lastSelectedAt: row.last_selected_at,
       createdAt: row.created_at, updatedAt: row.updated_at };
   }
@@ -73,15 +72,12 @@ export class AccountStore {
     return Number((this.db.prepare("SELECT COUNT(*) AS n FROM agent_accounts WHERE driver = ?").get(driver) as { n: number }).n);
   }
 
-  /** Label unique per driver, shadow unique across the catalog, one primary per driver and home: 409 each. */
+  /** Label unique per driver, one account per driver and home: 409 each. */
   private assertUnique(spec: AccountSpec, except: string | null) {
     if (this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND label = ? AND id IS NOT ?").get(spec.driver, spec.label, except))
       throw new HiveError(409, `Another ${spec.driver} account already uses this label`);
-    if (spec.shadowPath && this.db.prepare("SELECT 1 FROM agent_accounts WHERE shadow_path = ? AND id IS NOT ?").get(spec.shadowPath, except))
-      throw new HiveError(409, "Another account already uses this shadowPath");
-    if (!spec.shadowPath && this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND home_path = ? AND shadow_path = '' AND id IS NOT ?")
-      .get(spec.driver, spec.homePath, except))
-      throw new HiveError(409, "Another primary account already uses this homePath");
+    if (this.db.prepare("SELECT 1 FROM agent_accounts WHERE driver = ? AND home_path = ? AND id IS NOT ?").get(spec.driver, spec.homePath, except))
+      throw new HiveError(409, "Another account already uses this homePath");
   }
 
   get(id: string): AgentAccount {
@@ -106,8 +102,8 @@ export class AccountStore {
       if (position >= ACCOUNT_LIMITS.perDriver) throw new HiveError(429, `A driver has at most ${ACCOUNT_LIMITS.perDriver} accounts`);
       this.assertUnique(input, null);
       const id = crypto.randomUUID(), at = Date.now();
-      this.db.prepare("INSERT INTO agent_accounts (id, driver, label, position, home_path, shadow_path, command, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
-        .run(id, input.driver, input.label, position, input.homePath, input.shadowPath, storedCommand(input), at, at);
+      this.db.prepare("INSERT INTO agent_accounts (id, driver, label, position, home_path, command, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)")
+        .run(id, input.driver, input.label, position, input.homePath, storedCommand(input), at, at);
       this.changed();
       return this.get(id);
     });
@@ -121,11 +117,10 @@ export class AccountStore {
       if (input.driver !== undefined && input.driver !== row.driver) throw new HiveError(400, "An account's driver cannot change");
       if (row.revision !== input.expectedRevision) throw new HiveError(409, "The account changed; reload it before saving");
       const spec = parse(accountSpecSchema, { driver: row.driver, label: input.label ?? row.label,
-        homePath: input.homePath ?? row.home_path, shadowPath: input.shadowPath ?? row.shadow_path,
-        command: input.command ?? row.command });
+        homePath: input.homePath ?? row.home_path, command: input.command ?? row.command });
       this.assertUnique(spec, id);
-      this.db.prepare("UPDATE agent_accounts SET label = ?, home_path = ?, shadow_path = ?, command = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
-        .run(spec.label, spec.homePath, spec.shadowPath, storedCommand(spec), Date.now(), id);
+      this.db.prepare("UPDATE agent_accounts SET label = ?, home_path = ?, command = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
+        .run(spec.label, spec.homePath, storedCommand(spec), Date.now(), id);
       this.changed();
       return this.get(id);
     });

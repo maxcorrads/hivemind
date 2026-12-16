@@ -4,7 +4,7 @@ import type { Agent, Project } from "../src/shared/types.ts";
 import { buildLaunchCommand, codexSessionTitle, effectiveSoftware, launchBlockText, projectLaunchTools, softwareFamily,
   type LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { WorkerTemplate } from "../src/shared/worker-templates.ts";
-import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
+import { accountDriverForSoftware, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -143,7 +143,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
     if (!template || !project) return null;
     try {
       return { ok: true as const, text: launchBlockText(templateLaunch(template, project, context, workspacePath,
-        { ticket: PREVIEW_TICKET, name: "<assigned name>" }, pinned ? toLaunchAccount(pinned) : null), template.spec.environment) };
+        { ticket: PREVIEW_TICKET, name: "<assigned name>" }, pinned ? toLaunchAccount(pinned) : null)) };
     } catch (failure) {
       return { ok: false as const, error: String((failure as Error).message || failure) };
     }
@@ -151,10 +151,6 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   const commandNote = templateDriver && !pinned ? autoCommandNote(driverAccounts, templateDriver) : null;
   const blocker = terminalBlocker(terminals);
   const canStart = Boolean(template && project && preview?.ok && !full && !busy && !blocker && !hostProblem);
-  // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
-  const accountForConflict = pinned ?? driverAccounts[0];
-  const accountConflict = template && accountForConflict
-    ? accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(accountForConflict)) : null;
 
   /**
    * Reserves the worker, then starts it in tmux. A project folder missing on the template's host is cloned once Human
@@ -175,15 +171,13 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       if (!account.ok) throw new Error(account.text);
       const hub = terminalHub();
       if (!hub) throw new Error("Terminals are available only in Hivemind.app");
-      const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
       const reserve = async () => {
         // Against the revision the command below is built from: a template edited since (its permissions included) is refused.
         const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null, template.revision);
         held.worker = agent;
         const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
         const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
-          ...(environment ? { environment } : {}), template: template.id, ...(account.account ? { account: account.account } : {}),
-          ...(hostId ? { host: hostId } : {}) };
+          ...(account.account ? { account: account.account } : {}), ...(hostId ? { host: hostId } : {}) };
         const problem = terminalSessionLaunchProblem([item]);
         if (problem) throw new Error(problem);
         return item;
@@ -285,17 +279,15 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
             </section>
           ) : <p className="help-p">{preview.error}</p>)}
           {blocker && <TerminalNotice blocker={blocker} compact />}
-          {accountConflict && <p className="err" role="alert">{accountConflict}</p>}
           {error && <p className="err" role="alert">{error}</p>}
           {notice && <p className="help-p" role="status">{notice}</p>}
         </div>
         <div className="row sheet-footer launch-footer">
           <button type="button" className="launch-close" onClick={onClose}>Close</button>
-          <button type="button" className="btn" disabled={!canStart || Boolean(accountConflict)}
-            onClick={() => void go(false)}>
+          <button type="button" className="btn" disabled={!canStart} onClick={() => void go(false)}>
             <Play size={14} aria-hidden="true" /> {busy ? "Launching…" : "Start in background"}
           </button>
-          <button type="button" className="primary" disabled={!canStart || Boolean(accountConflict)} onClick={() => void go(true)}>
+          <button type="button" className="primary" disabled={!canStart} onClick={() => void go(true)}>
             <SquareTerminal size={14} aria-hidden="true" /> Open in Terminal
           </button>
         </div>
