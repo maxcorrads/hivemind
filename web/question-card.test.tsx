@@ -15,7 +15,7 @@ import { mediaLength } from "./AttachmentStrip.tsx";
 import { Msg } from "./Msg.tsx";
 import { ApiError } from "./api.ts";
 import { QuestionAnswerCard, QuestionCard, UPLOAD_REUSE_MS, draftChoice, draftReady, questionSetFiles, submitLabel, type AnswerOptions } from "./QuestionCard.tsx";
-import { SupervisionContext, type RuleNotice, type RulePrefill, type Supervision } from "./RuleShortcuts.tsx";
+import { SupervisionContext, type RulePrefill, type Supervision } from "./RuleShortcuts.tsx";
 import { StickyScope } from "./sticky-state.tsx";
 
 const window = new Window({ url: "http://localhost/" });
@@ -513,28 +513,6 @@ test("a save whose answer was lost is checked against the rules: saved, not save
   });
   await h.press("Approve and always allow in acme");
   assert.match(h.host.querySelector(".rule-notice")!.textContent!, /^Approved, but Hivemind could not confirm the rule was saved \(Load failed\): check the rules in acme/);
-});
-
-test("a rule shortcut's line goes where the view keeps it, even when the card left before the rule was saved", async t => {
-  const kept: RuleNotice[] = [];
-  const f = await fixture(t, { authorization: { action: "push_branch", request: "Push the importer branch" } }, []);
-  const project = f.hive.projects.listProjects()[0]!;
-  // The view takes the lines (as For you does), and the card leaves while the rule is being saved (Unread drops it).
-  const supervision: Supervision = { projectOf: () => ({ id: project.id, name: project.name }), openRules: () => {},
-    onRuleChange: notice => { kept.push(notice); } };
-  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><Msg m={f.read()} replies={0} status={null} /></SupervisionContext.Provider>));
-  let release = () => {};
-  const held = new Promise<void>(resolve => { release = resolve; });
-  intercept(t, async (url, init, go) => {
-    if (isRulesSave(url, init)) await held;
-    return go();
-  });
-  await f.press("Approve and always allow in acme");
-  await act(async () => f.root.render(<SupervisionContext.Provider value={supervision}><p>Nothing unread</p></SupervisionContext.Provider>));
-  release();
-  await f.settle(); await f.settle();
-  assert.deepEqual(kept.map(notice => notice.state), ["added"]);
-  assert.equal(f.hive.authorization.get(project.id).revision, 1);
 });
 
 test("Approve and always allow keeps a rule that already allows the action, and Undo never overwrites a later change", async t => {

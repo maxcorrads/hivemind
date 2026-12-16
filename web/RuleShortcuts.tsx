@@ -16,14 +16,13 @@ export type RuleProject = { id: string; name: string };
 export type RulePrefill = { rule: AuthorizationRule; cutFrom?: string };
 
 /**
- * What the app gives the cards that act on authorization rules (question cards in threads, For you and Needs you): the
- * project a channel belongs to, the project's rules sheet (optionally with a rule drafted), and, in a view that keeps
- * them after the card leaves it (For you), where the lines a rule shortcut leaves go.
+ * What the app gives the cards that act on authorization rules (question cards in threads and in Needs you): the project
+ * a channel belongs to, and the project's rules sheet (optionally with a rule drafted). A view that keeps the line a
+ * rule shortcut leaves after the card leaves it (Needs you) passes the card its own `onRuleChange`.
  */
 export type Supervision = {
   projectOf: (channelId: string) => RuleProject | undefined;
   openRules: (project: RuleProject, prefill?: RulePrefill) => void;
-  onRuleChange?: (notice: RuleNotice) => void;
 };
 export const SupervisionContext = createContext<Supervision | null>(null);
 export const useSupervision = () => useContext(SupervisionContext);

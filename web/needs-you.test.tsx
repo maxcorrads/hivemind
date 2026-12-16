@@ -1055,6 +1055,32 @@ test("mounted app: a block without a word says so, and Approve and always allow 
   assert.equal(desk().querySelector(".needs-you-notice"), null);
 });
 
+test("mounted app: Approve and always allow whose card leaves while the rule saves leaves its notice, and Undo works", async t => {
+  const f = queueSeed();
+  let release = () => {}, holding = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => holding && url.endsWith("/authorization-rules") ? held : null);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const card = (id: string) => desk().querySelector(`[data-card="question:${id}"]`);
+  await ui.until(() => Boolean(card(f.first.id)), "the view loads");
+  const project = f.hive.projects.listProjects()[0]!;
+  holding = true;
+  await ui.click("Approve and always allow in acme", card(f.first.id)!);
+  await ui.until(() => f.hive.messageQueries.getMessageById(f.first.id).questionSet!.status === "answered", "the approval goes through");
+  // The next revision takes the decided card away while the rule is still being saved.
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(f.first.id), "the card leaves");
+  assert.equal(desk().querySelector(".needs-you-notice"), null, "no notice before the save answers");
+  holding = false;
+  release();
+  await ui.until(() => /^Rule added in acme: merges allowed/.test(desk().querySelector(".needs-you-notice")?.textContent ?? ""),
+    "the notice comes once the save answers, at the top of the view");
+  assert.equal(f.hive.authorization.get(project.id).rules.length, 1);
+  await ui.click("Undo", desk().querySelector(".needs-you-notice")!);
+  await ui.until(() => f.hive.authorization.get(project.id).rules.length === 0, "Undo puts the rules back");
+});
+
 /** The keyboard and the cards of a mounted Needs you. */
 function queueKeys(ui: Awaited<ReturnType<typeof mount>>) {
   const desk = () => ui.host.querySelector("main.desk")!;

@@ -254,8 +254,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upl
   const catalog = authorization && isCatalogAction(authorization.action) ? authorization.action : null;
   const ruleLine = open && catalog && set.ruleState ? ruleStateLine(set.ruleState, catalog, project?.name ?? null, m.authorName) : null;
   const approve = () => answer(APPROVE), deny = () => answer(DENY);
-  const keep = onRuleChange ?? supervision?.onRuleChange;
-  const ruleDone = (next: RuleNotice) => { if (keep) keep(next); else setNotice(next); };
+  const ruleDone = (next: RuleNotice) => { if (onRuleChange) onRuleChange(next); else setNotice(next); };
   const alwaysAllow = catalog && project && set.ruleState?.decision !== "allow"
     ? () => answer(APPROVE, async () => ruleDone(await addRule(project, alwaysAllowRule(catalog)))) : null;
   const addCustom = authorization?.action === "other" && project && supervision ? () => answer(APPROVE, () =>
