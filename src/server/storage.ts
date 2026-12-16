@@ -60,6 +60,22 @@ export class Storage {
     this.db.exec("PRAGMA optimize");
   }
 
+  /**
+   * Refreshes the planner statistics of `tables` from at most `limit` rows per index (`PRAGMA analysis_limit`),
+   * whether or not SQLite considers them stale. Only for small tables: ANALYZE blocks the connection while it reads.
+   */
+  analyze(tables: readonly string[], limit: number): void {
+    if (this.depth > 0) throw new Error("ANALYZE must run outside a transaction");
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("analyze needs a positive row limit");
+    const previous = Number((this.db.prepare("PRAGMA analysis_limit").get() as { analysis_limit: number }).analysis_limit);
+    this.db.exec(`PRAGMA analysis_limit = ${limit}`);
+    try {
+      for (const table of tables) this.db.exec(`ANALYZE "${table.replaceAll('"', '""')}"`);
+    } finally {
+      this.db.exec(`PRAGMA analysis_limit = ${previous}`);
+    }
+  }
+
   transaction<T>(work: () => T, options: TransactionOptions = {}): T {
     const depth = this.depth;
     const savepoint = `storage_${depth}`;

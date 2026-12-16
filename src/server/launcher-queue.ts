@@ -257,7 +257,8 @@ export class LauncherQueue {
 
   /** Align queued requests with the identity reservation sweep; cancelled dispatches get a compensating kill. */
   sweepExpired(at = Date.now()): void {
-    const rows = this.db.prepare("SELECT * FROM launch_requests WHERE state IN ('approved','launching')")
+    // In request order, whichever plan finds them (the state index or a scan).
+    const rows = this.db.prepare("SELECT * FROM launch_requests WHERE state IN ('approved','launching') ORDER BY rowid")
       .all() as RequestRow[];
     for (const row of rows) {
       const agent = this.deps.identity.getAgent(row.agent_id);

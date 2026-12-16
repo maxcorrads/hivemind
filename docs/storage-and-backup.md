@@ -68,7 +68,7 @@ The server no longer reads `bot-definitions.json`, `project-bots.json` or the `p
 
    Per-message delivery receipts (`inbox_receipts`) and the acknowledgement totals are kept, so per-message receipt stages ("offered", "acknowledged") and inbox status do not change when a batch is pruned. After pruning, acknowledging a pruned batch id returns 404, like any unknown delivery.
 2. **Collects abandoned uploads**, as `hivemind gc` does. It removes uploads never attached to a message after 24 hours, then blobs no attachment references.
-3. **Runs `PRAGMA optimize`** so SQLite refreshes the planner statistics it considers stale.
+3. **Runs `PRAGMA optimize`** so SQLite refreshes the planner statistics it considers stale, **then analyzes the small tables read on every sweep and request**: `launch_requests`, `agents`, `task_records`, `launcher_commands` and `channels`, from at most 400 rows per index (`PRAGMA analysis_limit`), which takes milliseconds. `PRAGMA optimize` re-analyzes a table only after its size changed many times over, so these tables kept the row counts of when they were small, and the planner scanned them instead of using their indexes. `messages` is never analyzed by the server: a full `ANALYZE` of it blocks for seconds and its plans do not need it.
 
 **Retention never deletes messages, threads, tasks or their events, nor question sets and their answers.** Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
 
@@ -78,7 +78,7 @@ The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS
 | --- | --- |
 | unset or empty | 30 days |
 | `N` (a whole number, up to 36500) | prune logs older than `N` days |
-| `0` | retention disabled: no log is pruned; upload collection and `PRAGMA optimize` still run |
+| `0` | retention disabled: no log is pruned; upload collection and the planner statistics still run |
 
 Any other value (negative, fractional, text) stops `serve` at startup with an error that names the variable.
 

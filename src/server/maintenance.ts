@@ -7,6 +7,15 @@ export const MAINTENANCE_INTERVAL_MS = 6 * 60 * 60_000;
 export const MAINTENANCE_FIRST_RUN_MS = 60_000;
 const DAY_MS = 86_400_000;
 const MAX_RETENTION_DAYS = 36_500;
+/**
+ * Small tables read on every sweep or request whose statistics `PRAGMA optimize` leaves stale: it re-analyzes a
+ * table only once its size has changed many times over, so a table grown tenfold kept its old row counts and the
+ * planner kept scanning it (the launch sweep read every launch request instead of the state index).
+ * Never `messages`: a full ANALYZE of it blocks the server for seconds, and its plans do not need it.
+ */
+export const ANALYZED_TABLES = ["launch_requests", "agents", "task_records", "launcher_commands", "channels"] as const;
+/** Rows per index ANALYZE reads for ANALYZED_TABLES: the statistics stay close and each table takes milliseconds. */
+export const ANALYSIS_ROW_LIMIT = 400;
 
 /**
  * Parses the retention window: a whole number of days, 0 disables retention pruning.
@@ -32,7 +41,8 @@ export type MaintenanceResult = {
  * One maintenance pass. Retention prunes only append-only operational logs older than the window:
  * acknowledged or superseded inbox deliveries (per-message receipts and totals are kept) and agent lifecycle events.
  * Messages and tasks are never deleted. Unsent uploads older than a day and
- * unreferenced blobs are collected (as `hivemind gc` does), then SQLite refreshes its planner statistics.
+ * unreferenced blobs are collected (as `hivemind gc` does), then SQLite refreshes its planner statistics:
+ * those it considers stale, then those of ANALYZED_TABLES.
  */
 export function runMaintenance(hive: Hive, options: { retentionDays: number; now?: number }): MaintenanceResult {
   const now = options.now ?? Date.now();
@@ -41,6 +51,7 @@ export function runMaintenance(hive: Hive, options: { retentionDays: number; now
   const agentLifecycle = cutoff === null ? 0 : hive.lifecycleLog.prune(cutoff);
   const uploads = hive.files.gcFiles();
   hive.storage.optimize();
+  hive.storage.analyze(ANALYZED_TABLES, ANALYSIS_ROW_LIMIT);
   return { cutoff, inboxDeliveries, agentLifecycle, uploads };
 }
 
