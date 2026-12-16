@@ -27,7 +27,7 @@ export type NeedsYouDeps = Core & {
   readonly activity: Pick<AgentActivityService, "stall">;
 };
 
-type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
+type OpenTaskRow = { row_order: number; id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
 type QuestionDigest = ReturnType<QuestionService["openDigest"]>[number];
 /** The view, plus every open question set in brief: notices and the revision follow all of them, not only those listed. */
 type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
@@ -193,12 +193,14 @@ export class NeedsYouService {
    * ones: after a reassignment or revision the old checkpoint stays, marked stale (checkpointFreshness).
    */
   private tasks(groups: Map<string, NeedsYouProject>, names: Map<string, string>, at: number): void {
-    const rows = this.db.prepare(`SELECT t.id, t.channel_id, c.project_id, t.snapshot,
+    // Read newest first through task_open, then taken in the order the tasks were stored: of two checkpoints saved at
+    // the same time, the older task's is shown, as before the index.
+    const rows = (this.db.prepare(`SELECT t.rowid AS row_order, t.id, t.channel_id, c.project_id, t.snapshot,
         CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_object('at', m.created_at, 'envelope', json(e.envelope))
           FROM task_events e JOIN messages m ON m.id = e.message_id
           WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block' ORDER BY e.rowid DESC LIMIT 1) END AS block
       FROM task_records t JOIN channels c ON c.id = t.channel_id
-      WHERE ${OPEN_TASK_SQL}`).all() as OpenTaskRow[];
+      WHERE ${OPEN_TASK_SQL}`).all() as OpenTaskRow[]).sort((a, b) => a.row_order - b.row_order);
     for (const row of rows) {
       const group = groups.get(row.project_id);
       if (!group) continue;
