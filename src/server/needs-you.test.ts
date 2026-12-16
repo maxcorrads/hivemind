@@ -618,8 +618,9 @@ test("a remote host's session gets no allowance for the host's clock when a stal
 test("mail behind a full scan window of others' chatter still makes a stall, and a snapshot does not reset it", async t => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const f = fixture(t);
-  // 256 messages the worker is not addressed by (Human and its brain talking in a channel of their own), then a DM.
-  const room = f.hive.channels.createChannel(f.brainA, { name: "planning", type: "private", memberNames: [] });
+  // 256 messages the worker is not addressed by (its brain talking in a public channel, which stays quiet), then a DM.
+  // The estimate reads only the channels the worker is in: chatter elsewhere never fills its window.
+  const room = f.hive.channels.createChannel(f.brainA, { name: "planning", type: "public", memberNames: [f.workerA.name] });
   for (let i = 0; i < WAIT_SCAN_MAX; i++) f.hive.messages.postMessage(f.brainA, { channel: room.id, body: `Note ${i}` });
   const dm = f.hive.channels.openDm(f.human, f.workerA.name);
   f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Where are you with the migration?" });
