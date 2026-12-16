@@ -14,8 +14,8 @@ import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 // Reserved, task-bound workers (Phase A1, #276). In-process only: no server or socket is started.
 
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
-  label: "Codex senior", description: "Backend work.", software: "codex2", model: "", effort: "", extraFlags: "", environment: {},
-  secretNames: [], seniority: "senior", focus: "backend", maxConcurrent: 2, enabled: true, ...patch,
+  label: "Codex senior", description: "Backend work.", software: "codex2", model: "", effort: "", extraFlags: "",
+  seniority: "senior", focus: "backend", maxConcurrent: 2, enabled: true, ...patch,
 });
 
 function fixture(t: TestContext) {

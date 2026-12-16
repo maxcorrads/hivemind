@@ -17,18 +17,17 @@ const POLICY_LINES: Record<AccountPolicy, string> = {
 };
 
 /**
- * An account's editable fields. A path is stored exactly as typed; "" is the driver's default tree or no shadow.
- * `command` is what the account runs; "" is the driver's own `codex` or `claude` (docs/accounts.md#command).
+ * An account's editable fields. The path is stored exactly as typed; "" is the driver's default tree. `command` is what
+ * the account runs; "" is the driver's own `codex` or `claude` (docs/accounts.md#command).
  */
-type AccountFields = { label: string; homePath: string; shadowPath: string; command: string };
+type AccountFields = { label: string; homePath: string; command: string };
 
 /**
- * A row's last Prepare, for the paths it ran with: null while the app works on it. `hosts` has one entry per remote
+ * A row's last Prepare, for the path it ran with: null while the app works on it. `hosts` has one entry per remote
  * host it ran on (docs/remote-hosts.md#accounts), "offline" for a host it could not.
  */
 type Prepared = {
   homePath: string;
-  shadowPath: string;
   result: AccountPreparation | null;
   hosts: { host: HostCatalogEntry; result: AccountPreparation | null | "offline" }[];
   /** Which Prepare of the row this is: an answer to an older one is dropped. */
@@ -56,7 +55,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
   const [editing, setEditing] = useState<AgentAccount | null>(null);
   const [deleting, setDeleting] = useState<AgentAccount | null>(null);
   const [reload, setReload] = useState(0);
-  // By account id. Only the apps can prepare: Hivemind Server.app builds the shadow (docs/accounts.md#sheet).
+  // By account id. Only the apps can prepare: Hivemind Server.app checks the login (docs/accounts.md#sheet).
   const [prepared, setPrepared] = useState<Record<string, Prepared>>({});
   const runs = useRef(0);
   const hub = terminalHub();
@@ -99,19 +98,18 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
     void change(async () => setView(await api.reorderAccounts(driver, ids)));
   };
 
-  // A status is about the paths it ran with: an edit of either path hides it.
+  // A status is about the path it ran with: an edit of the path hides it.
   const preparedFor = (account: AgentAccount) => {
     const last = prepared[account.id];
-    return last && last.homePath === account.homePath && last.shadowPath === account.shadowPath ? last : null;
+    return last && last.homePath === account.homePath ? last : null;
   };
-  // A shadow is built before Human runs its login command, which shows once Prepare succeeds; the row keeps the status.
+  // The login command shows once Prepare succeeds; the row keeps the status.
   // On this Mac and on each online host at once; each answer fills its own line.
   const prepare = (account: AgentAccount) => {
     if (!hub) return;
-    const paths = { homePath: account.homePath, shadowPath: account.shadowPath };
     const onHosts = hosts.map(host => ({ host, result: host.online ? null : "offline" as const }));
     const run = ++runs.current;
-    setPrepared(old => ({ ...old, [account.id]: { ...paths, result: null, hosts: onHosts, run } }));
+    setPrepared(old => ({ ...old, [account.id]: { homePath: account.homePath, result: null, hosts: onHosts, run } }));
     const failed = (failure: unknown): AccountPreparation => ({ ok: false, loggedIn: false, error: errorText(failure) });
     // A later Prepare of the same row replaces this one's lines: an answer of an older one is dropped.
     const current = (old: Record<string, Prepared>) => old[account.id]?.run === run;
@@ -181,7 +179,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                     <li key={account.id}>
                       {editing?.id === account.id ? (
                         <AccountForm driver={driver} submitLabel="Save account" busy={busy}
-                          initial={{ label: editing.label, homePath: editing.homePath, shadowPath: editing.shadowPath,
+                          initial={{ label: editing.label, homePath: editing.homePath,
                             command: editing.command === editing.driver ? "" : editing.command }}
                           onCancel={() => setEditing(null)}
                           onSubmit={fields => void change(async () => {
@@ -193,7 +191,6 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                         <div className="settings-heading">
                           <strong>{account.label}</strong>
                           <span>Home path <code>{account.homePath || "default"}</code></span>
-                          <span>Shadow path <code>{account.shadowPath || "none"}</code></span>
                           {account.command !== account.driver && <span>Command <code>{account.command}</code></span>}
                           <button type="button" className="btn" disabled={busy || index === 0} aria-label={`Move ${account.label} up`}
                             onClick={() => move(driver, accounts, index, -1)}>
@@ -228,7 +225,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                 </ol>
                 {adding === driver ? (
                   <AccountForm driver={driver} submitLabel="Add account" busy={busy} showLogin
-                    initial={{ label: "", homePath: "", shadowPath: "", command: "" }}
+                    initial={{ label: "", homePath: "", command: "" }}
                     onCancel={() => setAdding(null)}
                     onSubmit={fields => void change(async () => {
                       await api.createAccount({ driver, ...fields });
@@ -267,8 +264,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
 }
 
 /**
- * An account's label, paths and command, with their rules checked as Human types. Add also shows the login command for
- * the paths and the command typed, with a Copy button: Human runs it once in a terminal.
+ * An account's label, path and command, with their rules checked as Human types. Add also shows the login command for
+ * the path and the command typed, with a Copy button: Human runs it once in a terminal.
  */
 function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, onCancel }: {
   driver: AccountDriver;
@@ -282,20 +279,18 @@ function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, 
   const [fields, setFields] = useState(initial);
   const set = (patch: Partial<AccountFields>) => setFields(old => ({ ...old, ...patch }));
   const homeProblem = accountPathProblem(fields.homePath);
-  const shadowProblem = accountPathProblem(fields.shadowPath);
   const command = fields.command.trim();
   const commandProblem = accountCommandProblem(command);
-  const pathsValid = !homeProblem && !shadowProblem;
-  const valid = fields.label.trim() !== "" && pathsValid && !commandProblem;
-  // The login command depends on the paths and the command only, so it shows before a label is typed.
-  const login = showLogin && pathsValid && !commandProblem
-    ? accountLoginCommand({ driver, homePath: fields.homePath, shadowPath: fields.shadowPath, command }) : null;
+  const valid = fields.label.trim() !== "" && !homeProblem && !commandProblem;
+  // The login command depends on the path and the command only, so it shows before a label is typed.
+  const login = showLogin && !homeProblem && !commandProblem
+    ? accountLoginCommand({ driver, homePath: fields.homePath, command }) : null;
 
   return (
     <form className="template-editor account-form" aria-label={`${submitLabel} for ${DRIVER_NAMES[driver]}`}
       onSubmit={event => {
         event.preventDefault();
-        if (valid && !busy) onSubmit({ label: fields.label.trim(), homePath: fields.homePath, shadowPath: fields.shadowPath, command });
+        if (valid && !busy) onSubmit({ label: fields.label.trim(), homePath: fields.homePath, command });
       }}>
       <label>
         Label
@@ -309,13 +304,6 @@ function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, 
           onChange={event => set({ homePath: event.target.value })} />
       </label>
       {homeProblem && <p className="err">Home path: {homeProblem}</p>}
-      <label>
-        Shadow path
-        <input className="mono" value={fields.shadowPath} placeholder="empty for a primary account, or ~/.codex_personal"
-          autoComplete="off" spellCheck={false} aria-invalid={shadowProblem ? true : undefined}
-          onChange={event => set({ shadowPath: event.target.value })} />
-      </label>
-      {shadowProblem && <p className="err">Shadow path: {shadowProblem}</p>}
       <label>
         Command
         <input className="mono" value={fields.command} maxLength={ACCOUNT_LIMITS.command}

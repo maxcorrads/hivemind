@@ -89,7 +89,7 @@ test('page jobs include referenced jobs and active empty jobs in scope', t => {
 test('archived task-bound participants and deleted template retain launch snapshot label', t => {
   const f = fixture(t);
   const spec: WorkerTemplateSpec = { label: 'Historic Codex', description: 'Build', software: 'codex2', model: '',
-    effort: '', extraFlags: '', environment: {}, secretNames: [], seniority: 'mid', focus: 'build',
+    effort: '', extraFlags: '', seniority: 'mid', focus: 'build',
     maxConcurrent: 1, enabled: true };
   const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: 'historic', spec });
   const requested = f.hive.workerOrchestration.request(f.brainA,
@@ -127,7 +127,7 @@ test('archived task-bound participants and deleted template retain launch snapsh
 test('live template is fallback when a legacy launch snapshot lacks a label', t => {
   const f = fixture(t);
   const spec: WorkerTemplateSpec = { label: 'Current label', description: 'Build', software: 'codex2', model: '',
-    effort: '', extraFlags: '', environment: {}, secretNames: [], seniority: 'mid', focus: 'build',
+    effort: '', extraFlags: '', seniority: 'mid', focus: 'build',
     maxConcurrent: 1, enabled: true };
   const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: 'current', spec });
   const requested = f.hive.workerOrchestration.request(f.brainA,

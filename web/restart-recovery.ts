@@ -201,7 +201,7 @@ export async function resumeRecovered(input: {
     const problem = resolvedAccountProblem(seat.tune, outcome.account);
     if (problem) { failed[seat.agent.id] = `${problem} ${chooseInSheet}`; continue; }
     if (!outcome.account) continue;
-    const conflict = accountEnvironmentConflict(seat.launch.environment ?? {}, [], outcome.account);
+    const conflict = accountEnvironmentConflict(seat.launch.environment ?? {}, outcome.account);
     if (conflict) { failed[seat.agent.id] = conflict; continue; }
     // The account's own command runs in Software's place (docs/accounts.md#command).
     seat.launch = { ...seat.launch, ...seat.build(outcome.account), account: outcome.account };

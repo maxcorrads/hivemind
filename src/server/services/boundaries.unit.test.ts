@@ -40,21 +40,20 @@ const serverModules = modules(server, relative => relative === "migrations" || r
  * layer in services/, which composes the core domain) that may reference them in SQL.
  */
 const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
-  // Identity, projects (with their authorization rules), channels, messages (with their question sets), reads, files,
+  // Identity, projects (with their authorization rules), channels, messages (with their question sets), read receipts, files,
   // inbox delivery and Needs you's settings. Owned by the services layer (services/*) and its stores; everything else
   // goes through a service method.
   core: {
     modules: ["inbox-delivery.ts", "inbox-reader.ts", "read-state.ts", "send-requests.ts", "upload-budget.ts"],
-    tables: ["projects", "authorization_rules", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
+    tables: ["projects", "authorization_rules", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions",
       "message_reads", "ui_read_revision", "attachments", "question_sets", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
       "needs_you_policy"],
   },
-  // Structured tasks with their consumed request IDs, and channel archives (plus the dropped Human decision tables of
-  // baseline v20).
+  // Structured tasks and channel archives (plus the dropped Human decision tables of baseline v20).
   coordination: {
     modules: ["tasks.ts", "channel-archives.ts"],
-    tables: ["task_records", "task_events", "task_request_aliases", "channel_archives", "archive_policy", "decision_requests",
+    tables: ["task_records", "task_events", "channel_archives", "archive_policy", "decision_requests",
       "decision_mutations"],
   },
   timeline: { modules: ["timeline.ts"], tables: ["message_provenance", "timeline_deliveries"] },
@@ -82,7 +81,10 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "bot_events", "bot_credentials", "bot_access",
       // The resume aliases of the removed agent rename (drop_launch_approval_and_name_aliases, migration 50); their names
       // stay reserved in retired_agent_names.
-      "agent_name_aliases"],
+      "agent_name_aliases",
+      // The channel read cursors, which became receipts, and the request IDs rooms consumed (drop_unused_configuration,
+      // migration 60).
+      "reads", "task_request_aliases"],
   },
 };
 

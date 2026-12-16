@@ -8,7 +8,8 @@ import { retiredNotice } from './retired-notices.ts';
 import { inboxCursor, insertRow, markInboxRead, updateRows } from './test-fixtures.ts';
 import type { Agent, Message, WaitControlItem, WaitMailItem } from '../shared/types.ts';
 
-// The notices as the removed stores wrote them (RoomStore.commit, RoomStore.reportLink and RoutingStore.save).
+// The notices as the removed stores wrote them (RoomStore.commit, RoomStore.reportLink, RoutingStore.save and
+// IdentityService.editIdentity).
 const ROOM = 'Read get_room for the effective rules and task fences.';
 const roomBody = (type: string, reason: string) => `Room ${type} · revision 2 / contract 1\n${ROOM} ${reason}`;
 const sourceBody = 'Source lifecycle report · sensor · generation 2\nRequested paused; bot reports failed.\n' +
@@ -23,7 +24,6 @@ const clearBody = (name: string) => 'CONTROL clear_context: before following thi
 const firstClearBody = (name: string) =>
   `CONTROL clear_context: discard all prior task memory. Keep only your Hivemind identity (${name}) and standing orders. Then wait.`;
 const CLEAR_NOTICE = 'Clear-context orders were removed; this old order needs no action.';
-const REMOVED_TOOL = /get_room|get_worker_capabilities|clear_context/;
 // What taskBody wrote for the task actions #474 removed, under the header every task event has.
 const taskHeader = (type: string, taskId: string, revision: number) => `Task ${type} · ${taskId} · revision ${revision} / contract 1`;
 const RETIRED_TASK_LINES: Record<string, string> = {
@@ -34,6 +34,9 @@ const RETIRED_TASK_LINES: Record<string, string> = {
 };
 const TASK_PAUSE_REMOVED = "Task pause was removed; get_task has the task's state.";
 const STOP_ORDER = /stop work|resumed|being closed|was closed/;
+const identityBody = 'CONTROL identity_changed: Human updated your Hivemind identity. Call whoami with orders=true now and use ' +
+  'the returned focus and seniority.';
+const REMOVED_TOOL = /get_room|get_worker_capabilities|clear_context|identity_changed/;
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-retired-notices-'));
@@ -74,13 +77,15 @@ function fixture(t: TestContext) {
         assignerId: brain.id, workerId: worker.id, action: type === 'pause' ? { type, mode: 'soft' } : { type } }) });
     return hive.messageQueries.getMessageById(id);
   };
+  const identity = (agent: Agent) => hive.messages.postMessage(human, { channel: hive.channels.openDm(human, agent.name).id,
+    kind: 'control', body: identityBody });
   const reader = (agent: Agent) => {
     const session = hive.delivery.openInboxSession(agent, crypto.randomUUID());
     return { session,
       wait: (compact = true) => hive.delivery.wait(agent, 1, undefined, { sessionId: session, compact }),
       ack: (deliveryId: string) => hive.delivery.acknowledgeInbox(agent, session, deliveryId) };
   };
-  return { hive, human, brain, worker, bot, channel, coordination, capability, clearOrder, task, retiredTaskEvent, reader };
+  return { hive, human, brain, worker, bot, channel, coordination, capability, clearOrder, task, retiredTaskEvent, identity, reader };
 }
 
 test('only the notices the removed features wrote are shown as history, never longer than they were', () => {
@@ -99,8 +104,10 @@ test('only the notices the removed features wrote are shown as history, never lo
       'Requested paused; bot reports failed.\nSource links were removed; this old report needs no action.' }],
     [message({ authorRole: 'human', kind: 'control', eventType: undefined, body: capabilityBody(worker) }),
       { kind: 'system', body: 'Capability cards were removed; this old notice needs no action.' }],
+    [message({ authorRole: 'human', kind: 'control', eventType: undefined, body: identityBody }),
+      { kind: 'system', body: 'Identity edits were removed; this old notice needs no action.' }],
     // A clear_context order is recognized by its stored action, whoever sent it and whatever it said.
-    ...[clearBody('Forge'), firstClearBody('Forge'), capabilityBody(worker)].flatMap(body => (['brain', 'human'] as const).map(authorRole =>
+    ...[clearBody('Forge'), firstClearBody('Forge'), capabilityBody(worker), identityBody].flatMap(body => (['brain', 'human'] as const).map(authorRole =>
       [message({ authorRole, kind: 'control', control: 'clear_context', eventType: undefined, body }),
         { kind: 'system', control: null, body: CLEAR_NOTICE }] as [Message, Partial<Message>])),
   ];
@@ -119,6 +126,9 @@ test('only the notices the removed features wrote are shown as history, never lo
     message({ authorRole: 'human', kind: 'control', eventType: undefined, body: clearBody('Forge') }),
     message({ authorRole: 'human', kind: 'control', eventType: undefined, body: 'CONTROL identity_changed: Human updated your Hivemind identity.' }),
     message({ authorRole: 'human', kind: 'control', eventType: undefined, body: 'Stop and wait for get_worker_capabilities' }),
+    message({ authorRole: 'brain', kind: 'control', eventType: undefined, body: identityBody }),
+    message({ authorRole: 'human', kind: 'control', eventType: undefined, body: `${identityBody} Then stop.` }),
+    message({ authorRole: 'human', eventType: undefined, body: identityBody }),
     message({ body: roomBody('configure', 'In a task thread'), taskEvent: { taskId: 't', channelId: 'c', revision: 1, contractVersion: 1,
       actorId: 'a', actorRole: 'brain', assignerId: 'a', workerId: 'w', action: { type: 'accept' } } }),
   ];
@@ -240,4 +250,32 @@ test('an unread pause, resume or hard stop of a task arrives as history in both 
   assert.deepEqual(thread.slice(1).map(message => [message.body, message.taskEvent!.action.type]),
     [pause, stopping, stopped, resumed].map(message => [message.body, message.taskEvent!.action.type]));
   assert.match(thread[1]!.body, /Save a checkpoint and stop work/);
+});
+
+test('an unread identity notice of a removed identity edit arrives as history, never as clear_context', async t => {
+  const f = fixture(t);
+  const toWorker = f.identity(f.worker), toBrain = f.identity(f.brain);
+  for (const [agent, notice] of [[f.worker, toWorker], [f.brain, toBrain]] as const) {
+    const reader = f.reader(agent);
+    const compact = await reader.wait();
+    assert.deepEqual(compact.delivery!.messageSeqs, [notice.seq]);
+    assert.deepEqual(compact.control, [], 'no clear_context order');
+    assert.deepEqual((compact.mail as WaitMailItem[]).map(item => [item.seq, item.kind, item.body]),
+      [[notice.seq, 'system', 'Identity edits were removed; this old notice needs no action.']]);
+    assert.doesNotMatch(JSON.stringify(compact), REMOVED_TOOL);
+    // Read again, in the full format, before it is acknowledged: the same batch, still history.
+    const full = await reader.wait(false);
+    assert.equal(full.delivery!.id, compact.delivery!.id);
+    assert.equal(full.delivery!.redelivered, true);
+    assert.deepEqual(full.control, []);
+    assert.deepEqual([...full.mentions, ...full.messages].map(message => [message.seq, message.kind]), [[notice.seq, 'system']]);
+    assert.doesNotMatch(JSON.stringify(full), REMOVED_TOOL);
+    assert.ok(inboxCursor(f.hive, agent.id) < notice.seq, 'nothing is acknowledged for the agent');
+    assert.equal(reader.ack(full.delivery!.id).duplicate, false);
+    assert.ok(inboxCursor(f.hive, agent.id) >= notice.seq);
+    assert.equal((await reader.wait()).idle, true);
+  }
+  // History, and so the Human UI, keep what was written.
+  const stored = f.hive.messageQueries.getMessageById(toWorker.id);
+  assert.deepEqual({ kind: stored.kind, control: stored.control, body: stored.body }, { kind: 'control', control: null, body: identityBody });
 });

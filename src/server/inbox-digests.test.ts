@@ -191,7 +191,7 @@ test("a digest's saved history finds its task thread after a worker replacement 
   const f = fixture(t), app = createApp(f.hive);
   const human = f.hive.identity.getAgent("human");
   const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
-    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
+    extraFlags: "", seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
   f.hive.projects.updateProject(human, f.brain.agent.project!, { worktree: f.dir });
   f.hive.workerTemplates.create(human, f.brain.agent.projectId!, { slug: "codex", spec });
   const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], evidenceSeqs: [] };

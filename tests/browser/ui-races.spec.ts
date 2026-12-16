@@ -1536,7 +1536,7 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
     }
   }
   await page.route("**/api/ui/agents/worker/overview", route => fulfillJson(route, {
-    agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1,
+    agent: snap.agents.find(item => item.id === "worker"),
     profile: { type: "fixed" }, work: null, currentTask: null, inbox: snap.inbox!.worker,
     traffic: null, lifecycle: [],
   }));

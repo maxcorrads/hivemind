@@ -132,7 +132,7 @@ struct TerminalBridgeRouterTests {
   }
 
   @Test func launchesWithTheAccountAsThePageSentIt() {
-    let account = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "~/.claude-work", shadowPath: "")
+    let account = LaunchAccount(id: "a1", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
     let page = TerminalSessionLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "~/acme", command: "claude", account: account)!
     router.handle(.terminalLaunch(id: "p1", launches: [page, launch(agent: nil)], openInTerminal: false))
     #expect(client.sent == [.launch([

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Whether a Claude transcript is open in another process (docs/accounts.md, "Live sessions"). A running Claude keeps
-/// `sessions/<pid>.json` in its own config directory, so an account cannot see a session of another one on the same
-/// transcripts: the check reads every directory of the launch's shared tree, the tree itself and each of its shadows.
+/// `sessions/<pid>.json` in its own config directory: the check reads the launch's directory, and every folder whose
+/// `projects` is the same real folder, as a former shadow account's links make it (`sharingTranscripts`).
 /// Only `pid`, `sessionId`, `procStart`, `pidDomain` and `cwd` are taken from a record, and `sessions/*.key` is never
 /// opened. A record is live when its `pidDomain` is `darwin`, `kill(pid, 0)` succeeds and `procStart` is that process's
 /// start time (Claude's own guard against a reused pid). Claude does not refuse a second writer by itself.
@@ -70,26 +70,57 @@ public struct ClaudeLiveSessions {
     return resume
   }
 
-  /// The directories whose live sessions share a launch's transcripts, each with a leading `~/` expanded with `home`:
-  /// the shared tree (the Claude account's `homePath`, or ~/.claude; also for a launch without a Claude account), then
-  /// every shadow of that tree among the launch's account and `known`. A directory is named by the label of the account
-  /// that logs in there, or by its path when none is known.
-  public static func directories(for account: LaunchAccount?, known: [LaunchAccount], home: String) -> [Directory] {
-    let accounts = ([account].compactMap { $0 } + known).filter { $0.driver == .claude }
-    let shared = account.flatMap { $0.driver == .claude ? tree(of: $0, home: home) : nil }
-      ?? expandingHome(LaunchAccount.Driver.claude.defaultHome, home: home)
-    let primary = accounts.first { $0.shadowPath.isEmpty && tree(of: $0, home: home) == shared }
-    var directories = [Directory(path: shared, label: primary?.label ?? shared)]
-    for shadow in accounts where !shadow.shadowPath.isEmpty && tree(of: shadow, home: home) == shared {
-      let path = expandingHome(shadow.shadowPath, home: home)
-      if !directories.contains(where: { $0.path == path }) { directories.append(Directory(path: path, label: shadow.label)) }
+  /// The directories whose live sessions share a launch's transcripts, with a leading `~/` expanded with `home`: the
+  /// Claude account's own (its `homePath`, or ~/.claude), named by its label; for a launch without a Claude account,
+  /// ~/.claude, named by its path.
+  public static func directories(for account: LaunchAccount?, home: String) -> [Directory] {
+    guard let account, account.driver == .claude else {
+      let path = expandingHome(LaunchAccount.Driver.claude.defaultHome, home: home)
+      return [Directory(path: path, label: path)]
     }
-    return directories
+    return [Directory(path: directory(of: account, home: home), label: account.label)]
   }
 
-  /// The directory a Claude account logs in to: its shadow, else its shared tree, with a leading `~/` expanded.
+  /// The directory a Claude account logs in to: its `homePath`, or ~/.claude, with a leading `~/` expanded.
   public static func directory(of account: LaunchAccount, home: String) -> String {
-    account.shadowPath.isEmpty ? tree(of: account, home: home) : expandingHome(account.shadowPath, home: home)
+    expandingHome(account.homePath.isEmpty ? account.driver.defaultHome : account.homePath, home: home)
+  }
+
+  /// `directories`, then every other config folder on this Mac whose transcripts are the same real folder as one of
+  /// theirs, named by its path: each `~/.claude*` folder of `home` whose `projects` resolves to that folder, then the
+  /// folder a `projects` link leads into when it is none of them. A shadow account of a release before #475 linked its
+  /// `projects` to its tree's and kept its own `sessions/`; migration 60 made it an account in its own folder and left
+  /// the links, so a session live under the tree or under another such folder holds the same transcripts. A remote
+  /// host finds the same folders in its facts (RemoteHostScripts.factsProgram).
+  public static func sharingTranscripts(with directories: [Directory], home: String) -> [Directory] {
+    let roots = Set(directories.compactMap { transcripts(of: $0.path) })
+    guard !roots.isEmpty else { return directories }
+    var seen = Set(directories.map { canonical($0.path) })
+    let base = home.hasSuffix("/") && home.count > 1 ? String(home.dropLast()) : home
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []
+    let candidates = names.filter(isClaudeFolderName).sorted().map { base + "/" + $0 }
+      + roots.sorted().compactMap { root in root.hasSuffix("/projects") ? String(root.dropLast("/projects".count)) : nil }
+    var found = directories
+    for candidate in candidates {
+      let real = canonical(candidate)
+      guard !seen.contains(real), let root = transcripts(of: candidate), roots.contains(root) else { continue }
+      seen.insert(real)
+      found.append(Directory(path: candidate, label: candidate))
+    }
+    return found
+  }
+
+  /// A `~/.claude*` name, as Find last conversations reads them (src/server/cli-conversations.ts).
+  static func isClaudeFolderName(_ name: String) -> Bool {
+    name.hasPrefix(".claude") && name.dropFirst().allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+  }
+
+  /// The real folder of a config folder's `projects`, links followed; nil when it is not a folder.
+  private static func transcripts(of folder: String) -> String? {
+    var isFolder: ObjCBool = false
+    let path = folder + "/projects"
+    guard FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue else { return nil }
+    return canonical(path)
   }
 
   /// The live session in `directories` that holds what `resume` resumes from `cwd`, or nil: a record with that
@@ -189,11 +220,6 @@ public struct ClaudeLiveSessions {
   /// `ps` pads the day of the month and the line; Claude keeps the padding.
   static func squeezed(_ text: String) -> String {
     text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-  }
-
-  /// The shared tree a Claude account's transcripts live in: its `homePath`, or ~/.claude.
-  private static func tree(of account: LaunchAccount, home: String) -> String {
-    expandingHome(account.homePath.isEmpty ? account.driver.defaultHome : account.homePath, home: home)
   }
 
   /// `path` with its symlinks resolved, so two spellings of one folder compare equal.

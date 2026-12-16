@@ -54,17 +54,16 @@ Hivemind is local-first: any process that can reach the loopback server can resu
 
 Earlier releases stored per-agent tokens under `identities-v2/` and offered credential recovery in the UI. Those files are no longer read and can be deleted; resume with the agent's name instead.
 
-## Human identity editing and the agent panel
+## The agent panel
 
-Human can edit an active brain or worker's focus, and a worker's seniority, by id with an expected identity revision.
-The name stays as assigned for the life of the identity, and a removed or archived agent's name stays reserved. Role
-and project do not change either. Agents could be renamed in earlier releases: a name an agent had before a rename
+An identity's name, role, project, focus and seniority are set when it is created and do not change. Human edited a
+brain's focus or a worker's seniority from the agent panel in earlier releases; nobody used it, and #475 removed it
+with `PATCH /api/ui/agents/:id/identity` (now 404). The panel shows the stored focus and seniority. A removed or
+archived agent's name stays reserved. Agents could be renamed in earlier releases: a name an agent had before a rename
 is retired (`retired_agent_names`). It resumes and addresses nobody, and no new agent is given it, because the
 terminal session started under that name may still be running for the agent that had it.
 
-Focus and worker seniority belong to the stored identity. A later resume, ticket claim or template change must retain
-Human's overrides. An edit sends a control message asking the agent to reread `whoami` with `orders=true`. A stale
-editor must reload before another save.
+Focus and worker seniority belong to the stored identity. A later resume, ticket claim or template change keeps them.
 
 The panel combines identity, current template settings when available, current work/checkpoint, inbox, API response bytes,
 native terminal evidence and lifecycle history. In the apps its Overview also shows the agent's CLI conversation and the
@@ -82,6 +81,10 @@ failed requested Stop remains visible and requires an explicit choice before con
 
 Migration 38 adds identity revisions, Human override markers, capability editor attribution and an append-only
 lifecycle log. It also added reserved name aliases for a rename that has since been removed: a later migration
-(`drop_launch_approval_and_name_aliases`) drops them and keeps only the names, retired. Lifecycle retention follows the operational-log retention setting; messages and task
+(`drop_launch_approval_and_name_aliases`) drops them and keeps only the names, retired. Migration 60
+(`drop_unused_configuration`) drops the identity revision and the override markers with identity editing; an
+`identity_edited` entry already in the lifecycle log stays as history. The `CONTROL identity_changed` notice an edit
+sent stays stored as written; while it is unread, a wait delivers it as a system message saying identity edits were
+removed, not as a control order. Lifecycle retention follows the operational-log retention setting; messages and task
 history remain. Server observations are distinguished from Human UI stop reports; heartbeat loss alone never proves
 that a native process ended.

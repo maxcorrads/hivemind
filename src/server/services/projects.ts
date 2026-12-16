@@ -179,7 +179,7 @@ export class ProjectService {
         this.db.prepare(
           `DELETE FROM attachments WHERE message_id IN (SELECT id FROM messages WHERE channel_id IN (${ph}))`,
         ).run(...channelIds);
-        for (const table of ["task_records", "threads", "reads", "channel_members", "messages"]) {
+        for (const table of ["task_records", "threads", "channel_members", "messages"]) {
           this.db.prepare(`DELETE FROM ${table} WHERE channel_id IN (${ph})`).run(...channelIds);
         }
         this.db.prepare(`DELETE FROM channels WHERE id IN (${ph})`).run(...channelIds);

@@ -373,14 +373,15 @@ test("body longer than BODY_MAX (20,000) is rejected", () => {
 
 test("compact wait control includes the full body and no action", async () => {
   const { hive, dir } = tempHive();
-  const human = hive.identity.getAgent("human");
+  const brain = hive.identity.join({ role: "brain" });
   const worker = hive.identity.join({ role: "worker", seniority: "mid" });
-  const revision = hive.management.overview(human, worker.agent.id).identityRevision;
-  hive.identity.editIdentity(human, worker.agent.id, { expectedRevision: revision, focus: "Settings page" });
+  // No control action is left to write (clear_context went in #473, identity edits in #475): a brain's control message.
+  const body = "CONTROL checkpoint: save a checkpoint of your task with task_event, then wait for the brain's next message.";
+  hive.messages.postMessage(brain.agent, { channel: hive.channels.openDm(brain.agent, worker.agent.name).id, body, kind: "control" });
   const mail = await hive.delivery.wait(worker.agent, 300, undefined, { compact: true });
   const control = mail.control[0] as { action?: string; body?: string };
   assert.equal(control.action, undefined);
-  assert.match(control.body ?? "", /^CONTROL identity_changed: .+whoami with orders=true/);
+  assert.equal(control.body, body);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -415,14 +416,14 @@ test("aborted wait keeps the agent online and does not consume mail", async () =
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("For you hides mentions after the channel is read", () => {
+test("For you hides mentions once they are read", () => {
   const { hive, dir } = tempHive();
   const human = hive.identity.getAgent("human");
   const brain = hive.identity.join({ role: "brain" });
   const msg = hive.messages.postMessage(brain.agent, { channel: "general", body: "need a goal @Human" });
   const open = hive.reads.mentionInbox(human, 30);
   assert.equal(open.messages.length, 1);
-  hive.reads.markRead(human, "general", msg.seq);
+  hive.reads.markMessagesRead(human, "general", [msg.seq]);
   const seen = hive.reads.mentionInbox(human, 30);
   assert.equal(seen.messages.length, 0);
   const again = hive.messages.postMessage(brain.agent, { channel: "general", body: "another ask @Human" });

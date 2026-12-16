@@ -209,7 +209,7 @@ test("a dropped connection shows a Reconnecting banner until the socket is back"
 
 const template: WorkerTemplate = { id: "tpl-codex", projectId: alpha.id, slug: "codex", revision: 2, createdAt: 1, updatedAt: 1,
   spec: { label: "Codex", description: "Backend tasks.", software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "",
-    environment: {}, secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
+    seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
 const metrics = (tasks: number): TemplateStatsMetrics => ({ tasks, accepted: tasks - 1, open: 1, closed: 0, reviewed: tasks - 1,
   reworked: 1, reworkShare: 1 / tasks, reviewRounds: 1.5, medianAcceptMs: 5_400_000,
   blocks: { total: 1, perTask: 1 / tasks, estimated: 1, byReason: { authorization: 0, permission: 0, environment: 1, decision: 0, other: 0 } } });

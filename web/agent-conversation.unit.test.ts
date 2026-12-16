@@ -65,16 +65,17 @@ test("the account homes of every place's scan go along", async () => {
   assert.deepEqual(both.asked.map(item => item.homes), [homes, homes]);
 });
 
-test("the catalog's account homes are each account's tree and shadow as stored, the defaults left out", () => {
+test("the catalog's account homes are each account's home as stored, once each, the defaults left out", () => {
   assert.deepEqual(accountHomes([
-    { driver: "claude", homePath: "", shadowPath: "" },
-    { driver: "claude", homePath: "~/accounts/claude", shadowPath: "~/accounts/claude-work" },
-    { driver: "claude", homePath: "~/accounts/claude", shadowPath: "" },
-    { driver: "codex", homePath: "", shadowPath: "/Volumes/Work/codex-shadow" },
-    { driver: "codex", homePath: "~/accounts/claude", shadowPath: "" },
+    { driver: "claude", homePath: "" },
+    { driver: "claude", homePath: "~/accounts/claude" },
+    { driver: "claude", homePath: "~/accounts/claude-work" },
+    { driver: "codex", homePath: "/Volumes/Work/codex" },
+    { driver: "codex", homePath: "~/accounts/claude" },
+    { driver: "codex", homePath: "/Volumes/Work/codex" },
   ]), [{ driver: "claude", path: "~/accounts/claude" }, { driver: "claude", path: "~/accounts/claude-work" },
-    { driver: "codex", path: "/Volumes/Work/codex-shadow" }, { driver: "codex", path: "~/accounts/claude" }]);
-  const many = Array.from({ length: 20 }, (_, i) => ({ driver: "codex" as const, homePath: `/a/${i}`, shadowPath: `/b/${i}` }));
+    { driver: "codex", path: "/Volumes/Work/codex" }, { driver: "codex", path: "~/accounts/claude" }]);
+  const many = Array.from({ length: 40 }, (_, i) => ({ driver: "codex" as const, homePath: `/a/${i}` }));
   assert.equal(accountHomes(many).length, 32, "no more than a scan takes");
 });
 

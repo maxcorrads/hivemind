@@ -21,21 +21,20 @@ const vectors = JSON.parse(readFileSync(new URL("./account-paths.vectors.json", 
   invalidPaths: Array<{ path: string; problem: string }>;
   validCommands: string[];
   invalidCommands: Array<{ command: string; problem: string }>;
-  environments: Array<{ account: Pick<LaunchAccount, "driver" | "homePath" | "shadowPath">; environment: Array<{ name: string; value: string }> }>;
+  environments: Array<{ account: Pick<LaunchAccount, "driver" | "homePath">; environment: Array<{ name: string; value: string }> }>;
 };
 
 // The conflict rule HivemindKit's LaunchAccount checks too (macos/Tests/HivemindKitTests/LaunchAccountTests.swift).
 const conflictVectors = JSON.parse(readFileSync(new URL("./account-environment.vectors.json", import.meta.url), "utf8")) as {
   cases: Array<{
-    account: Pick<LaunchAccount, "driver" | "label" | "homePath" | "shadowPath">;
+    account: Pick<LaunchAccount, "driver" | "label" | "homePath">;
     environment: Record<string, string>;
-    secretNames: string[];
     message: string | null;
   }>;
 };
 
-const launchAccount = (driver: AccountDriver, homePath = "", shadowPath = "", label = "Work"): LaunchAccount =>
-  ({ id: "00000000-0000-4000-8000-000000000001", driver, label, homePath, shadowPath });
+const launchAccount = (driver: AccountDriver, homePath = "", label = "Work"): LaunchAccount =>
+  ({ id: "00000000-0000-4000-8000-000000000001", driver, label, homePath });
 
 const snapshot = (overrides: Partial<UsageSnapshot> = {}): Record<string, unknown> => ({
   accountId: "00000000-0000-4000-8000-000000000001", capturedAt: 1791802000000, source: "claude", plan: "subscription",
@@ -49,7 +48,7 @@ test("the constants are the ones every later phase names", () => {
   assert.deepEqual(ACCOUNT_POLICIES, ["sequential", "balanced"]);
   assert.deepEqual(ACCOUNT_ENV, { codex: "CODEX_HOME", claude: "CLAUDE_CONFIG_DIR" });
   assert.deepEqual(ACCOUNT_ERRORS, { exhausted: "accounts_exhausted", pinned: "account_pinned", unknown: "account_unknown",
-    conflict: "account_env_conflict", driverMismatch: "account_driver_mismatch" });
+    driverMismatch: "account_driver_mismatch" });
   assert.equal(USAGE_STALE_MS, 600_000);
   for (const driver of ACCOUNT_DRIVERS) assert.ok((ACCOUNT_CONTROLLED_ENV[driver] as readonly string[]).includes(ACCOUNT_ENV[driver]), driver);
 });
@@ -59,16 +58,14 @@ test("paths, limits and controlled names follow the vectors the app shares", () 
   assert.deepEqual(vectors.controlledEnv, ACCOUNT_CONTROLLED_ENV);
   for (const valid of vectors.validPaths) {
     assert.equal(accountPathProblem(valid), null, JSON.stringify(valid));
-    assert.ok(accountSpecSchema.safeParse({ driver: "codex", label: "A", homePath: valid, shadowPath: "" }).success, JSON.stringify(valid));
+    assert.ok(accountSpecSchema.safeParse({ driver: "codex", label: "A", homePath: valid }).success, JSON.stringify(valid));
   }
   for (const { path: invalid, problem } of vectors.invalidPaths) {
     assert.equal(accountPathProblem(invalid), problem, JSON.stringify(invalid));
-    for (const field of ["homePath", "shadowPath"] as const) {
-      const parsed = accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: "", shadowPath: "", [field]: invalid });
-      assert.ok(!parsed.success, `${field} ${JSON.stringify(invalid)}`);
-      assert.equal(parsed.error.issues[0]!.message, problem);
-      assert.deepEqual(parsed.error.issues[0]!.path, [field]);
-    }
+    const parsed = accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: invalid });
+    assert.ok(!parsed.success, JSON.stringify(invalid));
+    assert.equal(parsed.error.issues[0]!.message, problem);
+    assert.deepEqual(parsed.error.issues[0]!.path, ["homePath"]);
   }
   // Not representable in the shared JSON (Swift strings have no lone surrogates).
   assert.equal(accountPathProblem("/a\ud800"), "a path cannot hold control characters");
@@ -78,13 +75,13 @@ test("a command follows the vectors the app shares: one plain word, or a path of
   assert.ok(vectors.validCommands.length >= 12 && vectors.invalidCommands.length >= 30);
   for (const valid of vectors.validCommands) {
     assert.equal(accountCommandProblem(valid), null, JSON.stringify(valid));
-    assert.ok(accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: "", shadowPath: "", command: valid }).success, JSON.stringify(valid));
+    assert.ok(accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: "", command: valid }).success, JSON.stringify(valid));
   }
   for (const { command, problem } of vectors.invalidCommands) {
     assert.equal(accountCommandProblem(command), problem, JSON.stringify(command));
     // The catalog trims a command before it checks it, so spaces around a good one are not a problem there.
     if (command.trim() !== command) continue;
-    const parsed = accountSpecSchema.safeParse({ driver: "codex", label: "A", homePath: "", shadowPath: "", command });
+    const parsed = accountSpecSchema.safeParse({ driver: "codex", label: "A", homePath: "", command });
     assert.ok(!parsed.success, JSON.stringify(command));
     assert.deepEqual(parsed.error.issues.map(issue => [issue.path, issue.message]), [[["command"], problem]]);
   }
@@ -103,18 +100,17 @@ test("an account runs the command it names, else its driver's own", () => {
   assert.equal(accountCommand({ driver: "claude", command: "claude-work" }), "claude-work");
 });
 
-test("a conversation's CLI home is reached by the account whose folder it is and by the shadows on it", () => {
-  const make = (id: string, driver: AccountDriver, homePath: string, shadowPath: string): AgentAccount => ({ id, driver, label: id,
-    homePath, shadowPath, command: driver, order: 0, revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 });
+test("a conversation's CLI home is reached by the accounts whose folder it is", () => {
+  const make = (id: string, driver: AccountDriver, homePath: string): AgentAccount => ({ id, driver, label: id,
+    homePath, command: driver, order: 0, revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 });
   const accounts = [
-    make("default", "claude", "", ""), make("personal", "claude", "", "~/.claude-personal"), make("work", "claude", "~/.claude-work", ""),
-    make("work-2", "claude", "~/.claude-work", "~/.claude-work-2"), make("absolute", "claude", "/Users/me/.claude-abs", ""),
-    make("codex", "codex", "", ""),
+    make("default", "claude", ""), make("explicit", "claude", "~/.claude"), make("work", "claude", "~/.claude-work"),
+    make("personal", "claude", "~/.claude-personal"), make("absolute", "claude", "/Users/me/.claude-abs"), make("codex", "codex", ""),
   ];
   const ids = (driver: AccountDriver, home: string) => accountsForConversationHome(accounts, driver, home).map(account => account.id);
-  assert.deepEqual(ids("claude", "~/.claude"), ["default", "personal"], "the default home and the shadow that shares it");
-  assert.deepEqual(ids("claude", "~/.claude-work"), ["work", "work-2"]);
-  assert.deepEqual(ids("claude", "~/.claude-personal"), ["personal"], "a shadow's own folder");
+  assert.deepEqual(ids("claude", "~/.claude"), ["default", "explicit"], "the default home, empty or written out");
+  assert.deepEqual(ids("claude", "~/.claude-work"), ["work"]);
+  assert.deepEqual(ids("claude", "~/.claude-personal"), ["personal"]);
   assert.deepEqual(ids("claude", "~/.claude-abs"), [], "a path stored from / is not compared");
   assert.deepEqual(ids("claude", "~/.claude2"), []);
   assert.deepEqual(ids("codex", "~/.codex"), ["codex"], "only the driver's own accounts");
@@ -130,79 +126,69 @@ test("a path is at most 1024 UTF-8 bytes", () => {
   assert.equal(accountPathProblem("/" + "é".repeat(512)), "a path is at most 1024 bytes", "bytes, not characters");
 });
 
-test("a spec is strict, trims its label and keeps a shadow off the shared tree", () => {
-  const spec = { driver: "codex", label: "  Codex work  ", homePath: "", shadowPath: "~/.codex_personal" };
+test("a spec is strict and trims its label", () => {
+  const spec = { driver: "codex", label: "  Codex work  ", homePath: "~/.codex_personal" };
   assert.deepEqual(accountSpecSchema.parse(spec), { ...spec, label: "Codex work" });
   assert.ok(accountSpecSchema.safeParse({ ...spec, label: "x".repeat(80) }).success);
   for (const bad of [
     { ...spec, label: "x".repeat(81) }, { ...spec, label: "   " }, { ...spec, driver: "cursor" }, { ...spec, executable: "codex" },
-    { ...spec, id: "x" }, { driver: "codex", label: "A", homePath: "" }, { ...spec, homePath: null }, { ...spec, command: null },
-    { ...spec, command: "codex work" },
+    { ...spec, id: "x" }, { driver: "codex", label: "A" }, { ...spec, homePath: null }, { ...spec, command: null },
+    { ...spec, command: "codex work" }, { ...spec, shadowPath: "" }, { ...spec, shadowPath: "~/.codex_shadow" },
   ]) assert.ok(!accountSpecSchema.safeParse(bad).success, JSON.stringify(bad));
   // The command is optional and trimmed; "" is the driver's own.
   assert.equal(accountSpecSchema.parse(spec).command, undefined);
   assert.equal(accountSpecSchema.parse({ ...spec, command: "" }).command, "");
   assert.equal(accountSpecSchema.parse({ ...spec, command: "  codex-work " }).command, "codex-work");
-  for (const [driver, homePath, shadowPath] of [
-    ["codex", "", "~/.codex"], ["claude", "", "~/.claude"], ["codex", "~/.c", "~/.c"], ["claude", "/x/y", "/x/y"], ["claude", "/café", "/café"],
-  ]) {
-    const parsed = accountSpecSchema.safeParse({ driver, label: "A", homePath, shadowPath });
-    assert.ok(!parsed.success, `${driver} ${shadowPath}`);
-    assert.deepEqual(parsed.error.issues.map(issue => [issue.path, issue.message]), [[["shadowPath"], "a shadow is its own directory, not the shared tree"]]);
-  }
-  // A primary may name the default tree; only a shadow cannot be it.
-  assert.ok(accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: "~/.claude", shadowPath: "" }).success);
-  assert.ok(accountSpecSchema.safeParse({ driver: "codex", label: "A", homePath: "~/.codex", shadowPath: "~/.claude" }).success);
+  // An account may name the default tree.
+  assert.ok(accountSpecSchema.safeParse({ driver: "claude", label: "A", homePath: "~/.claude" }).success);
 });
 
-test("a launch carries the account's paths, its command when it names one, and nothing of the catalog", () => {
+test("a launch carries the account's path, its command when it names one, and nothing of the catalog", () => {
   const account: AgentAccount = {
-    id: "a1", driver: "claude", command: "claude", label: "Claude work", homePath: "", shadowPath: "~/.claude-work", order: 2,
+    id: "a1", driver: "claude", command: "claude", label: "Claude work", homePath: "~/.claude-work", order: 2,
     revision: 3, lastSelectedAt: null, createdAt: 1, updatedAt: 2,
   };
-  const carried = { id: "a1", driver: "claude", label: "Claude work", homePath: "", shadowPath: "~/.claude-work" };
+  const carried = { id: "a1", driver: "claude", label: "Claude work", homePath: "~/.claude-work" };
   assert.deepEqual(toLaunchAccount(account), carried, "the driver's own command is not carried: the launch is as before the field");
   assert.deepEqual(toLaunchAccount({ ...account, command: "claude-work" }), { ...carried, command: "claude-work" });
 });
 
 test("the variables follow the vectors the app shares, values unexpanded", () => {
-  assert.ok(vectors.environments.length >= 8);
+  assert.ok(vectors.environments.length >= 6);
   for (const { account, environment } of vectors.environments) {
     assert.deepEqual(accountEnvironment({ ...launchAccount(account.driver), ...account }), environment, JSON.stringify(account));
   }
 });
 
-test("an account manages its driver's variables, in the environment or the secrets, without case", () => {
-  const codex = launchAccount("codex", "", "", "Codex work");
-  const claude = launchAccount("claude", "~/.claude-work", "", "Claude work");
+test("an account manages its driver's variables in a launch's environment, without case", () => {
+  const codex = launchAccount("codex", "", "Codex work");
+  const claude = launchAccount("claude", "~/.claude-work", "Claude work");
   for (const name of ACCOUNT_CONTROLLED_ENV.codex) {
-    assert.equal(accountEnvironmentConflict({ [name]: "x" }, [], codex), `${name} is managed by the account Codex work; remove it.`);
-    assert.equal(accountEnvironmentConflict({}, [name], codex), `${name} is managed by the account Codex work; remove it.`);
-    assert.equal(accountEnvironmentConflict({ [name]: "x" }, [name], claude), null, "another driver's name");
+    assert.equal(accountEnvironmentConflict({ [name]: "x" }, codex), `${name} is managed by the account Codex work; remove it.`);
+    assert.equal(accountEnvironmentConflict({ [name]: "x" }, claude), null, "another driver's name");
   }
   for (const name of ACCOUNT_CONTROLLED_ENV.claude) {
-    assert.equal(accountEnvironmentConflict({ A: "1", [name]: "x" }, ["GITHUB_TOKEN"], claude), `${name} is managed by the account Claude work; remove it.`);
-    assert.equal(accountEnvironmentConflict({}, ["B", name], claude), `${name} is managed by the account Claude work; remove it.`);
+    assert.equal(accountEnvironmentConflict({ A: "1", [name]: "x" }, claude), `${name} is managed by the account Claude work; remove it.`);
   }
-  assert.equal(accountEnvironmentConflict({ codex_home: "x" }, [], codex), "codex_home is managed by the account Codex work; remove it.");
-  assert.equal(accountEnvironmentConflict({}, ["Anthropic_Api_Key"], claude), "Anthropic_Api_Key is managed by the account Claude work; remove it.");
-  assert.equal(accountEnvironmentConflict({ CODEX_HOME: "x" }, ["CODEX_API_KEY"], codex), "CODEX_HOME is managed by the account Codex work; remove it.",
-    "the environment is named first");
-  assert.equal(accountEnvironmentConflict({ CODEX_HOME: "secret-value" }, [], null), null, "no account manages nothing");
-  assert.equal(accountEnvironmentConflict({ CODEX_HOMES: "x", MY_CODEX_HOME: "x", HOME_DIR: "x" }, ["CLAUDE_API_KEY"], codex), null);
-  assert.ok(!accountEnvironmentConflict({ CODEX_HOME: "V4LUE_MARKER" }, [], codex)!.includes("V4LUE_MARKER"), "never a value");
+  assert.equal(accountEnvironmentConflict({ codex_home: "x" }, codex), "codex_home is managed by the account Codex work; remove it.");
+  assert.equal(accountEnvironmentConflict({ Anthropic_Api_Key: "x" }, claude), "Anthropic_Api_Key is managed by the account Claude work; remove it.");
+  assert.equal(accountEnvironmentConflict({ CODEX_HOME: "x", CODEX_API_KEY: "x" }, codex), "CODEX_HOME is managed by the account Codex work; remove it.",
+    "the first in the environment's order is named");
+  assert.equal(accountEnvironmentConflict({ CODEX_HOME: "secret-value" }, null), null, "no account manages nothing");
+  assert.equal(accountEnvironmentConflict({ CODEX_HOMES: "x", MY_CODEX_HOME: "x", HOME_DIR: "x", CLAUDE_API_KEY: "x" }, codex), null);
+  assert.ok(!accountEnvironmentConflict({ CODEX_HOME: "V4LUE_MARKER" }, codex)!.includes("V4LUE_MARKER"), "never a value");
 });
 
 test("the conflicts follow the vectors the app shares, every controlled name among them", () => {
   assert.ok(conflictVectors.cases.length >= 20);
   for (const driver of ACCOUNT_DRIVERS) {
     for (const name of ACCOUNT_CONTROLLED_ENV[driver]) {
-      assert.ok(conflictVectors.cases.some(item => item.account.driver === driver && (name in item.environment || item.secretNames.includes(name))), name);
+      assert.ok(conflictVectors.cases.some(item => item.account.driver === driver && name in item.environment), name);
     }
   }
-  for (const { account, environment, secretNames, message } of conflictVectors.cases) {
-    const launch = launchAccount(account.driver, account.homePath, account.shadowPath, account.label);
-    assert.equal(accountEnvironmentConflict(environment, secretNames, launch), message, JSON.stringify({ account, environment, secretNames }));
+  for (const { account, environment, message } of conflictVectors.cases) {
+    const launch = launchAccount(account.driver, account.homePath, account.label);
+    assert.equal(accountEnvironmentConflict(environment, launch), message, JSON.stringify({ account, environment }));
   }
 });
 
@@ -227,40 +213,34 @@ test("only exactly codex or claude takes an account; an alias of a driver with a
 });
 
 test("the login commands set the account's variables and never HOME", () => {
-  const cases: Array<[Pick<LaunchAccount, "driver" | "homePath" | "shadowPath" | "command">, string]> = [
-    [{ driver: "codex", homePath: "", shadowPath: "" }, "codex login"],
+  const cases: Array<[Pick<LaunchAccount, "driver" | "homePath" | "command">, string]> = [
+    [{ driver: "codex", homePath: "" }, "codex login"],
     // An account's own command logs in too; the driver's name or "" is the driver's own.
-    [{ driver: "codex", homePath: "", shadowPath: "", command: "" }, "codex login"],
-    [{ driver: "codex", homePath: "", shadowPath: "", command: "codex" }, "codex login"],
-    [{ driver: "codex", homePath: "", shadowPath: "", command: "codex-work" }, "codex-work login"],
-    [{ driver: "codex", homePath: "~/.codex-work", shadowPath: "", command: "/opt/tools/codex-work" }, "CODEX_HOME=~/.codex-work /opt/tools/codex-work login"],
-    [{ driver: "codex", homePath: "", shadowPath: "~/.codex_personal", command: "codex2" },
-      "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex2 -c cli_auth_credentials_store=file login"],
-    [{ driver: "claude", homePath: "", shadowPath: "", command: "claude-work" }, "claude-work auth login"],
-    [{ driver: "claude", homePath: "", shadowPath: "~/.claude-personal", command: "claude-work" },
+    [{ driver: "codex", homePath: "", command: "" }, "codex login"],
+    [{ driver: "codex", homePath: "", command: "codex" }, "codex login"],
+    [{ driver: "codex", homePath: "", command: "codex-work" }, "codex-work login"],
+    [{ driver: "codex", homePath: "~/.codex-work", command: "/opt/tools/codex-work" }, "CODEX_HOME=~/.codex-work /opt/tools/codex-work login"],
+    [{ driver: "claude", homePath: "", command: "claude-work" }, "claude-work auth login"],
+    [{ driver: "claude", homePath: "~/.claude-personal", command: "claude-work" },
       "mkdir -p ~/.claude-personal && CLAUDE_CONFIG_DIR=~/.claude-personal claude-work auth login"],
-    [{ driver: "codex", homePath: "~/.codex-work", shadowPath: "" }, "CODEX_HOME=~/.codex-work codex login"],
-    [{ driver: "codex", homePath: "", shadowPath: "~/.codex_personal" },
-      "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex -c cli_auth_credentials_store=file login"],
-    [{ driver: "codex", homePath: "/Users/test/shared codex", shadowPath: "~/codex work" },
-      "mkdir -p ~/'codex work' && CODEX_HOME=~/'codex work' CODEX_SQLITE_HOME='/Users/test/shared codex' codex -c cli_auth_credentials_store=file login"],
-    [{ driver: "claude", homePath: "", shadowPath: "" }, "claude auth login"],
-    [{ driver: "claude", homePath: "~/.claude-work", shadowPath: "" }, "mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude auth login"],
-    [{ driver: "claude", homePath: "~/.claude-shared", shadowPath: "~/.claude-personal" },
-      "mkdir -p ~/.claude-personal && CLAUDE_CONFIG_DIR=~/.claude-personal claude auth login"],
-    [{ driver: "claude", homePath: "", shadowPath: "~/it's $HOME" }, `mkdir -p ~/'it'\\''s $HOME' && CLAUDE_CONFIG_DIR=~/'it'\\''s $HOME' claude auth login`],
+    [{ driver: "codex", homePath: "~/.codex-work" }, "CODEX_HOME=~/.codex-work codex login"],
+    [{ driver: "codex", homePath: "~/codex work" }, "CODEX_HOME=~/'codex work' codex login"],
+    [{ driver: "codex", homePath: "/Users/test/shared codex" }, "CODEX_HOME='/Users/test/shared codex' codex login"],
+    [{ driver: "claude", homePath: "" }, "claude auth login"],
+    [{ driver: "claude", homePath: "~/.claude-work" }, "mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude auth login"],
+    [{ driver: "claude", homePath: "~/it's $HOME" }, `mkdir -p ~/'it'\\''s $HOME' && CLAUDE_CONFIG_DIR=~/'it'\\''s $HOME' claude auth login`],
   ];
   for (const [spec, command] of cases) {
     assert.equal(accountLoginCommand(spec), command);
     assert.doesNotMatch(command, /(^|[\s;&|])HOME=/, command);
   }
   for (const bad of ["~/a/", "relative", "/a/../b", "/a\nrm -rf ~"]) {
-    assert.throws(() => accountLoginCommand({ driver: "claude", homePath: "", shadowPath: bad }), /not valid/);
-    assert.throws(() => accountLoginCommand({ driver: "codex", homePath: bad, shadowPath: "" }), /not valid/);
+    assert.throws(() => accountLoginCommand({ driver: "claude", homePath: bad }), /not valid/);
+    assert.throws(() => accountLoginCommand({ driver: "codex", homePath: bad }), /not valid/);
   }
   // A command that is not one plain word never reaches the text Human pastes into a shell.
   for (const { command } of vectors.invalidCommands) {
-    assert.throws(() => accountLoginCommand({ driver: "claude", homePath: "", shadowPath: "", command }), /Account command is not valid/, JSON.stringify(command));
+    assert.throws(() => accountLoginCommand({ driver: "claude", homePath: "", command }), /Account command is not valid/, JSON.stringify(command));
   }
 });
 
@@ -281,18 +261,18 @@ test("a pasted login command exports exactly the paths the broker will, ~/ expan
     }
     const awkward = "~/it's \"quoted\" $HOME `id` 日本";
     const absolute = path.join(dir, "abs dir", "claude work");
-    const specs: Array<Pick<LaunchAccount, "driver" | "homePath" | "shadowPath" | "command">> = [
-      { driver: "codex", homePath: "", shadowPath: "~/.codex_personal" },
+    const specs: Array<Pick<LaunchAccount, "driver" | "homePath" | "command">> = [
+      { driver: "codex", homePath: "~/.codex_personal" },
       // An account's own command: a wrapper on the PATH and, where the temp folder's name allows it, one named by its path.
-      { driver: "codex", homePath: "", shadowPath: "~/.codex_wrapped", command: "codex-work" },
-      { driver: "claude", homePath: "~/.claude-wrapped", shadowPath: "",
+      { driver: "codex", homePath: "~/.codex_wrapped", command: "codex-work" },
+      { driver: "claude", homePath: "~/.claude-wrapped",
         command: accountCommandProblem(path.join(bin, "claude-work")) ? "claude-work" : path.join(bin, "claude-work") },
-      { driver: "codex", homePath: "~/shared codex", shadowPath: awkward },
-      { driver: "codex", homePath: "~/.codex-work", shadowPath: "" },
-      { driver: "codex", homePath: "", shadowPath: "" },
-      { driver: "claude", homePath: "", shadowPath: "~/.claude-personal" },
-      { driver: "claude", homePath: absolute, shadowPath: "" },
-      { driver: "claude", homePath: "", shadowPath: "" },
+      { driver: "codex", homePath: awkward },
+      { driver: "codex", homePath: "~/.codex-work" },
+      { driver: "codex", homePath: "" },
+      { driver: "claude", homePath: "~/.claude-personal" },
+      { driver: "claude", homePath: absolute },
+      { driver: "claude", homePath: "" },
     ];
     const expand = (value: string) => value.startsWith("~/") ? home + value.slice(1) : value;
     for (const shell of process.platform === "darwin" ? ["zsh", "/bin/bash", "/bin/sh"] : ["/bin/bash", "/bin/sh"]) {
@@ -305,9 +285,8 @@ test("a pasted login command exports exactly the paths the broker will, ~/ expan
         const seen = JSON.parse(result.stdout) as { argv: string[]; env: Record<string, string> };
         const expected = Object.fromEntries(accountEnvironment({ ...launchAccount(spec.driver), ...spec }).map(({ name, value }) => [name, expand(value)]));
         assert.deepEqual(seen.env, { HOME: home, ...expected }, `${shell} ${command}`);
-        assert.deepEqual(seen.argv, spec.driver === "claude" ? ["auth", "login"]
-          : spec.shadowPath ? ["-c", "cli_auth_credentials_store=file", "login"] : ["login"], `${shell} ${command}`);
-        const created = spec.shadowPath || (spec.driver === "claude" ? spec.homePath : "");
+        assert.deepEqual(seen.argv, spec.driver === "claude" ? ["auth", "login"] : ["login"], `${shell} ${command}`);
+        const created = spec.driver === "claude" ? spec.homePath : "";
         if (created) assert.ok(existsSync(expand(created)), `${shell} made ${created}`);
       }
     }

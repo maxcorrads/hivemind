@@ -7,7 +7,7 @@ const NOW = 1_791_900_000_000;
 const HOUR = 3_600_000;
 
 const account = (order: number, overrides: Partial<AgentAccount> = {}): AgentAccount => ({
-  id: `acc-${order + 1}`, driver: "codex", command: "codex", label: `Codex ${order + 1}`, homePath: "", shadowPath: "",
+  id: `acc-${order + 1}`, driver: "codex", command: "codex", label: `Codex ${order + 1}`, homePath: "",
   order, revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1, ...overrides,
 });
 

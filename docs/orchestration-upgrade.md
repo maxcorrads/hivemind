@@ -53,7 +53,7 @@ no server holds the home: with an older server still running, it stops with an e
    agent MCP clients so none reconnect during the upgrade.
 2. Back up the **complete stopped `~/.hivemind` home**, including database/WAL/SHM, files, configuration and
    `launcher-queue.key` if present. Preserve the native `launcher-journal` directory alongside the matching backup
-   when it exists. Preserve the existing Keychain; template secrets are not in the Node database.
+   when it exists.
 3. Install the reviewed merged build and matching Mac apps using the normal release procedure.
 4. Start Hivemind Server.app once. Check migration/startup results before opening new launch requests.
 5. Restart **every agent's MCP client**, then resume the intended identities. New tools, standing orders and role
@@ -66,7 +66,7 @@ mix a database with WAL/SHM files or encryption keys from another snapshot.
 
 These checks require the installed native apps and real hosts; unit/browser fixtures cannot prove them.
 
-- Define a project template with a Keychain secret and a low concurrent cap. Request a worker from a brain: Hivemind
+- Define a project template with a low concurrent cap. Request a worker from a brain: Hivemind
   Server.app starts it without asking.
 - Repeat the same request ID: one identity/task/launch remains. Test the cap, launch failure, expiry and explicit cleanup
   retry. Restart Server.app around a pending command and verify no duplicate process is launched. Never log secret values.
@@ -94,5 +94,5 @@ These checks require the installed native apps and real hosts; unit/browser fixt
 
 Each continuation PR records its exact tested commit and full local check counts. Hosted CI runs Node22/24, coverage,
 Chromium fixtures and macOS builds; CodeQL runs separately. Native Swift unit tests use fakes. Local browser tests
-use mocked APIs with no production proxy. These checks do not prove installed-app notifications, Keychain/broker
+use mocked APIs with no production proxy. These checks do not prove installed-app notifications, broker
 integration, actual model-host behavior or production migration execution; use the manual list above after upgrading.

@@ -25,7 +25,7 @@ public struct ConversationScan: Equatable, Sendable {
   }
 
   /// The command's stdin, here or on a host: `{"agents": [{id, name, worktree}], "homes": [{driver, path}],
-  /// "accounts": [{id, driver, homePath, shadowPath}], "since": ms}`, a missing worktree written as null and no `homes`,
+  /// "accounts": [{id, driver, homePath}], "since": ms}`, a missing worktree written as null and no `homes`,
   /// `accounts` or `since` key when there is none (as before account homes).
   public static func input(_ agents: [ConversationAgent], homes: [ConversationHome] = [], accounts: [ConversationAccount] = [],
                            since: Int64? = nil) -> Data {

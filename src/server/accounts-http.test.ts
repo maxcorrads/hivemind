@@ -13,7 +13,7 @@ import { accountExhausted } from "../shared/account-selection.ts";
 // Agent accounts (phase 1, #321): Human-only catalog over HTTP. In-process only: no server or socket is started.
 
 const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({
-  driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "", ...patch,
+  driver: "codex", label: "Codex work", homePath: "~/.codex-work", ...patch,
 });
 
 function fixture(t: TestContext) {
@@ -41,7 +41,7 @@ test("Human lists, adds, edits, reorders, sets the policy and removes accounts o
   assert.equal(work.status, 201);
   assert.equal(work.json.order, 0);
   assert.equal(work.json.command, "codex");
-  const personal = await call("POST", "/api/ui/accounts", spec({ label: "Codex personal", homePath: "", shadowPath: "~/.codex-personal" }));
+  const personal = await call("POST", "/api/ui/accounts", spec({ label: "Codex personal", homePath: "~/.codex-personal" }));
   assert.equal(personal.status, 201);
   const claude = await call("POST", "/api/ui/accounts", spec({ driver: "claude", label: "Claude work", homePath: "~/.claude-work" }));
   assert.equal(claude.json.command, "claude");
@@ -80,18 +80,12 @@ test("409, 400 and the pinned refusal come through with the field or code, never
   const dupLabel = await call("POST", url, spec({ homePath: "~/.codex-other" }));
   assert.equal(dupLabel.status, 409);
   assert.match(dupLabel.json.error, /label/);
-  const secondPrimary = await call("POST", url, spec({ label: "Codex again" }));
-  assert.equal(secondPrimary.status, 409);
-  assert.match(secondPrimary.json.error, /primary/);
-
-  const shadow = await call("POST", url, spec({ label: "Shadow one", homePath: "", shadowPath: "~/.codex-shadow" }));
-  assert.equal(shadow.status, 201);
-  const dupShadow = await call("POST", url, spec({ label: "Shadow two", homePath: "", shadowPath: "~/.codex-shadow" }));
-  assert.equal(dupShadow.status, 409);
-  assert.match(dupShadow.json.error, /shadowPath/);
-  const sameTree = await call("POST", url, spec({ label: "Same tree", shadowPath: "~/.codex-work" }));
-  assert.equal(sameTree.status, 400);
-  assert.match(sameTree.json.error, /shadowPath: a shadow is its own directory/);
+  const sameHome = await call("POST", url, spec({ label: "Codex again" }));
+  assert.equal(sameHome.status, 409);
+  assert.match(sameHome.json.error, /homePath/);
+  const shadow = await call("POST", url, { ...spec({ label: "Shadow" }), shadowPath: "~/.codex-shadow" });
+  assert.equal(shadow.status, 400, "a shadow path is no longer a field");
+  assert.equal((await call("POST", url, spec({ label: "Codex other", homePath: "~/.codex-other" }))).status, 201);
   const relative = await call("POST", url, spec({ label: "Relative", homePath: "relative-secret-path" }));
   assert.equal(relative.status, 400);
   assert.match(relative.json.error, /homePath: a path starts with/);
@@ -170,9 +164,9 @@ test("an account's command is added, edited and listed over HTTP, and a bad one 
 test("the ninth account in one driver is refused with 429", async t => {
   const { call } = fixture(t);
   for (let i = 0; i < ACCOUNT_LIMITS.perDriver; i++) {
-    assert.equal((await call("POST", "/api/ui/accounts", spec({ label: `Codex ${i}`, homePath: "", shadowPath: `~/.codex-${i}` }))).status, 201);
+    assert.equal((await call("POST", "/api/ui/accounts", spec({ label: `Codex ${i}`, homePath: `~/.codex-${i}` }))).status, 201);
   }
-  const overflow = await call("POST", "/api/ui/accounts", spec({ label: "Ninth", homePath: "", shadowPath: "~/.codex-ninth" }));
+  const overflow = await call("POST", "/api/ui/accounts", spec({ label: "Ninth", homePath: "~/.codex-ninth" }));
   assert.equal(overflow.status, 429);
   assert.match(overflow.json.error, /at most 8/);
 });
@@ -202,7 +196,7 @@ test("resolve answers the account a launch uses: policy, pin, exhaustion and rec
   assert.deepEqual((await resolve({ driver: "codex" })).json, { selection: { kind: "none" } });
 
   const work = await call("POST", "/api/ui/accounts", spec());
-  const personal = await call("POST", "/api/ui/accounts", spec({ label: "Codex personal", homePath: "", shadowPath: "~/.codex-personal" }));
+  const personal = await call("POST", "/api/ui/accounts", spec({ label: "Codex personal", homePath: "~/.codex-personal" }));
   const sequential = await resolve({ driver: "codex" });
   assert.equal(sequential.status, 200);
   assert.deepEqual(sequential.json, { selection: { kind: "account", account: work.json, reason: "sequential", stale: true, warning: null } });
@@ -250,7 +244,7 @@ test("the policy and the exhausted set agree on stored snapshots: used up is ski
     .filter(account => accountExhausted(hive.accountUsage.map().get(account.id), Date.now()).exhausted).map(account => account.label);
   const work = (await call("POST", "/api/ui/accounts", spec())).json as AgentAccount;
   const personal = (await call("POST", "/api/ui/accounts",
-    spec({ label: "Codex personal", homePath: "", shadowPath: "~/.codex-personal" }))).json as AgentAccount;
+    spec({ label: "Codex personal", homePath: "~/.codex-personal" }))).json as AgentAccount;
   const now = Date.now();
 
   // No snapshot yet: nothing is used up, sequential takes the first account, and the pick is stale ("usage unknown").

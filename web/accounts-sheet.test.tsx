@@ -17,7 +17,7 @@ Object.assign(globalThis, { window, document: window.document, HTMLElement: wind
 const { createRoot } = await import("react-dom/client");
 after(() => window.happyDOM.close());
 
-const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Codex work", homePath: "", shadowPath: "", ...patch });
+const spec = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Codex work", homePath: "", ...patch });
 
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "accounts-sheet-ui-"));
@@ -86,10 +86,10 @@ test("Human lists, adds, edits, reorders, changes the policy and removes account
 
   await f.click("Add account", f.section("Codex"));
   await f.type("Label", "Codex personal");
-  await f.type("Shadow path", "~/.codex_personal");
+  await f.type("Home path", "~/.codex_personal");
   await f.submit();
   assert.deepEqual(f.changes.splice(0), [["POST", "/api/ui/accounts",
-    { driver: "codex", label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal", command: "" }]]);
+    { driver: "codex", label: "Codex personal", homePath: "~/.codex_personal", command: "" }]]);
   assert.deepEqual(f.labels("codex"), ["Codex work", "Codex home", "Codex personal"]);
   assert.match(f.section("Codex").textContent!, /Codex personal/);
   const personal = f.hive.accounts.list().accounts.find(item => item.label === "Codex personal")!;
@@ -98,7 +98,7 @@ test("Human lists, adds, edits, reorders, changes the policy and removes account
   await f.type("Label", "Codex team");
   await f.submit();
   assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${home.id}`,
-    { expectedRevision: 3, label: "Codex team", homePath: "~/.codex-home", shadowPath: "", command: "" }]]);
+    { expectedRevision: 3, label: "Codex team", homePath: "~/.codex-home", command: "" }]]);
   assert.equal(f.hive.accounts.get(home.id).revision, 4);
   assert.match(f.section("Codex").textContent!, /Codex team/);
 
@@ -158,9 +158,9 @@ test("the login command follows the paths typed, a bad path is refused inline, a
   await f.click("Add account", f.section("Codex"));
   // The command needs no label.
   assert.equal(f.host.querySelector(".launch-pre")!.textContent, "codex login");
-  await f.type("Shadow path", "~/.codex_personal");
-  assert.equal(f.host.querySelector(".launch-pre")!.textContent,
-    "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex -c cli_auth_credentials_store=file login");
+  await f.type("Home path", "~/.codex_personal");
+  assert.equal(f.host.querySelector(".launch-pre")!.textContent, "CODEX_HOME=~/.codex_personal codex login");
+  assert.equal(Array.from(f.host.querySelectorAll("label")).some(label => /Shadow/.test(label.textContent ?? "")), false, "no shadow path field");
   await f.click("Cancel");
 
   await f.click("Add account", f.section("Claude"));
@@ -221,7 +221,7 @@ test("an account's Command is checked as typed, saved, shown on its row and run 
   assert.equal(f.host.querySelector(".launch-pre")!.textContent, "mkdir -p ~/.claude-work && CLAUDE_CONFIG_DIR=~/.claude-work claude-work auth login");
   await f.submit();
   assert.deepEqual(f.changes.splice(0), [["POST", "/api/ui/accounts",
-    { driver: "claude", label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "claude-work" }]]);
+    { driver: "claude", label: "Claude work", homePath: "~/.claude-work", command: "claude-work" }]]);
   const work = f.hive.accounts.list().accounts.find(item => item.label === "Claude work")!;
   assert.equal(work.command, "claude-work");
   assert.match(row("Claude work").textContent!, /Command claude-work/);
@@ -233,7 +233,7 @@ test("an account's Command is checked as typed, saved, shown on its row and run 
   await f.type("Command", "/opt/tools/codex-work");
   await f.submit();
   assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${plain.id}`,
-    { expectedRevision: 1, label: "Codex work", homePath: "", shadowPath: "", command: "/opt/tools/codex-work" }]]);
+    { expectedRevision: 1, label: "Codex work", homePath: "", command: "/opt/tools/codex-work" }]]);
   assert.match(row("Codex work").textContent!, /Command \/opt\/tools\/codex-work/);
 
   // Emptied, the account runs its driver's own again.
@@ -242,7 +242,7 @@ test("an account's Command is checked as typed, saved, shown on its row and run 
   await f.type("Command", "");
   await f.submit();
   assert.deepEqual(f.changes.splice(0), [["PUT", `/api/ui/accounts/${work.id}`,
-    { expectedRevision: 1, label: "Claude work", homePath: "~/.claude-work", shadowPath: "", command: "" }]]);
+    { expectedRevision: 1, label: "Claude work", homePath: "~/.claude-work", command: "" }]]);
   assert.equal(f.hive.accounts.get(work.id).command, "claude");
   assert.doesNotMatch(row("Claude work").textContent!, /Command/);
 
@@ -266,7 +266,7 @@ test("an accounts event refreshes the open list", async t => {
 
 test("in a browser the sheet says Prepare needs the Mac app and offers no Prepare", async t => {
   const f = await fixture(t);
-  f.hive.accounts.create(f.human, spec({ shadowPath: "~/.codex_work" }));
+  f.hive.accounts.create(f.human, spec({ homePath: "~/.codex_work" }));
   await f.render();
   assert.match(f.host.textContent!, /Prepare needs the Mac app/);
   assert.equal(Array.from(f.host.querySelectorAll("button")).find(b => b.textContent?.includes("Prepare")), undefined);
@@ -280,7 +280,7 @@ test("in the app Prepare asks Hivemind Server for the row's account, shows its s
   const copied: string[] = [];
   Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copied.push(text); } } });
   const f = await fixture(t);
-  const work = f.hive.accounts.create(f.human, spec({ shadowPath: "~/.codex_work" }));
+  const work = f.hive.accounts.create(f.human, spec({ homePath: "~/.codex_work" }));
   const primary = f.hive.accounts.create(f.human, spec({ label: "Codex", homePath: "~/.codex-main" }));
   await f.render();
   assert.doesNotMatch(f.host.textContent!, /Prepare needs the Mac app/);
@@ -292,15 +292,15 @@ test("in the app Prepare asks Hivemind Server for the row's account, shows its s
     window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail }));
     await new Promise(resolve => setTimeout(resolve, 0));
   });
-  const login = "mkdir -p ~/.codex_work && CODEX_HOME=~/.codex_work CODEX_SQLITE_HOME=~/.codex codex -c cli_auth_credentials_store=file login";
+  const login = "CODEX_HOME=~/.codex_work codex login";
 
   await f.click("Prepare Codex work");
   const [first] = prepares();
   assert.deepEqual(first, { type: "account-prepare", id: first!.id,
-    account: { id: work.id, driver: "codex", label: "Codex work", homePath: "", shadowPath: "~/.codex_work" } });
+    account: { id: work.id, driver: "codex", label: "Codex work", homePath: "~/.codex_work" } });
   assert.equal(status("Codex work"), "Preparing…");
   assert.equal(row("Codex work").querySelector<HTMLButtonElement>('[aria-label="Prepare Codex work"]')!.disabled, true);
-  assert.equal(row("Codex work").querySelector(".launch-pre"), null, "no command before the shadow is ready");
+  assert.equal(row("Codex work").querySelector(".launch-pre"), null, "no command before Prepare answers");
   await answer({ type: "account-prepared", id: first!.id, ok: true, loggedIn: false });
   assert.equal(status("Codex work"), "Not logged in");
   assert.equal(prepares().length, 1, "with no host, Prepare is this Mac's only, as before hosts");
@@ -316,7 +316,7 @@ test("in the app Prepare asks Hivemind Server for the row's account, shows its s
   // What went wrong shows as the row's status, with its fix, and no command; a refused request too.
   const error = "`/Users/me/.codex-main` must be an existing folder, not a symlink.";
   await f.click("Prepare Codex");
-  assert.deepEqual(prepares()[2]!.account, { id: primary.id, driver: "codex", label: "Codex", homePath: "~/.codex-main", shadowPath: "" });
+  assert.deepEqual(prepares()[2]!.account, { id: primary.id, driver: "codex", label: "Codex", homePath: "~/.codex-main" });
   await answer({ type: "account-prepared", id: prepares()[2]!.id, ok: false, loggedIn: false, error });
   assert.equal(status("Codex"), error);
   assert.equal(row("Codex").querySelector(".launch-pre"), null);
@@ -325,22 +325,22 @@ test("in the app Prepare asks Hivemind Server for the row's account, shows its s
   await answer({ type: "terminal-error", id: prepares()[3]!.id, code: "unknown-type", message: "unknown message type \"account.prepare\"", stream: null });
   assert.equal(status("Codex"), "unknown message type \"account.prepare\"");
 
-  // A status is about the paths it ran with: a new shadow path hides it.
+  // A status is about the path it ran with: a new home path hides it.
   await f.click("Edit Codex work");
-  await f.type("Shadow path", "~/.codex_other");
+  await f.type("Home path", "~/.codex_other");
   await f.submit();
   assert.equal(status("Codex work"), null);
   assert.deepEqual(f.changes.map(change => change[0]), ["PUT"], "Prepare never goes to the server");
 
   // An account that names its command sends it with Prepare, and its login command runs it.
-  const wrapped = f.hive.accounts.create(f.human, spec({ label: "Codex wrapped", shadowPath: "~/.codex_wrapped", command: "codex-work" }));
+  const wrapped = f.hive.accounts.create(f.human, spec({ label: "Codex wrapped", homePath: "~/.codex_wrapped", command: "codex-work" }));
   await f.render(1);
   await f.click("Prepare Codex wrapped");
   const last = prepares().at(-1)!;
-  assert.deepEqual(last.account, { id: wrapped.id, driver: "codex", label: "Codex wrapped", homePath: "", shadowPath: "~/.codex_wrapped", command: "codex-work" });
+  assert.deepEqual(last.account, { id: wrapped.id, driver: "codex", label: "Codex wrapped", homePath: "~/.codex_wrapped", command: "codex-work" });
   await answer({ type: "account-prepared", id: last.id, ok: true, loggedIn: false });
   assert.equal(row("Codex wrapped").querySelector(".launch-pre")!.textContent,
-    "mkdir -p ~/.codex_wrapped && CODEX_HOME=~/.codex_wrapped CODEX_SQLITE_HOME=~/.codex codex-work -c cli_auth_credentials_store=file login");
+    "CODEX_HOME=~/.codex_wrapped codex-work login");
 });
 
 test("with hosts, Prepare runs on this Mac and each online host, and lists the homes there that still need a login", async t => {

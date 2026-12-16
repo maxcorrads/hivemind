@@ -88,11 +88,11 @@ test("post-baseline migrations are idempotent on the current schema", t => {
   applyMigrations(db);
   const before = { schema: schemaOf(db), rows: rowsOf(db) };
   // These wrote to tables that drop_jev, drop_unused_coordination or drop_project_bots removes (bot_capabilities
-  // created the bot access table), and brain_worker_orchestration and agent_management would add back the column and
-  // the table that drop_launch_approval_and_name_aliases removes: each runs once, before the drop, and cannot run on
-  // the current schema.
+  // created the bot access table), brain_worker_orchestration and agent_management would add back the column and
+  // the table that drop_launch_approval_and_name_aliases removes, and drop_project_bots clears the read cursors that
+  // drop_unused_configuration removes: each runs once, before the drop, and cannot run on the current schema.
   const once = ["jev_advisory", "performance_retention", "agent_management", "channel_archives", "bot_capabilities",
-    "brain_worker_orchestration"];
+    "brain_worker_orchestration", "drop_project_bots"];
   for (const migration of MIGRATIONS.filter(m => m.version > BASELINE_VERSION && !once.includes(m.name))) rerunMigration(db, migration.name);
   assert.deepEqual({ schema: schemaOf(db), rows: rowsOf(db) }, before);
 });
@@ -130,7 +130,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
     "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
     "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
-    "worker_capabilities", "bot_events", "bot_credentials", "bot_access"];
+    "worker_capabilities", "bot_events", "bot_credentials", "bot_access",
+    // drop_unused_configuration drops the channel read cursors (after turning them into receipts) and the request IDs
+    // rooms consumed.
+    "reads", "task_request_aliases"];
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
@@ -145,8 +148,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // template_statistics the template a reserved worker recorded (none).
   assert.deepEqual(afterAgents.map(({ token_hash: _t, ...row }) => row),
     beforeAgents.map(({ token_hash: _t, ...row }) => ({ ...row, removed_at: null, terminal_session: null, pending_until: null,
-      claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null,
-      identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null })),
+      claim_hash: null, template_id: null, archived_at: null, reserved_by_brain_id: null, template_snapshot: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   // drop_task_pause_and_dependencies drops the removed dependencies from each task's contract; its events keep them.
   const withoutDependencies = (snapshot: unknown) => {
@@ -158,6 +160,13 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     ({ ...(row as object), job_id: null, snapshot: withoutDependencies((row as { snapshot: unknown }).snapshot) })));
   assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
     "every project is kept, with the narrowest permission maximum");
+  // The fixture's read cursor covers only Human's own messages, which are never unread: it leaves no receipt, so the
+  // receipts and the read revision are among the rows kept (drop-unused-configuration.test.ts converts one that does).
+  type Row = { seq: number; channel_id: string; author_id: string };
+  for (const cursor of before.rows.reads as Array<{ agent_id: string; channel_id: string; last_read_seq: number }>) {
+    assert.ok((before.rows.messages as Row[]).every(message => message.channel_id !== cursor.channel_id
+      || message.seq > cursor.last_read_seq || message.author_id === cursor.agent_id));
+  }
   assert.equal(after.rows.agent_name_aliases, undefined, "the resume aliases of the removed agent rename are dropped");
   assert.deepEqual(after.rows.retired_agent_names, []);
   assert.deepEqual(after.rows.agent_lifecycle_events, []);
@@ -336,21 +345,15 @@ test("drop_unused_coordination drops the removed tables and what they left in a 
   // The upgraded file opens as a hive: the old claim event reads back with its thread, and the task goes on.
   const hive = open(t, file);
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
-  const human = hive.identity.getAgent("human"), brain = hive.identity.getAgent("b");
+  const human = hive.identity.getAgent("human");
   const thread = hive.messageQueries.listMessages(human, "c", { threadId: "t1" }).messages;
   assert.deepEqual(thread.map(message => message.taskEvent?.action.type), ["assign", "claim"]);
   assert.deepEqual(hive.timeline.traceForTask(human, "t1").events.filter(event => event.kind === "message").map(event => event.taskAction), ["assign", "claim"]);
   assert.equal(hive.tasks.get(human, "t1").state, "accepted");
   assert.equal(Object.hasOwn(hive.tasks.get(human, "t3"), "room"), false);
   assert.deepEqual(hive.archives.archivedChannelIds(hive.channels.listChannels(human)), ["c"]);
-  // A request ID that an assignment consumed through its room stays consumed: it can name no other assignment or event.
-  const tasks = () => Number(hive.db.prepare("SELECT COUNT(*) AS n FROM task_records").get()!.n);
-  const count = tasks();
-  assert.throws(() => hive.tasks.assign(brain, { requestId: "alias", worker: "Worker", channel: "c", contract: fixtureContract }),
-    /requestId was already used for a different task event/);
-  assert.throws(() => hive.tasks.event(brain, "t2", { requestId: "alias", expectedRevision: 2,
-    action: { type: "review", decision: "accepted", summary: "Reused", evidenceSeqs: [] } }), /requestId was already used/);
-  assert.equal(tasks(), count);
+  // drop_unused_configuration later drops the request IDs that assignments consumed through their rooms.
+  assert.equal(hive.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'task_request_aliases'").get(), undefined);
 });
 
 test("drop_unused_coordination keeps a room's stop: a confirmed stop cancels the task and a requested stop pauses it", t => {
@@ -436,8 +439,9 @@ test("agent_account_command upgrades a hive with accounts: each keeps its paths 
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   const human = hive.identity.getAgent("human");
   const listed = hive.accounts.list();
-  assert.deepEqual(listed.accounts.map(account => [account.id, account.command, account.order, account.revision, account.homePath, account.shadowPath]), [
-    ["a3", "claude", 0, 2, "", ""], ["a1", "codex", 0, 3, "~/.codex-work", ""], ["a2", "codex", 1, 1, "", "~/.codex_personal"]]);
+  // drop_unused_configuration later moves the shadow account into its own folder, with a new revision.
+  assert.deepEqual(listed.accounts.map(account => [account.id, account.command, account.order, account.revision, account.homePath]), [
+    ["a3", "claude", 0, 2, ""], ["a1", "codex", 0, 3, "~/.codex-work"], ["a2", "codex", 1, 2, "~/.codex_personal"]]);
   assert.deepEqual(listed.policies, { codex: "balanced", claude: "sequential" });
   assert.equal(hive.accounts.get("a1").lastSelectedAt, 77);
   // The upgraded catalog takes the new field: an account named after a wrapper, the others untouched.
@@ -463,7 +467,7 @@ test("template_statistics adds the worker's recorded template and the indexes st
   const project = hive.projects.createProject(human, { name: "Indexed", slug: "indexed", worktree: path.dirname(file) });
   const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: { label: "Codex", description: "Tasks",
-    software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+    software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
     maxConcurrent: 2, enabled: true } });
   hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: template.slug, contract: { objective: "Indexed",
     scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });

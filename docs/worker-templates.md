@@ -3,17 +3,17 @@
 A worker template is a worker Human allows the brains of one project to launch: the agent CLI and how to run it, plus
 what a brain needs to pick it. Templates are the first step of brain-launched, task-bound workers; see the
 [roadmap](agent-management-roadmap.md). Human edits templates; brains request task-bound workers through the durable
-launcher queue. Hivemind Server.app executes the queued launches with the template secrets.
+launcher queue. Hivemind Server.app executes the queued launches.
 
 ## Editor
 
 **Project settings → Worker templates…** lists the project's templates with Edit, Duplicate and Delete (after a
-confirmation). The editor has the Launch sheet's fields (software, model and effort, CLI flags, environment variables
-as `NAME=value` lines) plus the name, slug, "when to use it" description, seniority, focus, how many may run at once,
-secret names, the [permission profile](#permissions) and whether brains may use it. A model that is in no list (a new one, or a gateway's own name) goes in
+confirmation). The editor has the Launch sheet's fields (software, model and effort, CLI flags) plus the name, slug,
+"when to use it" description, seniority, focus, how many may run at once, the [permission profile](#permissions) and
+whether brains may use it. A model that is in no list (a new one, or a gateway's own name) goes in
 **Model → Custom model…**: one token the CLI takes as it is, with an effort when the CLI has one. A command preview shows what the template will run, built by the same
 code as the Launch sheet; Hivemind adds the prompt that joins the worker to its task at launch. Save is offered only
-when the preview builds and the environment variables are valid; the server's reason is shown if it refuses.
+when the preview builds; the server's reason is shown if it refuses.
 
 ## A template
 
@@ -26,27 +26,27 @@ when the preview builds and the environment variables are valid; the server's re
 | `model`, `effort` | As in the Launch sheet; empty for the CLI's default. `effort` is one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent` (`ultra` and `persistent` only for Codex, on the models that take them) |
 | `extraFlags` | CLI flags, at most 1,000 characters, no shell metacharacters. With a permission profile other than Unmanaged, a flag that sets permissions itself is refused ([Permissions](#permissions)) |
 | `permissionProfile` | `read-only`, `development`, `full` or `unmanaged`: what its workers' CLI may do without asking ([Permissions](#permissions)). A new template gets `development` when it names none; an edit that names none keeps the saved one |
-| `environment` | Non-secret environment variables, with the [launch environment](terminal-broker.md#launch-environment) rules |
-| `secretNames` | Up to 8 names of secret environment variables (for example `GITHUB_TOKEN`); never the values |
 | `seniority`, `focus` | The worker's seniority (`junior`, `mid`, `senior`) and an optional focus label (at most 80 characters) |
 | `maxConcurrent` | How many workers of this template may run at once, 1–8 |
 | `enabled` | Whether brains may use it |
-| `accountId` | Optional: the [account](accounts.md) every launch of this template uses, an account of Software's driver (`codex` or `claude` exactly). Missing or `null` follows the driver's policy. Refused when the account is unknown, its driver differs from Software, or a launch variable or secret name would conflict with it (`account_unknown`, `account_driver_mismatch`, `account_env_conflict`) |
+| `accountId` | Optional: the [account](accounts.md) every launch of this template uses, an account of Software's driver (`codex` or `claude` exactly). Missing or `null` follows the driver's policy. Refused when the account is unknown or its driver differs from Software (`account_unknown`, `account_driver_mismatch`) |
 | `hostId` | Optional: the [remote host](remote-hosts.md#launch) its workers run on, a host id from Hivemind Server.app's catalog. Missing or `null` is this Mac, as before hosts. A new pick must be in the catalog (`hostId: the host does not exist`); a template keeps the host it has when that host is gone, and its launches then wait for it |
 
 A template is checked with the same launch builder the Launch sheet uses, so any template that saves can be launched.
 A template saved for OpenCode, which Hivemind no longer supports, is kept but turned off by the upgrade: the list says
 why, and it saves and can be turned on again once another Software is chosen.
 Every edit bumps its `revision`; edits and deletions must name the revision they started from. A project has at most
-32 templates. Deleting a project deletes its templates.
+32 templates. Deleting a project deletes its templates. A template has no environment variables or secrets: migration
+60 (`drop_unused_configuration`) took `environment` and `secretNames` out of every saved template, and a spec that
+names either is refused as an unknown key. Secret values saved earlier stay in the macOS Keychain, unused: delete the
+items labelled "Hivemind worker template secret <name>" in Keychain Access.
 
 ## Launching from a template
 
 **Launch agent → From a template…** starts a worker for one task (roadmap Phase A1; brains get the same in Phase A3):
 choose the project, an enabled template, a short **Task** name and the workspace path. The preview shows the command
 with a stand-in for the ticket. **Start** reserves the worker ([Reserved workers](identity-lifecycle.md#reserved-workers)),
-named after the task, and starts it in its own tmux session with the template's environment variables and its id, so
-Hivemind Server adds the template's secrets from its Keychain to the launch file. Like Launch agent, the sheet exists
+named after the task, and starts it in its own tmux session. Like Launch agent, the sheet exists
 only in the apps. The launch prompt joins with `claim=<ticket>` and tells
 the worker to create its own git worktree and branch when its task arrives (a Read-only worker is told to work in the
 existing checkout instead, [Permissions](#permissions)). A template at its `maxConcurrent` limit
@@ -58,8 +58,7 @@ included) changed meanwhile.
 A template with an **Account** (`accountId`) starts every worker under that account. Without one, a template whose
 Software is exactly `codex` or `claude` follows that driver's policy when it has accounts, as the Launch sheet's Auto
 does. **Start** and **Open in Terminal** choose the account before they reserve the worker, so a launch that cannot take
-one reserves nothing and the sheet says why: the pinned account was removed or every account is used up. A variable or
-secret name of the template that the account manages disables both and shows the conflict. A pin wins even when its
+one reserves nothing and the sheet says why: the pinned account was removed or every account is used up. A pin wins even when its
 account is used up: the worker starts and, on the Mac, the sheet shows the account's warning. A brain's request
 chooses its account the same way; if none can take it,
 the request stays queued and is tried again on each poll, so it starts once the first reset has passed. See
@@ -270,7 +269,7 @@ is not blocked with the reason `permission`, when a launch of the worker is stil
 answers the current block, when the session the worker blocked in already has that profile or a wider one, when its
 template is Unmanaged (or its session started before profiles), when the profile changes nothing for its CLI (Cursor
 at Read-only, an unknown CLI), and when its template now runs on another host than the worker did: a relaunch would
-send the worker, with the template's current variables, secrets and account, to a host it never ran on, so the brain
+send the worker, with the template's current account, to a host it never ran on, so the brain
 asks you. A relaunch whose session Hivemind Server.app acknowledged but whose worker has not rejoined within 10 minutes
 no longer answers its block: the brain may relaunch again, which first closes that session, and the profile is compared
 with the session the worker blocked in. `POST /api/agent/workers/relaunch` is the same call over HTTP. The route reads
@@ -281,7 +280,7 @@ resumed elsewhere meanwhile gets `401` and nothing is closed.
 transcripts on this Mac: the worker's newest transcript, written since its current session started, of the template's
 CLI, in the project's worktree (Cursor's chats name no folder; `agent` and `cursor-agent` reach the same chats), and in
 the CLI home the relaunch's launch reaches. For exactly `claude` or `codex` under an [account](accounts.md) that is the
-account's home (its shadow folder, else its home folder), and the launch keeps that account while it can run; without
+account's home folder, and the launch keeps that account while it can run; without
 an account a command reaches only its own home (`claude` `~/.claude`, `claude-work` `~/.claude-work`). Otherwise, and
 when the launch ends up under another account, the worker starts a new conversation and rereads its handoff. A worker
 on a [remote host](remote-hosts.md#launch) always starts a new conversation: only the apps read a host's transcripts,
@@ -295,18 +294,6 @@ predecessor's close that failed included.
 The block reasons are `authorization`, `permission`, `environment`, `decision` and `other` ([Statistics](#statistics)). The reason is stored
 in the task event, shown in the thread (`Block reason: permission`) and in the worker's roster status, so statistics can
 count it. A block without a reason is still accepted.
-
-## Secrets
-
-The server stores only secret **names**. Their values are entered in the template editor, in Hivemind.app on the Mac,
-once the template is saved: each declared name shows whether a value is kept, with a
-write-only field to set or replace it and **Remove**. The value goes from the page to the app and on to Hivemind
-Server.app's terminal broker (`secrets.set`, see [Template secrets](terminal-broker.md#template-secrets)), which keeps it
-in the login Keychain as a generic password: service `<Hivemind Server bundle id>.template-secrets`, account
-`<template id>/<NAME>`. Nothing ever reads a value back: the broker answers with names only, and a value will leave
-the app only in a launch's private file ([Launch file](terminal-broker.md#launch-file)) when brains launch
-workers (Phase A2). A browser has no bridge, so it says to use the apps. Deleting a template in the apps also deletes
-its secrets from the Keychain. A validation error names the field and the reason, never a value.
 
 ## HTTP (Human only)
 

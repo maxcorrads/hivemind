@@ -18,7 +18,7 @@ import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
 const SECRET = Buffer.alloc(32, 0x62);
 const spec: WorkerTemplateSpec = { label: "Worker", description: "Task work", software: "codex2", model: "", effort: "",
-  extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "tasks", maxConcurrent: 2, enabled: true };
+  extraFlags: "", seniority: "mid", focus: "tasks", maxConcurrent: 2, enabled: true };
 
 /** A hive in a temp dir, closed after `stop` (the server's shutdown) when the test ends. */
 function hiveDir(t: TestContext, stop: () => Promise<unknown> = async () => {}) {

@@ -22,18 +22,14 @@ public final class TerminalBroker {
     /// How often the session list is polled while nobody subscribes (for the
     /// menu's count); `BrokerLimits.sessionsPollInterval` while somebody does.
     public var idlePollInterval: TimeInterval
-    /// Where launch secrets and environment variables go on their way to a
-    /// session's shell; nil: a launch that carries any fails, rather than
-    /// start without them.
+    /// Where environment variables go on their way to a session's shell;
+    /// nil: a launch that carries any fails, rather than start without them.
     public var secrets: LaunchSecretStore?
-    /// Where worker template secrets are kept (the Keychain in the app); nil:
-    /// secrets.* requests are answered with an error.
-    public var templateSecrets: (any TemplateSecretVault)?
     /// The Mac's home, which a launch's `~/` account paths are expanded with.
     public var home: String
-    /// Builds an account's own directory before a session runs under it;
-    /// NoShadowHomes by default; Server.app gives FileShadowHomes (docs/accounts.md).
-    public var shadowHomes: any ShadowHomePreparing
+    /// The Accounts sheet's Prepare: whether an account is logged in. NoAccountLogins by default; Server.app gives
+    /// FileAccountLogins (docs/accounts.md).
+    public var accountLogins: any AccountLoginChecking
     /// Where a Claude launch with an account records its status line (docs/accounts.md, "Claude status-line tap");
     /// nil by default: no tap, and the launch runs as before. Server.app gives HivemindPaths.accounts.
     public var claudeTap: ClaudeStatusTap?
@@ -78,8 +74,8 @@ public final class TerminalBroker {
       tmux: any TmuxRunning, terminals: any BrokerTerminalSpawning, scheduler: any Scheduling,
       locateTmux: @escaping () -> String?, isDirectory: @escaping (String) -> Bool,
       environment: [String: String], idlePollInterval: TimeInterval = 15, secrets: LaunchSecretStore? = nil,
-      templateSecrets: (any TemplateSecretVault)? = nil, home: String = HivemindPaths.userHome.path,
-      shadowHomes: any ShadowHomePreparing = NoShadowHomes(), claudeTap: ClaudeStatusTap? = nil,
+      home: String = HivemindPaths.userHome.path,
+      accountLogins: any AccountLoginChecking = NoAccountLogins(), claudeTap: ClaudeStatusTap? = nil,
       processStart: @escaping (Int32) -> String? = ClaudeLiveSessions.systemProcessStart,
       remoteHosts: (any BrokerRemoteHosts)? = nil, originURL: @escaping @MainActor (String) async -> String? = { _ in nil },
       remoteTmux: RemoteTmuxLookup = .standard, accountIdentity: (any AccountIdentityReading)? = nil,
@@ -97,9 +93,8 @@ public final class TerminalBroker {
       self.environment = environment
       self.idlePollInterval = idlePollInterval
       self.secrets = secrets
-      self.templateSecrets = templateSecrets
       self.home = home
-      self.shadowHomes = shadowHomes
+      self.accountLogins = accountLogins
       self.claudeTap = claudeTap
       self.processStart = processStart
       self.remoteHosts = remoteHosts
@@ -138,13 +133,6 @@ public final class TerminalBroker {
   private var nextTaskID = 0
   /// The launch running now, which the next one waits for (`launching`).
   private var lastLaunch: Task<Void, Never>?
-  /// Every Claude account a launch, a Prepare or the catalog (`learnClaudeAccounts`) named since the broker started,
-  /// newest last, one per directory. The broker never reads the catalog itself, so these are the shadows whose live
-  /// sessions it can see (ClaudeLiveSessions); after a restart an account counts again from the usage probe's first
-  /// read of the catalog, or its next launch or Prepare.
-  private(set) var claudeAccounts: [LaunchAccount] = []
-  /// More than the catalog holds (8 per driver), so an edited path keeps its old directory for a while.
-  static let maxClaudeAccounts = 32
   /// Each remote host's last probe and sessions, by host id (BrokerRemote.swift).
   var remoteListings: [String: RemoteListing] = [:]
   /// Each remote host's list running now, by host id (`listInBackground`).
@@ -268,20 +256,6 @@ public final class TerminalBroker {
     if lastLaunch == task { lastLaunch = nil }
   }
 
-  /// Remembers the catalog's Claude accounts for the live-session check, as a launch or a Prepare would: Hivemind
-  /// Server.app's usage probe passes them at start and on each refresh (UsageProbeService). Any other account is ignored.
-  public func learnClaudeAccounts(_ accounts: [LaunchAccount]) {
-    for account in accounts { noteClaudeAccount(account) }
-  }
-
-  /// Remembers a Claude account's directory for the live-session check; any other account is ignored.
-  func noteClaudeAccount(_ account: LaunchAccount) {
-    guard account.driver == .claude else { return }
-    let directory = ClaudeLiveSessions.directory(of: account, home: deps.home)
-    claudeAccounts.removeAll { ClaudeLiveSessions.directory(of: $0, home: deps.home) == directory }
-    claudeAccounts.append(account)
-    if claudeAccounts.count > Self.maxClaudeAccounts { claudeAccounts.removeFirst(claudeAccounts.count - Self.maxClaudeAccounts) }
-  }
 
   /// Deletes launch secret files no session read within LaunchSecretStore.maxAge.
   func sweepSecrets() {
@@ -572,22 +546,6 @@ public final class BrokerConnection {
       entry.terminal.resize(size)
     case .detach(let stream):
       detach(stream, id: id)
-    case .secretsList(let template):
-      templateSecrets(template, id: id) { _ in }
-    case .secretsSet(let template, let name, let value):
-      templateSecrets(template, id: id) { vault throws(BrokerProtocolError) in
-        let names = try Self.vaultCall { () throws(BrokerFiles.Failure) in try vault.names(for: template) }
-        guard names.contains(name) || names.count < TemplateSecrets.maxNames else {
-          throw BrokerProtocolError.invalid("name", "a template holds at most \(TemplateSecrets.maxNames) secrets")
-        }
-        try Self.vaultCall { () throws(BrokerFiles.Failure) in try vault.set(value, name: name, for: template) }
-        broker?.deps.log("[broker] template \(template): set secret \(name)")
-      }
-    case .secretsDelete(let template, let name):
-      templateSecrets(template, id: id) { vault throws(BrokerProtocolError) in
-        try Self.vaultCall { () throws(BrokerFiles.Failure) in try vault.delete(name: name, for: template) }
-        broker?.deps.log("[broker] template \(template): deleted \(name.map { "secret \($0)" } ?? "every secret")")
-      }
     case .accountPrepare(let account, nil):
       prepareAccount(account, id: id)
     case .accountPrepare(let account, let host?):
@@ -632,30 +590,11 @@ public final class BrokerConnection {
     }
   }
 
-  /// Runs `change` on the vault, then answers with the template's names (or the error, which never holds a value).
-  private func templateSecrets(
-    _ template: TemplateID, id: String?, _ change: (any TemplateSecretVault) throws(BrokerProtocolError) -> Void
-  ) {
-    guard let vault = broker?.deps.templateSecrets else {
-      return send(.error(BrokerProtocolError(.internal, "this broker cannot keep template secrets")), id: id)
-    }
-    do {
-      try change(vault)
-      let names = try Self.vaultCall { () throws(BrokerFiles.Failure) in try vault.names(for: template) }
-      send(.secrets(template: template, names: names), id: id)
-    } catch {
-      if error.code == .internal { broker?.deps.log("[broker] template \(template): \(error.message)") }
-      send(.error(error), id: id)
-    }
-  }
-
-  /// The Accounts sheet's Prepare, answered at once (it runs no tmux): the
-  /// account's directory is built before its login, and the answer says
-  /// whether it is logged in, or names what is wrong and its fix.
+  /// The Accounts sheet's Prepare, answered at once (it runs no tmux): whether
+  /// the account is logged in, or what is wrong and its fix.
   private func prepareAccount(_ account: LaunchAccount, id: String?) {
     guard let broker else { return }
-    broker.noteClaudeAccount(account)
-    let preparation = broker.deps.shadowHomes.prepareForLogin(account, home: broker.deps.home)
+    let preparation = broker.deps.accountLogins.check(account, home: broker.deps.home)
     let outcome = preparation.error ?? (preparation.loggedIn ? "ready" : "not logged in")
     broker.deps.log("[broker] account \(account.id) (\(account.driver.rawValue)): prepare: \(outcome)")
     send(.accountPrepared(preparation), id: id)
@@ -675,10 +614,6 @@ public final class BrokerConnection {
       self.clones[tag] = nil
       self.reply(result.map { .cloned(host: host, cwd: cwd) }, id: id)
     }
-  }
-
-  private static func vaultCall<T>(_ work: () throws(BrokerFiles.Failure) -> T) throws(BrokerProtocolError) -> T {
-    do { return try work() } catch { throw BrokerProtocolError(.internal, error.message) }
   }
 
   private func enqueue(_ frame: BrokerRequestFrame) {
@@ -734,7 +669,7 @@ public final class BrokerConnection {
       await attachCommand(session, id: id)
     case .wake(let session, let wake):
       await self.wake(session, wake, id: id)
-    case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind,
+    case .hello, .input, .resize, .detach, .accountPrepare, .conversationsFind,
          .recoveryList, .recoveryDismiss, .clone, .cloneCancel, .hostRetry:
       break
     }
@@ -766,7 +701,7 @@ public final class BrokerConnection {
       + "more than the \(TmuxCommand.maxCommandLineBytes) a tmux command may take"
   }
 
-  /// Why a Claude launch's folder overrides the account's login, or nil (docs/accounts.md, "Claude shadow"). Only
+  /// Why a Claude launch's folder overrides the account's login, or nil (docs/accounts.md#variables). Only
   /// `apiKeyHelper` and the key names of `env` are read, from `<cwd>/.claude/settings.json` and then
   /// `settings.local.json`; a missing or unreadable file is no check, and no value is read out. An `env` name counts
   /// when it matches one of the account's controlled names without case, as environmentConflict matches a launch's own.
@@ -874,11 +809,11 @@ public final class BrokerConnection {
         }
       }
       // Nor, with an account, is a Claude transcript (docs/accounts.md, "Live sessions"). Claude keeps its live sessions per config
-      // directory, so every directory of the launch's shared tree the broker knows is read, this launch's own included.
-      if let account = launch.account { broker.noteClaudeAccount(account) }
+      // directory, so the launch's own is read, and every folder whose `projects` is the same real folder (a former shadow's links).
       if launch.account != nil, let resume = ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) {
         do {
-          let directories = ClaudeLiveSessions.directories(for: launch.account, known: broker.claudeAccounts, home: broker.deps.home)
+          let directories = ClaudeLiveSessions.sharingTranscripts(
+            with: ClaudeLiveSessions.directories(for: launch.account, home: broker.deps.home), home: broker.deps.home)
           if let holder = try ClaudeLiveSessions(processStart: broker.deps.processStart).holder(of: resume, cwd: launch.cwd, in: directories) {
             results.append(nil)
             let message = "Claude session `\(holder.sessionID)` is already open in another process (account `\(holder.label)`)."
@@ -891,8 +826,8 @@ public final class BrokerConnection {
           continue
         }
       }
-      // The account the session runs under (docs/accounts.md): its variables join the launch file, and the controlled
-      // names it does not set are unset by the script. A conflict or a shadow that cannot be built fails only this item.
+      // The account the session runs under (docs/accounts.md): its variable joins the launch file, and the controlled
+      // names it does not set are unset by the script. A conflict fails only this item.
       var accountVariables: [(name: String, value: String)] = []
       var fileEnvironment = launch.environment
       var unsetNames: [String] = []
@@ -900,12 +835,12 @@ public final class BrokerConnection {
       // file is written once every check has passed, below, and its variable goes in the launch file.
       let tap = launch.account?.driver == .claude && broker.deps.secrets != nil ? broker.deps.claudeTap : nil
       if let account = launch.account {
-        if let message = account.environmentConflict(in: launch.environment, secretNames: []) {
+        if let message = account.environmentConflict(in: launch.environment) {
           results.append(nil)
           errors.append(BrokerLaunchFailure(index: index, code: .badMessage, message: "launches[\(index)].account: \(message)"))
           continue
         }
-        // A project's own settings outrank the login the same way (docs/accounts.md, "Claude shadow"). Checked before
+        // A project's own settings outrank the login the same way (docs/accounts.md#variables). Checked before
         // anything is written, so a refused item leaves no launch file behind.
         if let message = Self.projectOverride(of: account, cwd: launch.cwd) {
           results.append(nil)
@@ -929,7 +864,6 @@ public final class BrokerConnection {
         guard let store = broker.deps.secrets else {
           results.append(nil)
           let message = launch.environment != nil ? "launches[\(index)].environment: this broker cannot pass environment variables"
-            : launch.template != nil ? "launches[\(index)].template: this broker cannot pass template secrets"
             : "launches[\(index)].account: this broker cannot pass account variables"
           errors.append(BrokerLaunchFailure(index: index, code: .internal, message: message))
           continue
@@ -949,29 +883,7 @@ public final class BrokerConnection {
         errors.append(BrokerLaunchFailure(index: index, code: .cwdMissing, message: "launches[\(index)].cwd: not a folder"))
         continue
       }
-      // The template's secrets come from the vault here, never from the client.
-      var templateSecrets: [String: String] = [:]
-      if let template = launch.template, let vault = broker.deps.templateSecrets {
-        do { templateSecrets = try vault.values(for: template) } catch {
-          broker.deps.log("[broker] \(name): cannot read template \(template)'s secrets: \(error.message)")
-          results.append(nil)
-          errors.append(BrokerLaunchFailure(index: index, code: .internal, message: "launches[\(index)].template: \(error.message)"))
-          continue
-        }
-        if !templateSecrets.isEmpty { broker.deps.log("[broker] \(name): template secrets \(templateSecrets.keys.sorted())") }
-      }
-      // The vault's names are known only now; the shadow is built once every check has passed.
       if let account = launch.account {
-        if let message = account.environmentConflict(in: nil, secretNames: templateSecrets.keys.sorted()) {
-          results.append(nil)
-          errors.append(BrokerLaunchFailure(index: index, code: .badMessage, message: "launches[\(index)].account: \(message)"))
-          continue
-        }
-        do { try broker.deps.shadowHomes.prepare(account, home: broker.deps.home) } catch {
-          results.append(nil)
-          errors.append(BrokerLaunchFailure(index: index, code: .internal, message: "launches[\(index)].account: \(error.localizedDescription)"))
-          continue
-        }
         // Usage is not worth a launch: a tap that cannot be written leaves the session with no `--settings`, and so
         // with its own status line.
         if let tap {
@@ -985,10 +897,10 @@ public final class BrokerConnection {
         }
       }
       if let file = environmentFile, let store = broker.deps.secrets {
-        do { try store.write(environment: fileEnvironment, templateSecrets: templateSecrets, to: file) } catch {
+        do { try store.write(environment: fileEnvironment, to: file) } catch {
           broker.deps.log("[broker] \(name): cannot write its launch file: \(error.message)")
           results.append(nil)
-          let field = launch.environment != nil ? "environment" : launch.template != nil ? "template" : "account"
+          let field = launch.environment != nil ? "environment" : "account"
           errors.append(BrokerLaunchFailure(index: index, code: .internal, message: "launches[\(index)].\(field): \(error.message)"))
           continue
         }

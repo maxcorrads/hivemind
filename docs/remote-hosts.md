@@ -267,9 +267,8 @@ A launch on a host does what the broker does locally, over SSH:
    Credentials for the clone are the host's own (an SSH key or `gh auth login`
    there); credentials in this Mac's origin URL never leave this Mac.
 3. **Account.** Resolved on the control Mac as today. Its home exists on the host
-   at the same path (see [Accounts](#accounts)). Shadow homes are prepared on the
-   host by the same `ShadowHome` steps, run there.
-4. **Launch file.** The variables and secrets go to the host on SSH stdin, written
+   at the same path (see [Accounts](#accounts)).
+4. **Launch file.** The variables go to the host on SSH stdin, written
    to a 0600 file under `~/Library/Application Support/Hivemind/launch-secrets/`
    there with `O_EXCL`. They never appear on a command line. The tmux script loads
    and deletes it exactly as it does locally.
@@ -343,11 +342,8 @@ A launch on a host does what the broker does locally, over SSH:
 - **Facts.** The host's own `/usr/bin/perl` (part of macOS, with its `JSON::PP`) reads what the local checks read and
   nothing more: the folder; the Codex writer lock with the same `flock`s; the five keys of each Claude session record,
   its folder resolved and its process's `ps -o lstart=` while it answers signal 0; `apiKeyHelper` and the `env` names
-  of the project's `.claude/settings*.json`; and for a shadow, the entries of the shadow and its shared home, their two
-  `cleanupPeriodDays`, the config's credential store line and whether the shadow is logged in (never a login's
-  contents). The checks then run here on those facts with the same code (`ShadowFiles`: the shadow engine runs on a
-  `SnapshotShadowFiles`, whose recorded `mkdir`s and links the start applies on the host first, each refused if
-  something appeared there meanwhile). An account's `~/` paths expand with the host's home.
+  of the project's `.claude/settings*.json`; and whether the account is logged in there (never a login's contents).
+  The checks then run here on those facts with the same code. An account's `~/` path expands with the host's home.
 - **Launch file.** The start's stdin, written by perl with `O_CREAT | O_EXCL | O_NOFOLLOW` at 0600 in the host's
   `launch-secrets` folder (0700, refused unless it is a real folder of the user's); leftovers older than 10 minutes go
   first, and a file whose session never started is deleted at once. The script has only its path.
@@ -417,8 +413,8 @@ details:
 - **The account's command.** An account that names its [command](accounts.md#command) runs it on a host as it does
   here: the launch's command, the login command and the same-account check's `app-server` all use it. The wrapper or
   alias must exist on the host under the same name; Prepare copies configuration, never a script of the `PATH`.
-- **What a host gets.** Each directory of the account is created there when missing (0700), at the same path, its
-  `~/` the host's home: the home, and for a Claude shadow the shadow too, whose settings, skills and plugins are its own.
+- **What a host gets.** The account's directory is created there when missing (0700), at the same path, its
+  `~/` the host's home.
   Into it goes a `tar` of this Mac's configuration, links followed: for Codex `config.toml`, `<profile>.config.toml`,
   `AGENTS.md`, `AGENTS.override.md`, `hooks.json`, `prompts`, `skills`, `rules` and `plugins`; for Claude
   `settings.json`, `CLAUDE.md`, `agents`, `commands`, `skills`, `plugins`, `hooks`, `output-styles` and
@@ -426,8 +422,7 @@ details:
   cache. An entry the host already has is kept, so a host's own change survives the next Prepare (move it away there to
   get this Mac's again). A directory that is a symlink or a file on the host is refused ("`<path>` must be a folder,
   not a symlink or a file."), whatever the size of the copy. A copied `plugins/*.json` that names this Mac's home names
-  the host's. A shadow is then built
-  by the same steps as here on the host's files (`ShadowHomePreparing.prepareForLogin`), its writes applied there.
+  the host's.
 - **The Codex MCP block.** A Codex home's `config.toml` on a host loses every `[mcp_servers.hivemind]` table (and its
   sub-tables) it had, this Mac's included, and gets the host's block at its end, under a marker comment: `command =
   "/bin/sh"` with the [remote runtime](#remote-runtime)'s script, `startup_timeout_sec = 60` (a minute for the MCP
@@ -439,8 +434,8 @@ details:
   launch without an account on a host leaves the home's `config.toml` as it is; every Codex launch on a host gets the
   MCP on its command line anyway ([Remote runtime](#remote-runtime), `codexMcpFlags`).
 - **Same account check.** Prepare, and every launch of an account on a host, reads where its login lives there
-  (`AccountLogin`: the shadow, else the home, else the default; for a Claude primary with neither path,
-  `~/.claude.json`): the layout's login check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the
+  (`AccountLogin`: the home, else the default; for a Claude account with no home path, `~/.claude.json`): the login
+  check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the
   host's perl. For Codex the host runs `codex app-server` (or the account's own command, `codex-work app-server`) in its
   login shell with the account's variables, as its sessions would, and asks only `account/read`; its perl hashes `chatgpt:<email>` (an API key login is `api-key`) and
   prints the digest, so the email never leaves the host. This Mac's side is the same (`LocalAccountIdentity`: the
@@ -455,8 +450,7 @@ details:
   - "Codex work is not logged in on this Mac, so its login on Build Mac cannot be checked. Log in here first with
     `CODEX_HOME=~/.codex2 codex login`."
   - "Cannot tell which account … is logged in to: <reason>", when `codex app-server` does not answer on either side.
-  Prepare answers the same: not logged in there is "not logged in" with the command, the others its error. The check
-  runs after a shadow's own steps, so a shadow with no login there keeps its [own message](accounts.md#errors-and-fixes).
+  Prepare answers the same: not logged in there is "not logged in" with the command, the others its error.
 
 ## Usage
 
@@ -534,7 +528,7 @@ every online host. The panel's scans also read the account catalog's homes (`hom
   key refuses the connection, with no prompt.
 - **Extra forwards** are the user's. Hivemind adds them to the connection and does
   nothing else with them.
-- **A launch's variables and template secrets** travel only inside the SSH channel and land in a 0600 file
+- **A launch's variables** travel only inside the SSH channel and land in a 0600 file
   that the session deletes on start.
 
 ## Limits
@@ -581,7 +575,7 @@ SVG file would run its script with the Human's powers.
    remote runtime install and update, and the host catalog on the server.
 3. **Launch on a host** (*shipped*). The Host field in Launch, Resume… and templates, the host
    on launch requests and the launcher channel, the remote launch steps (clone,
-   shadow homes, launch file, tmux, tap), remote session listing and kill. Tests:
+   launch file, tmux, tap), remote session listing and kill. Tests:
    `macos/Tests/HivemindKitTests/RemoteHostLaunchTests.swift` (with the fake `ssh`),
    `src/server/launcher-channel.test.ts`, `web/launch-sheet-hosts.test.tsx`.
 4. **Terminals** (*shipped*). In-app attach and Open in Terminal for remote sessions.

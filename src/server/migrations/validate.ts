@@ -13,7 +13,6 @@ export function validateCoreStorage(db: DatabaseSync): void {
     ["channel_members", ["channel_id", "agent_id"], ["channel_id,agent_id"]],
     ["messages", ["seq", "id", "channel_id", "thread_id", "author_id", "body", "kind", "control", "mentions", "created_at"], ["seq"]],
     ["threads", ["id", "channel_id", "status"], ["id"]],
-    ["reads", ["agent_id", "channel_id", "last_read_seq"], ["agent_id,channel_id"]],
     ["attachments", ["id", "message_id", "name", "mime", "bytes", "sha256", "created_by", "created_at"], ["id"]],
     ["reactions", ["message_id", "agent_id", "emoji", "created_at"], ["message_id,agent_id,emoji"]],
   ] as const) {
@@ -26,13 +25,23 @@ export function validateCoreStorage(db: DatabaseSync): void {
 }
 
 /**
- * A legacy hive as the baseline migrations expect it: the core tables and the Telegram
- * tables of that time (either the unrouted or the per-bot routed shape), which
+ * The read receipts are the whole read state: one row per reader and message (`message_reads`, its primary key).
+ * Anything else would let `INSERT OR IGNORE` drop receipts silently.
+ */
+export function requireReceiptKey(db: DatabaseSync): void {
+  requireKey(requireShape(db, "message_reads", ["agent_id", "message_id"]), "message_reads", ["agent_id,message_id"]);
+}
+
+/**
+ * A legacy hive as the baseline migrations expect it: the core tables, the channel read
+ * cursors (`reads`, which drop_unused_configuration turns into receipts and drops) and the
+ * Telegram tables of that time (either the unrouted or the per-bot routed shape), which
  * project_storage reshapes and drop_telegram later drops with their rows.
  */
 export function validateBaselineStorage(db: DatabaseSync): void {
   validateCoreStorage(db);
   for (const [table, required, keys] of [
+    ["reads", ["agent_id", "channel_id", "last_read_seq"], ["agent_id,channel_id"]],
     ["telegram_in", ["update_id"], ["update_id", "bot_key,update_id"]],
     ["telegram_state", ["key", "value"], ["key"]],
     ["telegram_pending", ["seq", "kind"], ["seq,kind"]],
@@ -85,6 +94,7 @@ export function schemaShape(db: DatabaseSync): SchemaShape {
  */
 export function validateSchema(db: DatabaseSync, reference: SchemaShape): void {
   validateCoreStorage(db);
+  requireReceiptKey(db);
   const actual = schemaShape(db);
   for (const [table, names] of reference.tables) {
     const present = actual.tables.get(table);

@@ -189,20 +189,16 @@ final class FakeTerminal: BrokerTerminal {
   func exit(_ status: Int?) { onExit(status) }
 }
 
-/// Records every account a launch asked a shadow home to prepare, and fails
+/// Records every account Prepare checked, and answers `loggedIn`, or fails
 /// with `failure` when one is set.
-final class FakeShadowHomes: ShadowHomePreparing {
-  var prepared: [(account: LaunchAccount, home: String)] = []
+final class FakeAccountLogins: AccountLoginChecking {
+  var checked: [(account: LaunchAccount, home: String)] = []
+  var loggedIn = false
   var failure: String?
 
-  func prepare(_ account: LaunchAccount, home: String) throws {
-    prepared.append((account, home))
-    if let failure { throw BrokerProtocolError(.internal, failure) }
-  }
-
-  func prepareForLogin(_ account: LaunchAccount, home: String) -> AccountPreparation {
-    prepared.append((account, home))
-    return AccountPreparation(loggedIn: false, error: failure)
+  func check(_ account: LaunchAccount, home: String) -> AccountPreparation {
+    checked.append((account, home))
+    return AccountPreparation(loggedIn: failure == nil && loggedIn, error: failure)
   }
 }
 
@@ -269,12 +265,10 @@ final class BrokerHarness {
   var configPath = BrokerHarness.config
   /// Where launch secrets go (a temporary folder in the tests that use it).
   var secretStore: LaunchSecretStore?
-  /// Where template secrets go (FakeTemplateSecretVault in the tests that use it).
-  var templateSecrets: (any TemplateSecretVault)?
   /// The Mac's home for `~/` account paths; set before the broker is first used.
   var home = "/Users/me"
-  /// Builds shadow directories (NoShadowHomes unless a test says otherwise); set before the broker is first used.
-  var shadowHomes: any ShadowHomePreparing = NoShadowHomes()
+  /// Tells whether an account is logged in (NoAccountLogins unless a test says otherwise); set before the broker is first used.
+  var accountLogins: any AccountLoginChecking = NoAccountLogins()
   /// Where a Claude account's status-line tap goes (none unless a test says otherwise); set before the broker is first used.
   var claudeTap: ClaudeStatusTap?
   /// The start time of a process (none unless a test says otherwise, so no Claude session is live); set before the broker is first used.
@@ -306,8 +300,7 @@ final class BrokerHarness {
         isDirectory: { [unowned self] in self.folders.contains($0) },
         environment: Self.environment,
         secrets: secretStore,
-        templateSecrets: templateSecrets,
-        home: home, shadowHomes: shadowHomes, claudeTap: claudeTap, processStart: processStart,
+        home: home, accountLogins: accountLogins, claudeTap: claudeTap, processStart: processStart,
         remoteHosts: remoteHosts, originURL: { [unowned self] in self.origins[$0] }, remoteTmux: remoteTmux,
         accountIdentity: accountIdentity, remoteCodex: remoteCodex, localConversations: localConversations,
         sessionRecord: sessionRecord, repositorySize: { [unowned self] in self.repositorySizes[$0] }, remoteGit: remoteGit,

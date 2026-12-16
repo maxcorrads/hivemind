@@ -18,7 +18,7 @@ import { hasColumn } from "./schema.ts";
 const VERSION = MIGRATIONS.find(migration => migration.name === "permission_profiles")!.version;
 const SERVER = "http://127.0.0.1:7520";
 const spec = (overrides: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Worker", description: "Task work",
-  software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+  software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
   maxConcurrent: 4, enabled: true, ...overrides });
 
 function previousHome(t: TestContext) {

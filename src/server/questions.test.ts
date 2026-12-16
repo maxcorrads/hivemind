@@ -291,7 +291,7 @@ test("a set whose agent left is closed: it leaves Human's list and can no longer
 test("a set whose agent can no longer read its thread is closed: a task thread moved to a replacement worker's channel", t => {
   const f = fixture(t);
   const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
-    extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
+    extraFlags: "", seniority: "mid", focus: "implementation", maxConcurrent: 2, enabled: true };
   f.hive.projects.updateProject(f.human, "acme", { worktree: f.dir });
   f.hive.workerTemplates.create(f.human, f.brain.agent.projectId!, { slug: "codex", spec });
   const contract = { objective: "Build the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Imports"], evidenceSeqs: [] };

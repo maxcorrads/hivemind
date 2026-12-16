@@ -86,15 +86,13 @@ export async function newestConversation(hub: Pick<TerminalHub, "findConversatio
 }
 
 /**
- * The account homes of the server's catalog for a scan (docs/accounts.md): each account's shared tree and shadow as
- * stored, `~/` left for the Mac that scans; the defaults (`~/.claude`, `~/.codex`) are read anyway.
+ * The account homes of the server's catalog for a scan (docs/accounts.md): each account's home as stored, `~/` left for
+ * the Mac that scans; the defaults (`~/.claude`, `~/.codex`) are read anyway.
  */
-export function accountHomes(accounts: readonly { driver: ConversationHome["driver"]; homePath: string; shadowPath: string }[]): ConversationHome[] {
+export function accountHomes(accounts: readonly { driver: ConversationHome["driver"]; homePath: string }[]): ConversationHome[] {
   const homes = new Map<string, ConversationHome>();
-  for (const account of accounts) {
-    for (const path of [account.homePath, account.shadowPath]) {
-      if (path) homes.set(`${account.driver} ${path}`, { driver: account.driver, path });
-    }
+  for (const { driver, homePath: path } of accounts) {
+    if (path) homes.set(`${driver} ${path}`, { driver, path });
   }
   return [...homes.values()].slice(0, CONVERSATION_HOMES_MAX);
 }

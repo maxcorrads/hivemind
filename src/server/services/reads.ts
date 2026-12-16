@@ -12,7 +12,7 @@ export type ReadServiceDeps = Core & {
   readonly identity: AgentDirectory;
 };
 
-/** Per-reader state: channel read cursors, explicit message receipts, unread counts and the For you feed. */
+/** Per-reader state: explicit message receipts, unread counts and the For you feed. */
 export class ReadService {
   constructor(private readonly deps: ReadServiceDeps) {}
 
@@ -29,21 +29,6 @@ export class ReadService {
     return this.deps.channels.listChannels(actor).filter((channel) => !archived.has(channel.id));
   }
 
-  markRead(actor: Agent, channelId: string, seq: number) {
-    this.db.prepare(
-      `INSERT INTO reads (agent_id, channel_id, last_read_seq) VALUES (?, ?, ?)
-       ON CONFLICT(agent_id, channel_id) DO UPDATE SET last_read_seq = MAX(last_read_seq, excluded.last_read_seq)`,
-    ).run(actor.id, channelId, seq);
-  }
-
-  readsFor(actor: Agent): Record<string, number> {
-    const rows = this.db.prepare("SELECT channel_id, last_read_seq FROM reads WHERE agent_id = ?").all(actor.id) as {
-      channel_id: string;
-      last_read_seq: number;
-    }[];
-    return Object.fromEntries(rows.map((r) => [r.channel_id, r.last_read_seq]));
-  }
-
   unreadCounts(actor: Agent): Record<string, number> {
     return this.deps.readState.counts(actor.id, this.unreadChannels(actor).map((channel) => channel.id));
   }
@@ -56,7 +41,7 @@ export class ReadService {
     return this.deps.readState.latestUnread(actor.id, channel.id);
   }
 
-  /** Explicit receipts for the rendered channel/thread page, not a global cursor. */
+  /** Explicit receipts for the rendered channel/thread page. */
   markMessagesRead(actor: Agent, channelId: string, seqs: number[], threadId: string | null = null) {
     this.deps.identity.getAgent(actor.id);
     const channel = this.deps.channels.getChannel(channelId, actor.projectId);
@@ -73,18 +58,13 @@ export class ReadService {
   /** Oldest unread root message of the channel, for the UI's "New messages" divider; null when all are read. */
   firstUnreadSeq(actor: Agent, channelId: string): number | null {
     const row = this.db.prepare(`SELECT MIN(m.seq) AS seq FROM messages m
-      LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
       LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
-      WHERE m.channel_id = ? AND m.thread_id IS NULL AND m.author_id != ?
-        AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL`)
-      .get(actor.id, actor.id, channelId, actor.id) as { seq: number | null } | undefined;
+      WHERE m.channel_id = ? AND m.thread_id IS NULL AND m.author_id != ? AND seen.message_id IS NULL`)
+      .get(actor.id, channelId, actor.id) as { seq: number | null } | undefined;
     return row?.seq ?? null;
   }
 
-  /**
-   * "Mark unread from here": root messages from `fromSeq` on become unread again. Thread replies keep
-   * their read state, so a lowered channel cursor is backed by explicit receipts for replies it covered.
-   */
+  /** "Mark unread from here": root messages from `fromSeq` on become unread again. Thread replies keep their read state. */
   markUnreadFrom(actor: Agent, channelId: string, fromSeq: number) {
     const channel = this.deps.channels.getChannel(channelId, actor.projectId);
     if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, "Cannot read this channel");
@@ -92,14 +72,6 @@ export class ReadService {
       { thread_id: string | null } | undefined;
     if (!root || root.thread_id !== null) throw new HiveError(400, "Mark unread needs a root message of this channel");
     this.deps.readState.atomic(() => {
-      const cursor = (this.db.prepare("SELECT last_read_seq FROM reads WHERE agent_id = ? AND channel_id = ?")
-        .get(actor.id, channel.id) as { last_read_seq: number } | undefined)?.last_read_seq ?? 0;
-      if (cursor >= fromSeq) {
-        this.db.prepare(`INSERT OR IGNORE INTO message_reads (agent_id, message_id)
-          SELECT ?, id FROM messages WHERE channel_id = ? AND thread_id IS NOT NULL AND seq >= ? AND seq <= ?`)
-          .run(actor.id, channel.id, fromSeq, cursor);
-        this.db.prepare("UPDATE reads SET last_read_seq = ? WHERE agent_id = ? AND channel_id = ?").run(fromSeq - 1, actor.id, channel.id);
-      }
       this.db.prepare(`DELETE FROM message_reads WHERE agent_id = ? AND message_id IN
         (SELECT id FROM messages WHERE channel_id = ? AND thread_id IS NULL AND seq >= ?)`).run(actor.id, channel.id, fromSeq);
     });

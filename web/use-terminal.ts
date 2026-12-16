@@ -9,7 +9,7 @@ import {
   BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, WAKE_TEXT, WAKE_TEXT_MAX, decodeTerminalData,
   encodeTerminalInput, inNativeApp, type WakeOutcome,
   launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
-  templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
+  terminalSessionLaunchProblem, terminalSize,
   TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
   type TerminalKillFailure, type TerminalMessage, type TerminalSessionInfo, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
@@ -92,7 +92,6 @@ type Pending =
   | { kind: "launch"; resolve: (event: TerminalLaunched) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "kill"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "kill-many"; resolve: (result: TerminalKilledMany) => void; reject: (error: TerminalRequestError) => void; timer: number }
-  | { kind: "secrets"; resolve: (names: string[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "account"; resolve: (result: AccountPreparation) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "conversations"; resolve: (found: Record<string, CliConversation>) => void; reject: (error: TerminalRequestError) => void;
       timer: number }
@@ -271,14 +270,6 @@ export function createTerminalHub(win: Win,
         else if (request.kind === "kill") request.resolve();
         return;
       }
-      case "template-secrets": {
-        const request = detail.id ? pending.get(detail.id) : undefined;
-        if (request?.kind !== "secrets") return;
-        pending.delete(detail.id!);
-        win.clearTimeout(request.timer);
-        request.resolve(detail.names);
-        return;
-      }
       case "account-prepared": {
         const request = detail.id ? pending.get(detail.id) : undefined;
         if (request?.kind !== "account") return;
@@ -407,7 +398,7 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
     "wake",
     message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
@@ -512,33 +503,19 @@ export function createTerminalHub(win: Win,
       }
       return result;
     },
-    /** A worker template's secret names kept by Hivemind Server.app. An older app answers unknown-type. */
-    templateSecrets(template: string): Promise<string[]> {
-      return request<string[]>("secrets", { type: "template-secrets-list", id: newId(), template });
-    },
-    /** Adds or replaces one secret; resolves with the template's names. The value is checked here as the app checks it. */
-    setTemplateSecret(template: string, name: string, value: string): Promise<string[]> {
-      const problem = templateSecretNameProblem(name) ?? templateSecretValueProblem(value);
-      if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
-      return request<string[]>("secrets", { type: "template-secrets-set", id: newId(), template, name, value });
-    },
-    /** Deletes one secret, or every secret of the template when `name` is null; resolves with the names left. */
-    deleteTemplateSecrets(template: string, name: string | null): Promise<string[]> {
-      return request<string[]>("secrets", { type: "template-secrets-delete", id: newId(), template, name });
-    },
     /**
-     * The Accounts sheet's Prepare: Hivemind Server.app builds the account's shadow before its login (a primary is only
-     * checked). The account is checked here as the app checks it and sent with its five fields only, and its command
-     * when it names one (the app's login hints and same-account check run it). An older app answers unknown-type.
+     * The Accounts sheet's Prepare: Hivemind Server.app checks the account's login. The account is checked here as the
+     * app checks it and sent with its four fields only, and its command when it names one (the app's login hints and
+     * same-account check run it). An older app answers unknown-type.
      */
     prepareAccount(account: LaunchAccount, host?: string): Promise<AccountPreparation> {
       const problem = launchAccountProblem(account);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
-      const { driver, label, homePath, shadowPath, command } = account;
+      const { driver, label, homePath, command } = account;
       // On a host (docs/remote-hosts.md#accounts) Prepare copies this Mac's configuration over SSH: it may take minutes.
       return request<AccountPreparation>("account",
         { type: "account-prepare", id: newId(),
-          account: { id: account.id, driver, label, homePath, shadowPath, ...(command && command !== driver ? { command } : {}) },
+          account: { id: account.id, driver, label, homePath, ...(command && command !== driver ? { command } : {}) },
           ...(host ? { host } : {}) },
         host ? HOST_PREPARE_TIMEOUT : requestTimeout);
     },

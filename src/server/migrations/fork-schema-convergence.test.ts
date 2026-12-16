@@ -27,16 +27,18 @@ function rowsOf(db: DatabaseSync): Record<string, unknown[]> {
     [String(name), db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
 }
 
-// drop_jev, drop_telegram, drop_unused_coordination, drop_project_bots and drop_launch_approval_and_name_aliases
-// remove these tables later in the chain, with their rows.
+// drop_jev, drop_telegram, drop_unused_coordination, drop_project_bots, drop_launch_approval_and_name_aliases and
+// drop_unused_configuration remove these tables later in the chain, with their rows (the fixture's read cursor covers
+// only Human's own messages, so it leaves no receipt).
 const DROPPED_LATER = new Set(["jev_calls", "adaptive_topology_executions", "adaptive_topology_events",
   "adaptive_evidence_runs", "adaptive_evidence_attempts", "telegram_state", "telegram_bot_state", "telegram_bot_identities",
   "telegram_routing_migrations", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
   "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
   "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
-  "worker_capabilities", "bot_events", "bot_credentials", "bot_access", "agent_name_aliases"]);
-// drop_launch_approval_and_name_aliases removes these columns later in the chain.
-const DROPPED_COLUMNS: Record<string, string[]> = { agents: ["launch_mode"], launch_requests: ["decided_by", "decided_at"] };
+  "worker_capabilities", "bot_events", "bot_credentials", "bot_access", "agent_name_aliases", "reads", "task_request_aliases"]);
+// drop_launch_approval_and_name_aliases and drop_unused_configuration remove these columns later in the chain.
+const DROPPED_COLUMNS: Record<string, string[]> = { agents: ["launch_mode", "identity_revision", "seniority_overridden", "focus_overridden"],
+  launch_requests: ["decided_by", "decided_at"], jobs: ["closed_at"] };
 
 /** Every earlier row keeps its values, except the bot identity, which ends as a signed-out tombstone. */
 function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, unknown[]>): void {

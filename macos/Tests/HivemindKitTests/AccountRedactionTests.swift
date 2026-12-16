@@ -69,7 +69,7 @@ private struct RedactionMac {
   }
 }
 
-/// The fake Mac sits at its real path (the temp dir is behind a symlink, and a Claude shadow must be given its real path).
+/// The fake Mac sits at its real path (the temp dir is behind a symlink).
 @MainActor private func withRedactionMac(_ body: @MainActor (RedactionMac) async throws -> Void) async throws {
   let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
     .appendingPathComponent("hivemind-redaction-\(UUID().uuidString)")
@@ -167,13 +167,13 @@ private actor RedactionHTTPFake: LauncherHTTP {
   @Test func aRoundPostsNoPlantedValueAndKeepsOnlyFixedErrors() async throws {
     try await withRedactionMac { mac in
       let codexPrimary = LaunchAccount(id: "20000000-0000-4000-8000-000000000001", driver: .codex, label: "Codex",
-                                       homePath: "", shadowPath: "")
-      let codexShadow = LaunchAccount(id: "20000000-0000-4000-8000-000000000002", driver: .codex, label: "Codex personal",
-                                      homePath: "", shadowPath: "~/.codex_personal")
-      let claudeShadow = LaunchAccount(id: "20000000-0000-4000-8000-000000000003", driver: .claude, label: "Claude work",
-                                       homePath: "", shadowPath: "~/.claude-work")
+                                       homePath: "")
+      let codexPersonal = LaunchAccount(id: "20000000-0000-4000-8000-000000000002", driver: .codex, label: "Codex personal",
+                                      homePath: "~/.codex_personal")
+      let claudeWorkAccount = LaunchAccount(id: "20000000-0000-4000-8000-000000000003", driver: .claude, label: "Claude work",
+                                       homePath: "~/.claude-work")
       let claudePrimary = LaunchAccount(id: "20000000-0000-4000-8000-000000000004", driver: .claude, label: "Claude",
-                                        homePath: "", shadowPath: "")
+                                        homePath: "")
       // The fake logins: auth.json and .credentials.json where a launch keeps them, and .claude.json in both Claude homes.
       try mac.write(#"{"auth_mode":"chatgpt","tokens":{"access_token":"\#(fakeToken)","refresh_token":"\#(fakeRefresh)"}}"#,
                     at: mac.home + "/.codex_personal/auth.json")
@@ -181,12 +181,12 @@ private actor RedactionHTTPFake: LauncherHTTP {
                     at: mac.home + "/.claude-work/.credentials.json")
       try mac.write(claudeJSON, at: mac.home + "/.claude-work/.claude.json")
       try mac.write(claudeJSON, at: mac.home + "/.claude.json")
-      try mac.write(statusLine, at: mac.tapFile(claudeShadow, "statusline.json"))
+      try mac.write(statusLine, at: mac.tapFile(claudeWorkAccount, "statusline.json"))
 
-      let http = RedactionHTTPFake(secret: secret, accounts: [codexPrimary, codexShadow, claudeShadow, claudePrimary])
+      let http = RedactionHTTPFake(secret: secret, accounts: [codexPrimary, codexPersonal, claudeWorkAccount, claudePrimary])
       let codex = RedactionCodexProbe([subscriberLines, failedLines])
       let sut = UsageProbeService(server: { [secret] in .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
-                                  http: http, codex: codex, shadowHomes: FakeShadowHomes(), tap: mac.tap, home: mac.home, now: { now })
+                                  http: http, codex: codex, tap: mac.tap, home: mac.home, now: { now })
       try await sut.refreshOnce()
 
       let posted = await http.postedText()
@@ -204,12 +204,11 @@ private actor RedactionHTTPFake: LauncherHTTP {
   @Test func aRefusedPostThrowsItsStatusNotItsBody() async throws {
     try await withRedactionMac { mac in
       let account = LaunchAccount(id: "20000000-0000-4000-8000-000000000005", driver: .codex, label: "Codex",
-                                  homePath: "", shadowPath: "")
+                                  homePath: "")
       let body = Data("{\"error\":\"\(fakeToken) \(fakeEmail)\"}".utf8)
       let http = RedactionHTTPFake(secret: secret, accounts: [account], postStatus: 500, postBody: body)
       let sut = UsageProbeService(server: { [secret] in .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
-                                  http: http, codex: RedactionCodexProbe([subscriberLines]), shadowHomes: FakeShadowHomes(),
-                                  tap: mac.tap, home: mac.home, now: { now })
+                                  http: http, codex: RedactionCodexProbe([subscriberLines]), tap: mac.tap, home: mac.home, now: { now })
       do {
         try await sut.refreshOnce()
         Issue.record("a refused usage post should throw")
@@ -221,14 +220,14 @@ private actor RedactionHTTPFake: LauncherHTTP {
     }
   }
 
-  @Test func aShadowLaunchLeavesNoPlantedValueInItsResultJournalLogsCommandsOrFiles() async throws {
+  @Test func anAccountLaunchLeavesNoPlantedValueInItsResultJournalLogsCommandsOrFiles() async throws {
     try await withRedactionMac { mac in
-      let codexShadow = LaunchAccount(id: "20000000-0000-4000-8000-000000000006", driver: .codex, label: "Codex personal",
-                                      homePath: "", shadowPath: "~/.codex_personal")
-      let claudeShadow = LaunchAccount(id: "20000000-0000-4000-8000-000000000007", driver: .claude, label: "Claude work",
-                                       homePath: "", shadowPath: "~/.claude-work")
-      // The logins in both shadows, a fake mcpServers value in the shared Codex config and in the shadow's .claude.json,
-      // and the shadow's own settings.json (the tap's chained statusLine) with a planted key.
+      let codexPersonal = LaunchAccount(id: "20000000-0000-4000-8000-000000000006", driver: .codex, label: "Codex personal",
+                                      homePath: "~/.codex_personal")
+      let claudeWorkAccount = LaunchAccount(id: "20000000-0000-4000-8000-000000000007", driver: .claude, label: "Claude work",
+                                       homePath: "~/.claude-work")
+      // The logins of both accounts, a fake mcpServers value in a Codex config and in the Claude account's .claude.json,
+      // and its own settings.json (the tap's chained statusLine) with a planted key.
       try mac.write("[mcp_servers.fake]\ncommand = \"fake-mcp\"\nenv = { API_TOKEN = \"\(fakeMcpValue)\" }\n",
                     at: mac.home + "/.codex/config.toml")
       try mac.write(#"{"auth_mode":"chatgpt","tokens":{"access_token":"\#(fakeToken)","refresh_token":"\#(fakeRefresh)"}}"#,
@@ -243,18 +242,17 @@ private actor RedactionHTTPFake: LauncherHTTP {
       let h = BrokerHarness()
       h.secretStore = LaunchSecretStore(folder: mac.paths.launchSecrets)
       h.home = mac.home
-      h.shadowHomes = FileShadowHomes()
       h.claudeTap = mac.tap
       await h.start()
       let command = { (id: String, agent: String, account: LaunchAccount) in
         LauncherCommand(id: id, kind: .launch, requestId: UUID().uuidString, templateId: "11111111-1111-4111-8111-111111111111",
                         project: "acme", agent: agent, title: "Acme - \(agent)",
                         session: SessionName(project: "acme", agent: agent).rawValue, cwd: "/Users/me/acme",
-                        command: account.driver.rawValue, environment: ["TASK_ENV": "safe"], account: account)
+                        command: account.driver.rawValue, account: account)
       }
       let http = RedactionHTTPFake(secret: secret, commands: [
-        command("30000000-0000-4000-8000-000000000001", "codex-task", codexShadow),
-        command("30000000-0000-4000-8000-000000000002", "claude-task", claudeShadow),
+        command("30000000-0000-4000-8000-000000000001", "codex-task", codexPersonal),
+        command("30000000-0000-4000-8000-000000000002", "claude-task", claudeWorkAccount),
       ])
       let journal = mac.paths.appSupport.appendingPathComponent("launcher-journal")
       let sut = LauncherService(server: { [secret] in .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
@@ -265,7 +263,7 @@ private actor RedactionHTTPFake: LauncherHTTP {
 
       let results = try await http.resultBodies().map { try JSONDecoder().decode(LauncherResult.self, from: $0) }
       #expect(results == [.launched(SessionName(project: "acme", agent: "codex-task")),
-                          .launched(SessionName(project: "acme", agent: "claude-task"))], "both shadows launched")
+                          .launched(SessionName(project: "acme", agent: "claude-task"))], "both accounts launched")
       // Everything Server.app wrote: the journal, the launch files and the tap's settings.
       let files = mac.texts(under: mac.paths.appSupport)
       #expect(mac.texts(under: journal).count == 2)

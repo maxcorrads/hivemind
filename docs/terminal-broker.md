@@ -19,9 +19,7 @@ Hivemind Server.app's `LauncherService` consumes the Node server's durable
 `launch_requests` and `launcher_commands` queue. The Node server builds each
 command from a Human-defined project template, the reserved worker identity,
 and its one-time claim ticket. A brain supplies no executable command. The
-Swift service executes through its in-process broker, including the template
-identifier so the Keychain vault adds template secrets through the private
-launch file. Template secret values never enter the Node queue or database.
+Swift service executes through its in-process broker.
 
 The channel uses the per-start instance secret, independently of Human
 cookies and agent bearer tokens:
@@ -84,7 +82,7 @@ This extends the existing trust boundary: Server.app trusts the Node server
 it started and verified. Any local process can impersonate a brain under
 Hivemind's existing identity model. With Auto enabled, that process could
 request workers from Human's enabled templates, subject to their individual
-concurrency caps. It cannot supply a command or retrieve Keychain values.
+concurrency caps. It cannot supply a command.
 
 The contract lives in `macos/Sources/HivemindKit`:
 
@@ -95,10 +93,10 @@ The contract lives in `macos/Sources/HivemindKit`:
 | `TmuxCommand.swift` | Every tmux argv, the `list-sessions` parser and the tmux config text |
 | `TmuxLocator.swift` | Finding tmux |
 | `BrokerPaths.swift` | The socket, token and config paths, and `BrokerToken` |
-| `LaunchSecrets.swift` | The private file that hands a launch's environment variables and template secrets to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch file](#launch-file) |
+| `LaunchSecrets.swift` | The private file that hands a launch's environment variables to a session (`LaunchSecretStore`, `LaunchEnvironmentFile`); see [Launch file](#launch-file) |
 | `LaunchEnvironment.swift` | A launch's environment variables (`LaunchEnvironment`: the rules, the denylist and the limits); see [Launch environment](#launch-environment) |
 | `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path and command rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
-| `ShadowHome.swift`, `ShadowHomePreparing.swift`, `ClaudeLiveSessions.swift` | Building and checking a Codex or Claude shadow (`ShadowHome`, `ShadowLayout`, `FileShadowHomes`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
+| `AccountLogins.swift`, `ClaudeLiveSessions.swift` | Prepare's login check of an account (`FileAccountLogins`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
 | `ClaudeStatusTap.swift`, `ClaudeUsage.swift`, `CodexUsage.swift`, `UsageProbeService.swift` | Usage: the Claude status-line tap, the parsers of each source, and the probe that posts every account's snapshot ([Usage](accounts.md#usage)) |
 | `SessionRecord.swift`, `BrokerRecovery.swift` | [Restart recovery](#restart-recovery): the record of the sessions that run and of the ones a restart took (`SessionRecord`, its file `SessionRecordStore`), and the broker's side of it |
 | `Bridge.swift` | The page ↔ app terminal messages (`BridgeMessage`, `BridgeTerminalEvent`) |
@@ -232,8 +230,7 @@ exec /bin/zsh -l" \
   server stores it and returns it as `agent.terminalSession` (see
   [The session label](#the-session-label)).
 - The two user options record the project and the agent for `sessions`.
-- A launch with [environment variables](#launch-environment),
-  [template secrets](#template-secrets) or an
+- A launch with [environment variables](#launch-environment) or an
   [account](accounts.md#choosing-an-account) that sets a variable starts its
   script with one line that loads them from a private file and deletes the
   file. Only the file's path is in the script; no value ever is. A launch with
@@ -315,18 +312,15 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `sessions.list` | none | `sessions` |
 | `sessions.subscribe` | none | `sessions` now, and again after each change |
 | `sessions.unsubscribe` | none | none |
-| `launch` | `launches`: 1–24 of `{project, agent, title, cwd, command, session?, secrets?, environment?, account?, host?}` | `launched` |
+| `launch` | `launches`: 1–24 of `{project, agent, title, cwd, command, session?, environment?, account?, host?}` | `launched` |
 | `attach` | `session` name, `cols` 2–1000, `rows` 1–500 | `attached`, then `output`… until `exit` |
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
 | `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone; a host whose list fails now is refused (`internal`), its last list notwithstanding. |
 | `attach.command` | `session` name | `attach.command`: the line a Terminal.app window runs to attach to the session wherever it runs. Hivemind.app asks only for a [remote host](remote-hosts.md#sessions-and-terminals)'s session. Refused as `attach` is, with the same codes. |
-| `secrets.list` | `template` id | `secrets` |
-| `secrets.set` | `template` id, `name`, `value` | `secrets` |
-| `secrets.delete` | `template` id, `name`? (absent or null: every secret of the template) | `secrets` |
 | `account.prepare` | `account`: as a launch's `account` below, required; `host`?: a [remote host](remote-hosts.md#accounts) id | `account.prepared` |
-| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs). `accounts`?: up to 16 of `{id, driver, homePath, shadowPath}`, the [account](accounts.md#resuming-a-conversation) catalog's paths as stored. `since`?: Unix ms, to look further back than the last week ([Restart recovery](#restart-recovery), at most 90 days) | `conversations` |
+| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs). `accounts`?: up to 16 of `{id, driver, homePath}`, the [account](accounts.md#resuming-a-conversation) catalog's paths as stored. `since`?: Unix ms, to look further back than the last week ([Restart recovery](#restart-recovery), at most 90 days) | `conversations` |
 | `recovery.list` | none | `recovery`: the sessions a restart took ([Restart recovery](#restart-recovery)) |
 | `recovery.dismiss` | `sessions`: 1–64 session names | `recovery`: what is still offered |
 | `clone` | `host`: a remote host id; `cwd`: the absolute project folder (≤1024 bytes); `tag`: 1–64 characters, no control characters | `cloned` once the folder is there, after `clone.progress` pushes; an `error` when it failed or was stopped ([Clone](remote-hosts.md#launch)) |
@@ -345,7 +339,7 @@ A launch is:
 | `command` | not blank, at most 8 KiB (8192 bytes), no NUL |
 | `session` | optional session name: the session this agent last reported (`agent.terminalSession`). When it is running and was launched for the same project and for no agent or this one, the launch reuses it, so an agent first launched as `hm-<project>-new-<n>` keeps that session on resume. Otherwise it is ignored: the broker never creates a session under a name the client picked. |
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
-| `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
+| `account` | optional object `{id, driver, label, homePath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; the path is `""` or follows the [path rules](accounts.md#an-account). A `shadowPath` an older sender adds is not read. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
 
 ### Broker → client
@@ -360,7 +354,6 @@ A launch is:
 | `exit` | `stream`, `status` int or null. The stream is over: detached, the session ended, or its tmux client exited. |
 | `killed` | `session` |
 | `attach.command` | `session`, `command`: shell text for a `.command` file, 1 B–8 KiB, no NUL: `exec '<tmux>' … 'attach-session' '-t' '=<name>'` for this Mac's session, `exec '/usr/bin/ssh' … '-tt' '<ssh>' '/bin/sh -c …'` for a host's |
-| `secrets` | `template`, `names`: the template's secret names after the request, sorted; never a value |
 | `account.prepared` | `ok` boolean, `loggedIn` boolean, `error` string exactly when `ok` is false. See [Preparing an account](#preparing-an-account). |
 | `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, size?, host?, folder?, accounts?}}`, each agent's last conversation where it was asked for. `host` is on a host's conversation only, its host id. `size` is the transcript file's size in bytes, absent when the scan gives none ([Conversation size](#conversation-size)). `folder` is the CLI home it was found in (`~/…`) and `accounts` the ids of the accounts whose folder holds it ([Resuming a conversation](accounts.md#resuming-a-conversation)) |
 | `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
@@ -530,15 +523,12 @@ has no broker, and no offer.
 ## Launch file
 
 A launch hands its session variables without putting a value on a command
-line: the sheet's [environment variables](#launch-environment), the variables
-of its [account](accounts.md#choosing-an-account) and, for a worker template,
-its [template secrets](#template-secrets). Hivemind never puts one in tmux's
-environment or in a log.
+line: the sheet's [environment variables](#launch-environment) and the variable
+of its [account](accounts.md#choosing-an-account). Hivemind never puts one in
+tmux's environment or in a log.
 
 1. **File.** For a session it is about to create, the broker writes one
-   `NAME=value` line per variable, the launch's
-   [environment variables](#launch-environment) first and then the template's
-   secrets, to a new file named `<random UUID>.env` in
+   `NAME=value` line per variable, sorted by name, to a new file named `<random UUID>.env` in
    `~/Library/Application Support/Hivemind/launch-secrets/`
    (`HivemindPaths.launchSecrets`, `LaunchSecretStore`). One launch, one file. The folder is created
    at `0700`, checked with `lstat` (a real folder, never a symlink, owned by the
@@ -588,8 +578,7 @@ name meanwhile), the broker deletes it at once. Any file left in the folder for
 more than 10 minutes (`LaunchSecretStore.maxAge`), for example because a
 `~/.zshrc` exited early, is deleted when the broker starts and before every
 launch (`sweep`). A broker without a store (none in the app) refuses a launch
-with environment variables or a template (`internal`) rather than start it
-without them.
+with environment variables (`internal`) rather than start it without them.
 
 **Reused sessions.** A launch that reuses a running session (the same agent's,
 or the `session` hint on **Resume same employees**) starts nothing, so its
@@ -633,8 +622,7 @@ value; it offers no launch until the field is fixed.
 Software field, trimmed) in this browser's `localStorage`, under
 `hivemind-launch`, and comes back when that software is chosen again. It is
 never sent to the Node server. Because it is stored, the sheet says under the
-field not to put secrets there: a worker template keeps its secrets in the
-Keychain ([Template secrets](#template-secrets)).
+field not to put secrets there.
 
 **The command preview** puts the variables before the command, each value
 single-quoted:
@@ -675,14 +663,13 @@ stays under `TmuxCommand.maxCommandLineBytes` (checked in
 
 **The account variable.** A launch with an [account](accounts.md#choosing-an-account)
 (its `account` field, already chosen by the server) also gets that account's
-variables, listed under [Variables](accounts.md#variables): `CODEX_HOME` and
-`CODEX_SQLITE_HOME` for a Codex shadow, `CODEX_HOME` for a Codex primary with a
-home path, and `CLAUDE_CONFIG_DIR` for Claude when it has a path. They join the
-same launch file as the environment variables and secrets, and the rules above
+variable, listed under [Variables](accounts.md#variables): `CODEX_HOME` for
+Codex and `CLAUDE_CONFIG_DIR` for Claude, when the account has a home path. It
+joins the same launch file as the environment variables, and the rules above
 for that file apply. `HOME` is never set.
 
-**`~` in account paths.** The client sends an account's paths as stored and
-never expands them. The broker expands a leading `~/` with the Mac's home
+**`~` in account paths.** The client sends an account's path as stored and
+never expands it. The broker expands a leading `~/` with the Mac's home
 directory (`TerminalBroker.Dependencies.home`, through
 `LaunchAccount.environment(home:)`) before it writes the file, so
 `~/.codex-work` reaches the session as an absolute path. A path that does not
@@ -692,8 +679,8 @@ start with `~/` is used as written.
 `CODEX_SQLITE_HOME`, `CODEX_API_KEY` and `CODEX_ACCESS_TOKEN` for Codex;
 `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
 `CLAUDE_CODE_OAUTH_TOKEN` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` for Claude. A
-launch with an account may not carry one of them in its environment variables
-or, for a template, its template secret names, compared without case, even when the account sets no variable. Such an
+launch with an account may not carry one of them in its environment variables,
+compared without case, even when the account sets no variable. Such an
 item is refused alone: its `names` entry is `null`, and `errors` gets
 `{index, code: "bad-message", message: "launches[<i>].account: <NAME> is managed
 by the account <label>; remove it."}`. The message names the variable, never a
@@ -703,85 +690,47 @@ value, and nothing runs for that item. Other items in the same `launch` go on.
 has no file), the script runs `builtin unset -v` naming the account's
 controlled names that the account does not set, before the `cd`. A login
 shell's `~/.zshrc` could export one of them, and a token variable outranks the
-directory's login. A primary Claude account with no path sets no variable, so
-it unsets all five Claude names.
+directory's login. A Claude account with no path sets no variable, so it
+unsets all five Claude names. The broker neither makes nor checks the
+account's directory: a launch under an account whose folder is missing starts,
+and its CLI says what is wrong. [Claude accounts](accounts.md#claude-accounts)
+has the checks of a Claude project's settings and of an open transcript.
 
-**Shadow accounts.** Before the session of a created launch starts, the broker
-prepares the account's own directory (`ShadowHomePreparing`). A failure refuses
-that item alone, with `internal` and `launches[<i>].account: <reason>`. A Codex
-or Claude shadow is built from its shared home (`FileShadowHomes`); its messages
-and fixes are in [Codex shadow](accounts.md#codex-shadow) and
-[Claude shadow](accounts.md#claude-shadow), which also has the checks of a
-Claude project's settings and of an open transcript. A primary account launches
-as above.
-
-**The Claude status-line tap.** For a created launch with a Claude account, once
-its shadow is ready, the broker writes the account's tap settings and adds
-`HIVEMIND_CLAUDE_SETTINGS=<settings file>` to the same launch file (a primary
+**The Claude status-line tap.** For a created launch with a Claude account,
+once every check has passed, the broker writes the account's tap settings and adds
+`HIVEMIND_CLAUDE_SETTINGS=<settings file>` to the same launch file (an account
 with no path now gets a file for it alone). The command of exactly `claude`
 passes that file to `--settings` only when the variable is set. A tap that
 cannot be written is logged and the session starts without it. Server.app gives
 the broker `ClaudeStatusTap` (`TerminalBroker.Dependencies.claudeTap`); without
 one nothing changes. See [Claude status-line tap](accounts.md#claude-status-line-tap).
 
-**Known Claude accounts.** The open-transcript check reads every config folder
-of the launch's shared tree that the broker knows. It learns them from launches
-and `account.prepare`, and from Server.app's usage probe, which passes the
-catalog's Claude accounts at start and every 5 minutes
-(`TerminalBroker.learnClaudeAccounts`). See [Usage probe](accounts.md#usage-probe).
+**The open-transcript check** reads the config folder of the launch's Claude account (its home path, else
+`~/.claude`), and the folders whose `projects` is the same real folder (a former shadow's links). See
+[One writer per transcript](accounts.md#one-writer-per-transcript).
 
 **Reused sessions with an account.** A reused session is not checked against
 its account: nothing runs, nothing is written, and it keeps the account it
 started with.
-
-## Template secrets
-
-Worker templates ([Worker templates](worker-templates.md)) may declare secret names; their values are kept here, not in
-the Node server. `secrets.set`, `secrets.delete` and `secrets.list` are answered at once (they run no tmux) with
-`secrets`: the template's secret **names**. No request returns a value.
-
-- **Rules** (`TemplateSecrets.swift`): `template` is a lowercase UUID (the server's template id); a `name` is an
-  environment variable name a launch may set ([Launch environment](#launch-environment) rules);
-  a `value` is 1–512 printable ASCII characters (`0x21`–`0x7E`), no whitespace. A
-  template keeps at most 8 secrets; a ninth name is refused with `bad-message`, replacing a value is not. Errors name
-  the field, never the value; `TemplateSecretValue` prints as `<redacted>`; the broker logs the template and the name.
-- **Vault** (`TemplateSecretVault`): the app passes `KeychainTemplateSecretVault`, one generic password per secret in
-  the login Keychain, service `<Hivemind Server bundle id>.template-secrets`, account `<template id>/<NAME>`. A broker
-  without a vault answers `internal` ("this broker cannot keep template secrets"); a Keychain failure is `internal`
-  with its reason. Tests use a fake; nothing in `swift test` touches the Keychain.
-- **Launches.** A launch may carry `template` (a template id; the page's `terminal-launch` item too). For a session it
-  is about to create, the broker reads that template's secrets from the vault and writes them to the launch's private
-  file after its environment variables and before its own `secrets` (so a secret typed for the launch wins). A
-  template with no kept secret still gets the (empty) file; a vault failure fails that launch with `internal`
-  (`launches[i].template: …`). A reused session starts nothing and reads nothing. The broker logs the names only.
-- **Older brokers** answer these types with `unknown-type`; the page then says to update Hivemind Server.
-- **Trust.** Any process that holds `broker.token` can list names, replace or delete a template's secrets, but not read
-  them over the broker. The values leave the app only in a launch's private file. A launch names a template and a
-  command separately, so whoever may launch (anything holding the token, or a page the app trusts; see
-  [Security notes](#security-notes)) can start any command with a template's secrets in its environment: the same
-  trust the broker already gives such a client over every terminal.
 
 ## Preparing an account
 
 The Accounts sheet's **Prepare** ([accounts](accounts.md#sheet)) sends `account.prepare` before Human runs an
 account's login command. It is answered at once (it runs no tmux) with `account.prepared`:
 
-- a Codex or Claude shadow is checked and built as before a launch, except that its folder is created (0700) when
-  missing and no login is required yet; `error` is the reason it is not ready, naming the fix, and `loggedIn` is the
-  driver's login check on the shadow: a regular `auth.json` for Codex, a regular `.credentials.json` or a top-level
-  `oauthAccount` key in `.claude.json` for Claude ([Codex shadow](accounts.md#codex-shadow) and
-  [Claude shadow](accounts.md#claude-shadow) have the rules and every message);
-- a primary account is only checked: nothing is created, and `loggedIn` is the same login check on its home;
-- a broker that builds no shadows answers `ok: false` with "this broker cannot prepare accounts".
+- the account is only checked: nothing is created, and `loggedIn` is the driver's login check on its home (its home
+  path, else `~/.codex` or `~/.claude`): a regular `auth.json` for Codex, a regular `.credentials.json` or a
+  top-level `oauthAccount` key in `.claude.json` for Claude (for a Claude account with no home path, also in
+  `~/.claude.json`) (`FileAccountLogins`);
+- a broker that cannot check logins answers `ok: false` with "this broker cannot prepare accounts".
 
 With a `host`, the same Prepare runs on that [remote host](remote-hosts.md#accounts) over its connection, in a task of its
-own (it may copy plugins), so the connection's other requests are not held up: the account's directories there get this
-Mac's configuration, a shadow its folder and links, and a login there is compared with this Mac's. Without one, Prepare
+own (it may copy plugins), so the connection's other requests are not held up: the account's directory there gets this
+Mac's configuration, and a login there is compared with this Mac's. Without one, Prepare
 is this Mac's, as before hosts.
 
-For Codex the only file read is the shared `config.toml`, up to its first table. For Claude only the top-level
-`cleanupPeriodDays` of each `settings.json` is read, and whether `.claude.json` has a top-level `oauthAccount` key.
-`error` never holds a token or file contents.
+For Claude only whether `.claude.json` has a top-level `oauthAccount` key is read. `error` never holds a token or file
+contents.
 A bad `account` is refused with `bad-message`, as in a launch.
 
 ## Clients
@@ -861,7 +810,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 
 | type | fields | notes |
 | --- | --- | --- |
-| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, template?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
+| `terminal-launch` | `id`?, `launches`: `[{project, agent, title, cwd?, command, session?, environment?, account?, host?}]`, `openInTerminal` boolean | `agent` is null for a new agent; `host` is a remote host's id ([Launch](remote-hosts.md#launch)), and with `openInTerminal` a launch on a host opens its window with the broker's `attach.command` line; `session` is the agent's `terminalSession` on resume. `environment` follows the broker's rules ([Launch environment](#launch-environment)), and a message with anything off in it is dropped whole. `cwd` may be `~` or `~/…`, or absent for home; the app expands it. With `openInTerminal`, the app then opens a Terminal.app window attached to each session the broker returned, even if the page has moved on. At most 1 per second per window. |
 | `terminal-open` | `session` | Opens Terminal.app attached to a running session (the app checks with `sessions.list` first; a [remote host](remote-hosts.md#sessions-and-terminals)'s session runs the broker's `attach.command` line). No answer on success. At most 1 per second per window. |
 | `terminal-attach` | `id`?, `session`, `cols`, `rows` | Until `terminal-attached`, the page holds the viewer's resizes (the latest size) and keys (in order, at most 64 KiB, the oldest dropped beyond), and sends them once attached; held keys are discarded if the attach fails or the viewer leaves first |
 | `terminal-input` | `stream`, `data` base64 ≤64 KiB | `encodeTerminalInput` splits a paste into chunks |
@@ -871,9 +820,8 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `terminal-kill` | `id`?, `session`, `expect`?: `{host, createdAt}` (`host` null for this Mac) | The page confirms with a modal first. At most 1 per second per window. With `expect`, the broker's `kill` with `createdAt` and `host`: only that exact session. |
 | `terminal-kill` (batch) | `id`?, `sessions`: 1–24 names | **Terminate all**, after its confirm modal. Instead of `session`, never with it; every name must be a Hivemind session name or the message is dropped, and repeats are dropped. The app sends the broker one `kill` after another (a failure does not stop the rest) and answers once. The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). |
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
-| `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
-| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
-| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]`, `accounts`?: `[{id, driver, homePath, shadowPath}]` (up to 16), `since`?: Unix ms, a whole number | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. With the catalog's accounts each conversation names the ones whose folder holds it there. A page of an unverified server is answered `unauthorized`. |
+| `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
+| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]`, `accounts`?: `[{id, driver, homePath}]` (up to 16), `since`?: Unix ms, a whole number | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. With the catalog's accounts each conversation names the ones whose folder holds it there. A page of an unverified server is answered `unauthorized`. |
 | `recovery-list` | `id` | [Restart recovery](#restart-recovery); answered with `recovery`. A page of an unverified server is answered `unauthorized`. |
 | `recovery-dismiss` | `id`, `sessions`: 1–64 session names | Repeats are dropped; answered with `recovery`, what is left. |
 | `project-clone` | `id` (required), `host`, `cwd` (absolute) | A clone Human confirmed ([Clone](remote-hosts.md#launch)): answered with `project-cloned` or `terminal-error`, git's progress coming as `clone-progress` with the same `id`. At most 1 per second per window. A reload, navigation or the window closing stops it. |
@@ -894,7 +842,6 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | `terminal-output` | `stream`, `data` base64 |
 | `terminal-exit` | `stream`, `status` |
 | `terminal-killed` | `id`, `session`; or, answering a batch `terminal-kill`, `id`, `sessions` (the names that ended, in order) and `errors`: `[{session, code, message}]` (`no-such-session` for one that had already ended) |
-| `template-secrets` | `id`, `template`, `names` |
 | `account-prepared` | `id`, `ok`, `loggedIn`, and `error` when `ok` is false |
 | `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only, `size` (bytes) when the scan gave one, and `folder`?, `accounts`? |
 | `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, lostAt?}` |
@@ -1108,17 +1055,15 @@ that terminals are off in this window and offers no button.
 - **No shell built from strings.** Every tmux call is an argv array. The only
   shell text is the launch command itself, which is the agent's command by
   design, with the folder single-quoted before it, and before that the line
-  that loads a launch's environment variables and template secrets from its
-  single-quoted file.
+  that loads a launch's environment variables from its single-quoted file.
 - **No secret in argv or a log.** The sheet's environment variables travel in
-  the launch message, and they and a template's secrets in a `0600` file that
-  the session deletes on reading it, never in tmux's arguments, the script text
+  the launch message, and in a `0600` file that the session deletes on reading it, never in tmux's arguments, the script text
   or tmux's environment, and nothing prints a value
   ([Launch file](#launch-file), [Launch environment](#launch-environment)). Whoever controls the page can
   of course read what the user types into it, as with any field. tmux format expansion and
   its `;` command separator are handled as described in
   [What tmux runs](#what-tmux-runs).
-- **No login is read for an account.** A shadow's checks and Prepare look only
+- **No login is read for an account.** Prepare looks only
   at whether a login is there (a regular `auth.json` or `.credentials.json`, or
   a top-level `oauthAccount` key in `.claude.json`), never at its value. The
   Claude tap keeps the status-line input in the account's own `0700` folder
@@ -1157,9 +1102,9 @@ resume from here.
 7 days (restart recovery looks back further: [Restart recovery](#restart-recovery)):
 
 - Claude: `~/.claude*/projects/*/<session>.jsonl`, and the `projects` folder of
-  each Claude [account](accounts.md)'s config folder. A shadow's `projects` is a
-  link to its shared tree's, so a transcript counts once, under the first home
-  that has it (`~/.claude` first);
+  each Claude [account](accounts.md)'s config folder. A `projects` folder linked
+  to another home's counts once, under the first home that has it (`~/.claude`
+  first);
 - Codex: `~/.codex*/sessions/**/rollout-*.jsonl`, and each Codex account's
   `sessions`. Homes that share one sessions folder count it once, under the
   first home;
@@ -1259,7 +1204,7 @@ a new conversation for an agent by itself.
   A Cursor chat is a database, not a transcript file: the line says
   `size unknown`. The CLI homes read are the `~/.claude*` and `~/.codex*`
   folders of the user's home and, from the server's account catalog, every
-  account's `homePath` and `shadowPath` as stored, a `~/` one in the home of the
+  account's `homePath` as stored, a `~/` one in the home of the
   Mac that has the conversation ([Accounts](accounts.md)).
 - **Where it is read.** Where the conversation lives. The page asks the broker
   (`conversations-find`, then `conversations.find`, with the account homes as
@@ -1305,7 +1250,7 @@ a new conversation for an agent by itself.
 `GET /api/ui/agents/conversations` and `hivemind conversations` return the same
 `size` with each conversation; the Launch sheet does not use it, nor `homes`.
 `hivemind conversations` reads `{"agents": [{id, name, worktree}], "accounts"?:
-[{id, driver, homePath, shadowPath}], "since"?: ms, "homes"?: [{driver, path}]}`
+[{id, driver, homePath}], "since"?: ms, "homes"?: [{driver, path}]}`
 on stdin: up to 32 homes, each `claude` or `codex` and a path an account may have.
 
 Tests: `src/server/cli-conversations.test.ts` (the size, the names a
