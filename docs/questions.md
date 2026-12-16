@@ -127,7 +127,8 @@ took, in the card's order. `expand_digest` lists every file of a message that fi
 fit, it lists the first ones, `attachmentCount` says how many there are and `recovery` reads them all from history.
 When the files the set names on its questions and options do not fit either, with none of the message's own listed,
 those lists keep their first files in the card's order (each question's, then its options') and drop the rest;
-`recovery` reads the whole set.
+`recovery` reads the whole set. Search finds a set by the name of any file its card shows, whether it was uploaded for
+the set or posted earlier, and its hit lists those names once each.
 
 **Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
 composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question

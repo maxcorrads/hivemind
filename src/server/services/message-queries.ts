@@ -338,7 +338,7 @@ export class MessageQueries implements MessageReader {
     const params: SQLInputValue[] = [project.id, ...channelScope.args, before];
     const tokenSql = tokens.map((token) => {
       const like = likeNeedle(token);
-      params.push(like, like, like, like, like, like);
+      params.push(like, like, like, like, like, like, like);
       let extra = "";
       if (/^\d+$/.test(token)) {
         extra = " OR m.seq = ?";
@@ -349,6 +349,7 @@ export class MessageQueries implements MessageReader {
         OR a.name LIKE ? ESCAPE '\\'
         OR c.name LIKE ? ESCAPE '\\'
         OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.name LIKE ? ESCAPE '\\')
+        OR EXISTS (${QUESTION_FILE_MATCH})
         OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.emoji LIKE ? ESCAPE '\\')
         OR EXISTS (
           SELECT 1 FROM agents ma
@@ -392,7 +393,9 @@ export class MessageQueries implements MessageReader {
           body: snippetAround(msg.body, tokens),
           createdAt: msg.createdAt,
           kind: msg.kind,
-          attachments: (msg.attachments ?? []).map((a) => a.name),
+          // Its own files, then those its question set names (on the set's card, posted earlier or uploaded for it), once each.
+          attachments: [...new Map([...msg.attachments ?? [], ...msg.questionSet ? namedFiles(msg.questionSet) : []]
+            .map((file) => [file.id, file.name])).values()],
           reactions: [...new Set((msg.reactions ?? []).map((r) => r.emoji))],
         };
       }),
@@ -489,6 +492,22 @@ export class MessageQueries implements MessageReader {
     ) as { n: number };
     return row.n;
   }
+}
+
+/**
+ * SQL over a message `m`, with one LIKE parameter: a file its question set names on a question or an option matches
+ * by name. A set's files show on its card only while their message is in the set's channel (a thread that moved left
+ * a file posted outside it behind), so only those match, as only those show.
+ */
+const QUESTION_FILE_MATCH = `SELECT 1 FROM question_sets qs, json_tree(qs.questions) ref
+  JOIN attachments qa ON qa.id = ref.value JOIN messages qm ON qm.id = qa.message_id
+  WHERE qs.message_id = m.id AND ref.type = 'text' AND ref.path LIKE '%.attachmentIds'
+    AND qm.channel_id = m.channel_id AND qa.name LIKE ? ESCAPE '\\'`;
+
+/** The files a question set names on its questions and options, in the card's order. */
+function namedFiles(set: QuestionSetView): AttachmentMeta[] {
+  return set.questions.flatMap((question) => [...question.attachments ?? [],
+    ...question.options.flatMap((option) => option.attachments ?? [])]);
 }
 
 /** How many file entries a question set lists: on its questions and options, and in Human's answer. */
