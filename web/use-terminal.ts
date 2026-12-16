@@ -124,6 +124,11 @@ export const HELD_INPUT_BYTES = 64 * 1024;
 const BROWSER_STATE: TerminalState = { native: false, tmux: null, broker: null, sessions: null,
   lastKnownSessions: null, lastError: null };
 const NO_ANSWER = "Hivemind did not answer. Is Hivemind Server running?";
+/**
+ * The app's answer to a terminal-launch (or -open, -kill…) posted within a second of the last one from the window, as
+ * ClientTerminalRouter.throttledMessage says it: the message was refused before anything ran.
+ */
+export const THROTTLED_MESSAGE = "Hivemind is still handling the last request. Try again in a moment.";
 /** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's or this Mac's transcripts. */
 const HOST_PREPARE_TIMEOUT = 16 * 60_000;
 const SCAN_TIMEOUT = 60_000;

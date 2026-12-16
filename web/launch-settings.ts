@@ -28,6 +28,9 @@ export type FoundConversation = {
    * longer holds it. Null when not known.
    */
   paths: Record<string, string> | null;
+  /** The transcript's last write (ms) and its size in bytes when it was found, as the agent panel shows them; absent when not known. */
+  at?: number;
+  size?: number;
 };
 
 /**
@@ -139,6 +142,10 @@ function readTune(raw: Record<string, unknown>): Tune {
       folder: typeof found.folder === "string" ? found.folder : null,
       cli: found.cli === "claude" || found.cli === "codex" || found.cli === "cursor" ? found.cli : null,
       paths };
+    const count = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
+    const at = count(found.at), size = count(found.size);
+    if (at !== undefined) tune.found.at = at;
+    if (size !== undefined) tune.found.size = size;
   }
   return tune;
 }

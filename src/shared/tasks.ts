@@ -167,6 +167,8 @@ export type AgentWork = {
   delegated: number;
   /** Submitted results waiting for this agent's review. */
   toReview: number;
+  /** When the newest of those open tasks, held or assigned, last changed (ms); absent from an older server. */
+  updatedAt?: number;
 };
 /** One row of a channel's task list; the thread holds the full snapshot. */
 export type TaskSummary = Pick<TaskSnapshot, 'id' | 'channelId' | 'state' | 'workerName' | 'assignerName' | 'revision' | 'updatedAt'> & {

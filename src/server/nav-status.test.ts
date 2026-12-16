@@ -25,7 +25,7 @@ function fixture(t: TestContext) {
   return { hive, brain, worker, assign, event, status };
 }
 
-test('nav status reports a worker\'s newest open task with its latest blocker and what the brain waits on', async t => {
+test('nav status reports a worker\'s newest open task with its latest blocker, what the brain waits on, and when they last changed', async t => {
   const f = fixture(t);
   const older = f.assign('Draft the API contract');
   f.event(older.id, f.worker, { type: 'accept' });
@@ -37,7 +37,9 @@ test('nav status reports a worker\'s newest open task with its latest blocker an
   assert.deepEqual(work[f.worker.id]?.task, { id: older.id, channelId: older.channelId, state: 'blocked',
     objective: 'Draft the API contract', needed: 'API contract' });
   assert.equal(work[f.worker.id]?.assigned, 1);
-  assert.deepEqual(work[f.brain.id], { task: null, assigned: 0, delegated: 1, toReview: 0 });
+  const olderAt = f.hive.tasks.get(f.brain, older.id).updatedAt;
+  assert.equal(work[f.worker.id]?.updatedAt, olderAt, 'the worker\'s newest open task last changed then');
+  assert.deepEqual(work[f.brain.id], { task: null, assigned: 0, delegated: 1, toReview: 0, updatedAt: olderAt });
 
   const newer = f.assign('Wire the parser');
   f.event(newer.id, f.worker, { type: 'accept' });
@@ -47,7 +49,9 @@ test('nav status reports a worker\'s newest open task with its latest blocker an
   assert.equal(work[f.worker.id]?.task?.state, 'result_submitted');
   assert.equal(work[f.worker.id]?.task?.needed, null);
   assert.equal(work[f.worker.id]?.assigned, 2);
-  assert.deepEqual(work[f.brain.id], { task: null, assigned: 0, delegated: 2, toReview: 1 });
+  const newerAt = f.hive.tasks.get(f.brain, newer.id).updatedAt;
+  assert.deepEqual(work[f.brain.id], { task: null, assigned: 0, delegated: 2, toReview: 1, updatedAt: Math.max(olderAt, newerAt) },
+    'the newest change of the tasks it assigned');
 
   f.event(newer.id, f.brain, { type: 'review', decision: 'accepted', summary: 'Good', evidenceSeqs: [] });
   work = (await f.status()).agentWork;

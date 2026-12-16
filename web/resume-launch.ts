@@ -86,7 +86,7 @@ export function withConversation(tune: Tune, found: CliConversation, above: stri
   })) : null;
   const next: Tune = { ...tune, software: command, conversation: found.id, ...(sameKind ? {} : { model: "", effort: "" }),
     host: found.host ?? "", found: { id: found.id, host: found.host ?? "", accounts: found.accounts ?? null, folder: found.folder ?? null,
-      cli: found.cli, paths } };
+      cli: found.cli, paths, at: found.at, ...(found.size === undefined ? {} : { size: found.size }) } };
   if (pin) next.account = pin;
   else delete next.account;
   return next;

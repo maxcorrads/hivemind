@@ -7,14 +7,47 @@ launcher queue. Hivemind Server.app executes the queued launches with the templa
 
 ## Editor
 
-**Project settings → Worker templates…** lists the project's templates with Edit, Duplicate and Delete (after a
-confirmation). The editor has the Launch sheet's fields (software, model and effort, CLI flags, environment variables
-as `NAME=value` lines) plus the name, slug, "when to use it" description, seniority, focus, how many may run at once,
-secret names, the [permission profile](#permissions) and whether brains may use it. A model that is in no list (a new one, or a gateway's own name) goes in
-**Model → Custom model…**: one token the CLI takes as it is, with an effort when the CLI has one. A command preview shows what the template will run, built by the same
-code as the Launch sheet: the command on its own, ending in `'<prompt>'`, and the prompt it passes folded under
-**Prompt**; Hivemind adds the prompt that joins the worker to its task at launch. Save is offered only
-when the preview builds and the environment variables are valid; the server's reason is shown if it refuses.
+**Project settings → Worker templates…** lists the project's templates. Each card shows the template's name and slug,
+what it runs, its "when to use it" description, its [statistics](#statistics) as compact figures for the chosen window
+(tasks, accepted, rework, median to accept, blocks per task) and its [permission profile](#permissions) as a chip:
+**Unmanaged · brains cannot widen** is a warning, with **Choose a profile**, which opens the editor at Permissions; a
+profile its CLI does not get warns too ("Read-only · not applied to agent"). With two or more templates, a comparison
+table at the top shows them side by side over the same window: Template, Tasks, Rework, Median to accept and Blocks/task.
+The worst value of each column is tinted, among templates with at least 5 tasks only (when two or more have a value and
+they differ); a template with fewer than 5 tasks is dimmed. Up to 3 tasks, rework is a count ("1 of 3") rather than a
+percentage, here and in the editor.
+
+Each card has Edit, Duplicate and Delete. **Delete** says what goes with the template before it goes: the statistics of
+its tasks over all time and the [secret values](#secrets) Hivemind Server keeps for it, which the apps ask it for,
+declared or not ("14 tasks of statistics and 1 secret value go with it"). What is known shows at once; **Delete** is
+offered once both are counted, or could not be. Where Hivemind Server cannot be asked (a browser, or the apps while it
+is not connected), the dialog says that any values saved for the template's secrets stay in its Keychain. It offers
+**Cancel**, **Disable instead** (brains stop using it, its statistics and secret values stay; only for a template brains
+may use) and **Delete**. Disabling also cancels the template's launches still waiting to start (a worker waiting for a
+remote host, say), and a task waiting for a new worker of it is cancelled with it; the dialog says so, and so does the
+editor when **Brains may use this template** is turned off. A delete or disable that fails (the template has workers or
+launches still running, or changed in another window) says why over the list it reloads.
+
+**The editor** is titled **Edit <template>** (or **New template**) and puts the essentials first, under headings, in two
+columns as in the Launch sheet: **Template** (name, "when to use it"), **Agent** (software, model and effort, the
+[account](accounts.md) and, when Hivemind Server has a host, the [host](remote-hosts.md#launch)) and **Access** (the
+[permission profile](#permissions), with the template's permission blocks in the statistics' window next to it when there
+are any, and whether brains may use it). A Software alias that takes no account is a warning, not a help line.
+**Advanced** holds the rest: the slug, how many may run at once, seniority, focus, CLI flags, environment variables as
+`NAME=value` lines, secret names (and, for a saved template in the apps, their [values](#secrets)) and the command
+preview. It opens when the template holds anything but the defaults there (a slug other than the one its name makes,
+seniority other than senior, a focus, other than 2 at once, CLI flags, variables or secrets) or when one of them has an
+error, and its summary lists what it holds while closed, with **Needs a fix** while one has an error. Secret names are
+checked as the server checks them (a name twice, a name a launch may not set, a secret that is also a variable, one the
+pinned account manages), under the field. A save the server refuses for a field in Advanced (a slug another window took
+meanwhile, say) opens it at that field. A new template's slug is made from its name (lowercase letters,
+digits and `-`, numbered past the project's other slugs: `docs-writer-eu`, `reviewer-2`) until you edit it; a saved
+template keeps its slug when renamed, as brains name it. A model that is in no list (a new one, or a gateway's own name)
+goes in **Model → Custom model…**: one token the CLI takes as it is, with an effort when the CLI has one. The command
+preview shows what the template will run, built by the same code as the Launch sheet: the command on its own, ending in
+`'<prompt>'`, and the prompt it passes folded under **Prompt**; Hivemind adds the prompt that joins the worker to its
+task at launch. Save is offered only when the preview builds, the slug is valid and free, and the
+environment variables and secret names are valid; the server's reason is shown if it refuses.
 
 ## A template
 
@@ -44,8 +77,15 @@ Every edit bumps its `revision`; edits and deletions must name the revision they
 ## Launching from a template
 
 **Launch agent → From a template…** starts a worker for one task (roadmap Phase A1; brains get the same in Phase A3):
-choose the project, an enabled template, a short **Task** name and the workspace path. The preview shows the command
-with a stand-in for the ticket. **Start** reserves the worker ([Reserved workers](identity-lifecycle.md#reserved-workers)),
+choose the project, an enabled template, a short **Task** name (optional) and the workspace path. The command preview,
+folded, shows the command with a stand-in for the ticket. One status line says the first reason Start is off (the
+template's host is offline or gone, the template is at its limit, the launch's Hivemind connection could not be read,
+its command does not build, a variable conflicts with its account, or the terminals are not ready, with the terminal
+notice's own button), and only for the project and template chosen now. Once a worker starts, the sheet says
+**Started <worker> on <host>**, with the account it runs under, and offers **Open agent** (its panel) and **Launch
+another**. While a launch runs, the project and template cannot change. The app takes one launch a second per window,
+so a Start right after another waits that out before it reserves a worker; a launch refused before anything ran (that
+limit, or a launch the page itself refuses) gives its worker back at once. **Start** reserves the worker ([Reserved workers](identity-lifecycle.md#reserved-workers)),
 named after the task, and starts it in its own tmux session with the template's environment variables and its id, so
 Hivemind Server adds the template's secrets from its Keychain to the launch file. Like Launch agent, the sheet exists
 only in the apps. The launch prompt joins with `claim=<ticket>` and tells
@@ -88,8 +128,9 @@ in the project's `.claude/settings.json` or `.claude/settings.local.json`
 
 ## Statistics
 
-The template list shows one line per template, and the editor of a saved template a **Statistics** section, so Human can
-choose templates by results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
+The template list shows each template's figures and, with two or more templates, a comparison table
+([Editor](#editor)); the editor of a saved template has a **Statistics** section, so Human can choose templates by
+results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
 time. The server computes them on each request from the task history and the launch records; nothing is stored or
 sampled, and no model is asked.
 
@@ -102,7 +143,7 @@ each with its own workers' events: events are matched by the worker their task e
 | Metric | What it counts |
 | --- | --- |
 | Tasks, accepted | Tasks in the window; those the assigning brain accepted while a worker of the template had them. The editor also says how many are still open (a launch that waits counts) and how many ended without acceptance: cancelled, rejected, a launch that failed, or moved to a worker of another template or a fixed worker |
-| Rework | The share of tasks with at least one review that requested changes (`changes_requested`). A task not reviewed yet counts as not reworked: 0% when no task has a change request, none when there are no tasks |
+| Rework | The share of tasks with at least one review that requested changes (`changes_requested`). A task not reviewed yet counts as not reworked: 0% when no task has a change request, none when there are no tasks. Up to 3 tasks it reads as a count ("1 of 3") |
 | Review rounds | Reviews per reviewed task: 1 is accepted at the first review |
 | Median to acceptance | The median time from when a worker of the template was first given the task to the review that accepted it. Paused time and time waiting in the launch queue count |
 | Blocks per task | `block` task events per task, with their reasons |
@@ -310,7 +351,8 @@ in the login Keychain as a generic password: service `<Hivemind Server bundle id
 `<template id>/<NAME>`. Nothing ever reads a value back: the broker answers with names only, and a value will leave
 the app only in a launch's private file ([Launch file](terminal-broker.md#launch-file)) when brains launch
 workers (Phase A2). A browser has no bridge, so it says to use the apps. Deleting a template in the apps also deletes
-its secrets from the Keychain. A validation error names the field and the reason, never a value.
+every secret value Hivemind Server keeps for it from the Keychain, declared or not; deleted in a browser, they stay
+there, and the confirmation says so. A validation error names the field and the reason, never a value.
 
 ## HTTP (Human only)
 
