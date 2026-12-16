@@ -476,7 +476,7 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
     const row = scope.locator('[data-message-seq="240"]');
     await expect(row).toHaveClass(/unread-target/); await expect(row).toBeInViewport(); await expect(row).toBeFocused();
     expect(requests.some(q => q.includes('beforeSeq=241'))).toBe(true);
-    expect(lookups).toEqual(['?forYou=1'], 'the number asks for the newest For you message');
+    expect(lookups, 'the number asks for the newest For you message').toEqual(['?forYou=1']);
     await expect.poll(() => harnesses.get(page)!.receipts.flat().includes(240)).toBe(true);
     expect(harnesses.get(page)!.receipts.flat().includes(219)).toBe(false);
     if (inThread) await expect(page).toHaveURL(/\/t\/root$/);
