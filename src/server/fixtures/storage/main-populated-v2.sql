@@ -321,7 +321,7 @@ INSERT INTO "reactions" VALUES('d60b3265-eeac-4d87-9ec5-ddd1e1fe12cb','human','ð
 INSERT INTO "telegram_pending" VALUES(6,'message','bot:4242',-100,1,1790165275764,0);
 INSERT INTO "telegram_failures" VALUES('tf1',6,'message',-100,'r',1,1790165275764,NULL,NULL,'bot:4242',0);
 INSERT INTO "bot_credentials" VALUES('96eb426f-5a79-42cd-affc-271191545518',2,0);
-INSERT INTO "projects" VALUES('617268de-a5ac-4714-9f9f-9b612cb3bc4b','chapter','Chapter',NULL,1790165275784);
+INSERT INTO "projects" VALUES('617268de-a5ac-4714-9f9f-9b612cb3bc4b','beta','Beta',NULL,1790165275784);
 INSERT INTO "telegram_delivery_parts" VALUES(6,'p0','bot:4242',-100,7,1790165275764);
 INSERT INTO "telegram_update_failures" VALUES('uf1','bot:4242',502,-100,'617268de-a5ac-4714-9f9f-9b612cb3bc4b','{}',1,'e','retry',1790165275764,1790165275764,1790165275764,0);
 INSERT INTO "message_reads" VALUES('human','d60b3265-eeac-4d87-9ec5-ddd1e1fe12cb');

@@ -594,8 +594,8 @@ test("projects are isolated: roster, DM, mentions, wait, join cwd", async () => 
   const mention = hive.messages.postMessage(atlas.agent, { channel: "general", body: "need a goal @Human" });
   const inbox = hive.reads.mentionInbox(human, 30, undefined, other.id);
   assert.ok(inbox.messages.some((m) => m.id === mention.id));
-  const chapterInbox = hive.reads.mentionInbox(human, 30, undefined, acme.id);
-  assert.ok(!chapterInbox.messages.some((m) => m.id === mention.id));
+  const otherInbox = hive.reads.mentionInbox(human, 30, undefined, acme.id);
+  assert.ok(!otherInbox.messages.some((m) => m.id === mention.id));
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -613,14 +613,14 @@ test("Human can delete an idle project but not one with online or waiting agents
   ac.abort();
   await pending;
   hive.identity.setOffline(brain.agent.id);
-  const chapterGeneral = hive.channels.getChannel("general", hive.projects.getProjectBySlug("acme").id);
-  hive.messages.postMessage(human, { channel: chapterGeneral.id, body: "acme stays" });
+  const acmeGeneral = hive.channels.getChannel("general", hive.projects.getProjectBySlug("acme").id);
+  hive.messages.postMessage(human, { channel: acmeGeneral.id, body: "acme stays" });
   hive.projects.deleteProject(human, "altro");
   assert.equal(hive.projects.listProjects().some((p) => p.slug === "altro"), false);
   assert.equal(hive.identity.getAgentByName(brain.agent.name), null);
   assert.equal(hive.projects.listProjects()[0]?.slug, "acme");
   assert.ok(hive.channels.getChannel("general", hive.projects.listProjects()[0]!.id));
-  assert.ok(hive.messageQueries.listMessages(human, chapterGeneral.id).messages.some((m) => /acme stays/.test(m.body)));
+  assert.ok(hive.messageQueries.listMessages(human, acmeGeneral.id).messages.some((m) => /acme stays/.test(m.body)));
   assert.equal(hive.projects.findProjectBySlug("altro"), null);
   assert.equal(hive.projects.findProjectBySlug("!!!"), null);
   assert.equal(hive.projects.findProjectBySlug("acme")?.slug, "acme");
