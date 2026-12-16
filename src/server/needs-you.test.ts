@@ -13,7 +13,7 @@ import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { launcherSignature } from "./launcher-channel.ts";
 import { startServer } from "./serve.ts";
-import { markInboxRead, queryPlan, updateRows } from "./test-fixtures.ts";
+import { insertRows, markInboxRead, queryPlan, updateRows } from "./test-fixtures.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -601,13 +601,12 @@ test("finished jobs have their own bound among the notices: a backlog of them ne
   // Forge left 7 hours ago, over the 6-hour threshold now; since then, more jobs finished than one answer carries.
   f.lastSeen(f.workerA, now - 7 * HOUR);
   f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
-  const insert = f.hive.db.prepare(`INSERT INTO jobs(id, project_id, brain_id, title, state, revision, created_at, updated_at,
-    finished_revision, finished_at) VALUES (?, ?, ?, ?, 'done', 2, ?, ?, 2, ?)`);
   const backlog = NEEDS_YOU_NOTICE_LIMIT + 20;
-  for (let i = 0; i < backlog; i++) {
+  insertRows(f.hive, "jobs", Array.from({ length: backlog }, (_, i) => {
     const at = now - 6 * HOUR + i * 60_000;
-    insert.run(`job-${String(i).padStart(3, "0")}`, f.alpha.id, f.brainA.id, `Job ${i}`, at, at, at);
-  }
+    return { id: `job-${String(i).padStart(3, "0")}`, project_id: f.alpha.id, brain_id: f.brainA.id, title: `Job ${i}`, state: "done",
+      revision: 2, created_at: at, updated_at: at, finished_revision: 2, finished_at: at };
+  }));
   const view = f.view(now);
   assert.equal(view.finished.length, backlog);
   const disconnected = `disconnected:${f.workerA.id}:${now - 7 * HOUR}`;
