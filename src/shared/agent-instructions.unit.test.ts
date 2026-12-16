@@ -142,7 +142,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "msg.recipients": [{ where: "orders", phrase: "Use recipients to wake only the intended people." }, { where: "param", phrase: "Grants no access." }],
   "msg.event-type": [{ where: "orders", phrase: "Set eventType (assignment, decision, blocker, question, action_required) when it applies; omit it when unsure. Progress may be batched." },
     { where: "param", phrase: "No type grants authority." }],
-  "msg.ack-chat": [{ where: "orders", phrase: "eventType acknowledgement means thanks/receipt only and wakes no agent; when ack_delivery is enough, send no chat." },
+  "msg.ack-chat": [{ where: "orders", phrase: "eventType acknowledgement means thanks/receipt only and wakes no agent unless it carries files or task evidence; when ack_delivery is enough, send no chat." },
     { where: "param", phrase: "acknowledgement stays history-only for agents unless it carries files or task evidence." }],
   "msg.copy-ids": [{ where: "orders", phrase: "Copy channelId, rootId (as threadId) and taskId exactly from tool results; never reconstruct identifiers." },
     { where: "history", phrase: "(ch is only a display label)" }, { where: "wait", phrase: "Reply with channelId as channel and rootId as threadId." }],

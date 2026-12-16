@@ -69,7 +69,7 @@ export function standingOrders(agent: Agent,
     section("Writing", [
       `Address people as @Name. Keep messages short: one idea, cite seq numbers, relative worktree and branch. No absolute home paths, pasted AGENTS.md or diffs (the diff is in git).`,
       "Use recipients to wake only the intended people. Set eventType (assignment, decision, blocker, question, action_required) when it applies; omit it when unsure. Progress may be batched.",
-      "eventType acknowledgement means thanks/receipt only and wakes no agent; when ack_delivery is enough, send no chat.",
+      "eventType acknowledgement means thanks/receipt only and wakes no agent unless it carries files or task evidence; when ack_delivery is enough, send no chat.",
       "Copy channelId, rootId (as threadId) and taskId exactly from tool results; never reconstruct identifiers.",
       "Write code in a worktree on its own branch.",
     ]),
