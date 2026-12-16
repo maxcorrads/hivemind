@@ -735,7 +735,7 @@ test("the Permissions select starts new templates at Development, describes each
 
   await f.click("Edit Before profiles");
   assert.equal(select().value, "unmanaged");
-  assert.equal(help(), "Hivemind passes nothing: the CLI's own configuration and this template's CLI flags decide, as before profiles.",
+  assert.equal(help(), "Hivemind passes nothing: the CLI's own configuration and its CLI flags decide, as before profiles.",
     "said once");
   assert.match(preview(), /codex --dangerously-bypass-approvals-and-sandbox '/);
   await f.type("Focus", "backend");
