@@ -6,7 +6,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Writable } from "node:stream";
+import { PassThrough, Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -317,13 +317,21 @@ test("a failure in diagnostics or their sink never changes what a statement or a
 
 test("the stdout sink never takes the server down: a reader gone turns it off, a reader behind leaves lines out", async () => {
   // A reader that went away: the write fails afterwards, as EPIPE does, and the stream emits the error.
-  const gone = new Writable({ write: (_chunk, _encoding, callback) => setImmediate(() => callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))) });
+  const failing = () => new Writable({ write: (_chunk, _encoding, callback) => setImmediate(() => callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))) });
+  const gone = failing();
   const toGone = streamLog(gone);
   // No other error listener here (events.once would add one): with none, an unhandled error would end the test process.
   const closed = new Promise(resolve => gone.on("close", resolve));
   assert.equal(toGone("first"), true);
   await closed;
   assert.equal(toGone("second"), false, "off for good");
+
+  // Something else pipes into the stream: pipe() listens for errors too, then removes itself and emits the error again.
+  const piped = failing();
+  new PassThrough().pipe(piped);
+  const pipedClosed = new Promise(resolve => piped.on("close", resolve));
+  assert.equal(streamLog(piped)("first"), true);
+  await pipedClosed;
 
   // A reader that is behind: past the stream's buffer, lines are left out rather than queued.
   const behind = new Writable({ highWaterMark: 64, write: () => { /* never drains */ } });
