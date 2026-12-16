@@ -54,6 +54,7 @@ export const AGENT_RULES = [
   { id: "ask.shape", roles: both, rule: "Each question has a header of at most 12 characters and 2-4 distinct options with label and description; multiSelect only when several apply." },
   { id: "ask.answer", roles: both, rule: "The answer arrives once through wait, in the same thread, as questionAnswer; history shows an open set; never ask it again." },
   { id: "ask.retry", roles: both, rule: "Retry ask_human only with the same requestId and questions; it returns the posted set and its status." },
+  { id: "ask.files", roles: both, rule: "Show files on a question or option by attachmentIds (10 at most each) of files attached in the same conversation; Human's files come as the answer's attachments." },
 
   // Writing
   { id: "msg.address", roles: both, rule: "Address people as @Name." },

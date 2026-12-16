@@ -62,6 +62,23 @@ test("focuses the first control, traps Tab in both directions and restores focus
   assert.equal(active(), "opener");
 });
 
+test("a player's controls are in the trap, so a video or audio file plays from the keyboard; a muted poster is not", async () => {
+  await mount(<Modal>
+    <button data-id="close">Close</button><video data-id="poster" muted /><video data-id="video" controls /><audio data-id="audio" controls />
+  </Modal>);
+  assert.equal(active(), "close");
+  // From the last control, Tab wraps to the first; backwards from the first, it reaches the last player.
+  key({ key: "Tab", shiftKey: true });
+  assert.equal(active(), "audio");
+  assert.equal(key({ key: "Tab", shiftKey: true }).defaultPrevented, false, "the players are reached in native order");
+  (document.querySelector('[data-id="video"]') as HTMLElement).focus();
+  assert.equal(active(), "video");
+  assert.equal(key({ key: "Tab" }).defaultPrevented, false, "Tab from the video goes on to the audio player");
+  (document.querySelector('[data-id="audio"]') as HTMLElement).focus();
+  assert.equal(key({ key: "Tab" }).defaultPrevented, true);
+  assert.equal(active(), "close");
+});
+
 test("a sheet without controls keeps focus on itself", async () => {
   await mount(<Modal><p>Read only</p></Modal>);
   assert.equal(active(), "modal");

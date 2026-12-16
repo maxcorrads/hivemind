@@ -131,8 +131,9 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
     "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
     "worker_capabilities", "bot_events", "bot_credentials", "bot_access"];
-  // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
-  const rewritten = ["agents", "task_records", "projects"];
+  // permission_profiles adds projects.max_permission_profile: every project starts at read-only. attachment_positions
+  // numbers each message's files.
+  const rewritten = ["agents", "task_records", "projects", "attachments"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third (with
   // needs_you_stalled's column) and authorization_rules (#425) a fourth.
@@ -151,6 +152,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
   assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
     "every project is kept, with the narrowest permission maximum");
+  assert.deepEqual(after.rows.attachments, before.rows.attachments!.map(row => ({ ...(row as object),
+    position: (row as { message_id: string | null }).message_id === null ? null : 0 })), "every file is kept, first of its message");
   assert.equal(after.rows.agent_name_aliases, undefined, "the resume aliases of the removed agent rename are dropped");
   assert.deepEqual(after.rows.retired_agent_names, []);
   assert.deepEqual(after.rows.agent_lifecycle_events, []);
@@ -618,6 +621,38 @@ test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected 
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 600_000 }, "unset is the default");
   hive.needsYou.setSettings(hive.identity.getAgent("human"), { stalledAfterMs: 300_000 });
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
+});
+
+test("attachment_positions numbers each message's files in the order they were uploaded; an unsent upload has no place", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "attachment_positions")!.version;
+  assert.equal(version, 58);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','c','public','human',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('m1','c','human','','chat','[]',1),('m2','c','human','','chat','[]',2);`);
+    const file = db.prepare(`INSERT INTO attachments(id,message_id,name,mime,bytes,sha256,created_by,created_at) VALUES(?,?,?,'text/plain',1,?,'human',1)`);
+    // Uploaded in this order; their ids sort otherwise.
+    for (const [id, message] of [["f9", "m1"], ["f1", "m2"], ["f5", "m1"], ["f0", null], ["f3", "m1"]] as const)
+      file.run(id, message, `${id}.txt`, "a".repeat(64));
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["attachment_positions"]);
+    const placed = (db: DatabaseSync) => Object.fromEntries(db.prepare("SELECT id, position FROM attachments").all().map(row => [row.id, row.position]));
+    assert.deepEqual(placed(db), { f9: 0, f1: 0, f5: 1, f0: null, f3: 2 });
+    assert.deepEqual(rowsOf(db), { ...before, attachments: (before.attachments as Array<{ id: string }>).map(row => ({ ...row, position: placed(db)[row.id] })) },
+      "no other column or table changes");
+    assert.throws(() => db.exec("UPDATE attachments SET position = -1 WHERE id = 'f9'"), /CHECK constraint failed/);
+    db.exec("UPDATE attachments SET position = 7 WHERE id = 'f9'");
+    rerunMigration(db, "attachment_positions");
+    assert.equal(placed(db).f9, 7, "running it again changes nothing");
+    db.exec("UPDATE attachments SET position = 0 WHERE id = 'f9'");
+  });
+  // The upgraded hive lists each message's files in that order.
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.messageQueries.getMessageById("m1").attachments!.map(file => file.id), ["f9", "f5", "f3"]);
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

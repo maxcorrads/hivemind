@@ -8,6 +8,9 @@ import {
   type WaitResult,
 } from "../shared/types.ts";
 
+/** A message's files, also those a bounded response left out of `attachments`. */
+const fileCount = (m: Message) => m.attachmentCount ?? m.attachments?.length ?? 0;
+
 export function packWait(
   actor: Agent,
   messages: Message[],
@@ -69,7 +72,7 @@ export function packWait(
     body: m.taskEvent || m.questionAnswer ? m.body.split("\n", 1)[0]! : m.body.length > BODY_MAX ? m.body.slice(0, BODY_MAX) : m.body,
     threadId: m.threadId,
     attachments: m.attachments,
-    attachmentCount: m.attachments?.length ?? 0,
+    attachmentCount: fileCount(m),
     ...(m.recovery ? { recovery: m.recovery } : {}),
   });
 
@@ -90,7 +93,7 @@ export function packWait(
       count: items.length,
       firstSeq: items[0]!.seq,
       lastSeq: last.seq,
-      attachmentCount: items.reduce((n, m) => n + (m.attachments?.length ?? 0), 0),
+      attachmentCount: items.reduce((n, m) => n + fileCount(m), 0),
       expand: { channel: last.channelId, messageIds: items.map(m => m.id) },
       threadId: last.threadId,
       attachments: last.attachments,
@@ -105,7 +108,7 @@ export function packWait(
     for (const m of other) {
       // Only explicitly non-actionable progress from a worker can be summarized. Untyped legacy
       // messages may contain a blocker/question anywhere in the body: keep them full.
-      if (m.taskEvent || m.recipientIds?.length || m.eventType !== "progress" || m.authorRole !== "worker" || m.attachments?.length || m.recovery) {
+      if (m.taskEvent || m.recipientIds?.length || m.eventType !== "progress" || m.authorRole !== "worker" || fileCount(m) || m.recovery) {
         instructions.push(m);
         continue;
       }

@@ -32,7 +32,7 @@ export const TOOL_DESCRIPTIONS = {
   set_thread_status: "Set an optional status on a free-form thread: open, in_progress, blocked or done. Structured tasks change state only through task_event.",
   invite: "Brain only: invite existing agents of your project into a channel you can access.",
   clear_context: "Brain only: tell a worker to discard its task memory and wait.",
-  attach: "Upload a local file and post it with an optional body. Targeting and requestId work as in send. Credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.hivemind…), .env* files and private keys are refused, symlinks included.",
+  attach: "Upload a local file and post it with an optional body; the result's attachments give its id, which ask_human takes. Targeting and requestId work as in send. Credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.hivemind…), .env* files and private keys are refused, symlinks included.",
   fetch_file: "Download an attachment (by id, or by message seq and index) into .hivemind-inbox in this workspace, or a private temp folder for a worker that may not change files. Images also return a small preview.",
   react: "Set or remove (present=false) a reaction on a message seq: 👍 👎 👀 🚩 ✅ ❓. Repeating the same state is safe.",
 } as const;

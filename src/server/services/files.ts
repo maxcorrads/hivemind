@@ -79,10 +79,35 @@ export class FileService {
     }
   }
 
-  bindAttachments(messageId: string, ids: string[]) {
-    const bind = this.db.prepare("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL");
+  /**
+   * The files an agent shows on a question set it asks in `channelId` (docs/questions.md#files): its own unsent
+   * uploads, which the set's message then takes as a send does, or files already posted in that channel, which stay
+   * on their message. Whoever reads the set reads the channel, so every such file is visible to them; a file of
+   * another conversation or project, or another agent's upload, is refused before anything is written. Returns the
+   * unsent uploads, for bindAttachments.
+   */
+  checkQuestionFiles(actor: Agent, channelId: string, ids: readonly string[]): string[] {
+    const unsent: string[] = [];
+    const find = this.db.prepare(`SELECT a.message_id, a.created_by, m.channel_id FROM attachments a
+      LEFT JOIN messages m ON m.id = a.message_id WHERE a.id = ?`);
     for (const id of ids) {
-      const result = bind.run(messageId, id);
+      const row = find.get(id) as { message_id: string | null; created_by: string; channel_id: string | null } | undefined;
+      if (!row) throw new HiveError(404, `File ${id} not found`);
+      if (row.message_id === null) {
+        if (row.created_by !== actor.id) throw new HiveError(403, `File ${id} is not yours to show: upload it yourself, or post it in this conversation`);
+        unsent.push(id);
+      } else if (row.channel_id !== channelId) {
+        throw new HiveError(403, `File ${id} is not in this conversation: attach it here first`);
+      }
+    }
+    return unsent;
+  }
+
+  /** Binds unsent uploads to a message, each at its place in `ids`: the order every read lists them in. */
+  bindAttachments(messageId: string, ids: string[]) {
+    const bind = this.db.prepare("UPDATE attachments SET message_id = ?, position = ? WHERE id = ? AND message_id IS NULL");
+    for (const [position, id] of ids.entries()) {
+      const result = bind.run(messageId, position, id);
       if (result.changes !== 1) throw new HiveError(409, "Attachment already sent");
     }
   }

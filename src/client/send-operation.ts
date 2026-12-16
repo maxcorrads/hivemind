@@ -5,7 +5,7 @@ import path from "node:path";
 import { hiveHome } from "../server/paths.ts";
 import { agentRequest, agentUploadFile, hiveUrl } from "./http.ts";
 import { requestIdSchema } from "../shared/mutation.ts";
-import { FILE_MAX_BYTES } from "../shared/types.ts";
+import { FILE_MAX_BYTES, type AttachmentMeta } from "../shared/types.ts";
 import { SendJournal } from "./send-journal.ts";
 
 type Input = { channel: string; body: string; threadId?: string | null; attachmentIds?: string[];
@@ -45,7 +45,7 @@ export async function sendOperation(input: Input, token: string, key: string = r
         throw new Error("Attachment changed during upload; inspect the pending operation");
       ids.push(uploaded.file.id); journal.uploaded(scope, key, nonce, ids);
     }
-    const result = await agentRequest<{ ok: boolean; seq: number; id: string }>("POST",
+    const result = await agentRequest<{ ok: boolean; seq: number; id: string; attachments?: AttachmentMeta[] }>("POST",
       `/api/agent/channels/${encodeURIComponent(input.channel)}/messages`,
       { body: input.body, threadId: input.threadId ?? null, attachmentIds: ids,
         eventType: input.eventType, recipients: input.recipients, traceId: input.traceId,

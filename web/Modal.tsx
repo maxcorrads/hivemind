@@ -10,8 +10,9 @@ export function Modal({ children, onClose }: { children: ReactNode; onClose?: ()
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     const element = root.current!;
+    // A player's controls take focus too, so a video or audio file plays from the keyboard alone.
     const focusable = () => Array.from(element.querySelectorAll<HTMLElement>(
-      'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"]',
+      'button:not(:disabled), input:not(:disabled):not([type="hidden"]), select:not(:disabled), textarea:not(:disabled), a[href], summary, [tabindex="0"], video[controls], audio[controls]',
     )).filter(item => item.getClientRects().length > 0);
     if (!element.contains(document.activeElement)) (focusable()[0] ?? element).focus();
     const keydown = (event: globalThis.KeyboardEvent) => {

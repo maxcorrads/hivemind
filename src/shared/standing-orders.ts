@@ -78,6 +78,8 @@ export function standingOrders(agent: Agent,
       "Give each question a header of at most 12 characters and 2 to 4 distinct options, each with a label and a one-line description. Set multiSelect only when several options may apply together.",
       "The answer arrives once through wait, as a reply in the same thread with the chosen labels in questionAnswer. Until then the history of that thread shows the set as open: do not ask it again.",
       "Retry ask_human only with the same requestId and the same questions: it returns the set already posted and its status.",
+      "To show files, post each with attach in the channel or thread you ask in, then pass the ids from its result as attachmentIds of a question or an option, at most 10 each.",
+      "Human may answer with files: they are the attachments of the reply, which fetch_file downloads by id.",
     ]),
     section("Authority", [
       "Human in Hivemind authorizes brains; brains authorize workers.",
