@@ -33,10 +33,10 @@ const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
 /** The app on a channel that holds one question set; `answers` collects what the card posts. */
-async function install(page: Page, question: Message = asked()) {
+async function install(page: Page, question: Message = asked(), project: Project = hive) {
   const reads = { readInstance: "questions-fixture", readRevision: 0, readSeq: 2, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
-  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas], channels: [room], queued: {} };
+  const snap: Snapshot = { ...reads, you: human, projects: [project], agents: [human, atlas], channels: [room], queued: {} };
   // `uploaded`: Human's files, by the id their upload answered with (serveFiles).
   const state: { answers: Array<{ answers: QuestionChoice[]; attachmentIds?: string[]; channelId?: string }>; sockets: WebSocketRoute[];
     refuse: string | null; uploaded: Map<string, AttachmentMeta> } = { answers: [], sockets: [], refuse: null, uploaded: new Map() };
@@ -177,6 +177,39 @@ test("a selection that holds the live bottom moves a question set's hint clear o
   await expect.poll(async () => { const box = (await hint.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual(pillTop);
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("Answer every question to submit.");
 });
+
+// The longest project name a project may have (160 characters), and a choice longer than Submit repeats.
+const longName: Project = { ...hive, name: `Northwind ${"payments platform ".repeat(9)}`.slice(0, 160).trimEnd() };
+const longChoice = "Rewrite the billing service in Rust with a gradual migration and a feature flag";
+const longCards: Array<[string, Message, string]> = [
+  ["Question from Atlas", asked({ questions: [{ ...questions[0]!, options: [{ label: longChoice, description: "Slow and safe" },
+    questions[0]!.options[1]!] }] }), `^Submit: ${longChoice.slice(0, 20)}`],
+  ["Authorization request from Atlas", asked({ authorization: { action: "push_branch", request: "Push the billing branch" },
+    questions: [{ question: "Push to a branch other than the default branch: Push the billing branch", header: "Authorize",
+      multiSelect: false, options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }] }),
+  "^Approve and always allow in Northwind"],
+];
+for (const [label, question, button] of longCards) {
+  test(`${label}: a long choice or project name wraps inside its button, never past the card's edge`, async ({ page }) => {
+    await page.setViewportSize({ width: 900, height: 800 });
+    await install(page, question, longName);
+    await page.goto("/#/c/room");
+    const card = page.getByRole("region", { name: label });
+    await expect(card).toBeVisible();
+    if (label.startsWith("Question")) await card.getByText(longChoice, { exact: true }).click();
+    const target = card.getByRole("button", { name: new RegExp(button) });
+    await expect(target).toBeVisible();
+    // Every button of the action row stays inside the card, its words included.
+    const outside = await card.locator(".card-actions button").evaluateAll((buttons, edge) => buttons.flatMap(item => {
+      const box = item.getBoundingClientRect();
+      return box.right > edge + 0.5 || item.scrollWidth > item.clientWidth + 1 ? [item.textContent] : [];
+    }), await card.evaluate(element => element.getBoundingClientRect().right));
+    expect(outside).toEqual([]);
+    // The project's name takes more than one line; Submit cuts the choice it repeats, so it fits on one.
+    if (label.startsWith("Authorization")) expect((await target.boundingBox())!.height, "the label wraps").toBeGreaterThan(34);
+    await page.screenshot({ path: test.info().outputPath("long-label.png") });
+  });
+}
 
 const states: Array<[string, Message]> = [
   ["open", asked()],
