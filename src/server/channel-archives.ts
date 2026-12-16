@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ChannelArchiveDeps } from './services/ports.ts';
+import { OPEN_TASK_SQL } from './services/rows.ts';
 import { HiveError, type Agent, type Channel } from '../shared/types.ts';
 import type { TaskSnapshot } from '../shared/tasks.ts';
 
@@ -64,7 +65,6 @@ export class ChannelArchiveStore {
     return true;
   }
   private unfinished(channel: string): TaskSnapshot[] {
-    return this.db.prepare(`SELECT snapshot FROM task_records WHERE channel_id=?
-      AND json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).all(channel).map(r => JSON.parse(String(r.snapshot)));
+    return this.db.prepare(`SELECT snapshot FROM task_records WHERE channel_id=? AND ${OPEN_TASK_SQL}`).all(channel).map(r => JSON.parse(String(r.snapshot)));
   }
 }

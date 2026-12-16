@@ -54,6 +54,8 @@ type Observation = {
   lastListenAt: number | null;
   queueSince: number | null;
   queued: number;
+  /** Whether a sweep has counted this queue since the server started (see sweep). */
+  queueCounted: boolean;
   current: AgentActivity | null;
   /**
    * When a read of the queued-mail stall (`stall`) first saw it, before the projection recorded it. The projection takes
@@ -83,7 +85,8 @@ export class AgentActivityService {
       value = { createdAt: at, promptSince: null, hookPrompt: null, screenPrompt: null, checkedAt: null, screenReadAt: null,
         nextWaitToken: 0, activeWaitToken: null, superseded: false,
         lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, turnEndedAt: null, lastListenAt: null,
-        queueSince: null, queued: 0, current: null, stallSeenAt: null, lastLoggedState: null, publishedWorkAt: null, publishedAt: null };
+        queueSince: null, queued: 0, queueCounted: false, current: null, stallSeenAt: null, lastLoggedState: null,
+        publishedWorkAt: null, publishedAt: null };
       this.observations.set(id, value);
     }
     return value;
@@ -268,7 +271,7 @@ export class AgentActivityService {
       return launch?.state === "launched" && at - launch.since >= ACTIVITY_STALL_MS
         ? { state: "stalled", hint: ACTIVITY_UNCLAIMED_HINT } : { state: "offline" };
     }
-    if (!agent.online || at - agent.lastSeenAt >= PRESENCE_IDLE_MS) return { state: "offline" };
+    if (!present(agent, at)) return { state: "offline" };
     if (entry.superseded) return { state: "superseded", hint: ACTIVITY_SUPERSEDED_HINT };
     if (entry.activeWaitToken !== null) return { state: "ready" };
     const lastProgress = Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity);
@@ -361,15 +364,27 @@ export class AgentActivityService {
     }
   }
 
-  /** Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. */
+  /**
+   * Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. A brain or worker's inbox is
+   * counted at the first sweep that lists it, whatever its presence: mail already waiting when the server started (or
+   * before it was observed) dates from then, so a stall and its `quietSince` are told from that evidence. After that,
+   * only one that classify() reads the queue of (joined, not removed or archived, and present) is counted again: any
+   * other is offline or pending whatever its mail, so it keeps the count it holds, which its queue changes still move,
+   * rather than scanning up to ADDRESSED_SCAN_MAX rows each sweep. Its queue is counted again at the first sweep after
+   * it is present again.
+   */
   sweep(at = Date.now()): void {
     const agents = this.deps.identity.listAgents();
     const active = new Set(agents.map(agent => agent.id));
     for (const agent of agents) {
-      const queued = agent.role === "brain" || agent.role === "worker" ? this.deps.delivery.queuedCount(agent.id) : 0;
-      const entry = this.observations.get(agent.id);
+      if (agent.role !== "brain" && agent.role !== "worker") continue;
+      const entry = this.observation(agent.id, at);
+      const count = !entry.queueCounted || (agent.removedAt === undefined && agent.archivedAt === undefined &&
+        !agent.pending && present(agent, at));
+      const queued = count ? this.deps.delivery.queuedCount(agent.id) : undefined;
+      if (count) entry.queueCounted = true;
       // The last action of a burst the period held back goes out now.
-      this.refresh(agent.id, at, queued, entry ? this.activeNews(entry, at) : false);
+      this.refresh(agent.id, at, queued, this.activeNews(entry, at));
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }
@@ -388,4 +403,9 @@ function forgetPrompt(entry: Observation): boolean {
 function forgetChecks(entry: Observation): void {
   entry.checkedAt = null;
   entry.screenReadAt = null;
+}
+
+/** Presence as the projection reads it: marked online and heard from within PRESENCE_IDLE_MS. */
+function present(agent: Agent, at: number): boolean {
+  return agent.online && at - agent.lastSeenAt < PRESENCE_IDLE_MS;
 }

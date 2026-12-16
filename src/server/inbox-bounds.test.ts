@@ -7,7 +7,7 @@ import { Hive } from "./hive.ts";
 import { INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { waitWireBytes } from "./wait-format.ts";
 import { waitUntilMail } from "../mcp/wait-loop.ts";
-import { countRows, failWrites, inboxCursor, markInboxRead, markLegacyStorage, seedAgedInboxReceipts, seedChannels, seedMessages, updateRows } from "./test-fixtures.ts";
+import { countRows, failWrites, inboxCursor, markInboxRead, markLegacyStorage, queryPlan, seedAgedInboxReceipts, seedChannels, seedMessages, updateRows } from "./test-fixtures.ts";
 import { BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_NEXT, type WaitResult } from "../shared/types.ts";
 
 function fixture(t: TestContext, role: "brain" | "worker" = "brain") {
@@ -319,6 +319,34 @@ test("public noise uses bounded empty continuations; the MCP loop only returns a
   assert.deepEqual(result.delivery!.messageSeqs, target);
   f.ack(result);
   assert.deepEqual(f.hive.delivery.inboxStatuses()[f.reader.agent.id].queued, { atLeast: 0, exact: true });
+});
+
+test("the queue estimate reads only the reader's channels: others' chatter never fills its window", t => {
+  const f = fixture(t);
+  const queued = () => f.hive.delivery.inboxStatuses()[f.reader.agent.id].queued;
+  const statements: string[] = [];
+  const prepare = f.hive.db.prepare;
+  f.hive.db.prepare = function (sql: string) { statements.push(sql); return prepare.call(this, sql); };
+  t.after(() => { f.hive.db.prepare = prepare; });
+  // More than a window of chatter in a channel the reader is not in, then mail for it.
+  const elsewhere = f.hive.channels.createChannel(f.writer.agent, { name: "elsewhere", type: "private", memberNames: [] });
+  f.bulk(WAIT_SCAN_MAX + 44, "not the reader's", elsewhere.id);
+  f.bulk(3, "addressed after others' chatter");
+  assert.deepEqual(queued(), { atLeast: 3, exact: true }, "counted to the end: no row of its channels is left");
+  assert.equal(f.hive.delivery.queuedCount(f.reader.agent.id), 3);
+  // A window of the reader's own channel's chatter (a public channel stays quiet) still bounds the first window.
+  const quiet = f.hive.channels.createChannel(f.writer.agent, { name: "quiet", type: "public", memberNames: [f.reader.agent.name] });
+  f.bulk(WAIT_SCAN_MAX, "public chatter", quiet.id);
+  f.bulk(2, "addressed after the reader's own chatter");
+  assert.deepEqual(queued(), { atLeast: 3, exact: false });
+  assert.equal(f.hive.delivery.queuedCount(f.reader.agent.id), 5, "the activity's count reads past the first window");
+  // The estimate finds the reader's channels' messages through an index, never by reading every message.
+  const source = statements.find(sql => sql.includes("channel_id IN (SELECT channel_id FROM channel_members WHERE agent_id = ?)"))!;
+  const plan = queryPlan(f.hive, source, [0, f.reader.agent.id, WAIT_SCAN_MAX,
+    f.reader.agent.projectId ?? "", f.reader.agent.role, ...Array(4).fill(f.reader.agent.id)]);
+  assert.match(plan, /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
+  assert.match(plan, /SEARCH messages USING INTEGER PRIMARY KEY \(rowid=\?\)/);
+  assert.doesNotMatch(plan, /SCAN messages/);
 });
 
 test("queue lower bound excludes pending and early-confirmed messages", async t => {

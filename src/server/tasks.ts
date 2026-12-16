@@ -4,6 +4,7 @@ import { validated } from '../shared/api-contract.ts';
 import { checkpointFreshness, type HandoffSummary } from '../shared/handoffs.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { TaskStoreDeps } from './services/ports.ts';
+import { OPEN_TASK_SQL } from './services/rows.ts';
 import { agentLabel, BODY_MAX, HiveError, HUMAN_ID, type Agent, type Channel } from '../shared/types.ts';
 import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, taskEventSchema, taskBody, hashedContract, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
 
@@ -410,7 +411,7 @@ export class TaskStore {
   /** True when the task is assigned to the worker and not finished (accepted-complete, rejected or cancelled). */
   isOpenFor(taskId: string, workerId: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM task_records t WHERE t.id=? AND t.worker_id=?
-      AND json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).get(taskId, workerId));
+      AND ${OPEN_TASK_SQL}`).get(taskId, workerId));
   }
   /**
    * Current work per agent id: unfinished tasks, the
@@ -431,7 +432,7 @@ export class TaskStore {
           FROM task_events e WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
           ORDER BY e.rowid DESC LIMIT 1) END AS block_reason
       FROM task_records t
-      WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')
+      WHERE ${OPEN_TASK_SQL}
       ORDER BY CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER) DESC`).all() as Array<Record<string, unknown>>;
     const work: Record<string, AgentWork> = {};
     // Newest first, so an agent's first row is its latest change.
@@ -459,8 +460,7 @@ export class TaskStore {
    * open, so their workers can still checkpoint and submit; they are only counted.
    */
   closeForRemovedAgent(agent: Agent): { cancelled: number; unreviewed: number } {
-    const open = `json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`;
-    const assigned = this.db.prepare(`SELECT id, snapshot FROM task_records WHERE worker_id=? AND ${open}`).all(agent.id) as Array<Pick<Row, 'id' | 'snapshot'>>;
+    const assigned = this.db.prepare(`SELECT id, snapshot FROM task_records WHERE worker_id=? AND ${OPEN_TASK_SQL}`).all(agent.id) as Array<Pick<Row, 'id' | 'snapshot'>>;
     const at = Date.now(), human = this.deps.identity.getAgent(HUMAN_ID);
     for (const row of assigned) {
       const task = JSON.parse(row.snapshot) as TaskSnapshot;
@@ -470,7 +470,7 @@ export class TaskStore {
       if (task.jobId) this.deps.jobs?.syncForTask(task.id);
     }
     const unreviewed = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM task_records
-      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${open}`).get(agent.id, agent.id) as { n: number }).n);
+      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${OPEN_TASK_SQL}`).get(agent.id, agent.id) as { n: number }).n);
     // The bus defers these until the removal commits.
     for (const row of assigned) this.deps.bus.emit('task', this.view(human, row.id));
     return { cancelled: assigned.length, unreviewed };

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_ACTIVE_PUBLISH_MS, ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
 import type { RecordAgentLifecycleEvent } from './agent-lifecycle-log.ts';
-import type { Agent } from "../../shared/types.ts";
+import { PRESENCE_IDLE_MS, type Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
 import { Hive } from "../hive.ts";
 import { createApp } from "../app.ts";
@@ -459,4 +459,40 @@ test("#463 integration: a resume by name takes over the activity of the session 
   // Joined again with that key: the finished turn is taken back, as by any other request.
   assert.equal((await post("/join", { role: "worker", seniority: "mid", project: project.slug }, token)).status, 200);
   assert.equal(hive.activity.stall(agent(), Date.now() + ACTIVITY_TURN_END_STALL_MS + 1_000), null);
+});
+
+test("the sweep counts every queue once, then only those of agents whose activity reads it, and again once one is back", () => {
+  const base = { seniority: "mid", focus: null, online: true, lastSeenAt: START, createdAt: START, projectId: "project-1", project: "acme" } as const;
+  const present: Agent = { ...base, id: "present", name: "Present", role: "worker" };
+  const offline: Agent = { ...base, id: "offline", name: "Offline", role: "brain", online: false };
+  const silent: Agent = { ...base, id: "silent", name: "Silent", role: "worker", lastSeenAt: START - PRESENCE_IDLE_MS };
+  const pending: Agent = { ...base, id: "pending", name: "Pending", role: "worker", online: false, pending: { until: START + 60_000 } };
+  const human: Agent = { ...base, id: "human", name: "Human", role: "human", seniority: null, projectId: null, project: null };
+  const agents = [present, offline, silent, pending, human];
+  const counted: string[] = [];
+  const queued = new Map([[present.id, 1], [offline.id, 4], [silent.id, 5], [pending.id, 6]]);
+  const activity = new AgentActivityService({
+    identity: { getAgent: id => agents.find(agent => agent.id === id)!, listAgents: () => agents },
+    delivery: { queuedCount: id => { counted.push(id); return queued.get(id) ?? 0; } },
+    launcherQueue: { launchPresence: () => null },
+    bus: { emit: () => {} },
+  });
+  // The first sweep (as after a server start: nothing observed yet) counts every brain's and worker's queue, whatever
+  // its presence, so mail already waiting dates from it.
+  activity.sweep(START);
+  assert.deepEqual(counted.splice(0), [present.id, offline.id, silent.id, pending.id]);
+  assert.deepEqual([offline, silent, pending, human].map(agent => activity.forAgent(agent, undefined, START).state),
+    ["offline", "offline", "offline", "offline"], "the others are offline whatever their mail");
+  // From then on only the present, joined agent's inbox is scanned; the others keep their count, which new mail raises.
+  activity.sweep(START + 15_000);
+  assert.deepEqual(counted.splice(0), [present.id]);
+  queued.set(offline.id, 6);
+  activity.queueChanged(offline.id, 6, START + 30_000);
+  // Back with its heartbeat alone: the first sweep after that counts its queue, and the stall dates from the first count.
+  offline.online = true;
+  offline.lastSeenAt = START + ACTIVITY_STALL_MS;
+  activity.sweep(START + ACTIVITY_STALL_MS);
+  assert.deepEqual(counted.splice(0), [present.id, offline.id]);
+  assert.deepEqual(activity.stall(offline, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 6, quietSince: START,
+    turnEnded: false });
 });
