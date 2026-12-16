@@ -118,17 +118,16 @@ test("each open job lists its open tasks: the worker, the phase and since when, 
   const review = f.task(jobId, forms.id);
   assert.deepEqual([review.phase, review.note, review.since], ["review", "The settings page ships", submittedAt]);
 
-  // Accepted, the task leaves the open ones and counts; a paused one stays, paused since its pause.
+  // Accepted, the task leaves the open ones and counts; another one stays, working since its acceptance.
   f.tick();
   f.event(f.brain, forms, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] });
   const docs = f.assign(f.quill, "Write the docs", jobId);
+  const docsAcceptedAt = f.tick();
   f.event(f.quill, docs, { type: "accept" });
-  const pausedAt = f.tick();
-  f.control(docs, { type: "pause", mode: "soft" });
   const now = f.job(jobId)!;
   assert.deepEqual(now.counts, { accepted: 1, cancelled: 0, total: 3 });
   assert.deepEqual(now.tasks.map(task => [task.objective, task.phase, task.since]),
-    [["Write the migration", "launching", started], ["Write the docs", "paused", pausedAt]]);
+    [["Write the migration", "launching", started], ["Write the docs", "working", docsAcceptedAt]]);
   assert.deepEqual(now.finished.map(task => task.outcome), ["accepted"]);
   assert.equal(now.seq, Math.max(...now.tasks.map(task => task.seq), ...now.finished.map(task => task.seq)),
     "the newest change of any of its tasks, finished ones too");
@@ -347,7 +346,7 @@ test("measured on a large database: a long job's finished history is counted by 
   insertRows(f.hive, "job_task_status", history.map(task => ({ task_id: task.id, job_id: job.id, shown: JSON.stringify([task.outcome]),
     phase: task.outcome, since: at, seq: task.seq })));
   insertRows(f.hive, "jobs", Array.from({ length: 4_000 }, (_, i) => ({ id: randomUUID(), project_id: f.alpha.id, brain_id: f.brain.id,
-    title: `Old job ${i}`, state: "done", created_at: at, updated_at: at, closed_at: i % 2 ? at : null })));
+    title: `Old job ${i}`, state: "done", created_at: at, updated_at: at })));
   insertRows(f.hive, "task_records", Array.from({ length: 20_000 }, (_, i) => ({ id: randomUUID(), channel_id: forms.channelId,
     worker_id: f.quill.id, dispatch_seq: i, received_at: null, job_id: null,
     snapshot: JSON.stringify({ state: i % 3 ? "accepted_complete" : "cancelled", lastEventSeq: i, updatedAt: at }) })));
