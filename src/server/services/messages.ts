@@ -227,10 +227,10 @@ export class MessageService implements MessagePoster {
       if (had !== wanted) {
         if (wanted) this.db.prepare('INSERT INTO reactions(message_id,agent_id,emoji,created_at) VALUES(?,?,?,?)').run(msg.id, actor.id, emoji, now());
         else this.db.prepare('DELETE FROM reactions WHERE message_id=? AND agent_id=? AND emoji=?').run(msg.id, actor.id, emoji);
-        const forUi = this.deps.messageQueries.decorate([msg], HUMAN_ID)[0]!;
-        this.deps.storage.afterCommit(() => this.deps.bus.emit("reaction", { seq: msg.seq, message: forUi }));
       }
-      return { message: this.deps.messageQueries.decorate([msg], actor.id)[0]!, added: wanted };
+      const message = this.deps.messageQueries.decorate([msg])[0]!;
+      if (had !== wanted) this.deps.storage.afterCommit(() => this.deps.bus.emit("reaction", { seq: msg.seq, message }));
+      return { message, added: wanted };
     });
   }
 }

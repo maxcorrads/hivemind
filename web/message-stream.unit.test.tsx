@@ -258,10 +258,10 @@ test("the hover toolbar replies in thread, copies a thread link and marks unread
 });
 
 test("reactions show read-only, with their counts; a message without actions has no toolbar (#476)", () => {
-  const m = message({ reactions: [{ emoji: "👍", count: 2 }, { emoji: "🎉", count: 1, mine: true }, { emoji: "👀", count: 0 }] });
+  const m = message({ reactions: [{ emoji: "👍", count: 2 }, { emoji: "🎉", count: 1 }, { emoji: "👀", count: 0 }] });
   const html = renderToStaticMarkup(<Msg m={m} replies={0} status={null} actions />);
   assert.match(html, /<div class="reacts"><span class="react">👍<em>2<\/em><\/span><span class="react">🎉<em>1<\/em><\/span><\/div>/);
-  assert.doesNotMatch(html, /aria-pressed|class="react mine"/);
+  assert.doesNotMatch(html, /aria-pressed/);
   assert.doesNotMatch(renderToStaticMarkup(<Msg m={m} replies={0} status={null} />), /msg-tools/);
 });
 

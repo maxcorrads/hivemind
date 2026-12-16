@@ -84,7 +84,7 @@ export class ReadService {
   mentionInbox(actor: Agent, limit = 30, beforeSeq?: number, projectId?: string): MentionPage {
     return this.deps.readState.snapshot(() => {
       const page = this.deps.readState.page(actor.id, this.unreadChannels(actor).map((channel) => channel.id), limit, beforeSeq, projectId);
-      return { messages: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id), hasMore: page.hasMore, ...this.deps.readState.stamp() };
+      return { messages: this.deps.messageQueries.loadMessagesByIds(page.ids), hasMore: page.hasMore, ...this.deps.readState.stamp() };
     });
   }
 
@@ -117,7 +117,7 @@ export class ReadService {
 
   private items(actor: Agent, channels: Channel[], rows: ReturnType<ReadState["feed"]>["rows"]): ActivityItem[] {
     const projects = new Map(channels.map((channel) => [channel.id, channel.project]));
-    const messages = new Map(this.deps.messageQueries.loadMessagesByIds(rows.map((row) => row.id), actor.id).map((m) => [m.id, m]));
+    const messages = new Map(this.deps.messageQueries.loadMessagesByIds(rows.map((row) => row.id)).map((m) => [m.id, m]));
     return rows.flatMap((row) => {
       const message = messages.get(row.id);
       return message ? [{ message, project: projects.get(row.channelId) ?? "", reason: row.reason, read: row.read }] : [];
@@ -133,7 +133,7 @@ export class ReadService {
       return {
         ...this.deps.readState.stamp(),
         unread: this.deps.readState.counts(actor.id, ids),
-        mentions: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id),
+        mentions: this.deps.messageQueries.loadMessagesByIds(page.ids),
         mentionsHasMore: page.hasMore,
         mentionCounts: Object.fromEntries(channels.map((channel) => [channel.project, counts[channel.projectId] ?? 0])),
       };

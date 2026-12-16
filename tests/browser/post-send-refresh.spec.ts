@@ -20,7 +20,7 @@ function message(id: string, seq: number, threadId: string | null, body = id): M
     authorRole: 'human', kind: 'chat', control: null, mentions: [], createdAt: 1_780_000_000_000 + seq, reactions: [] };
 }
 const root = message('root', 1, null, 'Conversation root');
-const thumbs = (count: number): Message['reactions'] => [{ emoji: '👍', count, mine: false }];
+const thumbs = (count: number): Message['reactions'] => [{ emoji: '👍', count }];
 const diagnostics = new WeakMap<Page, { unexpected: string[]; errors: string[] }>();
 test.afterEach(async ({ page }) => {
   await page.unrouteAll({ behavior: 'ignoreErrors' });

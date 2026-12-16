@@ -44,7 +44,7 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
     return app.request(url, init);
   });
   const asked = hive.questions.ask(brain.agent, input);
-  const read = () => hive.messageQueries.loadMessagesByIds([asked.id], human.id)[0]!;
+  const read = () => hive.messageQueries.loadMessagesByIds([asked.id])[0]!;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });

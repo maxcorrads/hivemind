@@ -21,7 +21,7 @@ function message(id: string, seq: number, threadId: string | null = null): Messa
     authorRole: 'human', kind: 'chat', control: null, mentions: [], createdAt: seq, reactions: [] };
 }
 const root = message('root', 1), old = message('old', 2, root.id), sent = message('sent', 3, root.id);
-const reacted = (m: Message): Message => ({ ...m, reactions: [{ emoji: '👍', count: 1, mine: false }] });
+const reacted = (m: Message): Message => ({ ...m, reactions: [{ emoji: '👍', count: 1 }] });
 function payload(messages: Message[], threadId: string | null = null): ChannelPayload {
   return { channel, threadId, messages, threads: [{ id: root.id, channelId: channel.id, status: 'open' }],
     replyCounts: {}, snapshotSeq: Math.max(0, ...messages.map(m => m.seq)), hasOlder: false, hasNewer: false };

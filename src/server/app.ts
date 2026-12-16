@@ -319,7 +319,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       return c.json(hive.questions.answer(human, id, body));
     } catch (error) {
       // Answered elsewhere, or closed: the refusal carries the set as it stands now, so the card shows it at once.
-      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id], human.id)[0] : undefined;
+      const message = error instanceof HiveError && error.status === 409 ? hive.messageQueries.loadMessagesByIds([id])[0] : undefined;
       if (message?.questionSet) return c.json({ error: (error as HiveError).message, message }, 409);
       throw error;
     }
@@ -490,7 +490,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json(hive.delivery.acknowledgeInbox(c.get('me'), body.sessionId, body.deliveryId));
   });
   agent.post('/ping', c => c.json({ ok: true, name: c.get('me').name, online: true }));
-  agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
   app.route('/api/ui', ui); app.route('/api/agent', agent);
   // What a remote host reaches: the agent API (join and claim included) and the health check `hivemind doctor` reads.

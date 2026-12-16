@@ -217,7 +217,7 @@ for (const compact of [false, true]) {
       ]);
       assert.equal(receivedRaw[20]!.reactions, undefined, "wait omits reaction rosters by design");
       assert.deepEqual(hive.messageQueries.getVisibleMessage(brain, receivedRaw[20]!.seq).reactions,
-        [{ emoji: "👍", count: 1, mine: false }], "history preserves the complete reaction state");
+        [{ emoji: "👍", count: 1 }], "history preserves the complete reaction state");
     }
 
     const scans = calls.filter((call) => /WITH scanned AS MATERIALIZED/.test(call.sql));

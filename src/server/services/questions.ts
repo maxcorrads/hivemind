@@ -232,7 +232,7 @@ export class QuestionService {
         .run(at, JSON.stringify(resolved.answers), id, messageId);
       this.deps.readState.markMessages(actor.id, question.channelId, [question.seq], question.threadId);
       const answer = this.deps.messageQueries.getMessageById(id);
-      const [message] = this.deps.messageQueries.loadMessagesByIds([messageId], actor.id);
+      const [message] = this.deps.messageQueries.loadMessagesByIds([messageId]);
       this.deps.storage.afterCommit(() => {
         this.deps.messages.publishTaskMessage(answer);
         this.deps.bus.emit("question", { seq: message!.seq, message: message! });
@@ -275,7 +275,7 @@ export class QuestionService {
       WHERE q.answered_at IS NULL AND m.seq > ? AND ${REACHABLE} AND (? IS NULL OR c.project_id = ?)
       ORDER BY m.seq LIMIT ?`).all(afterSeq, options.projectId ?? null, options.projectId ?? null, limit + 1) as { id: string; project: string | null }[];
     const page = rows.slice(0, limit), projects = new Map(page.map(row => [row.id, row.project ?? ""]));
-    const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id), actor.id);
+    const messages = this.deps.messageQueries.loadMessagesByIds(page.map(row => row.id));
     return { items: messages.map(message => ({ message, project: projects.get(message.id)! })), hasMore: rows.length > limit };
   }
 }
