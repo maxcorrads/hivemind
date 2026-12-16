@@ -29,6 +29,8 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   expand_digest: READS,
   // Without requestId every call posts another message.
   send: writes(),
+  // Without requestId every call posts another question set.
+  ask_human: writes(),
   assign_task: writes({ repeatable: true }),
   job_event: writes({ repeatable: true }),
   worker_templates: READS,

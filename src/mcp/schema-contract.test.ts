@@ -81,6 +81,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
       expand_digest: [["channel", "messageIds"], { channel: "string", messageIds: "array", afterSeq: "integer" }],
+      ask_human: [["questions"], { questions: "array-object", channel: "string", threadId: "string", requestId: "string" }],
       assign_task: [["requestId", "worker", "contract"], { requestId: "string", worker: "string", channel: "string", contract: "object" }],
       job_event: [["requestId", "type", "title"], { requestId: "string", type: "string", title: "string", originMessageId: "string" }],
       worker_templates: [[], {}],
@@ -174,6 +175,8 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.match(JSON.stringify(result.content), /taskId and expectedRevision must be supplied together/);
   });
 
+  const askable = { question: "Which one?", header: "Choice", options: [
+    { label: "First", description: "The first option" }, { label: "Second", description: "The second option" }] };
   const invalid: Array<[string, Record<string, unknown>]> = [
     ["join", {}], ["join", { role: "human" }], ["join", { role: 42 }],
     ["join", { role: "brain", seniority: null }], ["join", { role: "brain", focus: null }],
@@ -214,6 +217,14 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["send", { channel: "general", body: "x", eventType: "admin" }],
     ["send", { channel: "general", body: "x", traceId: "invalid" }],
     ["send", { channel: "general", body: "x", causeMessageId: "invalid" }],
+    ["ask_human", {}], ["ask_human", { questions: [] }], ["ask_human", { questions: "Which one?" }],
+    ["ask_human", { questions: [askable], channel: "general", threadId: "invalid" }],
+    ["ask_human", { questions: [{ ...askable, header: "Thirteen chars" }] }],
+    ["ask_human", { questions: [{ ...askable, options: [askable.options[0]] }] }],
+    ["ask_human", { questions: [{ ...askable, options: [askable.options[0], { label: "Other", description: "Something else" }] }] }],
+    ["ask_human", { questions: [askable, askable] }],
+    ["ask_human", { questions: [{ ...askable, multiSelect: "no" }] }],
+    ["ask_human", { questions: [askable], to: "Human" }],
   ];
   const count = () => countTables(database, ["agents", "messages", "channels"]);
   const before = count();

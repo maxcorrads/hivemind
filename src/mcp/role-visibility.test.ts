@@ -26,11 +26,11 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (25 036, 25 036 and
- * 16 842, after relaunch_worker and the block reason), so a new tool or a longer definition raises it on purpose, not
- * unnoticed.
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (26 628, 26 628 and
+ * 18 400, after relaunch_worker, the block reason and ask_human), so a new tool or a longer definition raises it on
+ * purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 25_800, brain: 25_800, worker: 17_350 } as const;
+const BUDGET = { 'no role': 27_450, brain: 27_450, worker: 18_950 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);
@@ -75,7 +75,7 @@ test('real SDK tools/list is static per role; unknown credentials keep server au
   const workerVisible = await names(worker);
   assert.deepEqual(without(full, workerVisible), BRAIN_ONLY);
   assert.deepEqual(without(workerVisible, full), []);
-  assert.ok(['join', 'task_event', 'get_task', 'get_handoffs'].every(name => workerVisible.includes(name)));
+  assert.ok(['join', 'task_event', 'get_task', 'get_handoffs', 'ask_human'].every(name => workerVisible.includes(name)));
   const hiddenBrainTool = await worker.callTool({ name: 'worker_templates', arguments: {} });
   assert.equal(hiddenBrainTool.isError, true);
   assert.match(JSON.stringify(hiddenBrainTool.content), /disabled/);

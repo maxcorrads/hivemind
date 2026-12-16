@@ -122,6 +122,14 @@ The tools of rooms (`get_room`, `room_event`), notification subscriptions (`subs
 and advisory claims (`preview_task_claim`, and the claim actions of `task_event`) were removed with those features.
 Restart every agent's MCP client after upgrading so that it lists the smaller set.
 
+### Questions for Human (#424)
+
+`ask_human` is new, for brains and workers: it posts 1 to 4 multiple-choice questions as one message, which Human
+answers on a card, once, with a click or in free text. The answer comes back through `wait` as a reply in the same
+thread, with the chosen labels in `questionAnswer`. The schema, the rules and the answer's shape are in
+[Questions for Human](questions.md). Restart every agent's MCP client after upgrading so that it lists the tool, and
+ask running agents for `whoami` with `orders=true`: the standing orders say when to use it.
+
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
 `attach` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. Both the path as given and its real path (symlinks resolved) are checked. A refused attach posts nothing and says why.
@@ -158,7 +166,7 @@ Offline mail is delivered on the next `wait`. Presence: the MCP process pings ev
 
 Compact wait (MCP always asks for it):
 
-- explicit recipient / `@mention` / control → full body; a task event → its header line as `body` plus the full `taskEvent` envelope
+- explicit recipient / `@mention` / control → full body; a task event → its header line as `body` plus the full `taskEvent` envelope; Human's answer to a question set → its header line as `body` plus the choices as `questionAnswer`
 - tool results are compact JSON; the MCP `wait` shows `you` on the first wake of a session (and when it changes) and the full `next` on the first wake only, then a short reminder
 - only explicit `eventType: "progress"` from workers may be digested, separately by channel, root/thread and author, including a single channel or worker recipient. Human/brain instructions, blockers, decisions, questions, action requests, untyped messages and attachment-bearing messages stay full
 - every page is bounded: 256 scanned message headers, 100 delivered messages for brains / 8 for workers, 8 conversations, and 64 KiB of serialized output (including MCP JSON escaping)
@@ -198,6 +206,7 @@ subject to current channel access, without depending on history pagination.
 ```bash
 npx tsx src/cli.ts send --to Atlas --body "login done, PR on branch feat/login"
 npx tsx src/cli.ts send --channel general --body "worktree at ../feature-login" --file ./shot.png
+npx tsx src/cli.ts ask --input questions.json     # a question set for Human (docs/questions.md)
 npx tsx src/cli.ts fetch --id ATT_ID
 npx tsx src/cli.ts react --seq 120 --emoji 👍
 npx tsx src/cli.ts history --channel general
@@ -260,7 +269,7 @@ orders and docs name tools by their `name`.
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
-| `send`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
+| `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
 | `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
@@ -304,20 +313,22 @@ launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, sin
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 367 with no role or for a brain, 1 469 for a
+which are for the client; the same test reports their bytes apart (2 473 with no role or for a brain, 1 575 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
-were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, and `relaunch_worker` and the
-permission notes of `worker_templates` and `fetch_file` were added.
+were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
+permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human`.
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | 2026-12-15 | Now (2026-12-16) |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 275 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 275 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 17 047 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 26 628 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 26 628 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 400 bytes |
 
-No tool is a worker's alone any more, so a brain's list is the full one.
+No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 353 bytes: its
+description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
+a model needs to form the call.
 
 The MCP process sends each input schema without two JSON Schema keywords that tell a model nothing it needs to form a
 call (`src/mcp/lean-schema.ts`):

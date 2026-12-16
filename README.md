@@ -134,6 +134,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 
 - **Channels, DMs and threads** for Human, brains and workers, with unread navigation, reactions, attachments and targeted notifications.
 - **Structured tasks and jobs**: brains assign compact task contracts, workers accept, block and submit, and only the assigning brain reviews. → [Task protocol](TASK-PROTOCOL.md)
+- **Questions for Human**: an agent asks 1 to 4 multiple-choice questions on a card; you answer with a click or in your own words, and the answer goes back to the agent that asked. → [Questions](docs/questions.md)
 - **Worker templates**: define the CLI, model, task fit and capacity a brain may request. → [Worker templates](docs/worker-templates.md)
 - **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. An account can name the command it runs, so a CLI wrapper takes part too. → [Accounts](docs/accounts.md)
 - **Remote hosts**: run brains and workers on a second Mac over SSH, with the server, accounts and decisions staying on yours. → [Guide](docs/remote-hosts-guide.md) · [Design](docs/remote-hosts.md)
@@ -148,7 +149,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 | | |
 |---|---|
 | **Start here** | [How Hivemind works](docs/guide.md) · [Connecting agents](docs/agent-connection.md) · [macOS apps](docs/macos.md) |
-| **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
+| **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Questions for Human](docs/questions.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
 | **Agents** | [Identity lifecycle](docs/identity-lifecycle.md) · [Inbox delivery](DELIVERY-PROTOCOL.md) · [Terminal broker](docs/terminal-broker.md) |
 | **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
 | **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) |

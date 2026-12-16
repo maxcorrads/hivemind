@@ -157,6 +157,12 @@ not required. A crash after confirmation but before acting is a task-recovery co
 not an unconfirmed delivery. On redelivery check existing task/history state before
 repeating side effects. This protocol cannot make external execution exactly-once.
 
+Human's answer to a question set (`ask_human`, see [Questions for Human](docs/questions.md))
+is ordinary mail for the agent that asked: it is offered in a batch like any message,
+with its structured choices as `questionAnswer`, and its receipt is confirmed the same
+way. Confirming it says only that the answer arrived. A question set itself is never
+offered to an agent: Human is its only recipient.
+
 For the CLI, `hivemind wait` opens a new inbox session and prints its UUID. Reuse it via
 `hivemind wait --session UUID` and confirm with
 `hivemind ack DELIVERY_ID --session UUID`. Printing output never auto-confirms receipt.

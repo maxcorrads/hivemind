@@ -134,10 +134,10 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
-  // worker_templates (#276) adds an empty table.
+  // worker_templates (#276) adds an empty table, and question_sets (#424) another.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage"];
+    "agent_account_usage", "question_sets"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -157,6 +157,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.agent_accounts, []);
   assert.deepEqual(after.rows.agent_account_policies, []);
   assert.deepEqual(after.rows.agent_account_usage, []);
+  assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -479,6 +480,52 @@ test("template_statistics adds the worker's recorded template and the indexes st
   ].map(sql => JSON.stringify(db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(sql.includes("json_each") ? '["t"]' : "t"))));
   assert.match(plans[0]!, /SEARCH a USING (?:COVERING )?INDEX idx_agents_template \(template_id=\?\)/);
   assert.match(plans[1]!, /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
+});
+
+test("question_sets adds an empty table: a set belongs to one message, is asked once per request and goes with its message", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "question_sets")!.version;
+  assert.equal(version, 54);
+  // A hive one step before, with a conversation: the upgrade leaves every row as it is.
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p');
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('m1','c','b','Which one?','chat','[]',1),
+        ('m2','c','b','And this?','chat','[]',2),('m3','c','b','Answer','chat','[]',3);`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["question_sets"]);
+    assert.deepEqual(rowsOf(db), { ...before, question_sets: [] });
+    assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE tbl_name = 'question_sets' AND type = 'index' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
+      .map(row => row.name), ["idx_question_sets_answer", "idx_question_sets_open"]);
+
+    const ask = db.prepare("INSERT INTO question_sets(message_id,asker_id,request_id,request_hash,questions,created_at) VALUES(?,?,?,'h','[]',1)");
+    ask.run("m1", "b", "r1");
+    assert.throws(() => ask.run("m1", "b", "r2"), /UNIQUE constraint failed: question_sets\.message_id/, "one set per message");
+    assert.throws(() => ask.run("m2", "b", "r1"), /UNIQUE constraint failed: question_sets\.asker_id, question_sets\.request_id/,
+      "a request ID names one set of its agent");
+    assert.throws(() => ask.run("missing", "b", "r3"), /FOREIGN KEY constraint failed/, "a set needs its message");
+    ask.run("m2", "b", "r2");
+    const answer = db.prepare("UPDATE question_sets SET answered_at = 2, answer = '[]', answer_message_id = ? WHERE message_id = ?");
+    answer.run("m3", "m1");
+    assert.throws(() => answer.run("m3", "m2"), /UNIQUE constraint failed: question_sets\.answer_message_id/, "a reply answers one set");
+    // The index of what waits for Human holds only unanswered sets.
+    assert.match(String(db.prepare("EXPLAIN QUERY PLAN SELECT message_id FROM question_sets WHERE answered_at IS NULL").all()
+      .map(row => row.detail).join("\n")), /idx_question_sets_open/);
+    db.exec("DELETE FROM messages WHERE id = 'm2'");
+    assert.deepEqual(db.prepare("SELECT message_id FROM question_sets").all().map(row => row.message_id), ["m1"], "a set goes with its message");
+    rerunMigration(db, "question_sets");
+    assert.deepEqual(db.prepare("SELECT message_id, answer_message_id FROM question_sets").all().map(row => ({ ...row })),
+      [{ message_id: "m1", answer_message_id: "m3" }], "running it again changes nothing");
+  });
+  // The upgraded file opens as a hive that reads the rows: the set on its message, the answer on its reply.
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.status, "answered");
+  assert.equal(hive.messageQueries.getMessageById("m3").questionAnswer?.questionId, "m1");
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

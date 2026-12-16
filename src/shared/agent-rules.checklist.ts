@@ -49,6 +49,12 @@ export const AGENT_RULES = [
   { id: "delivery.wake-defaults", roles: both, rule: "wait wakes for DMs, @mentions, control and private channels (brains also #brains); public channels are quiet unless addressed." },
   { id: "delivery.task-event-wake", roles: both, rule: "Structured task events wake their participants." },
 
+  // Questions for Human
+  { id: "ask.card", roles: both, rule: "ask_human posts 1-4 multiple-choice questions as one card; Human may always answer in free text, so no Other option." },
+  { id: "ask.shape", roles: both, rule: "Each question has a header of at most 12 characters and 2-4 distinct options with label and description; multiSelect only when several apply." },
+  { id: "ask.answer", roles: both, rule: "The answer arrives once through wait, in the same thread, as questionAnswer; history shows an open set; never ask it again." },
+  { id: "ask.retry", roles: both, rule: "Retry ask_human only with the same requestId and questions; it returns the posted set and its status." },
+
   // Writing
   { id: "msg.address", roles: both, rule: "Address people as @Name." },
   { id: "msg.short", roles: both, rule: "One idea per message; cite seqs, relative worktree and branch; no absolute home paths, AGENTS.md pastes or diffs." },
@@ -81,6 +87,7 @@ export const AGENT_RULES = [
   { id: "worker.human-limits", roles: worker, rule: "Never open a DM with Human, mention @Human or post in #brains; may reply in a DM Human opened." },
   { id: "worker.visibility", roles: worker, rule: "history/search only on channels you can see; search is lookup, not browsing." },
   { id: "worker.ask-brain", roles: worker, rule: "Blocked, unsure or needing a product decision: ask a brain, never Human or the prompt." },
+  { id: "worker.ask-human", roles: worker, rule: "ask_human is a worker's one exception: only for what Human alone can decide (an authorization), in the task thread." },
   { id: "worker.review-rejection", roles: worker, rule: "Local automatic review rejection: send the exact reason to the brain and wait; do not retry the same apply." },
   { id: "worker.clear-context", roles: worker, rule: "On clear_context control: discard task memory, keep identity and orders, wait." },
   { id: "worker.report", roles: worker, rule: "After finishing work, report to the assigning brain, then wait." },
@@ -105,6 +112,7 @@ export const AGENT_RULES = [
   { id: "brain.no-mail-relaunch", roles: brain, rule: "Mail alone never creates or relaunches a worker; only an explicit brain request_worker does." },
   { id: "brain.task-owner", roles: brain, rule: "Only the assigning brain revises a task or reviews its result (accepted/changes_requested)." },
   { id: "brain.ask-human", roles: brain, rule: "Ask @Human what is next when a cycle is done or when unsure." },
+  { id: "brain.ask-options", roles: brain, rule: "Use ask_human instead of prose when Human must choose between options the brain can name." },
   { id: "brain.housekeeping", roles: brain, rule: "May search the project, create channels and set optional thread status." },
   { id: "brain.clear-context", roles: brain, rule: "clear_context only for a worker stuck in a long session; never automatically at done or after a report." },
   { id: "brain.human-admin", roles: brain, rule: "Human sees every conversation; treat DMs as private from workers' view." },

@@ -26,6 +26,8 @@ export type HiveEvents = {
   thread: Thread;
   /** A reaction was toggled: the message's seq and its Human-decorated view. */
   reaction: { seq: number; message: Message };
+  /** Human answered a question set: the seq of the message that asked and its Human view, now with the answer. */
+  question: { seq: number; message: Message };
   /** A brain/worker inbox estimate changed after new mail or an acknowledgement. */
   queued: { agentId: string; n: number; inbox: InboxStatus & { queued: QueueEstimate } };
   /** A project was deleted (`deleted`: slug) or an agent was removed from the hive (`removed`: name). */

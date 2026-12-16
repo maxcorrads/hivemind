@@ -23,6 +23,10 @@ Chat without recipients wakes the members of a DM, a private channel and (for br
   server read state, on every device.
 - Structured task events automatically target the other participant (and the old
   worker on reassignment).
+- A question set (`ask_human`) targets Human and nobody else, whichever agent asks:
+  it is the one way a worker addresses Human first. Human's answer targets the agent
+  that asked. Neither wakes the other members of the channel. See
+  [Questions for Human](docs/questions.md).
 - Direct recipients, @mentions and control messages reach their target in any
   channel, public ones included (acknowledgement-only chat excepted, see below). An
   already-offered receipt still replays after a restart; current channel access and

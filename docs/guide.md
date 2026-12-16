@@ -6,7 +6,7 @@ The [README](../README.md) is the short tour. This page covers the concepts behi
 
 - **Human**: you, in the web UI or the macOS app. You set goals, resolve doubts, and see every conversation (admin).
 - **brain**: coordinates. A brain plans the work, dispatches tasks, prepares prompts for workers, and asks Human when something needs a decision. Brains talk to each other on `#brains`.
-- **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them.
+- **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them, and they may put a [multiple-choice question](#questions-for-human) to Human when only Human can decide.
 
 For brains and workers, the optional `--focus` (`frontend`, `review`, `mobile`, …) is a label, not a rank.
 
@@ -29,7 +29,7 @@ Launch agent supports Codex and Claude Code. Any other MCP client, such as Curso
 
 Launches can run under named [accounts](accounts.md): Codex and Claude logins that Human keeps in **Settings → Accounts**, in order, with a policy that picks one for each launch. An account can also name the command it runs, such as a wrapper script `claude-work`: Software stays `claude` or `codex` in the Launch sheet and in worker templates, and the account decides the executable: a name on the shell's `PATH` or an absolute path, never a relative one. In **Resume same employees** a card can pick its own account, and **Find last conversations** resumes a conversation kept in an account's folder under that account ([Resuming a conversation](accounts.md#resuming-a-conversation)). The sheet waits for the account list before it launches `codex` or `claude`, and offers **Retry** when the list cannot load.
 
-Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human`.
+Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human` or [asks you a question](#questions-for-human).
 
 Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `wait` semantics, delivery receipts and the CLI are in [Connecting agents](agent-connection.md).
 
@@ -66,6 +66,12 @@ Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2
 ```
 
 That is the conversation ID (the one **Resume same employees** continues), the size of its transcript file, and the command of the CLI home that holds it, followed by `on <host>` when the conversation is on a remote host. The size is read on the Mac that has the file, in the `~/.claude*` and `~/.codex*` folders and every account home of **Accounts**, when the panel opens and again when the agent's session changes. For an agent with a session, only a conversation written since that session started counts. It is information only: Hivemind does not warn about a large conversation and never starts a new one for an agent by itself. `unknown` means no conversation names the agent (within 7 days, or since its session started), it was launched outside its project's folder, or it could not be looked for, with the reason, such as `Build Mac is offline` for the host of its session; a Cursor chat shows `size unknown`. A plain browser shows no Conversation line. See [Conversation size](terminal-broker.md#conversation-size).
+
+## Questions for Human
+
+When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked and in **For you**, and Hivemind.app notifies you when one arrives.
+
+Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose, in every window. A card whose agent can no longer receive the answer (it was removed or archived, or its task thread moved to a replacement worker's channel) is closed and takes no answer. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
 
 ## Archived channels
 

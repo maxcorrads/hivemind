@@ -40,6 +40,7 @@ import { MessageQueries } from "./services/message-queries.ts";
 import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
+import { QuestionService } from "./services/questions.ts";
 import { ReadService } from "./services/reads.ts";
 import { Waiters } from "./services/waiters.ts";
 
@@ -79,6 +80,7 @@ type ServiceRegistry = Core & {
   messageQueries: MessageQueries;
   delivery: DeliveryService;
   messages: MessageService;
+  questions: QuestionService;
   readState: ReadState;
   sendRequests: SendRequests;
   inbox: InboxDeliveryStore;
@@ -126,6 +128,8 @@ export class Hive {
   readonly messages!: MessageService;
   readonly delivery!: DeliveryService;
   readonly reads!: ReadService;
+  /** Multiple-choice questions from agents to Human (docs/questions.md). */
+  readonly questions!: QuestionService;
 
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
@@ -192,6 +196,7 @@ export class Hive {
       this.activity = services.activity = new AgentActivityService(services);
       this.delivery = services.delivery = new DeliveryService(services);
       this.messages = services.messages = new MessageService(services);
+      this.questions = services.questions = new QuestionService(services);
       this.reads = new ReadService(services);
       this.storage.transaction(() => this.bootstrap());
       services.readState = new ReadState(this.db);

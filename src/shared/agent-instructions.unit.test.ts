@@ -122,6 +122,16 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "orders", phrase: ", plus #brains;", roles: ["brain"] },
     { where: "orders", phrase: "public channels only when you are addressed." }],
   "delivery.task-event-wake": [{ where: "orders", phrase: "A task event wakes the participant it is for: the assigned worker or the assigning brain." }],
+  "ask.card": [{ where: "orders", phrase: "ask_human posts 1 to 4 multiple-choice questions as one card that Human answers with a click." },
+    { where: "orders", phrase: "Human can always write an answer instead, so never add an \"Other\" option." },
+    { where: "ask_human", phrase: "Human may also answer in free text." }],
+  "ask.shape": [{ where: "orders", phrase: "Give each question a header of at most 12 characters and 2 to 4 distinct options, each with a label and a one-line description." },
+    { where: "orders", phrase: "Set multiSelect only when several options may apply together." },
+    { where: "ask_human", phrase: "header (12 characters at most), 2-4 options {label, description}" }],
+  "ask.answer": [{ where: "orders", phrase: "The answer arrives once through wait, as a reply in the same thread with the chosen labels in questionAnswer." },
+    { where: "orders", phrase: "Until then the history of that thread shows the set as open: do not ask it again." },
+    { where: "ask_human", phrase: "The answer arrives once through wait, in the same thread, as questionAnswer." }],
+  "ask.retry": [{ where: "orders", phrase: "Retry ask_human only with the same requestId and the same questions: it returns the set already posted and its status." }],
   "msg.address": [{ where: "orders", phrase: "Address people as @Name." }],
   "msg.short": [{ where: "orders", phrase: "Keep messages short: one idea, cite seq numbers, relative worktree and branch. No absolute home paths, pasted AGENTS.md or diffs (the diff is in git)." }],
   "msg.recipients": [{ where: "orders", phrase: "Use recipients to wake only the intended people." }, { where: "param", phrase: "Grants no access." }],
@@ -158,6 +168,8 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "worker.visibility": [{ where: "orders", phrase: "history and search cover only channels you can already see; search is lookup (seq, decision, file name), not browsing." },
     { where: "search", phrase: "workers search only channels they can see" }],
   "worker.ask-brain": [{ where: "orders", phrase: "Blocked, unsure or need a product decision? Ask a brain, never Human or this prompt." }],
+  "worker.ask-human": [{ where: "orders", phrase: "The one exception is ask_human, for what Human alone can decide, such as an authorization no brain can give: pass the channel and threadId of your task thread." },
+    { where: "ask_human", phrase: "a brain may omit channel to use its Human DM" }],
   "worker.review-rejection": [{ where: "orders", phrase: "If a local automatic review rejects a patch, send the exact reason to the brain and wait; do not retry the same apply." }],
   "worker.human-task-control": [{ where: "orders", phrase: "When Human pauses a task, save a checkpoint and stop task work; wait for an explicit resume. On cancellation, stop immediately. A hard pause closes the session after its grace period; resume requires rereading the saved handoff." }],
   "brain.jobs": [{ where: "orders", phrase: "Group one Human request into one job with job_event, and pass its id to request_worker for each task. Preserve the Human origin message when available; job references grant no conversation access." }],
@@ -186,6 +198,8 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "brain.task-owner": [{ where: "orders", phrase: "Only the assigning brain revises a task or reviews its result as accepted or changes_requested." },
     { where: "task_event", phrase: "Assigning brain: revise, review." }],
   "brain.ask-human": [{ where: "orders", phrase: "When a cycle of work is done, or you are unsure, ask @Human what is next." }],
+  "brain.ask-options": [{ where: "orders", phrase: "When Human must choose between options you can name, call ask_human instead of asking in prose; keep prose for open questions." },
+    { where: "ask_human", phrase: "When to ask: standing orders." }],
   "brain.housekeeping": [{ where: "search", phrase: "Find messages in this project" },
     { where: "create_channel", phrase: "Brain only: create a public (default) or private channel" },
     { where: "set_thread_status", phrase: "Set an optional status on a free-form thread" }],
@@ -328,7 +342,7 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   // Jev advice was removed: brains decide the plan from the task.
   for (const text of texts) assert.doesNotMatch(text, /\bJev\b|jevAdvice/);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:standing_orders|get_handoff|export_task_timeline|get_task_decisions|set_subscription|reset_subscription|suggest_workers|record_routing_\w+)\b/);
-  // The Human decision queue was removed: brains ask Human in chat.
+  // The Human decision queue was removed: brains ask Human in chat, or with ask_human, whose question set is a message.
   for (const gone of ["request_human_decision", "get_decisions", "decision_event"]) assert.ok(!names.includes(gone), `${gone} was removed`);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:request_human_decision|get_decisions|decision_event)\b/);
   // Rooms, notification subscriptions, worker matching and advisory claims were removed: no text sends an agent to them.

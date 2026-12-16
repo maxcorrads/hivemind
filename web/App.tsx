@@ -88,7 +88,7 @@ export function App() {
   useEffect(() => () => { if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current); }, []);
   const { live, channelTick, accountsTick } = useRealtime({
     selection, hive, channel: channelPane, thread: threadState, inboxLoad: inbox.inboxLoad, changeSelection,
-    reopenDm: dms.reopenDm, onActivity: inbox.receive, setErr,
+    reopenDm: dms.reopenDm, onActivity: inbox.receive, onMessageUpdate: inbox.update, setErr,
     onLiveEvent: event => {
       notifications.onLiveEvent(event);
       if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' ||
