@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Agent, Message, MessageEventType } from "../shared/types.ts";
 import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
@@ -624,4 +624,78 @@ test("Human's read changes are announced with their stamp, after commit; agents'
   f.hive.reads.markRead(f.brain, f.room.id, mention.seq);
   assert.equal(events.length, 5);
   for (let i = 1; i < events.length; i++) assert.ok(events[i]!.readRevision >= events[i - 1]!.readRevision);
+});
+
+test("the read snapshot's single walk matches the Unread tab: counts, newest page and its edge (#479)", (t) => {
+  const f = fixture(t);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const quiet = f.hive.channels.createChannel(f.brain, { name: "quiet-room", type: "public" });
+  const root = f.post("a root by Human", null, f.human);
+  // Interleaved For you rows in three channels, chatter, a question in Human's thread and a reply that is only an update.
+  for (let n = 0; n < 24; n++) {
+    f.post(`@Human general ${n}`);
+    f.post(`@Human side ${n}`, null, f.brain, side.id);
+    f.post(`direct ${n}`, null, f.brain, dm.id);
+    f.post(`chatter ${n}`, null, f.brain, side.id);
+  }
+  f.hive.messages.postMessage(f.brain, { channel: f.room.id, body: "Which one?", threadId: root.id, eventType: "question" });
+  f.post("progress only", root.id);
+  f.hive.reads.markMessagesRead(f.human, side.id, f.hive.reads.mentionInbox(f.human, 5).messages
+    .filter((m) => m.channelId === side.id).map((m) => m.seq));
+  const check = () => {
+    const snapshot = f.hive.reads.readSnapshot(f.human);
+    const page = f.hive.reads.mentionInbox(f.human);
+    assertIds(snapshot.mentions, page.messages);
+    assert.equal(snapshot.mentionsHasMore, page.hasMore);
+    // Every unread For you row, through the feed's own SQL, counted per channel.
+    const all: Message[] = [];
+    for (let before: number | undefined, more = true; more;) {
+      const next = f.hive.reads.mentionInbox(f.human, 200, before);
+      all.push(...next.messages); more = next.hasMore; before = next.messages.at(-1)?.seq;
+    }
+    const perChannel: Record<string, number> = {};
+    for (const message of all) perChannel[message.channelId] = (perChannel[message.channelId] ?? 0) + 1;
+    assert.deepEqual(snapshot.forYou, perChannel);
+    assert.deepEqual(snapshot.unread, f.hive.reads.unreadCounts(f.human));
+    assert.equal(snapshot.unread[quiet.id], 0, "a channel with nothing unread is listed with zero");
+    assert.equal(snapshot.mentionCounts[f.first.slug], all.length);
+    return snapshot;
+  };
+  const before = check();
+  assert.equal(before.mentions.length, 30);
+  assert.equal(before.mentionsHasMore, true);
+  f.hive.reads.markMentionsSeen(f.human, f.first.id);
+  const after = check();
+  assert.deepEqual(after.mentions, []);
+  assert.equal(after.mentionsHasMore, false);
+  assert.deepEqual(after.forYou, {});
+});
+
+test("the read snapshot walks each channel's unread rows by index and lists channels once (#479)", (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 40; n++) f.post(`@Human ${n}`);
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  const calls: Array<{ sql: string; args: SQLInputValue[] }> = [];
+  const spy = t.mock.method(f.hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    const all = statement.all.bind(statement), get = statement.get.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return all(...args); } });
+    Object.defineProperty(statement, "get", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return get(...args); } });
+    return statement;
+  });
+  const snapshot = f.hive.reads.readSnapshot(f.human);
+  spy.mock.restore();
+  assert.equal(snapshot.mentions.length, 30);
+  assert.equal(calls.filter((call) => /FROM channels c\s+LEFT JOIN projects p/.test(call.sql)).length, 1, "listChannels runs once");
+  const walks = calls.filter((call) => /group_concat/.test(call.sql));
+  assert.equal(walks.length, 1, "one walk counts every channel and finds the newest For you rows");
+  const plan = (call: { sql: string; args: SQLInputValue[] }) =>
+    (f.hive.db.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all(...call.args) as { detail: string }[]).map((row) => row.detail).join("\n");
+  const walk = plan(walks[0]!);
+  assert.match(walk, /SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
+  assert.doesNotMatch(walk, /SCAN m\b/);
+  const newest = calls.find((call) => /SELECT id FROM messages WHERE seq IN/.test(call.sql));
+  assert.ok(newest);
+  assert.match(plan(newest), /SEARCH messages USING INTEGER PRIMARY KEY/);
 });

@@ -23,10 +23,10 @@ export class ReadService {
    * archived channels out of a project's attention, and walking their unread made up most of every count once
    * finished task channels piled up (docs/unread-navigation.md). Their history and Activity stay as they are.
    */
-  private unreadChannels(actor: Agent): Channel[] {
+  private unreadChannels(actor: Agent, channels = this.deps.channels.listChannels(actor)): Channel[] {
     const archived = new Set((this.db.prepare("SELECT channel_id FROM channel_archives").all() as { channel_id: string }[])
       .map((row) => row.channel_id));
-    return this.deps.channels.listChannels(actor).filter((channel) => !archived.has(channel.id));
+    return channels.filter((channel) => !archived.has(channel.id));
   }
 
   /**
@@ -148,7 +148,7 @@ export class ReadService {
     return this.deps.readState.snapshot(() => {
       const channels = this.deps.channels.listChannels(actor);
       // Only unread entries (the default) follow the Unread tab; every entry also lists archived channels.
-      const scope = options.unreadOnly === false ? channels : this.unreadChannels(actor);
+      const scope = options.unreadOnly === false ? channels : this.unreadChannels(actor, channels);
       const page = this.deps.readState.feed(actor.id, scope.map((channel) => channel.id), options);
       return { items: this.items(actor, channels, page.rows), hasMore: page.hasMore, ...this.deps.readState.stamp() };
     });
@@ -181,15 +181,15 @@ export class ReadService {
 
   /**
    * Counts, the newest For you page and the muted channels in one consistent read. One walk over the unread rows
-   * counts both the unread and the For you messages of every channel; the page then only looks in the channels that
-   * have For you messages, and each project's For you badge is the sum of its channels' numbers.
+   * counts both the unread and the For you messages of every channel and finds the newest For you ones; each
+   * project's For you badge is the sum of its channels' numbers. `listed` is the actor's `listChannels`, when the
+   * caller already has it.
    */
-  readSnapshot(actor: Agent): ReadSnapshot {
+  readSnapshot(actor: Agent, listed?: Channel[]): ReadSnapshot {
     return this.deps.readState.snapshot(() => {
-      const channels = this.deps.channels.listChannels(actor);
-      const scope = this.unreadChannels(actor);
-      const { unread, forYou } = this.deps.readState.tally(actor.id, scope.map((channel) => channel.id));
-      const page = this.deps.readState.page(actor.id, scope.filter((channel) => forYou[channel.id]).map((channel) => channel.id));
+      const channels = listed ?? this.deps.channels.listChannels(actor);
+      const scope = this.unreadChannels(actor, channels);
+      const { unread, forYou, ids, hasMore } = this.deps.readState.unreadSummary(actor.id, scope.map((channel) => channel.id));
       const mentionCounts: Record<string, number> = Object.fromEntries(channels.map((channel) => [channel.project, 0]));
       for (const channel of scope) mentionCounts[channel.project] = (mentionCounts[channel.project] ?? 0) + (forYou[channel.id] ?? 0);
       return {
@@ -197,8 +197,8 @@ export class ReadService {
         unread,
         forYou,
         mutedChannelIds: this.deps.readState.mutedChannelIds(actor.id, channels.map((channel) => channel.id)),
-        mentions: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id),
-        mentionsHasMore: page.hasMore,
+        mentions: this.deps.messageQueries.loadMessagesByIds(ids, actor.id),
+        mentionsHasMore: hasMore,
         mentionCounts,
       };
     });

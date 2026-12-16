@@ -119,7 +119,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ you: human, projects: hive.projects.listProjects(), agents, channels,
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
-      ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
+      ...hive.reads.readSnapshot(human, channels), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
       });
   });
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).

@@ -130,7 +130,7 @@ export class ReadState {
     END`;
   }
 
-  /** For you rows of the visible channels; `unreadOnly` applies the same unread predicate as `tally`. */
+  /** For you rows of the visible channels; `unreadOnly` applies the same unread predicate as `unreadSummary`. */
   private forYou(actorId: string, channelIds: string[], options: FeedOptions) {
     const unreadOnly = options.unreadOnly !== false;
     const filters: Fragment[] = [];
@@ -191,18 +191,31 @@ export class ReadState {
   }
 
   /**
-   * Unread messages and unread For you messages per channel, in one walk over the unread rows: the channels' bold and
-   * dot, and the numbers beside them (whose sum per project is the For you badge). Every channel id is in `unread`;
-   * `forYou` holds only the channels that have some.
+   * Unread messages and unread For you messages per channel, and the newest unread For you messages, in one walk over
+   * the unread rows: the channels' bold and dot, the numbers beside them (whose sum per project is the For you badge)
+   * and the first page of the Unread tab (`page` with the same channels: newest first, `limit` of them). Every channel
+   * id is in `unread`; `forYou` holds only the channels that have some.
    */
-  tally(actorId: string, channelIds: string[]) {
-    const rows = this.all<{ id: string; unread: number; forYou: number }>(sql`SELECT c.id AS id, COUNT(*) AS unread,
-        COUNT(${this.reason(actorId)}) AS forYou
+  unreadSummary(actorId: string, channelIds: string[], limit = 30) {
+    // group_concat skips NULL, so each channel lists the seqs of its For you rows; the reason is written once, since
+    // SQLite would evaluate a second copy of it (a COUNT beside the list) again for every unread row.
+    const rows = this.all<{ id: string; unread: number; forYou: string | null }>(sql`SELECT c.id AS id, COUNT(*) AS unread,
+        group_concat(CASE WHEN ${this.reason(actorId)} IS NOT NULL THEN m.seq END) AS forYou
       ${scope(actorId, channelIds)} AND ${unread(actorId)} GROUP BY c.id`);
-    return {
-      unread: { ...Object.fromEntries(channelIds.map((id) => [id, 0])), ...Object.fromEntries(rows.map((r) => [r.id, r.unread])) } as Record<string, number>,
-      forYou: Object.fromEntries(rows.filter((r) => r.forYou > 0).map((r) => [r.id, r.forYou])) as Record<string, number>,
-    };
+    const unreadCounts: Record<string, number> = Object.fromEntries(channelIds.map((id) => [id, 0]));
+    const forYou: Record<string, number> = {};
+    const seqs: number[] = [];
+    for (const row of rows) {
+      unreadCounts[row.id] = row.unread;
+      if (row.forYou === null) continue;
+      const channelSeqs = row.forYou.split(",").map(Number);
+      forYou[row.id] = channelSeqs.length;
+      seqs.push(...channelSeqs);
+    }
+    const newest = seqs.sort((a, b) => b - a).slice(0, limit);
+    const ids = newest.length ? this.all<{ id: string }>(sql`SELECT id FROM messages WHERE seq IN (${inList(newest)}) ORDER BY seq DESC`)
+      .map((row) => row.id) : [];
+    return { unread: unreadCounts, forYou, ids, hasMore: seqs.length > limit };
   }
 
   counts(actorId: string, channelIds: string[]) {
