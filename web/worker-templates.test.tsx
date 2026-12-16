@@ -359,7 +359,7 @@ test("the Host select shows only with hosts, saves the host, and This Mac leaves
 test("each template shows its statistics in the list and, per revision, in the editor, for the chosen window", async t => {
   const worktree = mkdtempSync(path.join(os.tmpdir(), "worker-templates-stats-"));
   t.after(() => rmSync(worktree, { recursive: true, force: true }));
-  let templateId = "";
+  let templateId = "", brainId = "", startedTaskId = "";
   const f = await fixture(t, (hive, projectId) => {
     const human = hive.identity.getAgent("human");
     const project = hive.projects.updateProject(human, hive.projects.getProject(projectId).slug, { worktree });
@@ -383,6 +383,21 @@ test("each template shows its statistics in the list and, per revision, in the e
     event(brain, { type: "review", decision: "changes_requested", summary: "Fix it", evidenceSeqs: [] });
     event(worker, { type: "result", result });
     event(brain, { type: "review", decision: "accepted", summary: "Good", evidenceSeqs: [] });
+    // A second task, started and not reviewed yet: no change request, so rework is half the tasks.
+    brainId = brain.id;
+    startedTaskId = hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex",
+      contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task.id;
+    // The accepted task's worker was archived: Server.app closes its session first.
+    let second = hive.launcherQueue.next("http://127.0.0.1:7520");
+    while (second?.kind === "kill") {
+      hive.launcherQueue.result(second.id, { status: "killed" });
+      second = hive.launcherQueue.next("http://127.0.0.1:7520");
+    }
+    assert.ok(second && second.kind === "launch");
+    hive.launcherQueue.result(second.id, { status: "launched", session: second.session });
+    const started = hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(second.command)![0] }).agent;
+    hive.tasks.event(started, startedTaskId, { requestId: crypto.randomUUID(), expectedRevision: hive.tasks.get(human, startedTaskId).revision,
+      action: { type: "accept" } });
   });
   const until = async (check: () => boolean) => {
     for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -402,7 +417,7 @@ test("each template shows its statistics in the list and, per revision, in the e
   await until(() => Boolean(f.host.querySelector(".template-stats-line")));
   assert.equal(windowSelect()!.value, "30d", "the last 30 days by default");
   assert.match(f.host.querySelector(".template-stats-line")!.textContent!,
-    /^1 task · 1 accepted · rework 100% · median \d+ s to acceptance · 1 block per task\.$/);
+    /^2 tasks · 1 accepted · rework 50% · median \d+ s to acceptance · 0\.5 blocks per task\.$/);
 
   await f.click("Edit Codex");
   const section = () => f.host.querySelector('section[aria-label="Statistics"]');
@@ -410,9 +425,10 @@ test("each template shows its statistics in the list and, per revision, in the e
   const rows = () => Array.from(section()!.querySelectorAll("tbody tr")).map(row =>
     Array.from(row.children).map(cell => cell.textContent));
   assert.deepEqual(rows().map(row => row.slice(0, 5)), [
-    ["All revisions", "1", "1", "100%", "2"],
-    ["Revision 1 (current) · codex · gpt-6-sol · high", "1", "1", "100%", "2"],
+    ["All revisions", "2", "1", "50%", "2"],
+    ["Revision 1 (current) · codex · gpt-6-sol · high", "2", "1", "50%", "2"],
   ]);
+  assert.match(section()!.textContent!, /Rework is the share of tasks with at least one change request/);
   assert.match(section()!.textContent!, /Blocks: Permissions 1\./);
   assert.match(section()!.textContent!, /Account usage: Not available: Hivemind keeps only the latest usage reading/);
 
@@ -424,9 +440,22 @@ test("each template shows its statistics in the list and, per revision, in the e
   await until(() => Boolean(section()?.querySelector("table")));
   assert.equal(rows()[1]![0], "Revision 1 · codex · gpt-6-sol · high");
 
+  // Human cancels the second task and its brain gives it to a worker of revision 2: it ran on two revisions.
+  const brain = f.hive.identity.getAgent(brainId);
+  f.hive.tasks.control(f.hive.identity.getAgent("human"), startedTaskId, { requestId: crypto.randomUUID(),
+    expectedRevision: f.hive.tasks.get(brain, startedTaskId).revision, action: { type: "cancel", reason: "Retry on the new settings" } });
+  f.hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(), template: "codex", taskId: startedTaskId,
+    expectedRevision: f.hive.tasks.get(brain, startedTaskId).revision,
+    contract: { objective: "Started", scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
   await chooseWindow("7d");
-  await until(() => windowSelect()!.value === "7d" && Boolean(section()?.querySelector("table")));
+  await until(() => windowSelect()!.value === "7d" && rows().length === 3);
+  assert.deepEqual(rows().map(row => row.slice(0, 3)), [
+    ["All revisions", "2", "1"],
+    ["Revision 1 · codex · gpt-6-sol · high", "1", "1"],
+    ["Several revisions", "1", "0"],
+  ]);
+  assert.match(section()!.textContent!, /Several revisions: tasks whose workers ran more than one revision/);
   await f.click("Cancel");
   await chooseWindow("all");
-  await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("1 task"));
+  await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("2 tasks · 1 accepted"));
 });

@@ -8,10 +8,11 @@ import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { readValue, updateRows } from "./test-fixtures.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
-import type { TemplateStatsView } from "../shared/template-stats.ts";
+import type { TemplateStats, TemplateStatsMetrics, TemplateStatsView } from "../shared/template-stats.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 
-// Statistics per worker template (#427): computed from task events and launch records, Human-only, per revision.
+// Statistics per worker template (#427): computed from task events, launch records and what each worker recorded of its
+// template; Human-only, per revision.
 
 const SERVER = "http://127.0.0.1:7520";
 const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
@@ -22,6 +23,10 @@ const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], a
   evidenceSeqs: [] });
 const result = { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] };
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
+/** The counts of a set of metrics, without the time and the blocks. */
+const counts = (metrics: TemplateStatsMetrics) => ({ tasks: metrics.tasks, accepted: metrics.accepted, open: metrics.open,
+  closed: metrics.closed, reviewed: metrics.reviewed, reworked: metrics.reworked, reworkShare: metrics.reworkShare,
+  reviewRounds: metrics.reviewRounds });
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-template-stats-"));
@@ -41,27 +46,54 @@ function fixture(t: TestContext) {
       hive.launcherQueue.result(command.id, { status: "killed" });
     }
   };
-  /** A brain's request for a worker of `slug`, launched by Server.app and joined by the worker. */
+  const revision = (taskId: string) => hive.tasks.get(human, taskId).revision;
+  const event = (actor: Agent, taskId: string, action: unknown) => hive.tasks.event(actor, taskId,
+    { requestId: randomUUID(), expectedRevision: revision(taskId), action });
+  const control = (taskId: string, action: unknown) => hive.tasks.control(human, taskId,
+    { requestId: randomUUID(), expectedRevision: revision(taskId), action });
+  /** The task as one worker has it: its own events, and the brain's reviews of its results. */
+  const handle = (taskId: string, worker: Agent) => ({ taskId, worker,
+    work: (action: unknown) => event(worker, taskId, action),
+    review: (decision: "accepted" | "changes_requested") => event(brain, taskId,
+      { type: "review", decision, summary: decision === "accepted" ? "Good" : "Fix the edge case", evidenceSeqs: [] }) });
+  /** A brain's request for a worker of `slug` (to replace a task's worker with `extra.taskId`), launched by Server.app and joined. */
   const run = (objective: string, extra: Record<string, unknown> = {}, slug = "codex") => {
     const requested = hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: slug, contract: contract(objective), ...extra });
     const launch = dispatch();
     hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
     const worker = hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] }).agent;
-    const event = (actor: Agent, action: unknown) => hive.tasks.event(actor, requested.task.id,
-      { requestId: randomUUID(), expectedRevision: hive.tasks.get(human, requested.task.id).revision, action });
-    return { requestId: requested.request.id, taskId: requested.task.id, worker,
-      work: (action: unknown) => event(worker, action), review: (decision: "accepted" | "changes_requested") =>
-        event(brain, { type: "review", decision, summary: decision === "accepted" ? "Good" : "Fix the edge case", evidenceSeqs: [] }) };
+    return { requestId: requested.request.id, ...handle(requested.task.id, worker) };
   };
-  const cancel = (taskId: string) => hive.tasks.control(human, taskId, { requestId: randomUUID(),
-    expectedRevision: hive.tasks.get(human, taskId).revision, action: { type: "cancel", reason: "Not needed" } });
+  /** The brain replaces the task's ended worker (cancelled, or its launch failed) with a new worker of `slug`. */
+  const replace = (taskId: string, slug = "codex") => run("Replacement", { taskId, expectedRevision: revision(taskId) }, slug);
+  const cancel = (taskId: string) => control(taskId, { type: "cancel", reason: "Not needed" });
+  /** Human hard-pauses the task and Server.app closes the worker's session. */
+  const hardStop = (taskId: string) => {
+    const paused = control(taskId, { type: "pause", mode: "hard" });
+    hive.tasks.sweepHardPauses(paused.task.pause!.graceUntil!);
+    const kill = hive.launcherQueue.next(SERVER);
+    assert.ok(kill && kill.kind === "kill");
+    hive.launcherQueue.result(kill.id, { status: "killed" });
+  };
+  /** Human resumes it: Server.app relaunches the same worker, which succeeds or fails. */
+  const resume = (taskId: string, outcome: "launched" | "failed") => {
+    control(taskId, { type: "resume" });
+    const relaunch = dispatch();
+    hive.launcherQueue.result(relaunch.id, outcome === "launched" ? { status: "launched", session: relaunch.session } : { status: "failed" });
+  };
+  /** Moves the time a task was first given to a worker (its first assignment message). */
+  const assignedAgo = (taskId: string, ago: number) => updateRows(hive, "messages", { created_at: Date.now() - ago }, { id: taskId });
+  const edit = (patch: Partial<WorkerTemplateSpec>) => hive.workerTemplates.update(human, template.id,
+    { expectedRevision: hive.workerTemplates.get(template.id).revision, spec: spec(patch) });
   const stats = (window?: string): TemplateStatsView => hive.templateStats.forProject(human, project.id, window);
-  return { dir, hive, human, project, brain, template, other, run, cancel, stats };
+  const of = (view: TemplateStatsView, id = template.id): TemplateStats => view.templates.find(entry => entry.templateId === id)!;
+  return { dir, hive, human, project, brain, template, other, dispatch, event, control, handle, run, replace, cancel, hardStop,
+    resume, assignedAgo, edit, stats, of };
 }
 
-test("rework, review rounds, time to acceptance and blocks per template, by the revision each launch ran", t => {
+test("rework over every task, review rounds, time to acceptance and blocks per template, by the revision each worker ran", t => {
   const f = fixture(t);
-  // Reworked once, then accepted, two hours after the request that assigned it; one block with its reason.
+  // Reworked once, then accepted, two hours after it was assigned; one block with its reason.
   const reworked = f.run("Reworked task");
   reworked.work({ type: "accept" });
   reworked.work({ type: "block", needed: "The sandbox refuses writes to the cache", reason: "permission" });
@@ -70,78 +102,223 @@ test("rework, review rounds, time to acceptance and blocks per template, by the 
   reworked.review("changes_requested");
   reworked.work({ type: "result", result });
   reworked.review("accepted");
-  updateRows(f.hive, "launch_requests", { requested_at: Date.now() - 2 * HOUR }, { id: reworked.requestId });
+  f.assignedAgo(reworked.taskId, 2 * HOUR);
+  // Its result waits for review: no change request yet.
+  const waiting = f.run("Waiting task");
+  waiting.work({ type: "accept" });
+  waiting.work({ type: "result", result });
 
-  // Launched before launches recorded their revision; blocked without a reason, cancelled, then moved to a new worker.
+  // Started before workers recorded their revision; blocked without a reason, cancelled, then moved to another template.
   const legacy = f.run("Legacy task");
   updateRows(f.hive, "launch_requests", { template_snapshot: JSON.stringify({ id: f.template.id, label: "Codex" }) }, { id: legacy.requestId });
+  updateRows(f.hive, "agents", { template_snapshot: null }, { id: legacy.worker.id });
   legacy.work({ type: "accept" });
   legacy.work({ type: "block", needed: "Docker is not installed on this machine" });
   f.cancel(legacy.taskId);
-  const moved = f.run("Legacy task", { taskId: legacy.taskId, expectedRevision: f.hive.tasks.get(f.human, legacy.taskId).revision });
-  assert.equal(moved.taskId, legacy.taskId);
+  const moved = f.replace(legacy.taskId, "claude");
   moved.work({ type: "accept" });
   moved.work({ type: "result", result });
   moved.review("accepted");
 
-  // Human edits the template: later launches run revision 2.
-  const edited = f.hive.workerTemplates.update(f.human, f.template.id, { expectedRevision: 1, spec: spec({ model: "gpt-6-terra", effort: "low" }) });
-  const open = f.run("Open task");
-  open.work({ type: "accept" });
+  // Human edits the template: later workers run revision 2.
+  const edited = f.edit({ model: "gpt-6-terra", effort: "low" });
+  f.run("Open task").work({ type: "accept" });
   // A task of another template, and one of this template outside the window.
   f.run("Other template", {}, "claude").work({ type: "accept" });
   const old = f.run("Old task");
   old.work({ type: "accept" });
   old.work({ type: "block", needed: "Which API version should I target?" });
-  updateRows(f.hive, "launch_requests", { requested_at: Date.now() - 40 * DAY }, { id: old.requestId });
+  f.assignedAgo(old.taskId, 40 * DAY);
 
   const view = f.stats();
   assert.equal(view.window, "30d");
   assert.ok(view.since !== null && Math.abs(view.since - (view.computedAt - 30 * DAY)) < 1000);
   assert.deepEqual(view.accountUsage.available, false);
   assert.match(view.accountUsage.reason, /latest usage reading/);
-  const codex = view.templates.find(entry => entry.templateId === f.template.id)!;
-  assert.deepEqual({ tasks: codex.tasks, accepted: codex.accepted, open: codex.open, closed: codex.closed, reviewed: codex.reviewed,
-    reworked: codex.reworked, reworkShare: codex.reworkShare, reviewRounds: codex.reviewRounds },
-  { tasks: 4, accepted: 2, open: 1, closed: 1, reviewed: 2, reworked: 1, reworkShare: 0.5, reviewRounds: 1.5 });
+  const codex = f.of(view);
+  assert.deepEqual(counts(codex), { tasks: 4, accepted: 1, open: 2, closed: 1, reviewed: 1, reworked: 1, reworkShare: 0.25,
+    reviewRounds: 2 });
   assert.deepEqual(codex.blocks, { total: 2, perTask: 0.5, estimated: 1,
     byReason: { authorization: 0, permission: 1, environment: 1, decision: 0, other: 0 } });
-  // Median of the two acceptances: about two hours and about zero.
-  assert.ok(codex.medianAcceptMs !== null && codex.medianAcceptMs > HOUR - 60_000 && codex.medianAcceptMs < HOUR + 60_000,
-    `median ${codex.medianAcceptMs}`);
+  assert.ok(codex.medianAcceptMs !== null && Math.abs(codex.medianAcceptMs - 2 * HOUR) < 60_000, `median ${codex.medianAcceptMs}`);
 
   assert.deepEqual(codex.revisions.map(group => [group.revision, group.recorded, group.model, group.effort, group.tasks]), [
     [edited.revision, true, "gpt-6-terra", "low", 1],
     [1, true, "gpt-6-sol", "high", 2],
-    // Unrecorded launches show the template's current settings.
+    // Workers that recorded no revision show the template's current settings.
     [null, false, "gpt-6-terra", "low", 1],
   ]);
-  const legacyGroup = codex.revisions.find(group => group.revision === null)!;
-  assert.deepEqual([legacyGroup.closed, legacyGroup.blocks.byReason.environment, legacyGroup.blocks.estimated], [1, 1, 1]);
+  assert.equal(codex.mixed, null);
+  // One reworked and accepted, one awaiting review: half the tasks were reworked.
   const first = codex.revisions.find(group => group.revision === 1)!;
-  assert.deepEqual([first.accepted, first.reworkShare, first.reviewRounds], [2, 0.5, 1.5]);
+  assert.deepEqual(counts(first), { tasks: 2, accepted: 1, open: 1, closed: 0, reviewed: 1, reworked: 1, reworkShare: 0.5, reviewRounds: 2 });
+  const legacyGroup = codex.revisions.find(group => group.revision === null)!;
+  assert.deepEqual([legacyGroup.closed, legacyGroup.reworkShare, legacyGroup.blocks.byReason.environment, legacyGroup.blocks.estimated],
+    [1, 0, 1, 1]);
 
-  const claude = view.templates.find(entry => entry.templateId === f.other.id)!;
-  assert.deepEqual([claude.tasks, claude.open, claude.reviewed, claude.reworkShare, claude.medianAcceptMs], [1, 1, 0, null, null]);
+  // The moved task counts for the template that finished it too, with only its own worker's events.
+  const claude = f.of(view, f.other.id);
+  assert.deepEqual(counts(claude), { tasks: 2, accepted: 1, open: 1, closed: 0, reviewed: 1, reworked: 0, reworkShare: 0, reviewRounds: 1 });
+  assert.equal(claude.blocks.total, 0);
 
-  const all = f.stats("all").templates.find(entry => entry.templateId === f.template.id)!;
+  const all = f.of(f.stats("all"));
   assert.equal(all.tasks, 5, "all time includes the old task");
   assert.deepEqual([all.blocks.total, all.blocks.byReason.decision], [3, 1]);
-  assert.equal(f.stats("7d").templates.find(entry => entry.templateId === f.template.id)!.tasks, 4);
+  assert.equal(f.of(f.stats("7d")).tasks, 4);
 });
 
-test("a launch records the revision it ran, and its dispatch the one Server.app started", t => {
+test("a task moved to another worker of the template counts once; another revision makes it mixed, a worker that never ran does not", t => {
+  const f = fixture(t);
+  // Changes requested of the first worker, which Human then cancels; a replacement from the same revision finishes it.
+  const first = f.run("Replaced task");
+  first.work({ type: "accept" });
+  first.work({ type: "block", needed: "Missing fixtures", reason: "environment" });
+  first.work({ type: "accept" });
+  first.work({ type: "result", result });
+  first.review("changes_requested");
+  f.cancel(first.taskId);
+  const second = f.replace(first.taskId);
+  second.work({ type: "accept" });
+  second.work({ type: "result", result });
+  second.review("accepted");
+  f.assignedAgo(first.taskId, HOUR);
+
+  let codex = f.of(f.stats());
+  assert.deepEqual(counts(codex), { tasks: 1, accepted: 1, open: 0, closed: 0, reviewed: 1, reworked: 1, reworkShare: 1, reviewRounds: 2 });
+  assert.deepEqual([codex.blocks.total, codex.blocks.perTask], [1, 1]);
+  assert.ok(codex.medianAcceptMs !== null && Math.abs(codex.medianAcceptMs - HOUR) < 60_000, "from the first assignment");
+  assert.deepEqual(codex.revisions.map(group => [group.revision, group.tasks]), [[1, 1]]);
+
+  // Started on revision 1, finished by a replacement started from revision 2: no single revision ran it.
+  const before = f.run("Mixed task");
+  before.work({ type: "accept" });
+  f.cancel(before.taskId);
+  f.edit({ effort: "low" });
+  const after = f.replace(before.taskId);
+  after.work({ type: "accept" });
+  after.work({ type: "result", result });
+  after.review("accepted");
+
+  // Revision 2's launch fails, so its worker never runs; a replacement from revision 3 does the task.
+  const failing = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "codex", contract: contract("Failed launch") });
+  const launch = f.dispatch();
+  f.hive.launcherQueue.result(launch.id, { status: "failed" });
+  assert.equal(f.hive.tasks.get(f.human, failing.task.id).state, "cancelled");
+  const edited = f.edit({ effort: "medium" });
+  f.replace(failing.task.id).work({ type: "accept" });
+
+  codex = f.of(f.stats());
+  assert.deepEqual(counts(codex), { tasks: 3, accepted: 2, open: 1, closed: 0, reviewed: 2, reworked: 1, reworkShare: 1 / 3,
+    reviewRounds: 1.5 });
+  assert.deepEqual(codex.revisions.map(group => [group.revision, group.effort, group.tasks, group.open]),
+    [[edited.revision, "medium", 1, 1], [1, "high", 1, 0]]);
+  assert.deepEqual(counts(codex.mixed!), { tasks: 1, accepted: 1, open: 0, closed: 0, reviewed: 1, reworked: 0, reworkShare: 0,
+    reviewRounds: 1 });
+});
+
+test("a worker Human starts from a template counts under the revision it recorded; a stale launch reserves nothing", async t => {
+  const f = fixture(t);
+  const app = createApp(f.hive);
+  const reserve = (body: Record<string, unknown>) => app.request(`/api/ui/worker-templates/${f.template.id}/reserve`,
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const start = async (label: string) => {
+    const response = await reserve({ label, revision: f.hive.workerTemplates.get(f.template.id).revision });
+    assert.equal(response.status, 201);
+    const { ticket } = await response.json() as { ticket: string };
+    const worker = f.hive.identity.join({ role: "worker", claim: ticket }).agent;
+    // No launch request: the brain gives it a task with assign_task.
+    const assigned = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: worker.name, contract: contract(label) });
+    return f.handle(assigned.task.id, worker);
+  };
+  const started = await start("Human started");
+  assert.deepEqual(JSON.parse(String(readValue(f.hive, "agents", "template_snapshot", { id: started.worker.id }))),
+    { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high" });
+  started.work({ type: "accept" });
+  started.work({ type: "block", needed: "May I push to the release branch?", reason: "authorization" });
+  started.work({ type: "accept" });
+  started.work({ type: "result", result });
+  started.review("accepted");
+  // One started before workers recorded their template.
+  const earlier = await start("Earlier");
+  updateRows(f.hive, "agents", { template_snapshot: null }, { id: earlier.worker.id });
+  earlier.work({ type: "accept" });
+
+  // Edited after the sheet loaded it: the launch would run other settings, so nothing is reserved.
+  const edited = f.edit({ model: "gpt-6-terra" });
+  const workers = () => f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id).length;
+  const reserved = workers();
+  const stale = await reserve({ label: "Stale", revision: 1 });
+  assert.equal(stale.status, 409);
+  assert.match((await stale.json() as { error: string }).error, /Worker template changed/);
+  assert.equal(workers(), reserved);
+  assert.equal((await reserve({ label: "Older client" })).status, 201, "a body without the revision still reserves");
+
+  const codex = f.of(f.stats());
+  assert.deepEqual(counts(codex), { tasks: 2, accepted: 1, open: 1, closed: 0, reviewed: 1, reworked: 0, reworkShare: 0, reviewRounds: 1 });
+  assert.deepEqual(codex.blocks.byReason.authorization, 1);
+  assert.deepEqual(codex.revisions.map(group => [group.revision, group.recorded, group.model, group.tasks]),
+    [[1, true, "gpt-6-sol", 1], [null, false, "gpt-6-terra", 1]]);
+  assert.equal(edited.revision, 2);
+});
+
+test("a hard resume that launched another revision makes the task mixed; one that failed leaves it with its revision", t => {
+  const f = fixture(t);
+  const resumed = f.run("Resumed task");
+  resumed.work({ type: "accept" });
+  f.edit({ model: "gpt-6-terra", effort: "low" });
+  f.hardStop(resumed.taskId);
+  f.resume(resumed.taskId, "launched");
+  assert.equal(f.hive.tasks.get(f.human, resumed.taskId).pause, undefined, "the resume launched");
+  const back = f.handle(resumed.taskId, f.hive.identity.join({ role: "worker", resumeName: resumed.worker.name }).agent);
+  back.work({ type: "block", needed: "Need a decision on the schema", reason: "decision" });
+  back.work({ type: "accept" });
+  back.work({ type: "result", result });
+  back.review("changes_requested");
+  back.work({ type: "result", result });
+  back.review("accepted");
+
+  // Started on revision 2; the resume after another edit fails, so revision 3 never ran; Human cancels.
+  const failed = f.run("Failed resume");
+  failed.work({ type: "accept" });
+  f.edit({ model: "gpt-6-luna" });
+  f.hardStop(failed.taskId);
+  f.resume(failed.taskId, "failed");
+  assert.equal(f.hive.tasks.get(f.human, failed.taskId).state, "paused");
+  f.cancel(failed.taskId);
+
+  const codex = f.of(f.stats());
+  assert.deepEqual(counts(codex), { tasks: 2, accepted: 1, open: 0, closed: 1, reviewed: 1, reworked: 1, reworkShare: 0.5, reviewRounds: 2 });
+  assert.deepEqual(codex.revisions.map(group => [group.revision, group.model, group.tasks, group.closed]), [[2, "gpt-6-terra", 1, 1]]);
+  assert.ok(codex.mixed);
+  assert.deepEqual(counts(codex.mixed), { tasks: 1, accepted: 1, open: 0, closed: 0, reviewed: 1, reworked: 1, reworkShare: 1, reviewRounds: 2 });
+  assert.equal(codex.mixed.blocks.byReason.decision, 1);
+});
+
+test("a launch records the revision it ran, and its dispatch the one Server.app started; a resume what it relaunched", t => {
   const f = fixture(t);
   const snapshot = (id: string) => JSON.parse(String(readValue(f.hive, "launch_requests", "template_snapshot", { id })));
   const requested = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "codex", contract: contract("Queued") });
-  assert.deepEqual(snapshot(requested.request.id), { id: f.template.id, label: "Codex", revision: 1, software: "codex",
-    model: "gpt-6-sol", effort: "high" });
-  f.hive.workerTemplates.update(f.human, f.template.id, { expectedRevision: 1, spec: spec({ label: "Codex light", effort: "low" }) });
+  const recorded = { id: f.template.id, label: "Codex", revision: 1, software: "codex", model: "gpt-6-sol", effort: "high" };
+  assert.deepEqual(snapshot(requested.request.id), recorded);
+  assert.deepEqual(JSON.parse(String(readValue(f.hive, "agents", "template_snapshot", { id: requested.worker.id }))), recorded,
+    "the reserved worker records it too");
+  f.edit({ label: "Codex light", effort: "low" });
   const launch = f.hive.launcherQueue.next(SERVER);
   assert.ok(launch && launch.kind === "launch");
-  assert.deepEqual(snapshot(requested.request.id), { id: f.template.id, label: "Codex light", revision: 2, software: "codex",
-    model: "gpt-6-sol", effort: "low" });
+  const light = { id: f.template.id, label: "Codex light", revision: 2, software: "codex", model: "gpt-6-sol", effort: "low" };
+  assert.deepEqual(snapshot(requested.request.id), light);
   assert.equal(f.hive.launcherQueue.get(requested.request.id).templateLabel, "Codex light");
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+  const worker = f.hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] }).agent;
+  f.handle(requested.task.id, worker).work({ type: "accept" });
+  // The stats count it under the revision Server.app started, not the one it was requested for.
+  assert.deepEqual(f.of(f.stats()).revisions.map(group => [group.revision, group.effort]), [[2, "low"]]);
+
+  f.edit({ label: "Codex heavy", effort: "high" });
+  f.hardStop(requested.task.id);
+  f.control(requested.task.id, { type: "resume" });
+  const resumeId = f.hive.tasks.get(f.human, requested.task.id).pause!.resumeRequestId!;
+  assert.equal(snapshot(resumeId).revision, 3);
 });
 
 test("statistics are Human-only, check the window and are served over HTTP", async t => {
@@ -150,14 +327,14 @@ test("statistics are Human-only, check the window and are served over HTTP", asy
   assert.throws(() => f.stats("365d"), status(400));
   const empty = f.stats("all");
   assert.equal(empty.since, null);
-  assert.deepEqual(empty.templates.map(entry => [entry.templateId, entry.tasks, entry.revisions.length, entry.blocks.perTask]),
-    [[f.other.id, 0, 0, null], [f.template.id, 0, 0, null]]);
+  assert.deepEqual(empty.templates.map(entry => [entry.templateId, entry.tasks, entry.reworkShare, entry.revisions.length, entry.mixed,
+    entry.blocks.perTask]), [[f.other.id, 0, null, 0, null, null], [f.template.id, 0, null, 0, null, null]]);
   f.run("Served").work({ type: "accept" });
   const app = createApp(f.hive);
   const response = await app.request(`/api/ui/projects/${f.project.slug}/worker-templates/stats?window=all`);
   assert.equal(response.status, 200);
   const served = await response.json() as TemplateStatsView;
-  assert.equal(served.templates.find(entry => entry.templateId === f.template.id)!.open, 1);
+  assert.deepEqual([f.of(served).open, f.of(served).reworkShare], [1, 0]);
   assert.equal((await app.request(`/api/ui/projects/${f.project.slug}/worker-templates/stats`)).status, 200, "30 days by default");
   assert.equal((await app.request(`/api/ui/projects/${f.project.slug}/worker-templates/stats?window=year`)).status, 400);
 });

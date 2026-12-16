@@ -47,6 +47,9 @@ export function blockSummary(stats: TemplateStatsMetrics): string {
   return `${parts.join(" · ")}${estimated}.`;
 }
 
+/** The row of the tasks whose workers ran more than one revision of the template. */
+export const MIXED_REVISIONS_LABEL = "Several revisions";
+
 /** The settings a group of launches ran with: "Revision 3 (current) · codex · gpt-5 · high". */
 export function revisionLabel(group: TemplateRevisionStats, currentRevision: number): string {
   const settings = [group.software, group.model, group.effort].filter(Boolean).join(" · ");

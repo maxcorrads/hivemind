@@ -3,6 +3,7 @@ import { HiveError, type Agent, type Project } from "../shared/types.ts";
 import { buildLaunchCommand, projectLaunchTools, type LaunchInput } from "../shared/launch-prompt.ts";
 import { terminalSessionName } from "../shared/terminal-session.ts";
 import type { WorkerTemplate } from "../shared/worker-templates.ts";
+import { templateLaunchSnapshot } from "../shared/template-stats.ts";
 import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type LaunchAccount } from "../shared/accounts.ts";
 import type { AccountStore } from "./accounts.ts";
 import { launchContext } from "./launch-context.ts";
@@ -61,19 +62,6 @@ function workerSession(project: string, agent: string): string {
   const session = terminalSessionName(`hm-${p}-${a}`);
   if (!session) throw new HiveError(500, "Invalid reserved worker session");
   return session;
-}
-
-/**
- * What a launch runs (docs/worker-templates.md#statistics): the template's id and label, and the revision with the
- * Software, model and effort that statistics group by. A request records the revision it was made for; its dispatch
- * records the one Server.app actually starts, as Human may edit the template while the launch waits. Launches before
- * this kept only the id and label.
- */
-type LaunchTemplateSnapshot = { id: string; label: string; revision?: number; software?: string; model?: string; effort?: string };
-export function launchTemplateSnapshot(template: WorkerTemplate): string {
-  const snapshot: LaunchTemplateSnapshot = { id: template.id, label: template.spec.label, revision: template.revision,
-    software: template.spec.software, model: template.spec.model, effort: template.spec.effort };
-  return JSON.stringify(snapshot);
 }
 
 /** Durable intent; only the signed launcher channel can read command payloads and the single-use claim ticket. */
@@ -191,7 +179,7 @@ export class LauncherQueue {
       this.db.prepare(`INSERT INTO launch_requests (id, project_id, brain_id, template_id, template_snapshot, task_id, job_id, agent_id,
         ticket_hash, state, reason, requested_at, host_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'approved', ?, ?, ?)`).run(
         input.requestId, input.template.projectId, input.brain.id, input.template.id,
-        launchTemplateSnapshot(input.template), input.taskId ?? null,
+        templateLaunchSnapshot(input.template), input.taskId ?? null,
         input.jobId ?? null, input.agent.id, hash, input.reason ?? null, at, input.template.spec.hostId ?? null);
       // The ticket is escrowed with a private per-home key, then scrubbed when the command settles.
       this.db.prepare("INSERT INTO launcher_commands (id, request_id, kind, state, payload, created_at, updated_at) VALUES (?, ?, 'launch', 'queued', ?, ?, ?)")
@@ -235,7 +223,7 @@ export class LauncherQueue {
       this.db.prepare(`INSERT INTO launch_requests (id,project_id,brain_id,template_id,template_snapshot,task_id,job_id,
         agent_id,ticket_hash,state,reason,requested_at,launch_kind,host_id) VALUES (?,?,?,?,?,?,?,?,'','approved',?,?,'resume',?)`).run(
         input.requestId, template.projectId, input.brain.id, template.id,
-        launchTemplateSnapshot(template), input.taskId, task.jobId ?? null, input.agent.id,
+        templateLaunchSnapshot(template), input.taskId, task.jobId ?? null, input.agent.id,
         "Resume hard-paused task", at, host);
       this.db.prepare("INSERT INTO launcher_commands (id,request_id,kind,state,payload,created_at,updated_at) VALUES (?,?,'launch','queued',?,?,?)")
         .run(randomUUID(), input.requestId, this.cipher.seal({ resume: true }), at, at);
@@ -406,7 +394,7 @@ export class LauncherQueue {
     const built = buildLaunchCommand({ ...input, account });
     const session = workerSession(project.slug, agent.name);
     this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ?, template_snapshot = ? WHERE id = ?")
-      .run(session, launchTemplateSnapshot(template), row.id);
+      .run(session, templateLaunchSnapshot(template), row.id);
     this.changed(row.id);
     return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
       project: project.slug, agent: agent.name, title: template.spec.label,

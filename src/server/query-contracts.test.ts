@@ -273,7 +273,7 @@ test("the UI snapshot estimates each agent's inbox once", async (t) => {
   assert.deepEqual(Object.keys(snapshot.queued).sort(), Object.keys(snapshot.inbox).sort());
 });
 
-test("template statistics read a template's launches and their task events through indexes, in a fixed number of statements", (t) => {
+test("template statistics read a template's workers, their tasks and the tasks' events through indexes, in a fixed number of statements", (t) => {
   const { hive, human } = setup(t);
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-stats-worktree-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -289,11 +289,13 @@ test("template statistics read a template's launches and their task events throu
   const calls = [...observed.calls]; observed.restore();
   assert.equal(view.templates[0]!.tasks, 3);
   assert.ok(calls.every(call => call.method !== "run"), "statistics never write");
-  assert.equal(calls.length, 3, "the templates, their launches and the tasks' events");
-  const launches = calls.find(call => /FROM launch_requests r/.test(call.sql))!;
+  assert.equal(calls.length, 3, "the templates, the tasks given to their workers and the tasks' events");
+  const assignments = calls.find(call => /FROM agents a/.test(call.sql))!;
   const events = calls.find(call => /FROM task_events e/.test(call.sql))!;
-  assert.match(plan(hive, launches), /SEARCH r USING INDEX idx_launch_requests_template \(template_id=\? AND requested_at>\?\)/);
-  assert.doesNotMatch(plan(hive, launches), /SCAN r\b/);
+  assert.match(plan(hive, assignments), /SEARCH a USING INDEX idx_agents_template \(template_id=\?\)/);
+  assert.match(plan(hive, assignments), /SEARCH e USING INDEX idx_task_events_assignee \(<expr>=\?\)/);
+  assert.match(plan(hive, assignments), /SEARCH c USING INDEX idx_launch_task_worker \(task_id=\? AND agent_id=\?\)/);
+  assert.doesNotMatch(plan(hive, assignments), /SCAN (?:a|e|m|t|c)\b/);
   assert.match(plan(hive, events), /SEARCH e USING INDEX task_event_task \(task_id=\?\)/);
-  assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m)\b/);
+  assert.doesNotMatch(plan(hive, events), /SCAN (?:e|m|r)\b/);
 });

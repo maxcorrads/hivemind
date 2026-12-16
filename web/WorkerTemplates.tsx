@@ -6,14 +6,15 @@ import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/l
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsView, type TemplateStatsWindow }
-  from "../src/shared/template-stats.ts";
+import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView,
+  type TemplateStatsWindow } from "../src/shared/template-stats.ts";
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { ModelSelect } from "./ModelSelect.tsx";
 import { templateSecretValueProblem } from "./native-bridge.ts";
 import { TerminalRequestError, terminalHub, useTerminalState } from "./use-terminal.ts";
-import { blockSummary, formatDuration, formatRate, formatShare, revisionLabel, statsSummary } from "./template-stats.ts";
+import { blockSummary, formatDuration, formatRate, formatShare, MIXED_REVISIONS_LABEL, revisionLabel, statsSummary }
+  from "./template-stats.ts";
 
 export function emptyTemplateSpec(): WorkerTemplateSpec {
   return { label: "", description: "", software: "codex", model: "", effort: "", extraFlags: "", environment: {},
@@ -223,7 +224,7 @@ type Statistics = { stats: TemplateStats | null; view: TemplateStatsView | null;
 function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Statistics; currentRevision: number }) {
   const { stats, view, error, window } = statistics;
   const cell = (value: number | null, format: (value: number) => string) => value === null ? "–" : format(value);
-  const row = (label: string, metrics: TemplateStats | TemplateStats["revisions"][number]) => (
+  const row = (label: string, metrics: TemplateStatsMetrics) => (
     <tr key={label}>
       <th scope="row">{label}</th>
       <td>{metrics.tasks}</td>
@@ -253,6 +254,7 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
             <tbody>
               {row("All revisions", stats)}
               {stats.revisions.map(group => row(revisionLabel(group, currentRevision), group))}
+              {stats.mixed && row(MIXED_REVISIONS_LABEL, stats.mixed)}
             </tbody>
           </table>
         </div>
@@ -261,10 +263,14 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
           <p className="help-p">Earlier launches did not record the template revision they ran; they are shown with the current
             settings.</p>
         )}
+        {stats.mixed && (
+          <p className="help-p">{MIXED_REVISIONS_LABEL}: tasks whose workers ran more than one revision (a hard resume after an edit,
+            or a replacement started from another revision). They count once in All revisions and in no revision row.</p>
+        )}
       </>}
       {view && <p className="help-p">Account usage: {view.accountUsage.reason}</p>}
-      <p className="help-p">Rework is the share of reviewed tasks with at least one change request; time to acceptance runs from the
-        request that assigned the task.</p>
+      <p className="help-p">A task counts once, however many of the template's workers had it. Rework is the share of tasks with at
+        least one change request; time to acceptance runs from when a worker of the template was first given the task.</p>
     </section>
   );
 }

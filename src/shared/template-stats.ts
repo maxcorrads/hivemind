@@ -1,9 +1,11 @@
+import { z } from "zod";
 import { BLOCK_REASONS, type BlockReason } from "./tasks.ts";
 
 /**
- * Statistics per worker template (docs/worker-templates.md#statistics), computed by the server from the task history
- * and the launch records. A "task" of a template is one task a brain gave to a worker launched from it
- * (`request_worker`), counted when it was requested.
+ * Statistics per worker template (docs/worker-templates.md#statistics), computed by the server from the task history,
+ * the launch records and what each reserved worker recorded of its template. A "task" of a template is one task given
+ * to workers started from it, by a brain's `request_worker` or Human's **From a template…**: counted once, however many
+ * of its workers had it, when the first of them was given it.
  */
 export const TEMPLATE_STATS_WINDOWS = ["7d", "30d", "90d", "all"] as const;
 export type TemplateStatsWindow = (typeof TEMPLATE_STATS_WINDOWS)[number];
@@ -11,6 +13,31 @@ export const TEMPLATE_STATS_WINDOW_DAYS: Record<TemplateStatsWindow, number | nu
 export const TEMPLATE_STATS_WINDOW_LABELS: Record<TemplateStatsWindow, string> = {
   "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", all: "All time",
 };
+
+/**
+ * What a worker ran of its template: kept as JSON in `launch_requests.template_snapshot` (a brain's launch, at request
+ * and again at dispatch; a hard resume) and `agents.template_snapshot` (any reservation, so a worker Human starts with
+ * From a template…, which has no launch request, records it too). Launches and reservations before statistics kept
+ * only the id and label, or nothing.
+ */
+export type TemplateLaunchSnapshot = { id: string; label: string; revision: number; software: string; model: string; effort: string };
+export function templateLaunchSnapshot(template: { id: string; revision: number;
+  spec: { label: string; software: string; model: string; effort: string } }): string {
+  const snapshot: TemplateLaunchSnapshot = { id: template.id, label: template.spec.label, revision: template.revision,
+    software: template.spec.software, model: template.spec.model, effort: template.spec.effort };
+  return JSON.stringify(snapshot);
+}
+const launchSnapshotSchema = z.object({ revision: z.number().int().positive(), software: z.string(), model: z.string(),
+  effort: z.string() }).passthrough();
+/** The revision and settings a snapshot recorded; null for one that recorded none (or no snapshot). */
+export function recordedLaunch(raw: string | null): Pick<TemplateLaunchSnapshot, "revision" | "software" | "model" | "effort"> | null {
+  if (!raw) return null;
+  try {
+    const parsed = launchSnapshotSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? { revision: parsed.data.revision, software: parsed.data.software, model: parsed.data.model,
+      effort: parsed.data.effort } : null;
+  } catch { return null; }
+}
 
 export type TemplateBlockStats = {
   total: number;
@@ -22,41 +49,46 @@ export type TemplateBlockStats = {
 };
 
 export type TemplateStatsMetrics = {
-  /** Tasks given to workers of the template in the window. */
+  /** Tasks given to workers of the template in the window, each counted once. */
   tasks: number;
-  /** Accepted by the assigning brain while this worker had them. */
+  /** Accepted by the assigning brain while a worker of the template had them. */
   accepted: number;
-  /** Still with this worker and not finished (a launch that waits counts). */
+  /** Still with a worker of the template and not finished (a launch that waits counts). */
   open: number;
-  /** Ended without acceptance: cancelled, rejected, a launch that failed, or moved to another worker. */
+  /** Ended without acceptance: cancelled, rejected, a launch that failed, or moved to a worker of another template or a fixed worker. */
   closed: number;
-  /** Tasks with at least one review of this worker's result. */
+  /** Tasks with at least one review of a result from a worker of the template. */
   reviewed: number;
-  /** Reviewed tasks with at least one review that requested changes. */
+  /** Tasks with at least one of those reviews that requested changes. */
   reworked: number;
-  /** reworked / reviewed; null without reviews. */
+  /** reworked / tasks: a task not reviewed yet counts as not reworked; null without tasks. */
   reworkShare: number | null;
   /** Reviews per reviewed task; null without reviews. */
   reviewRounds: number | null;
-  /** Median time from the request that assigned the task to its acceptance; null without accepted tasks. */
+  /** Median time from when a worker of the template was first given the task to its acceptance; null without accepted tasks. */
   medianAcceptMs: number | null;
   blocks: TemplateBlockStats;
 };
 
 export type TemplateRevisionStats = TemplateStatsMetrics & {
-  /** null groups the launches made before Hivemind recorded the revision. */
+  /** null groups the workers that did not record the revision they ran (started before Hivemind recorded it). */
   revision: number | null;
   software: string;
   model: string;
   effort: string;
-  /** False for the null group: it shows the template's current settings, as its launches did not record theirs. */
+  /** False for the null group: it shows the template's current settings, as its workers did not record theirs. */
   recorded: boolean;
 };
 
 export type TemplateStats = TemplateStatsMetrics & {
   templateId: string;
-  /** Newest revision first; the group of unrecorded launches last. */
+  /** The tasks whose workers all ran one revision, newest revision first; the group that recorded none last. */
   revisions: TemplateRevisionStats[];
+  /**
+   * The tasks whose workers ran more than one revision (a hard resume after an edit, or a replacement started from
+   * another revision): their outcome belongs to no single revision, so they count here and in no revision row. Null when none.
+   */
+  mixed: TemplateStatsMetrics | null;
 };
 
 export type TemplateStatsView = {

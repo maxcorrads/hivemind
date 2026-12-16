@@ -188,7 +188,7 @@ const template: WorkerTemplate = { id: "tpl-codex", projectId: alpha.id, slug: "
   spec: { label: "Codex", description: "Backend tasks.", software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "",
     environment: {}, secretNames: [], seniority: "senior", focus: "", maxConcurrent: 2, enabled: true } };
 const metrics = (tasks: number): TemplateStatsMetrics => ({ tasks, accepted: tasks - 1, open: 1, closed: 0, reviewed: tasks - 1,
-  reworked: 1, reworkShare: 1 / (tasks - 1), reviewRounds: 1.5, medianAcceptMs: 5_400_000,
+  reworked: 1, reworkShare: 1 / tasks, reviewRounds: 1.5, medianAcceptMs: 5_400_000,
   blocks: { total: 1, perTask: 1 / tasks, estimated: 1, byReason: { authorization: 0, permission: 0, environment: 1, decision: 0, other: 0 } } });
 
 test("worker template statistics: the list's line, the editor's table and the window select have no axe violations", async ({ page }) => {
@@ -203,7 +203,7 @@ test("worker template statistics: the list's line, the editor's table and the wi
       templates: [{ templateId: template.id, ...metrics(3), revisions: [
         { ...metrics(2), revision: 2, recorded: true, software: "codex", model: "gpt-6-sol", effort: "high" },
         { ...metrics(2), tasks: 1, revision: null, recorded: false, software: "codex", model: "gpt-6-sol", effort: "high" },
-      ] }] };
+      ], mixed: { ...metrics(2), tasks: 1 } }] };
     return json(route, view);
   });
   await page.route("**/api/ui/accounts", route => json(route, { accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] }));
@@ -213,7 +213,7 @@ test("worker template statistics: the list's line, the editor's table and the wi
   await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
   await page.getByRole("button", { name: "Worker templates…" }).click();
   const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
-  await expect(sheet.getByText("3 tasks · 2 accepted · rework 50% · median 1 h 30 min to acceptance · 0.3 blocks per task.")).toBeVisible();
+  await expect(sheet.getByText("3 tasks · 2 accepted · rework 33% · median 1 h 30 min to acceptance · 0.3 blocks per task.")).toBeVisible();
   // Only the statistics are checked here; the rest of the sheet is older UI.
   const axe = async (label: string, selectors: string[]) => {
     const builder = selectors.reduce((scan, selector) => scan.include(selector), new AxeBuilder({ page }))
@@ -227,6 +227,7 @@ test("worker template statistics: the list's line, the editor's table and the wi
   const stats = sheet.getByRole("region", { name: "Statistics" });
   await expect(stats.getByRole("row", { name: /Revision 2 \(current\)/ })).toBeVisible();
   await expect(stats.getByRole("row", { name: /Earlier launches · current settings/ })).toBeVisible();
+  await expect(stats.getByRole("row", { name: /Several revisions/ })).toBeVisible();
   await expect(stats).toContainText("Environment 1 (1 estimated from their text).");
   await axe("template editor statistics", [".template-stats"]);
 });

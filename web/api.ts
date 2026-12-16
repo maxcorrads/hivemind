@@ -117,10 +117,13 @@ export const api = {
     req<WorkerTemplate>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`, { method: "POST", body: JSON.stringify(body) }),
   updateWorkerTemplate: (id: string, body: { expectedRevision: number; slug?: string; spec: WorkerTemplateSpec }) =>
     req<WorkerTemplate>(`/api/ui/worker-templates/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
-  /** A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). */
-  reserveWorker: (id: string, label: string | null) =>
+  /**
+   * A reserved worker and its single-use launch ticket (docs/identity-lifecycle.md#reserved-workers). `revision` is the
+   * one the launch was built from: the server refuses (409) when the template changed since.
+   */
+  reserveWorker: (id: string, label: string | null, revision: number) =>
     req<{ agent: Agent; ticket: string }>(`/api/ui/worker-templates/${encodeURIComponent(id)}/reserve`,
-      { method: "POST", body: JSON.stringify({ label }) }),
+      { method: "POST", body: JSON.stringify({ label, revision }) }),
   deleteWorkerTemplate: (id: string, revision: number) =>
     req<{ ok: true }>(`/api/ui/worker-templates/${encodeURIComponent(id)}?revision=${revision}`, { method: "DELETE" }),
   accounts: () => req<AccountsWithUsage>("/api/ui/accounts"),

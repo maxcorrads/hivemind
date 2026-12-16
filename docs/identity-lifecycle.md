@@ -33,6 +33,10 @@ A worker launched from a [worker template](worker-templates.md) exists before it
   A template at its `maxConcurrent` limit refuses the reservation, and the launcher queue starts a reserved worker
   only while its template has a free slot. Archived workers with uncertain
   native cleanup still consume capacity until closure is acknowledged; disabled templates refuse new launches.
+  The worker records the template revision, Software, model and effort it was reserved from, for
+  [statistics](worker-templates.md#statistics). An optional `revision` in the body names the revision the launch was
+  built from: when the template has changed since, the reservation is refused with `409` and nothing is reserved, so
+  **From a template…** reloads the template and Human presses Start again.
 - **Waiting.** The worker is listed with `pending: {until}` and shows as *starting…* in the roster. It has no session:
   nothing can authenticate as it, and `resume` by its name is refused.
 - **Claim.** Its launch joins it with `claim=<ticket>` (MCP `join` parameter `claim`, CLI `join --claim`, HTTP

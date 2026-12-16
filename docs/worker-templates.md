@@ -87,16 +87,18 @@ choose templates by results. A **Statistics** select picks the window: the last 
 time. The server computes them on each request from the task history and the launch records; nothing is stored or
 sampled, and no model is asked.
 
-A template's **task** is one task a brain gave to a worker launched from it with `request_worker`, counted when the
-request was made. A task moved to another worker counts once for each worker, each with what happened while that worker
-had it: events are matched by the worker their task event names.
+A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or by Human with
+**From a template…** and then given a task with `assign_task`. It counts once, however many of the template's workers
+had it (a brain that replaces a cancelled worker with another of the same template), with all their events, and it is in
+the window when the first of them was given it. A task moved to a worker of another template counts for each template,
+each with its own workers' events: events are matched by the worker their task event names.
 
 | Metric | What it counts |
 | --- | --- |
-| Tasks, accepted | Tasks in the window; those the assigning brain accepted while this worker had them. The editor also says how many are still open (a launch that waits counts) and how many ended without acceptance: cancelled, rejected, a launch that failed, or moved to another worker |
-| Rework | The share of reviewed tasks with at least one review that requested changes (`changes_requested`) |
+| Tasks, accepted | Tasks in the window; those the assigning brain accepted while a worker of the template had them. The editor also says how many are still open (a launch that waits counts) and how many ended without acceptance: cancelled, rejected, a launch that failed, or moved to a worker of another template or a fixed worker |
+| Rework | The share of tasks with at least one review that requested changes (`changes_requested`). A task not reviewed yet counts as not reworked: 0% when no task has a change request, none when there are no tasks |
 | Review rounds | Reviews per reviewed task: 1 is accepted at the first review |
-| Median to acceptance | The median time from the request that assigned the task to the review that accepted it. Paused time and time waiting in the launch queue count |
+| Median to acceptance | The median time from when a worker of the template was first given the task to the review that accepted it. Paused time and time waiting in the launch queue count |
 | Blocks per task | `block` task events per task, with their reasons |
 | Account usage | Not available (see below) |
 
@@ -107,20 +109,29 @@ from what it said it needed, by a conservative keyword match (for example "permi
 permissions, "approval" or "sign-off" Human authorization, "not installed" or "VPN" environment, "which approach" or
 "should we" a decision); a block that matches none is `other`. The editor says how many reasons were estimated.
 
-**Revisions.** Each launch records what it ran in `launch_requests.template_snapshot`: the template's id, label,
-revision, Software, model and effort. The request records the revision it was made for, and its dispatch the one
-Hivemind Server.app actually starts, as Human may edit the template while the launch waits. The editor shows one row for
-all launches and one per revision, newest first, with its settings; the current revision is marked. Launches made before
-Hivemind recorded the revision kept only the template's id and label: they form one row, **Earlier launches**, shown with
-the template's current settings. A task is counted under the revision of its first launch; a resume does not move it.
+**Revisions.** Each worker records what it runs: the template's id, label, revision, Software, model and effort. A
+reserved worker records them in `agents.template_snapshot`, whoever started it; a brain's launch also records them in
+`launch_requests.template_snapshot`, at request and again at dispatch, as Human may edit the template while the launch
+waits, and statistics use what Hivemind Server.app actually started. **From a template…** sends the revision it built
+the command from, and the reservation is refused when the template changed since (see
+[Reserved workers](identity-lifecycle.md#reserved-workers)). A hard resume records the revision it relaunched with.
+
+The editor shows one row for all revisions and one per revision, newest first, with its settings; the current revision
+is marked. A task goes to the revision its workers ran: what each worker started with, and what each hard resume that
+launched relaunched with. A worker that never ran on the task (its launch failed, or it posted no task event and no
+longer has the task) adds nothing; a failed resume adds nothing either. A task whose workers ran more than one revision,
+after a hard resume of an edited template or a replacement started from another revision, belongs to no single
+revision: it counts in **Several revisions** (`mixed`) and in the all-revisions row, once. Workers and launches from
+before Hivemind recorded the revision form one row, **Earlier launches**, shown with the template's current settings; a
+task that one of them and a worker that recorded its revision both ran counts in **Several revisions**.
 
 **Account usage.** Not available. Hivemind keeps only the latest usage reading of each [account](accounts.md#usage),
 not a history, and an account's usage is shared by every agent that runs under it, so the part one template's tasks
 consumed cannot be told apart. The editor says so instead of showing a number.
 
-The reads are indexed: the template's task launches by `template_id` and `requested_at` (`idx_launch_requests_template`,
-migration 51), then the reviews and blocks of those tasks by task (`task_event_task`), with the time of each event's
-message.
+The reads are indexed: the template's workers (`idx_agents_template`, migration 52), the `assign` and `revise` events that
+gave them tasks (`idx_task_events_assignee`, migration 52) with their claim launches, then the events of those tasks by
+task (`task_event_task`), with the time of each event's message and, for a launch outcome, what that launch ran.
 
 ## Secrets
 
@@ -144,8 +155,9 @@ its secrets from the Keychain. A validation error names the field and the reason
 | `DELETE /api/ui/worker-templates/:id?revision=N` | | `{ok: true}` |
 | `GET /api/ui/projects/:project/worker-templates/stats?window=30d` | | [statistics](#statistics) of every template of the project |
 
-`POST /api/ui/worker-templates/:id/reserve` with `{label?}` reserves a worker from the template and returns
-`{agent, ticket}` (`201`); see [Reserved workers](identity-lifecycle.md#reserved-workers).
+`POST /api/ui/worker-templates/:id/reserve` with `{label?, revision?}` reserves a worker from the template and returns
+`{agent, ticket}` (`201`), or `409` when `revision` is no longer the template's; see
+[Reserved workers](identity-lifecycle.md#reserved-workers).
 
 `:project` is the project's slug or id. A stale revision answers `409`, a taken slug `409`, the 33rd template `429`.
 The statistics `window` is `7d`, `30d` (the default), `90d` or `all`; another value answers `400`. The answer is
