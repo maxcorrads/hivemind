@@ -1074,7 +1074,7 @@ test("mounted app: Approve and always allow whose card leaves while the rule sav
   assert.equal(desk().querySelector(".needs-you-notice"), null, "no notice before the save answers");
   holding = false;
   release();
-  await ui.until(() => /^Rule added in acme: merges allowed/.test(desk().querySelector(".needs-you-notice")?.textContent ?? ""),
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "").startsWith("Rule added in acme: merges allowed"),
     "the notice comes once the save answers, at the top of the view");
   assert.equal(f.hive.authorization.get(project.id).rules.length, 1);
   await ui.click("Undo", desk().querySelector(".needs-you-notice")!);
