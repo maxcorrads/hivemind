@@ -165,7 +165,8 @@ test('fixed progress window coalesces same-thread mail for one channel; blockers
   t.mock.timers.tick(1); const mail = await pending;
   assert.equal(mail.mail!.length, 1); assert.equal(mail.mail![0].count, 2);
   assert.equal(Date.now(), 1_000_000 + ROUTINE_BATCH_MS);
-  assert.equal(f.hive.messageQueries.expandDigest(f.brain.agent, mail.mail![0].expand).messages.length, 2); f.ack(mail);
+  const { channel, threadId, since } = mail.mail![0].history!;
+  assert.equal(f.hive.messageQueries.listMessages(f.brain.agent, channel, { threadId, afterSeq: since }).messages.length, 2); f.ack(mail);
   for (const author of [f.worker.agent, f.hive.identity.getAgent('human')]) {
     const active = f.wait(1000); f.send('Batch next progress', 'progress', root.id);
     t.mock.timers.tick(10);
@@ -291,7 +292,7 @@ test('directed progress stays immediate and full, retaining intended recipients 
   f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, body: 'Direct progress two', threadId: original.id,
     eventType: 'progress', recipients: [f.brain.agent.name] });
   const mail = await f.wait(); assert.equal(mail.mail!.length, 2);
-  assert.ok(mail.mail!.every(m => m.body && !m.expand));
+  assert.ok(mail.mail!.every(m => m.body && !m.history));
   assert.ok(mail.mail!.every(m => m.recipientIds?.includes(f.brain.agent.id)));
   assert.equal(Date.now(), 1_000_000);
   f.reopen(); assert.deepEqual((await f.wait()).mail, mail.mail);

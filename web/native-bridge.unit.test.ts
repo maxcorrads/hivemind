@@ -79,7 +79,7 @@ async function mount(render: () => React.ReactNode) {
 function recorder() {
   const calls: string[] = [];
   const handlers: NativeCommandHandlers = {
-    jump: () => calls.push("jump"), forYou: () => calls.push("for-you"), newChannel: () => calls.push("new-channel"),
+    jump: () => calls.push("jump"), forYou: () => calls.push("for-you"),
     settings: () => calls.push("settings"), toggleTheme: () => calls.push("toggle-theme"),
     navigate: sel => calls.push(`navigate ${JSON.stringify(sel)}`),
   };
@@ -132,17 +132,19 @@ test("the badge is sent only when the count changes, and retried after a refused
 
 test("every native command reaches its handler; malformed ones are ignored", () => {
   const { calls, handlers } = recorder();
-  for (const command of ["jump", "for-you", "new-channel", "settings", "toggle-theme"])
+  for (const command of ["jump", "for-you", "settings", "toggle-theme"])
     assert.equal(runNativeCommand({ command }, handlers), true);
   assert.equal(runNativeCommand({ command: "navigate", hash: "#/inbox/acme/all" }, handlers), true);
-  assert.deepEqual(calls, ["jump", "for-you", "new-channel", "settings", "toggle-theme",
+  assert.deepEqual(calls, ["jump", "for-you", "settings", "toggle-theme",
     `navigate ${JSON.stringify({ kind: "inbox", project: "acme", box: "all" })}`]);
 
   for (const detail of [null, "jump", {}, { command: "reload" }, { command: "navigate" }, { command: "navigate", hash: 7 },
     { command: "navigate", hash: "/c/general" }, { command: "navigate", hash: "#/" }, { command: "navigate", hash: "#/c/a b" },
-    { command: "navigate", hash: "https://example.com/#/c/x" }, { command: "ready", platform: "ios" }])
+    { command: "navigate", hash: "https://example.com/#/c/x" }, { command: "ready", platform: "ios" },
+    // An older Hivemind.app may still send the removed New Channel command (#473).
+    { command: "new-channel" }])
     assert.equal(runNativeCommand(detail, handlers), false, JSON.stringify(detail));
-  assert.equal(calls.length, 6);
+  assert.equal(calls.length, 5);
 });
 
 test("inside the app the page listens for commands, reports ready once it has a snapshot, and mirrors the badge", async () => {

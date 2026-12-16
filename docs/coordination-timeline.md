@@ -22,7 +22,8 @@ No hidden chain-of-thought, raw provider tokens, full local environment, reposit
 
 ## Timeline
 
-For a visible structured task, `get_task_timeline` and the Human TaskCard show up to 500 events:
+For a structured task, the Human TaskCard shows up to 500 events (agents read the task thread with `history` and
+`get_task`; their `get_task_timeline` tool was removed in #473):
 
 - task/message events, including assign/accept/block/checkpoint/result/review;
 - durable transport source;
@@ -34,7 +35,7 @@ Timeline entries are observability facts only. They do not grant authority, chan
 
 ## Redacted export and replay
 
-`get_task_timeline` with `export=true` and the TaskCard export button produce schema v1 fixtures with `mode: "fake-only"`.
+The TaskCard export button (`GET /api/ui/tasks/:id/timeline/export`) produces schema v1 fixtures with `mode: "fake-only"`.
 
 Redaction is structural:
 

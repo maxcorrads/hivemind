@@ -1,53 +1,5 @@
 import { Modal } from "./Modal.tsx";
 
-/** Confirms clearing a worker's context or removing an agent from the roster. */
-export function AgentConfirmSheet({ target, busy, onCancel, onConfirm }: {
-  target: { name: string; kind: "clear" | "remove" };
-  busy: boolean;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  return (
-    <Modal onClose={() => !busy && onCancel()}>
-      <div className="sheet" onClick={(e) => e.stopPropagation()}>
-        {target.kind === "clear" ? (
-          <>
-            <h2>Clear context</h2>
-            <p className="help-p">
-              {target.name} discards task memory, keeps identity and standing orders, then waits. They stay
-              in the hive.
-            </p>
-            <div className="row">
-              <button type="button" onClick={onCancel} disabled={busy}>
-                Cancel
-              </button>
-              <button type="button" className="primary" onClick={onConfirm} disabled={busy}>
-                Clear context
-              </button>
-            </div>
-          </>
-        ) : (
-          <>
-            <h2>Remove {target.name}</h2>
-            <p className="help-p">
-              Takes {target.name} off the roster. Messages stay. They cannot come back with that name unless
-              they join again as someone new.
-            </p>
-            <div className="row">
-              <button type="button" onClick={onCancel} disabled={busy}>
-                Cancel
-              </button>
-              <button type="button" className="danger" onClick={onConfirm} disabled={busy}>
-                Remove
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-    </Modal>
-  );
-}
-
 export function HelpSheet({ onClose, onLaunch }: { onClose: () => void; onLaunch: () => void }) {
   return (
     <Modal onClose={onClose}>

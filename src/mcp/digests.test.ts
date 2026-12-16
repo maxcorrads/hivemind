@@ -11,10 +11,10 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { Hive } from "../server/hive.ts";
 import { startServer } from "../server/serve.ts";
 import { markInboxRead } from "../server/test-fixtures.ts";
-import { WAIT_MAX_BYTES, type DigestExpansionResult, type WaitResult } from "../shared/types.ts";
+import { WAIT_MAX_BYTES, type Message, type WaitResult } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
-test("real MCP and CLI send typed events, reply by root ID and expand the same digest after ACK", { timeout: 25_000 }, async () => {
+test("real MCP and CLI send typed events, reply by root ID and read the same digest with history after ACK", { timeout: 25_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digest-clients-"));
   const hive = new Hive(path.join(dir, "hive.db"));
@@ -45,8 +45,9 @@ test("real MCP and CLI send typed events, reply by root ID and expand the same d
   try {
     const sender = await connect(worker.token);
     const reader = await connect(brain.token);
-    assert.ok((await reader.listTools()).tools.some(tool => tool.name === "expand_digest"));
-    const first = await call<{ id: string }>(sender, "send", { channel: dm.id, body: "Step zero", eventType: "progress" });
+    const tools = (await reader.listTools()).tools.map(tool => tool.name);
+    assert.ok(tools.includes("history") && !tools.includes("expand_digest"));
+    const first = await call<{ id: string; seq: number }>(sender, "send", { channel: dm.id, body: "Step zero", eventType: "progress" });
     const expected = [first.id];
     for (let i = 0; i < 9; i++) expected.push((await call<{ id: string }>(sender, "send",
       { channel: dm.id, threadId: first.id, body: `Step ${i + 1}`, eventType: "progress" })).id);
@@ -54,30 +55,30 @@ test("real MCP and CLI send typed events, reply by root ID and expand the same d
       { channel: dm.id, threadId: first.id, body: "Decision needed", eventType: "blocker" });
     await call(sender, "send", { channel: room.id, body: "Other thread", eventType: "progress" });
     const batch = await call<WaitResult>(reader, "wait", {});
-    const digest = batch.mail!.find(m => m.expand?.messageIds.includes(first.id))!;
-    assert.deepEqual(digest.expand!.messageIds, expected);
+    const digest = batch.mail!.find(m => m.count !== undefined && m.rootId === first.id)!;
+    assert.equal(digest.count, expected.length);
+    // The arguments of history, as they are: from the first digested message, in its thread.
+    assert.deepEqual(digest.history, { channel: dm.id, threadId: first.id, since: first.seq - 1 });
     assert.equal(batch.mail!.find(m => m.seq === blocker.seq)!.body, "Decision needed");
+    type Page = { messages: Message[]; hasNewer: boolean; cursors: { after?: number } };
     const pending = hive.inbox.status(brain.agent.id);
-    const page = await call<DigestExpansionResult>(reader, "expand_digest", digest.expand!);
-    assert.equal(page.hasMore, true); assert.equal(page.messages.length, 8);
-    assert.deepEqual(hive.inbox.status(brain.agent.id), pending);
+    const page = await call<Page>(reader, "history", { ...digest.history!, limit: 8 });
+    assert.equal(page.hasNewer, true); assert.equal(page.messages.length, 8);
+    assert.deepEqual(hive.inbox.status(brain.agent.id), pending, "reading history acknowledges nothing");
     await call(reader, "ack_delivery", { deliveryId: batch.delivery!.id });
-    const next = await call<DigestExpansionResult>(reader, "expand_digest", { ...digest.expand!, afterSeq: page.nextAfterSeq });
-    assert.deepEqual([...page.messages, ...next.messages].map(m => m.id), expected);
+    const next = await call<Page>(reader, "history", { ...digest.history!, since: page.cursors.after });
+    assert.deepEqual([...page.messages, ...next.messages].map(m => m.id), [...expected, blocker.id]);
     const reply = await call<{ seq: number }>(reader, "send", { channel: digest.channelId, threadId: digest.rootId, body: "Answer" });
     assert.equal(hive.messageQueries.getVisibleMessage(brain.agent, reply.seq).threadId, first.id);
 
-    const cliPage = JSON.parse(await cli(brain.token, ["expand", "--channel", digest.channelId, "--ids", expected.join(",")])) as DigestExpansionResult;
-    assert.deepEqual(cliPage, page);
-    const cliTail = JSON.parse(await cli(brain.token, ["expand", "--channel", digest.channelId, "--ids", expected.join(","), "--after", String(cliPage.nextAfterSeq)])) as DigestExpansionResult;
-    assert.deepEqual(cliTail, next);
+    const cliPage = await cli(brain.token, ["history", "--channel", digest.history!.channel, "--thread", digest.history!.threadId,
+      "--since", String(digest.history!.since)]);
+    assert.deepEqual(cliPage.trim().split("\n").map(line => line.replace(/^\[[^\]]+\] /, "")),
+      [...expected.map((_, i) => `${worker.agent.name}: Step ${i === 0 ? "zero" : i}`), `${worker.agent.name}: Decision needed`,
+        `${brain.agent.name}: Answer`]);
     const sent = await cli(worker.token, ["send", "--channel", dm.id, "--thread", first.id, "--event-type", "question", "--body", "CLI question"]);
     const match = /seq (\d+)/.exec(sent)!;
     assert.equal(hive.messageQueries.getVisibleMessage(brain.agent, Number(match[1])).eventType, "question");
-    const acked = hive.inbox.status(brain.agent.id);
-    const invalid = await reader.callTool({ name: "expand_digest", arguments: { channel: dm.id, messageIds: ["invalid"] } });
-    assert.equal(invalid.isError, true);
-    assert.deepEqual(hive.inbox.status(brain.agent.id), acked);
   } finally {
     for (const { client, transport } of clients) { await client.close(); await transport.close(); }
     server.shutdown(); server.server.closeAllConnections(); hive.db.close();

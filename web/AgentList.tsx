@@ -16,7 +16,6 @@ export function AgentList({
   work = {},
   onOpen,
   onPanel,
-  onAskClear,
   onAskRemove,
 }: {
   agents: Agent[];
@@ -29,7 +28,6 @@ export function AgentList({
   work?: Record<string, AgentWork>;
   onOpen: (a: Agent) => void;
   onPanel?: (a: Agent) => void;
-  onAskClear: (name: string) => void;
   onAskRemove: (name: string) => void;
 }) {
   const [menu, setMenu] = useState<string | null>(null);
@@ -41,7 +39,7 @@ export function AgentList({
   const workers = agents.filter((a) => a.role === "worker");
   const rank = { senior: 0, mid: 1, junior: 2 } as const;
   workers.sort((a, b) => (rank[a.seniority ?? "mid"] ?? 3) - (rank[b.seniority ?? "mid"] ?? 3) || a.name.localeCompare(b.name));
-  const row = (a: Agent, canClear: boolean) => {
+  const row = (a: Agent) => {
     const runtime = runtimeOf(a);
     return <PersonRow
       key={a.id}
@@ -55,10 +53,6 @@ export function AgentList({
       menuOpen={menu === a.name}
       onMenu={() => setMenu(menu === a.name ? null : a.name)}
       onCloseMenu={() => setMenu(null)}
-      onAskClear={canClear ? () => {
-        setMenu(null);
-        onAskClear(a.name);
-      } : undefined}
       onAskRemove={() => {
         setMenu(null);
         onAskRemove(a.name);
@@ -76,8 +70,8 @@ export function AgentList({
           {onLaunch && <button type="button" className="launch-cta" onClick={onLaunch}>Launch an agent</button>}
         </div>
       )}
-      {brains.map((a) => row(a, false))}
-      {workers.map((a) => row(a, true))}
+      {brains.map(row)}
+      {workers.map(row)}
     </div>
   );
 }
@@ -101,7 +95,6 @@ function PersonRow({
   menuOpen,
   onMenu,
   onCloseMenu,
-  onAskClear,
   onAskRemove,
 }: {
   agent: Agent;
@@ -117,7 +110,6 @@ function PersonRow({
   menuOpen?: boolean;
   onMenu?: () => void;
   onCloseMenu?: () => void;
-  onAskClear?: () => void;
   onAskRemove?: () => void;
 }) {
   const menuRef = useRef<HTMLDivElement>(null);
@@ -183,11 +175,6 @@ function PersonRow({
         <div className="person-menu" role="menu" aria-label={`Actions for ${agent.name}`}
           onKeyDown={(event) => menuKeyDown(event, actionRef, () => onCloseMenu?.())}>
           {onPanel && <button type="button" role="menuitem" onClick={onPanel}>Agent details</button>}
-          {onAskClear && (
-            <button type="button" role="menuitem" onClick={onAskClear}>
-              Clear context
-            </button>
-          )}
           {onAskRemove && (
             <button type="button" role="menuitem" className="bad" onClick={onAskRemove}>
               Remove

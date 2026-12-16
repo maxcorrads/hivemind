@@ -25,7 +25,7 @@ test("a channel row draws its icon but still reads as \"# name\"; a DM shows its
 });
 
 test("roster rows put role and status on the name line", () => {
-  const html = renderToStaticMarkup(<AgentList projectName="Example" queued={{}} onOpen={noop} onAskClear={noop} onAskRemove={noop}
+  const html = renderToStaticMarkup(<AgentList projectName="Example" queued={{}} onOpen={noop} onAskRemove={noop}
     agents={[agent({}), agent({ id: "w", name: "Forge", role: "worker", seniority: "senior", focus: "frontend", online: false })]}
     work={{ w: { assigned: 1, delegated: 0, toReview: 0, task: { state: "blocked", needed: "API contract", objective: "UI" } } as never }} />);
   assert.match(html, /<span class="pn" title="Atlas">Atlas<\/span><span class="person-role">brain<\/span><span class="person-status "/);

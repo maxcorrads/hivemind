@@ -34,9 +34,8 @@ function ConversationLine({ conversation, host }: { conversation: AgentConversat
     {host ? ` on ${host}` : ''}</p>;
 }
 
-export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
+export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onResume, onOpenTask, onOpenThread, onChanged }: {
   agentId: string; agents: Agent[]; projects: Project[]; tick: number; onClose: () => void; onMessage: (agent: Agent) => void;
-  onClear: (agent: Agent) => void;
   onResume: (agent: Agent) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onOpenThread: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onChanged: () => Promise<unknown>;
@@ -213,7 +212,6 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             <button type="button" className="btn" disabled={!active} onClick={() => onMessage(agent)}>Message</button>
             {(stopSession || runtime?.sessionName && runtime.sessionState === 'reconnecting') &&
               <button type="button" className="btn" onClick={() => setTerminalSession(stopSession ?? runtime!.sessionName)}>Open terminal</button>}
-            {active && agent.role === 'worker' && <button type="button" className="btn" onClick={() => onClear(agent)}>Clear context…</button>}
             {/* A task-bound worker resumes the same way: it rejoins by name, with launch settings chosen afresh. */}
             <button type="button" className="btn" disabled={!active || Boolean(stopSession) || runtime?.sessionState === 'running'}
               title={stopSession || runtime?.sessionState === 'running' ? 'A session is already running' : undefined}

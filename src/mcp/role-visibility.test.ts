@@ -14,10 +14,7 @@ import { leanSchema } from './lean-schema.ts';
 import { TOOL_ANNOTATIONS } from './tool-annotations.ts';
 import type { ToolName } from './tool-text.ts';
 
-const BRAIN_ONLY = [
-  'assign_task', 'job_event', 'worker_templates', 'request_worker', 'relaunch_worker', 'release_worker',
-  'create_channel', 'invite', 'clear_context',
-].sort();
+const BRAIN_ONLY = ['worker_templates', 'request_worker', 'relaunch_worker', 'release_worker', 'invite'].sort();
 
 const names = async (client: Client) => (await client.listTools()).tools.map(tool => tool.name).sort();
 const without = (all: string[], visible: string[]) => all.filter(name => !visible.includes(name));
@@ -26,11 +23,11 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (26 628, 26 628 and
- * 18 400, after relaunch_worker, the block reason and ask_human; 26 900, 26 900 and 18 672 with ask_human's authorization
- * marker), so a new tool or a longer definition raises it on purpose, not unnoticed.
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (22 076, 22 076 and
+ * 17 454, after #473 removed assign_task, expand_digest, get_task_timeline, job_event, clear_context and
+ * create_channel), so a new tool or a longer definition raises it on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 27_450, brain: 27_450, worker: 18_950 } as const;
+const BUDGET = { 'no role': 22_750, brain: 22_750, worker: 17_950 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

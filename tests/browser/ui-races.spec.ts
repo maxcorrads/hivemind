@@ -1546,10 +1546,9 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   const action = row.getByRole("button", { name: "Actions for LongWorkerNameForLayout", exact: true });
   await action.click();
   const menu = row.getByRole("menu");
-  // Details precede the worker's scoped actions.
+  // Details precede the worker's scoped action.
   await expect(menu.getByRole("menuitem", { name: "Agent details", exact: true })).toBeFocused();
-  await page.keyboard.press("ArrowDown");
-  await expect(menu.getByRole("menuitem", { name: "Clear context", exact: true })).toBeFocused();
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Remove", exact: true })).toBeFocused();
   await page.keyboard.press("Escape");

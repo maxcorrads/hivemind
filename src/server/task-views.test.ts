@@ -69,9 +69,9 @@ test('Human cross-channel tasks paginate by updatedAt and id after project filte
 test('page jobs include referenced jobs and active empty jobs in scope', t => {
   const f = fixture(t);
   const linked = f.assign('alpha', 'Linked task'), unlinked = f.assign('alpha', 'Other task');
-  const job = f.hive.jobs.event(f.brainA, { requestId: randomUUID(), type: 'open', title: 'Linked job' });
-  const empty = f.hive.jobs.event(f.brainA, { requestId: randomUUID(), type: 'open', title: 'Empty job' });
-  const foreignEmpty = f.hive.jobs.event(f.brainB, { requestId: randomUUID(), type: 'open', title: 'Foreign empty job' });
+  const job = f.hive.jobs.resolve(f.brainA, { title: 'Linked job' }, randomUUID());
+  const empty = f.hive.jobs.resolve(f.brainA, { title: 'Empty job' }, randomUUID());
+  const foreignEmpty = f.hive.jobs.resolve(f.brainB, { title: 'Foreign empty job' }, randomUUID());
   f.hive.jobs.attach(f.brainA, linked.id, job.id);
   f.timestamp(linked.id, 3000); f.timestamp(unlinked.id, 2000);
   const first = f.hive.taskViews.list(f.human, { projectId: f.alpha.id, limit: 1 });

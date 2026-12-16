@@ -46,7 +46,6 @@ export function packWait(
     channelId: m.channelId,
     seq: m.seq,
     from: m.authorName,
-    action: m.control ?? "clear_context",
     body: m.body.length > BODY_MAX ? m.body.slice(0, BODY_MAX) : m.body,
     ...(m.recovery ? { recovery: m.recovery } : {}),
   }));
@@ -91,7 +90,8 @@ export function packWait(
       firstSeq: items[0]!.seq,
       lastSeq: last.seq,
       attachmentCount: items.reduce((n, m) => n + (m.attachments?.length ?? 0), 0),
-      expand: { channel: last.channelId, messageIds: items.map(m => m.id) },
+      // Unthreaded roots are never digested together: the first message is the thread's root or one of its replies.
+      history: { channel: last.channelId, threadId: last.threadId ?? last.id, since: items[0]!.seq - 1 },
       threadId: last.threadId,
       attachments: last.attachments,
     };

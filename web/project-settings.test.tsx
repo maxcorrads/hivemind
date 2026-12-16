@@ -20,7 +20,7 @@ after(() => window.happyDOM.close());
 
 /** The sheet as App opens it: the form state from useProjectSheets, filled from the project. */
 function Harness({ project, onClosed, onError }: { project: Project; onClosed: () => void; onError: (error: string) => void }) {
-  const form = useProjectSheets(null, { createIn: null, setCreateIn: () => {} });
+  const form = useProjectSheets(null);
   useEffect(() => form.editProject(project), []);
   useEffect(() => { if (form.editingProject === null) onClosed(); }, [form.editingProject]);
   return form.editingProject

@@ -12,7 +12,7 @@ import { Hive } from '../server/hive.ts';
 import { startServer } from '../server/serve.ts';
 import { childEnv } from '../test-support/child-process.ts';
 
-test('real MCP clients assign/receive/accept/result/review and CLI reads the same durable task', { timeout: 25_000 }, async () => {
+test('real MCP clients receive/accept/result/review an assignment and CLI reads the same durable task', { timeout: 25_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-task-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
@@ -33,7 +33,8 @@ test('real MCP clients assign/receive/accept/result/review and CLI reads the sam
   };
   try {
     const assigner = await connect(brain.token), assignee = await connect(worker.token);
-    const assigned = await call(assigner, 'assign_task', { requestId: 'mcp-assignment', worker: worker.agent.name,
+    // The assignment request_worker makes (agents no longer assign directly, #473).
+    const assigned = hive.tasks.assign(brain.agent, { requestId: 'mcp-assignment', worker: worker.agent.name,
       contract: { objective: 'Check parser fixture', scope: ['Parser'], nonGoals: ['No deployment'], acceptanceCriteria: ['Tests pass'], dependencies: [], evidenceSeqs: [] } });
     const taskId = assigned.task.id;
     const mail = await call(assignee, 'wait', {});

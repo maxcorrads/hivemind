@@ -1,4 +1,4 @@
-import { ARCHIVED_SUFFIX, REMOVED_SUFFIX, type ChannelType, type ControlAction, type Message, type Role, type Seniority } from "../../shared/types.ts";
+import { ARCHIVED_SUFFIX, REMOVED_SUFFIX, type ChannelType, type Message, type Role, type Seniority } from "../../shared/types.ts";
 
 /** Raw SQLite row shapes shared by the domain services. */
 export type AgentRow = {
@@ -58,7 +58,7 @@ export type MessageRow = {
   author_id: string;
   body: string | Uint8Array;
   kind: "chat" | "system" | "control";
-  control: ControlAction | null;
+  control: Message["control"];
   event_type?: Message["eventType"] | null;
   mentions: string;
   recipients?: string;

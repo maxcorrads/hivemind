@@ -112,7 +112,7 @@ test("the roster marks an unlabelled agent by the session recorded for it", asyn
   const agents = [agent("Atlas", { role: "brain", seniority: null }), agent("Bea"), agent("Cleo", { terminalSession: "hm-acme-cleo" })];
   installBridge();
   const host = await mount(() => <AgentList agents={agents} projectName="Acme" queued={{}} onOpen={() => {}}
-    onAskClear={() => {}} onAskRemove={() => {}} />);
+    onAskRemove={() => {}} />);
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { agent: "atlas" }), session("hm-acme-b1", { agent: "Bea" }),
     session("hm-acme-b2", { agent: "Bea" }), session("hm-acme-cleo")] });

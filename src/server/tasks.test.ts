@@ -318,7 +318,7 @@ test('structured actions stay full and canonical inside bounded compact batches'
     const batch = await f.hive.delivery.wait(f.brain.agent, 1, undefined, { compact: true, sessionId });
     assert.ok(waitWireBytes(batch) <= WAIT_MAX_BYTES);
     for (const m of batch.mail ?? []) if (m.taskEvent) {
-      assert.equal(m.expand, undefined); assert.ok(m.body); assert.equal(m.rootId, m.taskEvent.taskId); seen.push(m.messageId);
+      assert.equal(m.history, undefined); assert.ok(m.body); assert.equal(m.rootId, m.taskEvent.taskId); seen.push(m.messageId);
     }
     f.hive.delivery.acknowledgeInbox(f.brain.agent, sessionId, batch.delivery!.id);
   }
@@ -329,10 +329,12 @@ test('HTTP exposes authenticated tasks and read-only UI state; forged fields are
   const f = fixture(t); const app = createApp(f.hive);
   const post = (url: string, token: string, body: unknown) => app.request(url, { method: 'POST',
     headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
-  assert.equal((await post('/api/agent/tasks', f.worker.token, {})).status, 403);
-  assert.equal((await post('/api/agent/tasks', f.brain.token, { requestId: 'forged', worker: f.worker.agent.name, contract: contract(), actorRole: 'brain' })).status, 400);
-  const response = await post('/api/agent/tasks', f.brain.token, { requestId: 'http', worker: f.worker.agent.name, contract: contract() });
-  assert.equal(response.status, 200); const { task } = await response.json() as { task: TaskSnapshot };
+  // Agents no longer assign over HTTP: request_worker does (#473).
+  for (const token of [f.worker.token, f.brain.token])
+    assert.equal((await post('/api/agent/tasks', token, { requestId: 'http', worker: f.worker.agent.name, contract: contract() })).status, 404);
+  const { task } = f.assign();
+  assert.equal((await post(`/api/agent/tasks/${task.id}/events`, f.worker.token, { requestId: 'forged', expectedRevision: 1,
+    action: { type: 'accept' }, actorRole: 'brain' })).status, 400);
   const accepted = await post(`/api/agent/tasks/${task.id}/events`, f.worker.token, { requestId: 'http-accept', expectedRevision: 1, action: { type: 'accept' } });
   assert.equal(accepted.status, 200);
   const ui = await app.request(`/api/ui/channels/${task.channelId}/messages?threadId=${task.id}`);

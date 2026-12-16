@@ -226,7 +226,7 @@ test("a worker Human starts from a template counts under the revision it recorde
     assert.equal(response.status, 201);
     const { ticket } = await response.json() as { ticket: string };
     const worker = f.hive.identity.join({ role: "worker", claim: ticket }).agent;
-    // No launch request: the brain gives it a task with assign_task.
+    // No launch request: the brain gives it a task directly (as the removed assign_task did; a revise does too).
     const assigned = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: worker.name, contract: contract(label) });
     return f.handle(assigned.task.id, worker);
   };

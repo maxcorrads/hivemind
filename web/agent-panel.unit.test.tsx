@@ -62,7 +62,7 @@ async function mount(response: () => AgentOverview = overview, native = false, p
   let closed = false;
   let tick = 0;
   const render = () => <AgentPanel agentId="a1" agents={[agent]} projects={projects} tick={tick} onClose={() => { closed = true; }}
-    onMessage={() => {}} onClear={() => {}} onResume={() => {}} onOpenTask={() => {}} onOpenThread={() => {}} onChanged={async () => {}} />;
+    onMessage={() => {}} onResume={() => {}} onOpenTask={() => {}} onOpenThread={() => {}} onChanged={async () => {}} />;
   await act(async () => root.render(render()));
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   await settle();

@@ -27,7 +27,6 @@ public struct MenuShortcut: Hashable, Sendable {
 public enum UIMenuCommand: CaseIterable, Sendable {
   case settings
   case newWindow
-  case newChannel
   case closeWindow
   case reload
   case actualSize
@@ -44,7 +43,6 @@ public enum UIMenuCommand: CaseIterable, Sendable {
     switch self {
     case .settings: "Settings…"
     case .newWindow: "New Window"
-    case .newChannel: "New Channel…"
     case .closeWindow: "Close"
     case .reload: "Reload"
     case .actualSize: "Actual Size"
@@ -63,7 +61,6 @@ public enum UIMenuCommand: CaseIterable, Sendable {
     switch self {
     case .settings: MenuShortcut(",")
     case .newWindow: MenuShortcut("n")
-    case .newChannel: MenuShortcut("n", [.command, .shift])
     case .closeWindow: MenuShortcut("w")
     case .reload: MenuShortcut("r")
     case .actualSize: MenuShortcut("0")
@@ -81,7 +78,6 @@ public enum UIMenuCommand: CaseIterable, Sendable {
   public var bridgeCommand: BridgeCommand? {
     switch self {
     case .settings: .settings
-    case .newChannel: .newChannel
     case .toggleTheme: .toggleTheme
     case .jump: .jump
     case .forYou: .forYou
