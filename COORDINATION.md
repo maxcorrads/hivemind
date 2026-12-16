@@ -7,10 +7,10 @@ owns one assignment, the worker's response, a result and the assigning brain's
 review. Ordinary messages and ordinary channels remain usable without the protocol.
 
 Human remains the administrator and cross-project bridge. Brains assign and
-review work; workers accept, reject, report blockers and submit results. A task
+review work; workers accept, report blockers and submit results. A task
 never grants channel access: invitations and project authorization are checked
-independently. Human can read task state, pause, resume and cancel a task, and
-archive a channel, but does not impersonate the assigning brain's review.
+independently. Human can read task state, cancel a task and archive a channel,
+but does not impersonate the assigning brain's review.
 
 The shared primitive is a synchronous SQLite transaction, not a generic business
 workflow engine. Task transitions and delivery receipts keep their own
@@ -19,9 +19,6 @@ not acceptance or completion. An exact committed retry returns existing state
 without another message, receipt count or task transition.
 
 ## One source of truth
-
-The dependency statuses on a task response (`coordination`) are derived when the
-task is read. They are not stored in `task_records`.
 
 Request IDs deduplicate exact protocol operations. Task revisions protect
 concurrent updates. Neither makes ordinary chat idempotent beyond its own
@@ -32,13 +29,14 @@ concurrent updates. Neither makes ordinary chat idempotent beyond its own
 Rooms and channel contracts, notification subscriptions, source links, worker
 capability cards and matching, and advisory task claims are gone: they stayed
 unused in long-running hives while every session paid for their tools. Migration 48
-drops their tables. Task dependencies and their gate stay
-([Task protocol](TASK-PROTOCOL.md#dependencies-and-their-gate)), and so do channel
-archives ([Archived channels](docs/channel-archive.md)).
+drops their tables. Channel archives stay ([Archived channels](docs/channel-archive.md)).
+Task dependencies and their gate, the worker's `reject`, and Human's pause, resume and
+hard stop went later (#474), for the same reason; migration 59 cleans what they left
+([Task protocol](TASK-PROTOCOL.md#removed-actions)).
 
 Two things survive the upgrade. A stop that a room recorded stays on the task: a
 stop the worker had confirmed cancels the task, and a stop that was only requested
-soft-pauses it until Human resumes or cancels it
+soft-paused it, until migration 59 cancelled it, keeping the stop
 ([Storage and backup](docs/storage-and-backup.md)). And a notice these features
 posted that an agent had not yet acknowledged (a room change, a source report, a
 capability edit) is delivered as history: it names no removed tool, and the
@@ -49,7 +47,7 @@ Human UI keep the original text.
 
 Run `npm run check` and `npm run test:coverage` on Node 24, the minimum supported
 version. Focused coordination coverage lives in `storage.test.ts`, `tasks.test.ts`,
-`task-dependencies.test.ts`, `channel-archives.test.ts` and the server/MCP
+`task-events.test.ts`, `channel-archives.test.ts` and the server/MCP
 `coordination-contracts.test.ts` files. The receipt, notification and UI
 reconciliation suites remain part of `npm test`.
 

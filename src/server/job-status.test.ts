@@ -12,7 +12,7 @@ import { HiveError, type Agent } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { deleteRows, findRow, insertRows, markInboxRead, queryPlan, storedSnapshot, updateRows } from "./test-fixtures.ts";
+import { insertRows, markInboxRead, queryPlan, storedSnapshot } from "./test-fixtures.ts";
 
 const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
   extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 4, enabled: true };
@@ -135,15 +135,13 @@ test("each open job lists its open tasks: the worker, the phase and since when, 
 });
 
 test("the phases: launch, acceptance, work, block, review and pause, and a hard pause's resume waiting for its launch", () => {
-  assert.equal(jobTaskPhase("sent", true, false), "launching");
-  assert.equal(jobTaskPhase("delivered", false, false), "assigned");
-  assert.equal(jobTaskPhase("accepted", false, false), "working");
-  assert.equal(jobTaskPhase("changes_requested", false, false), "working");
-  assert.equal(jobTaskPhase("blocked", false, false), "blocked");
-  assert.equal(jobTaskPhase("result_submitted", false, false), "review");
-  assert.equal(jobTaskPhase("paused", false, false), "paused");
-  assert.equal(jobTaskPhase("paused", false, true), "launching");
-  for (const state of ["accepted_complete", "rejected", "cancelled"] as const) assert.equal(jobTaskPhase(state, false, false), null);
+  assert.equal(jobTaskPhase("sent", true), "launching");
+  assert.equal(jobTaskPhase("delivered", false), "assigned");
+  assert.equal(jobTaskPhase("accepted", false), "working");
+  assert.equal(jobTaskPhase("changes_requested", false), "working");
+  assert.equal(jobTaskPhase("blocked", false), "blocked");
+  assert.equal(jobTaskPhase("result_submitted", false), "review");
+  for (const state of ["accepted_complete", "rejected", "cancelled"] as const) assert.equal(jobTaskPhase(state, false), null);
 });
 
 test("only open jobs are listed: a job before its first task is, a finished or closed one is not", t => {
@@ -249,62 +247,6 @@ test("a change no task event carries moves the job too: a reserved worker joinin
   assert.deepEqual([changes.cancelled, changes.accepted, changes.any], [1, 0, true]);
   assert.ok(removed.seq > joined.seq);
   assert.equal(storedSnapshot<TaskSnapshot>(f.hive, "task_records", docs.id).state, "cancelled");
-});
-
-test("the time in a phase starts at the change that entered it: a retried stop and a failed resume, and a pause migrated from a room", t => {
-  const f = fixture(t);
-  const launched = f.launch("Write the migration", { title: "Ship the settings page" });
-  const jobId = launched.task.jobId!, worker = launched.join();
-  f.event(worker, launched.task, { type: "accept" });
-  const since = () => f.task(jobId, launched.task.id);
-
-  // A hard pause whose stop failed and is retried: another pause event, the same pause.
-  const pausedAt = f.tick();
-  const pause = f.control(launched.task, { type: "pause", mode: "hard" });
-  f.tick();
-  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
-  const failedKill = f.hive.launcherQueue.next(LAUNCHER);
-  assert.ok(failedKill && failedKill.kind === "kill");
-  f.hive.launcherQueue.result(failedKill.id, { status: "failed" });
-  f.tick();
-  f.control(launched.task, { type: "pause", mode: "hard", reason: "Retry the close" });
-  const kill = f.hive.launcherQueue.next(LAUNCHER);
-  assert.ok(kill && kill.kind === "kill");
-  f.hive.launcherQueue.result(kill.id, { status: "killed" });
-  assert.deepEqual([since().phase, since().since], ["paused", pausedAt], "paused since the pause, not its retried stop");
-
-  // A resume waits for its launch, which fails: paused again from the failure.
-  const resumedAt = f.tick();
-  f.control(launched.task, { type: "resume" });
-  assert.deepEqual([since().phase, since().since], ["launching", resumedAt]);
-  const failedAt = f.tick();
-  const relaunch = f.hive.launcherQueue.next(LAUNCHER);
-  assert.ok(relaunch && relaunch.kind === "launch");
-  f.hive.launcherQueue.result(relaunch.id, { status: "failed" });
-  assert.deepEqual([since().phase, since().since], ["paused", failedAt]);
-
-  // A task the status has not followed yet (opened before migration 64) is read from its history, the same.
-  deleteRows(f.hive, "job_task_status", { task_id: launched.task.id });
-  assert.deepEqual([since().phase, since().since, since().seq], ["paused", failedAt, 0]);
-  const forms = f.assign(f.forge, "Wire the form", jobId);
-  f.event(f.forge, forms, { type: "accept" });
-  const blockedAt = f.tick();
-  f.event(f.forge, forms, { type: "block", needed: "Which library?" });
-  f.tick();
-  f.event(f.forge, forms, { type: "block", needed: "Which library, and which version?" });
-  deleteRows(f.hive, "job_task_status", { task_id: forms.id });
-  assert.deepEqual([f.task(jobId, forms.id).phase, f.task(jobId, forms.id).since], ["blocked", blockedAt], "from its first block");
-
-  // A room's pause was migrated without a pause event: paused since its own time.
-  const roomPause = f.now() - 3 * 60 * 60_000;
-  const snapshot = storedSnapshot<TaskSnapshot>(f.hive, "task_records", forms.id);
-  updateRows(f.hive, "task_records", { snapshot: JSON.stringify({ ...snapshot, state: "paused",
-    pause: { mode: "soft", requestId: randomUUID(), previousState: "blocked", requestedAt: roomPause, graceUntil: null } }) }, { id: forms.id });
-  assert.deepEqual([f.task(jobId, forms.id).phase, f.task(jobId, forms.id).since], ["paused", roomPause]);
-  // Its next change starts following it, from the same time.
-  f.tick();
-  f.event(f.forge, forms, { type: "checkpoint", checkpoint: checkpoint("Wait for Human") });
-  assert.equal(findRow(f.hive, "job_task_status", { task_id: forms.id }, "since")?.since, roomPause);
 });
 
 test("finished since is counted by each task's own change: a task reopened since is open again, another cancelled since counts", t => {

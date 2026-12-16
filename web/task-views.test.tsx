@@ -27,16 +27,15 @@ const worker: Agent = { id: 'w', name: 'Forge', role: 'worker', projectId: proje
 const baseTask: TaskSnapshot = { id: 'task-1', channelId: 'channel-1', assignerId: brain.id, assignerName: brain.name,
   workerId: worker.id, workerName: worker.name, revision: 2, contractVersion: 1, state: 'accepted',
   contract: { objective: 'Draft the API', scope: [], nonGoals: [], acceptanceCriteria: ['Reviewed'],
-    dependencies: [], evidenceSeqs: [] }, dispatchSeq: 1, receivedAt: 1, lastEventSeq: 2,
+    evidenceSeqs: [] }, dispatchSeq: 1, receivedAt: 1, lastEventSeq: 2,
   updatedAt: Date.now(), result: null, review: null };
 const overview = (task: TaskSnapshot = baseTask, extra: Partial<TaskOverview> = {}): TaskOverview => ({
   task, projectId: project.id, project: project.slug, brain, worker, template: { id: 'template-1', label: 'Implementation' },
-  traffic: null,
-  controls: { retryClose: false, resume: false }, ...extra,
+  traffic: null, ...extra,
 });
 const job: JobView = { id: 'job-1', projectId: project.id, brainId: brain.id, originMessageId: null,
   title: 'Release API', state: 'active', revision: 1, createdAt: 1, updatedAt: 2, closedAt: null,
-  counts: { total: 1, completed: 0, cancelled: 0, paused: 0, active: 1 } };
+  counts: { total: 1, completed: 0, cancelled: 0, active: 1 } };
 const page = (items: TaskOverview[] = [overview()]): TaskViewsPage => ({ items, jobs: [], hasMore: false, nextCursor: null });
 
 async function mount(t: TestContext, initial: { project?: string | null; tick?: number } = {}) {
@@ -55,7 +54,17 @@ async function mount(t: TestContext, initial: { project?: string | null; tick?: 
   await render();
   const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')]
     .find(element => element.textContent?.trim() === label)!;
-  return { host, button, render, calls };
+  /** Human cancels the task with `reason`: the form opens, takes the reason and confirms. */
+  const cancel = async (reason = 'No longer needed') => {
+    await act(async () => button('Cancel task').click());
+    const field = host.querySelector<HTMLTextAreaElement>('textarea')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field, reason);
+      field.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event);
+    });
+    await act(async () => button('Confirm cancellation').click());
+  };
+  return { host, button, render, calls, cancel };
 }
 
 test('groups page-linked and empty jobs while retaining ungrouped tasks', () => {
@@ -75,16 +84,10 @@ test('later pages refresh duplicate task and job projections without duplicating
   assert.equal(merged.hasMore, false);
 });
 
-test('control affordances follow task state and server-confirmed native close gates', () => {
-  assert.deepEqual(taskControls(overview()).pauseSoft, true);
-  assert.equal(taskControls(overview(baseTask, { worker: { ...worker, templateId: undefined } })).pauseHard, false);
-  const hard = { ...baseTask, state: 'paused' as const, pause: { mode: 'hard' as const,
-    requestId: 'old', previousState: 'accepted' as const, requestedAt: 1, graceUntil: 2, stopRequestedAt: 3 } };
-  assert.equal(taskControls(overview(hard)).retryClose, false, 'an in-flight kill is not retryable');
-  assert.equal(taskControls(overview(hard, { controls: { retryClose: true, resume: false } })).retryClose, true);
-  assert.equal(taskControls(overview({ ...hard, pause: { ...hard.pause, closedAt: 4 } },
-    { controls: { retryClose: false, resume: true } })).resume, true);
-  assert.equal(taskControls(overview({ ...baseTask, state: 'accepted_complete' })).cancel, false);
+test('the one task control, cancel, is offered until the task is finished', () => {
+  assert.deepEqual(taskControls(overview()), { cancel: true });
+  for (const state of ['accepted_complete', 'cancelled', 'rejected'] as const)
+    assert.equal(taskControls(overview({ ...baseTask, state })).cancel, false, state);
   assert.match(workerTrafficLabel({ since: 100, bytes: 2048, calls: 3, routes: {} }), /2\.0 KB returned across 3 calls since server start/);
 });
 
@@ -111,43 +114,19 @@ test('cards show job, checkpoint, historical labels, traffic scope, and thread/b
   assert.deepEqual(view.calls.thread, ['task-1']);
 });
 
-test('task controls send a UUID, exact revision and action, including cancel reason and native-close retry', async t => {
-  let current = overview();
+test('a cancel sends a UUID, the exact revision and its reason; no pause, resume or close retry is offered', async t => {
   const sent: TaskControlInput[] = [];
-  t.mock.method(api, 'tasks', async () => page([current]));
+  t.mock.method(api, 'tasks', async () => page());
   t.mock.method(api, 'controlTask', async (_id: string, body: TaskControlInput) => {
     sent.push(body);
-    return { task: current.task };
+    return { task: baseTask };
   });
   const view = await mount(t);
-  for (const [label, action] of [['Pause soft', { type: 'pause', mode: 'soft' }],
-    ['Pause hard', { type: 'pause', mode: 'hard' }]] as const) {
-    await act(async () => view.button(label).click());
-    assert.deepEqual(sent.at(-1)!.action, action);
-    assert.equal(sent.at(-1)!.expectedRevision, 2);
-    assert.match(sent.at(-1)!.requestId, /^[0-9a-f-]{36}$/);
-  }
-  await act(async () => view.button('Cancel task').click());
-  const reason = view.host.querySelector<HTMLTextAreaElement>('textarea')!;
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, 'No longer needed');
-    reason.dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event);
-  });
-  await act(async () => view.button('Confirm cancellation').click());
+  for (const gone of ['Pause soft', 'Pause hard', 'Resume', 'Retry close']) assert.equal(view.button(gone), undefined, gone);
+  await view.cancel();
   assert.deepEqual(sent.at(-1)!.action, { type: 'cancel', reason: 'No longer needed' });
-
-  current = overview({ ...baseTask, state: 'paused', pause: { mode: 'soft', requestId: 'p', previousState: 'accepted',
-    requestedAt: 1, graceUntil: null } }, { controls: { retryClose: false, resume: true } });
-  await act(async () => view.button('Refresh').click());
-  await act(async () => view.button('Resume').click());
-  assert.deepEqual(sent.at(-1)!.action, { type: 'resume' });
-
-  current = overview({ ...baseTask, state: 'paused', pause: { mode: 'hard', requestId: 'p', previousState: 'accepted',
-    requestedAt: 1, graceUntil: 2, stopRequestedAt: 3 } }, { controls: { retryClose: true, resume: false } });
-  await act(async () => view.button('Refresh').click());
-  assert.match(view.host.textContent!, /worker session close failed; retry needed/);
-  await act(async () => view.button('Retry close').click());
-  assert.deepEqual(sent.at(-1)!.action, { type: 'pause', mode: 'hard' });
+  assert.equal(sent.at(-1)!.expectedRevision, 2);
+  assert.match(sent.at(-1)!.requestId, /^[0-9a-f-]{36}$/);
 });
 
 test('unknown outcome requires a status check then retries the identical request', async t => {
@@ -158,7 +137,7 @@ test('unknown outcome requires a status check then retries the identical request
     sent.push(body); throw new Error('connection lost');
   });
   const view = await mount(t);
-  await act(async () => view.button('Pause soft').click());
+  await view.cancel();
   assert.match(view.host.textContent!, /Outcome unknown/);
   assert.equal(view.button('Retry same request').disabled, true);
   await act(async () => view.button('Check status').click());
@@ -172,7 +151,7 @@ test('an HTTP rejection refreshes the current task and explains the error', asyn
   t.mock.method(api, 'task', async () => ({ item: overview() }));
   t.mock.method(api, 'controlTask', async () => { throw new ApiError(409, 'Task changed'); });
   const view = await mount(t);
-  await act(async () => view.button('Pause soft').click());
+  await view.cancel();
   assert.match(view.host.querySelector('[role="alert"]')?.textContent ?? '', /Task changed/);
   assert.equal(view.button('Retry same request'), undefined);
 });
@@ -188,7 +167,7 @@ test('a control completed after a scope change cannot reload or overwrite the ne
   });
   t.mock.method(api, 'controlTask', async () => control);
   const view = await mount(t);
-  await act(async () => view.button('Pause soft').click());
+  await view.cancel();
   await view.render({ project: 'beta' });
   assert.match(view.host.textContent!, /Beta objective/);
   await act(async () => finish({ task: { ...baseTask, id: 'alpha-task', revision: 3 } }));
@@ -357,14 +336,14 @@ test('HTTP methods and bodies match task list, detail and control routes', async
   await api.tasks('alpha', 'next', 'ops room');
   await api.task('task-1');
   await api.controlTask('task-1', { requestId: '8b9e794d-9dfa-42af-ae67-6d84f7c29119', expectedRevision: 2,
-    action: { type: 'pause', mode: 'hard' } });
+    action: { type: 'cancel', reason: 'No longer needed' } });
   assert.deepEqual(calls, [
     { url: '/api/ui/tasks?project=all&cursor=opaque%2Fcursor', method: 'GET', body: null },
     { url: '/api/ui/tasks', method: 'GET', body: null },
     { url: '/api/ui/tasks?project=alpha&channel=ops+room&cursor=next', method: 'GET', body: null },
     { url: '/api/ui/tasks/task-1', method: 'GET', body: null },
     { url: '/api/ui/tasks/task-1/control', method: 'POST', body: {
-      requestId: '8b9e794d-9dfa-42af-ae67-6d84f7c29119', expectedRevision: 2, action: { type: 'pause', mode: 'hard' } } },
+      requestId: '8b9e794d-9dfa-42af-ae67-6d84f7c29119', expectedRevision: 2, action: { type: 'cancel', reason: 'No longer needed' } } },
   ]);
 });
 

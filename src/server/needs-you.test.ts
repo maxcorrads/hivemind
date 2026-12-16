@@ -19,7 +19,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 const SECRET = Buffer.alloc(32, 0x62);
-const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
+const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] });
 const checkpoint = (nextAction: string) => ({ completedSteps: ["Read the code"], unresolvedQuestions: [], nextAction, artifacts: [],
   checks: [], evidenceSeqs: [] });
 const question = { question: "Which database should the service use?", header: "Database", options: [
@@ -58,7 +58,7 @@ test("Needs you lists each project's blocked tasks with the reason and its open 
   assert.equal(empty.count, 0);
   assert.deepEqual(empty.projects.filter(entry => entry.project.slug !== "acme").map(entry => [entry.project.slug, entry.items.length]),
     [["alpha", 0], ["beta", 0]], "every project, in order");
-  assert.deepEqual(f.group(empty, "alpha").running, { tasks: 0, paused: 0, brains: 1, workers: 1, checkpoint: null });
+  assert.deepEqual(f.group(empty, "alpha").running, { tasks: 0, brains: 1, workers: 1, checkpoint: null });
 
   const blocked = f.assign(f.brainA, f.workerA, "Ship the settings page");
   f.event(f.workerA, blocked, { type: "accept" });
@@ -97,10 +97,10 @@ test("Needs you lists each project's blocked tasks with the reason and its open 
   // Answered, the question set leaves Needs you.
   f.hive.questions.answer(f.human, asked.id, { answers: [{ selected: ["SQLite"] }, { selected: ["PostgreSQL"] }] });
   assert.deepEqual(f.group(f.view(), "beta").items, []);
-  // A paused task counts apart from the running ones.
+  // A cancelled task no longer runs.
   f.hive.tasks.control(f.human, running.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, running.id).revision,
-    action: { type: "pause", mode: "soft" } });
-  assert.deepEqual([f.group(f.view(), "beta").running.tasks, f.group(f.view(), "beta").running.paused], [0, 1]);
+    action: { type: "cancel", reason: "Not needed" } });
+  assert.equal(f.group(f.view(), "beta").running.tasks, 0);
 
   assert.throws(() => f.hive.needsYou.view(f.brainA), status(403));
   assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { disconnectedAfterMs: HOUR }), status(403));
@@ -422,6 +422,12 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   const got = await request("GET", "/api/ui/needs-you");
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
+  // For one release after #474 each project also says no task is paused: a page opened before the upgrade adds it up to
+  // decide whether a project shows (src/server/open-pages.ts).
+  const shown = (got.data as NeedsYouView).projects.map(group => group.running as NeedsYouView["projects"][number]["running"] & { paused: number });
+  assert.ok(shown.length > 0 && shown.every(running => running.paused === 0));
+  assert.ok(shown.some(running => running.tasks + running.paused + running.workers > 0), "the busy project is still shown");
+  assert.equal(Object.hasOwn(f.hive.needsYou.view(f.hive.identity.getAgent("human")).projects[0]!.running, "paused"), false);
   const snapshot = await request("GET", "/api/ui/snapshot");
   assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, projects: { [f.alpha.id]: 1 }, finishedThreads: [] });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });

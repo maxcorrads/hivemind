@@ -173,9 +173,9 @@ export function presentKinds(view: Pick<NeedsYouView, "hosts">, projects: readon
 const shows = (filter: NeedsYouFilter, kind: NeedsYouKind) => filter === "all" || filter === kind;
 
 const waiting = (group: NeedsYouProject) => group.items.length + group.moreQuestions > 0;
-/** Work runs there: active or paused tasks, agents online, or an open job (also before its first task). */
+/** Work runs there: active tasks, agents online, or an open job (also before its first task). */
 const running = (group: NeedsYouProject) =>
-  group.running.tasks + group.running.paused + group.running.workers + group.running.brains + group.jobs.length > 0;
+  group.running.tasks + group.running.workers + group.running.brains + group.jobs.length > 0;
 
 /**
  * The projects with something waiting, the sidebar's project first, and those with only running work, which are named
@@ -194,15 +194,14 @@ export function oldestFirst<T extends NeedsYouProject>(view: { projects: readonl
 
 /** The running line of a project: open tasks and online agents. */
 export function runningLine(group: NeedsYouProject): string {
-  const { tasks, paused, brains, workers } = group.running;
-  return [plural(tasks, "active task"), ...(paused ? [`${paused} paused`] : []),
-    `${plural(workers, "worker")} and ${plural(brains, "brain")} online`].join(" · ");
+  const { tasks, brains, workers } = group.running;
+  return [plural(tasks, "active task"), `${plural(workers, "worker")} and ${plural(brains, "brain")} online`].join(" · ");
 }
 
 /** A project with only running work, in brief: "1 active task, 2 agents online". */
 export function runningBrief(group: NeedsYouProject): string {
-  const { tasks, paused, brains, workers } = group.running;
-  return [tasks ? plural(tasks, "active task") : null, paused ? `${paused} paused` : null,
+  const { tasks, brains, workers } = group.running;
+  return [tasks ? plural(tasks, "active task") : null,
     brains + workers ? `${plural(brains + workers, "agent")} online` : null].filter(Boolean).join(", ");
 }
 

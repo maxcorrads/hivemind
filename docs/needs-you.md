@@ -589,7 +589,7 @@ Human UI (Human only; agents get 403):
     "hosts": [ { "kind": "host", "id": "host:<host id>:unreachable:<ms>", "since": 0, "host": { "id": "…", "label": "Build Mac" },
       "problem": { "kind": "unreachable", "message": "The SSH connection timed out." } } ],
     "projects": [ { "project": { "id": "…", "slug": "alpha", "name": "Alpha" }, "moreQuestions": 0, "rules": { "revision": 0, "count": 0 },
-      "running": { "tasks": 2, "paused": 0, "brains": 1, "workers": 2,
+      "running": { "tasks": 2, "brains": 1, "workers": 2,
         "checkpoint": { "taskId": "…", "channelId": "…", "workerName": "Forge", "objective": "…", "nextAction": "…", "savedAt": 0,
           "stale": false } },
       "jobs": [ { "id": "…", "projectId": "…", "title": "Ship the settings page", "state": "active", "createdAt": 0,

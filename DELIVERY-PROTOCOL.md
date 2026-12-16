@@ -282,7 +282,8 @@ remain replayable. No unexpired guarantee is evicted to admit another send. Afte
 safety is not promised indefinitely. Agent/project deletion removes its ledger.
 
 Reactions accept `present: true` to add and `present: false` to remove. Repeating
-the desired state is a no-op and does not emit duplicate events. MCP `react` defaults
-to add. Agents react; the UI only shows reactions (its picker was removed, #476).
+the desired state is a no-op and does not emit duplicate events. MCP `react` only
+adds (its unused `present` was removed, #474). Agents react; the UI only shows
+reactions (its picker was removed, #476).
 Legacy HTTP calls omitting `present` and MessageService.toggleReaction still toggle and
 must not be automatically retried after an ambiguous response.

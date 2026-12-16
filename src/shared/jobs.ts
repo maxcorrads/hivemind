@@ -13,7 +13,7 @@ export const closeJobSchema = z.object({ expectedRevision: z.number().int().posi
 export const jobFinishSeenSchema = z.object({ finishedRevision: z.number().int().positive().safe() }).strict();
 export type JobView = {
   id: string; projectId: string; brainId: string; originMessageId: string | null;
-  title: string; state: 'active' | 'paused' | 'done' | 'cancelled'; revision: number;
+  title: string; state: 'active' | 'done' | 'cancelled'; revision: number;
   createdAt: number; updatedAt: number; closedAt: number | null;
-  counts: { total: number; completed: number; cancelled: number; paused: number; active: number };
+  counts: { total: number; completed: number; cancelled: number; active: number };
 };

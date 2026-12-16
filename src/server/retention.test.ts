@@ -20,7 +20,7 @@ async function fixture(t: TestContext) {
   const a = hive.identity.join({ role: 'worker', seniority: 'mid' }).agent, b = hive.identity.join({ role: 'worker', seniority: 'senior' }).agent;
   const room = hive.channels.createChannel(brain, { name: 'retention-fixture', type: 'private', memberNames: [a.name, b.name] });
   const task = hive.tasks.assign(brain, { requestId: 'task', worker: a.name, channel: room.id,
-    contract: { objective: 'Pick a boundary', scope: ['src'], nonGoals: [], acceptanceCriteria: ['Decided'], dependencies: [], evidenceSeqs: [] } }).task;
+    contract: { objective: 'Pick a boundary', scope: ['src'], nonGoals: [], acceptanceCriteria: ['Decided'], evidenceSeqs: [] } }).task;
   const answered = hive.messages.postMessage(human, { channel: room.id, body: 'Take X.', recipients: [a.name, b.name] });
   // Worker A receives and acknowledges its mail; worker B is offered its mail and leaves it pending.
   const sessionA = hive.delivery.openInboxSession(a, crypto.randomUUID());

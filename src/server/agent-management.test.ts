@@ -15,7 +15,7 @@ const spec = (seniority: 'junior' | 'mid' | 'senior', focus: string): WorkerTemp
   environment: {}, secretNames: [], seniority, focus, maxConcurrent: 2, enabled: true,
 });
 const contract = { objective: 'Implement panel', scope: [], nonGoals: [], acceptanceCriteria: ['Works'],
-  dependencies: [], evidenceSeqs: [] };
+  evidenceSeqs: [] };
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-agent-management-'));

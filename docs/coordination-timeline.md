@@ -12,7 +12,7 @@ For new messages Hivemind keeps a small provenance row:
 - transport source (always `hive`: Telegram and project bots were removed);
 - creation timestamp.
 
-Structured task roots already use UUID task IDs, so their task ID is also the default trace ID. Replies inherit the root trace. Ordinary sends may opt into an unrelated trace with `traceId`.
+Structured task roots already use UUID task IDs, so their task ID is also their trace ID. Replies inherit the root trace, and any other root message starts its own. Sends no longer take a `traceId` to join an unrelated trace: no agent ever passed one, and it was removed (#474).
 
 `causeMessageId` is optional and must reference a message visible to the sender in the same project. The UI/export labels it **explicit**. Without it, a thread parent is shown as an **inferred** structural relationship; Hivemind does not claim semantic causation.
 

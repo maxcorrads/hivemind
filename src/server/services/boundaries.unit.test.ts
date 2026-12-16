@@ -50,10 +50,10 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
       "needs_you_policy", "needs_you_episodes", "needs_you_wake_ups", "channel_mutes"],
   },
-  // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
-  // decision tables of baseline v20).
+  // Structured tasks with their consumed request IDs, and channel archives (plus the dropped Human decision tables of
+  // baseline v20).
   coordination: {
-    modules: ["tasks.ts", "task-coordination.ts", "channel-archives.ts"],
+    modules: ["tasks.ts", "channel-archives.ts"],
     tables: ["task_records", "task_events", "task_request_aliases", "channel_archives", "archive_policy", "decision_requests",
       "decision_mutations"],
   },

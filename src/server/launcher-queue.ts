@@ -18,6 +18,7 @@ type RequestState = "approved" | "launching" | "launched" | "failed" | "cancelle
 type RequestRow = { id: string; project_id: string; brain_id: string; template_id: string | null; template_snapshot: string; task_id: string | null;
   job_id: string | null; agent_id: string; ticket_hash: string; state: RequestState; reason: string | null;
   requested_at: number; session: string | null; error: string | null;
+  /** `resume`: a relaunch, which resumes the joined worker (before #474, also a resume after a hard pause). */
   launch_kind: "claim" | "resume"; host_id: string | null;
   /** The profile a relaunch gave the worker (docs/worker-templates.md#permissions); NULL for every other launch. */
   permission_profile: string | null;
@@ -77,10 +78,7 @@ export type LauncherQueueDeps = Core & { readonly home: string;
   readonly lifecycle: { expireReservation(agentId: string): void };
   readonly tasks: { get(actor: Agent, taskId: string): { workerId: string; jobId?: string | null };
     launchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
-    resumeOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
     relaunchOutcome(taskId: string, requestId: string, workerId: string, state: "launched" | "failed" | "expired"): void;
-    hardStopCompleted(taskId: string, workerId: string): void;
-    canLaunchResume(taskId: string, workerId: string, requestId: string): boolean;
     isOpenFor(taskId: string, workerId: string): boolean;
     currentBlock(taskId: string): { messageId: string } | null } };
 
@@ -152,8 +150,8 @@ export class LauncherQueue {
         this.changed(row.id);
         const agent = this.deps.identity.getAgent(row.agent_id);
         if (row.task_id) {
-          if (row.launch_kind === "resume" && row.permission_profile !== null) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
-          else if (row.launch_kind === "resume") this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
+          // A resume is a relaunch since #474.
+          if (row.launch_kind === "resume") this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
           else {
             this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "failed");
             if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
@@ -191,18 +189,6 @@ export class LauncherQueue {
       launchedProfile: isTemplatePermissionProfile(row.launched_profile) ? row.launched_profile : null };
   }
 
-  /**
-   * The widest profile a relaunch of the worker for `taskId` started a session with, or null when none did: a relaunch
-   * that failed or was called off before it started leaves the worker as it was, and another task never inherits it.
-   */
-  private widenedProfile(agentId: string, taskId: string): PermissionProfile | null {
-    const rows = this.db.prepare(`SELECT permission_profile FROM launch_requests WHERE agent_id=? AND task_id=? AND permission_profile IS NOT NULL
-      AND session IS NOT NULL AND state IN ('launching','launched','cancelled')`).all(agentId, taskId) as { permission_profile: string }[];
-    return rows.map(row => row.permission_profile).filter(isPermissionProfile)
-      .reduce<PermissionProfile | null>((widest, profile) =>
-        widest === null || permissionProfileRank(profile) > permissionProfileRank(widest) ? profile : widest, null);
-  }
-
   /** A launch of the worker that Hivemind Server.app has not finished: a relaunch waits for it. */
   launchInProgress(agentId: string): boolean {
     return Boolean(this.db.prepare("SELECT 1 FROM launch_requests WHERE agent_id=? AND state IN ('approved','launching') LIMIT 1").get(agentId));
@@ -213,18 +199,6 @@ export class LauncherQueue {
     const row = this.db.prepare(`SELECT task_id FROM launch_requests WHERE agent_id=? AND task_id IS NOT NULL
       ORDER BY requested_at DESC, rowid DESC LIMIT 1`).get(agentId) as { task_id: string } | undefined;
     return row?.task_id ?? null;
-  }
-
-  /**
-   * The permission profile a resume after a hard pause runs with: its template's, widened to what a relaunch gave the
-   * worker for the same task, but never beyond the project's maximum as it is now. An unmanaged template stays so.
-   */
-  resumeProfile(agentId: string, taskId: string, template: WorkerTemplate, maximum: PermissionProfile): TemplatePermissionProfile {
-    const base = templatePermissionProfile(template.spec);
-    const widened = base === UNMANAGED_PROFILE ? null : this.widenedProfile(agentId, taskId);
-    if (base === UNMANAGED_PROFILE || widened === null) return base;
-    const capped = permissionProfileRank(widened) > permissionProfileRank(maximum) ? maximum : widened;
-    return permissionProfileRank(capped) > permissionProfileRank(base) ? capped : base;
   }
 
   /**
@@ -278,9 +252,9 @@ export class LauncherQueue {
   }
 
   /**
-   * Stops the worker for good or for a hard pause: its newest launch is called off, and every session of it that is not
-   * confirmed closed gets a close, a predecessor's that failed included (a relaunch's old session closes before its
-   * launch starts, so the newest request alone may have none).
+   * Stops the worker for good: its newest launch is called off, and every session of it that is not confirmed closed
+   * gets a close, a predecessor's that failed included (a relaunch's old session closes before its launch starts, so
+   * the newest request alone may have none).
    */
   closeWorker(agentId: string): void {
     this.deps.storage.transaction(() => {
@@ -289,12 +263,6 @@ export class LauncherQueue {
       if (latest) this.kill(latest.id);
       for (const id of this.openSessions(agentId)) this.kill(id);
     });
-  }
-
-  /** The worker's launches whose last session close failed: Human may ask for them again. */
-  failedCloses(agentId: string): string[] {
-    return this.openSessions(agentId).filter(id => (this.db.prepare(`SELECT state FROM launcher_commands WHERE request_id=? AND kind='kill'
-      ORDER BY rowid DESC LIMIT 1`).get(id) as { state: string } | undefined)?.state === "failed");
   }
 
   /** A session of the worker that Hivemind Server.app has not confirmed closed: a second one must not start beside it. */
@@ -395,46 +363,6 @@ export class LauncherQueue {
     });
   }
 
-  /** Relaunches one hard-paused identity only after its prior native session is confirmed closed. */
-  createResume(input: { requestId: string; brain: Agent; taskId: string; agent: Agent }): LaunchRequestView {
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(input.requestId))
-      throw new HiveError(400, "requestId must be a UUID");
-    if (input.brain.role !== "brain" || input.brain.projectId !== input.agent.projectId ||
-      input.agent.role !== "worker" || !input.agent.templateId || input.agent.pending ||
-      input.agent.archivedAt !== undefined || input.agent.removedAt !== undefined)
-      throw new HiveError(409, "Resume requires the active task-bound identity in its brain's project");
-    const template = this.deps.workerTemplates.get(input.agent.templateId);
-    if (!template.spec.enabled) throw new HiveError(409, "Worker template is disabled");
-    if (!this.deps.projects.getProject(template.projectId).worktree) throw new HiveError(409, "Project needs a worktree before resume");
-    return this.deps.storage.transaction(() => {
-      const previous = this.db.prepare("SELECT * FROM launch_requests WHERE id=?").get(input.requestId) as RequestRow | undefined;
-      if (previous) {
-        if (previous.launch_kind !== "resume" || previous.agent_id !== input.agent.id || previous.task_id !== input.taskId ||
-          previous.brain_id !== input.brain.id) throw new HiveError(409, "requestId belongs to another launch");
-        return this.view(previous);
-      }
-      if (this.sessionOpen(input.agent.id)) throw new HiveError(409, "Previous worker session is not confirmed closed");
-      if (this.capacity(template.id).used >= template.spec.maxConcurrent)
-        throw new HiveError(409, "Worker template is at its concurrent instance cap");
-      const task = this.deps.tasks.get(input.brain, input.taskId);
-      if (task.workerId !== input.agent.id) throw new HiveError(409, "Resume requires the same assigned task");
-      const at = Date.now();
-      // The conversation lives where the worker last ran (docs/remote-hosts.md#launch), whatever the template says now.
-      const last = this.db.prepare("SELECT host_id FROM launch_requests WHERE agent_id=? ORDER BY requested_at DESC, rowid DESC LIMIT 1")
-        .get(input.agent.id) as { host_id: string | null } | undefined;
-      const host = last ? last.host_id : template.spec.hostId ?? null;
-      this.db.prepare(`INSERT INTO launch_requests (id,project_id,brain_id,template_id,template_snapshot,task_id,job_id,
-        agent_id,ticket_hash,state,reason,requested_at,launch_kind,host_id) VALUES (?,?,?,?,?,?,?,?,'','approved',?,?,'resume',?)`).run(
-        input.requestId, template.projectId, input.brain.id, template.id,
-        templateLaunchSnapshot(template), input.taskId, task.jobId ?? null, input.agent.id,
-        "Resume hard-paused task", at, host);
-      this.db.prepare("INSERT INTO launcher_commands (id,request_id,kind,state,payload,created_at,updated_at) VALUES (?,?,'launch','queued',?,?,?)")
-        .run(randomUUID(), input.requestId, this.cipher.seal({ resume: true }), at, at);
-      this.changed(input.requestId);
-      return this.get(input.requestId);
-    });
-  }
-
   /**
    * Relaunches a joined task-bound worker with a wider permission profile (docs/worker-templates.md#permissions): its
    * session is closed, and a launch that resumes the same identity, and its CLI conversation when `conversation` names
@@ -498,14 +426,14 @@ export class LauncherQueue {
   /**
    * Why a queued relaunch may no longer start, or null: it is checked again when it is retried and right before it is
    * handed out, since Human, the worker or the brain may have changed what allowed it. A relaunch starts only while its
-   * block is the task's current one (no pause, revision or later block since), its template is still managed with a
+   * block is the task's current one (no revision, cancel or later block since), its template is still managed with a
    * profile its CLI gets, on the same host, and the profile is still within the project's maximum.
    */
   private relaunchProblem(row: RequestRow, agent: Agent, template: WorkerTemplate, sealedSoftware?: string): string | null {
     const profile = isPermissionProfile(row.permission_profile) ? row.permission_profile : null;
     if (!profile || !row.task_id || !row.block_event_id) return "Relaunch is incomplete";
     if (!this.deps.tasks.isOpenFor(row.task_id, agent.id) || this.deps.tasks.currentBlock(row.task_id)?.messageId !== row.block_event_id)
-      return "Relaunch no longer applies: the permission block it answered was paused, revised or replaced";
+      return "Relaunch no longer applies: the permission block it answered was revised, cancelled or replaced";
     if (templatePermissionProfile(template.spec) === UNMANAGED_PROFILE) return "Relaunch no longer applies: the template is Unmanaged now";
     if (permissionProfileApplication(softwareFamily(template.spec.software), profile) === "none")
       return "Relaunch no longer applies: its profile is not applied to the template's CLI";
@@ -667,13 +595,13 @@ export class LauncherQueue {
    */
   private settleUnstartable(row: RequestRow, commandId: string): void {
     const agent = this.deps.identity.getAgent(row.agent_id);
-    const resuming = row.launch_kind === "resume", relaunching = resuming && row.permission_profile !== null;
-    this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(resuming ? "failed" : "expired", row.id);
+    // A resume is a relaunch since #474 (a resume after a hard pause before it, queued without a profile, fails too).
+    const relaunching = row.launch_kind === "resume";
+    this.db.prepare("UPDATE launch_requests SET state = ? WHERE id = ?").run(relaunching ? "failed" : "expired", row.id);
     this.db.prepare("UPDATE launcher_commands SET state = 'cancelled', payload = '', updated_at = ? WHERE id = ?").run(Date.now(), commandId);
     this.changed(row.id);
     if (row.task_id) {
       if (relaunching) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, "failed");
-      else if (resuming) this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, "failed");
       else {
         this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, "expired");
         if (agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.archiveTaskWorker(row.agent_id);
@@ -700,12 +628,11 @@ export class LauncherQueue {
     const agent = this.deps.identity.getAgent(row.agent_id), project = this.deps.projects.getProject(row.project_id);
     if (!row.template_id) throw new HiveError(409, "Worker template no longer exists");
     const template = this.deps.workerTemplates.get(row.template_id);
-    const resuming = row.launch_kind === "resume";
-    // A relaunch with a wider profile resumes a worker whose task is still its own; a resume, one that Human hard-paused.
-    const relaunching = resuming && row.permission_profile !== null;
-    const invalid = resuming
+    // A relaunch with a wider profile resumes a worker whose task is still its own.
+    const relaunching = row.launch_kind === "resume";
+    const invalid = relaunching
       ? Boolean(agent.pending || !row.task_id || agent.removedAt !== undefined || agent.archivedAt !== undefined || !template.spec.enabled ||
-        !(relaunching ? this.deps.tasks.isOpenFor(row.task_id, agent.id) : this.deps.tasks.canLaunchResume(row.task_id, agent.id, row.id)))
+        !this.deps.tasks.isOpenFor(row.task_id, agent.id))
       : Boolean(!agent.pending || agent.pending.until < Date.now() || agent.removedAt !== undefined ||
         agent.archivedAt !== undefined || !template.spec.enabled);
     if (invalid) {
@@ -716,19 +643,19 @@ export class LauncherQueue {
     if (relaunching && this.sessionOpen(agent.id)) return "waits";
     const sealed = this.cipher.open<{ ticket?: string; conversation?: RelaunchConversation }>(command.payload);
     // What allowed a relaunch is checked again as it would start: Human, the worker or the brain may have changed it.
+    // A resume queued after a hard pause, before #474, has no profile: it is incomplete, and fails.
     const problem = relaunching ? this.relaunchProblem(row, agent, template, sealed.conversation?.software) : null;
     if (problem) {
       this.settleRelaunch(row, problem);
       return null;
     }
     if (this.deps.identity.templateWorkersStarted(template.id) >= template.spec.maxConcurrent) return "waits";
-    const ticket = resuming ? undefined : sealed.ticket;
-    if (!resuming && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
+    const ticket = relaunching ? undefined : sealed.ticket;
+    if (!relaunching && createHash("sha256").update(ticket!).digest("hex") !== row.ticket_hash)
       throw new HiveError(500, "Launch ticket integrity failed");
     const context = launchContext(this.deps.home, serverUrl, project, row.host_id);
-    // A relaunch runs with exactly the profile its brain asked for; a resume with what its task's relaunches gave it.
-    const profile: TemplatePermissionProfile = relaunching ? row.permission_profile as PermissionProfile : resuming && row.task_id
-      ? this.resumeProfile(agent.id, row.task_id, template, project.maxPermissionProfile ?? "read-only")
+    // A relaunch runs with exactly the profile its brain asked for.
+    const profile: TemplatePermissionProfile = relaunching ? row.permission_profile as PermissionProfile
       : templatePermissionProfile(template.spec);
     const input: LaunchInput = { software: template.spec.software, model: template.spec.model,
       effort: template.spec.effort, extraFlags: template.spec.extraFlags,
@@ -736,7 +663,7 @@ export class LauncherQueue {
       cdWorktree: Boolean(project.worktree), projectSlug: project.slug, hiveName: project.name,
       passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
       adoptUntrusted: true, claim: ticket, claimName: agent.name,
-      resume: resuming, resumeName: resuming ? agent.name : undefined,
+      resume: relaunching, resumeName: relaunching ? agent.name : undefined,
       permissionProfile: profile };
     // Checked before an account is chosen, so a launch that cannot start counts as no pick of the policy.
     if (!buildLaunchCommand(input).cwd) throw new HiveError(409, "Project needs a worktree before a worker can launch");
@@ -790,8 +717,7 @@ export class LauncherQueue {
         if (command.request_id) {
           const row = this.row(command.request_id);
           if (row.task_id) {
-            if (row.launch_kind === "resume" && row.permission_profile !== null) this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, state);
-            else if (row.launch_kind === "resume") this.deps.tasks.resumeOutcome(row.task_id, row.id, row.agent_id, state);
+            if (row.launch_kind === "resume") this.deps.tasks.relaunchOutcome(row.task_id, row.id, row.agent_id, state);
             else this.deps.tasks.launchOutcome(row.task_id, row.id, row.agent_id, state);
           }
           // Even a failed adapter may have started the deterministic session before reporting failure.
@@ -806,11 +732,9 @@ export class LauncherQueue {
           .run(input.status === "failed" ? "Session close failed in Hivemind Server.app" : null, command.request_id);
         if (input.status === "killed" && command.request_id) {
           const row = this.row(command.request_id), agent = this.deps.identity.getAgent(row.agent_id);
-          if (row.task_id && agent.archivedAt === undefined && agent.removedAt === undefined) {
-            // A hard pause is closed once every session of the worker is, a predecessor's included.
-            if (!this.sessionOpen(row.agent_id)) this.deps.tasks.hardStopCompleted(row.task_id, row.agent_id);
-            this.deps.identity.suspendSession(row.agent_id);
-          } else if (agent.pending && agent.removedAt === undefined && agent.archivedAt === undefined)
+          // A task-bound worker keeps its identity, and a relaunch resumes it: the closed session's key stops working.
+          if (row.task_id && agent.archivedAt === undefined && agent.removedAt === undefined) this.deps.identity.suspendSession(row.agent_id);
+          else if (agent.pending && agent.removedAt === undefined && agent.archivedAt === undefined)
             this.deps.lifecycle.expireReservation(row.agent_id);
         }
       }

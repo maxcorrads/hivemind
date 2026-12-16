@@ -103,7 +103,7 @@ export function TaskViews({ project, channel = null, channels = [], archivedChan
     try {
       const result = await api.controlTask(id, body);
       if (scope === scopeVersion.current) setPage(current => current ? { ...current, items: current.items.map(item => item.task.id === id
-        ? { ...item, task: result.task, controls: { retryClose: false, resume: false } } : item) } : current);
+        ? { ...item, task: result.task } : item) } : current);
       setPending(current => { const next = { ...current }; delete next[id]; return next; });
       if (scope === scopeVersion.current) void load(null, true);
     } catch (failure) {
@@ -222,11 +222,6 @@ function TaskOverviewCard({ item, project, traffic, runtime, pending, actionDisa
       <p>Next action: {task.checkpoint.data.nextAction}</p>
       <small>Worker report; later unsaved work may exist.</small>
     </div>}
-    {task.pause && <p className="task-view-pause" role="status">{task.pause.mode === 'hard' ? 'Hard' : 'Soft'} pause ·
-      {' '}{item.controls.retryClose ? 'worker session close failed; retry needed' :
-        task.pause.closedAt ? 'worker session closed' : task.pause.stopRequestedAt ? 'waiting for worker session to close' :
-        task.pause.graceUntil ? <>grace ends <RelativeTime at={task.pause.graceUntil} /></> : 'worker asked to stop'}
-      {task.pause.resumeRequestId ? ' · resume requested' : ''}</p>}
     <p className="task-view-traffic" title={traffic ? `Counter started ${new Date(traffic.since).toLocaleString()}` : undefined}>
       {task.workerName} · {workerTrafficLabel(traffic)} <small>(agent-wide, not task-specific)</small>
     </p>
@@ -239,10 +234,6 @@ function TaskOverviewCard({ item, project, traffic, runtime, pending, actionDisa
       <button type="button" className="btn" disabled={brain.removedAt !== undefined || brain.archivedAt !== undefined}
         title={brain.removedAt !== undefined || brain.archivedAt !== undefined ? 'This brain is no longer available for direct messages' : undefined}
         onClick={onMessageBrain}>Ask {brain.name}</button>
-      {controls.pauseSoft && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'soft' })}>Pause soft</button>}
-      {controls.pauseHard && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'hard' })}>Pause hard</button>}
-      {controls.retryClose && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'pause', mode: 'hard' })}>Retry close</button>}
-      {controls.resume && <button type="button" className="btn" disabled={busy} onClick={() => onAct({ type: 'resume' })}>Resume</button>}
       {controls.cancel && <button type="button" className="btn btn-danger" disabled={busy} aria-expanded={cancelOpen}
         onClick={() => setCancelOpen(value => !value)}>Cancel task</button>}
     </div>

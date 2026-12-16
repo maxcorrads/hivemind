@@ -279,7 +279,7 @@ test("template statistics read a template's workers, their tasks and the tasks' 
     software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
     maxConcurrent: 8, enabled: true } });
   for (const objective of ["One", "Two", "Three"]) hive.workerOrchestration.request(brain, { requestId: crypto.randomUUID(),
-    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } });
+    template: template.slug, contract: { objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], evidenceSeqs: [] } });
   const observed = record(t, hive);
   const view = hive.templateStats.forProject(human, project.id, "all");
   const calls = [...observed.calls]; observed.restore();

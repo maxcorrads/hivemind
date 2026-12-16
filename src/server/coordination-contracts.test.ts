@@ -12,6 +12,11 @@ import { startServer } from './serve.ts';
 import { countRows } from './test-fixtures.ts';
 
 type TaskReply = { task: TaskSnapshot; message: Message; duplicate: boolean };
+/**
+ * A task as the Human UI gets it for one release after #474: with `contract.dependencies` empty, which the task card
+ * of a page opened before the upgrade joins (src/server/open-pages.ts). Agents get the task without it.
+ */
+const forOpenPage = (task: TaskSnapshot) => ({ ...task, contract: { ...task.contract, dependencies: [] } });
 
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-coordination-wire-'));
@@ -64,7 +69,8 @@ test('HTTP and Human WebSocket expose the same typed task contract through revie
   const assigned = { body: JSON.parse(JSON.stringify(f.hive.tasks.assign(f.brain.agent, input))) as TaskReply };
   assert.equal((await f.request('/api/agent/tasks', f.brain.token, input)).status, 404);
   const initial = assigned.body.task as TaskSnapshot;
-  assert.deepEqual(await f.frame<TaskSnapshot>('task', task => task.id === initial.id && task.revision === 1), initial);
+  assert.deepEqual(await f.frame<TaskSnapshot>('task', task => task.id === initial.id && task.revision === 1), forOpenPage(initial));
+  assert.equal(Object.hasOwn(initial.contract, 'dependencies'), false);
   const message = await f.frame<Message>('message', value => value.id === assigned.body.message.id);
   assert.deepEqual(message, assigned.body.message);
   assert.equal(message.taskEvent!.action.type, 'assign');
@@ -74,7 +80,7 @@ test('HTTP and Human WebSocket expose the same typed task contract through revie
     const response = await f.request<TaskReply>(`/api/agent/tasks/${initial.id}/events`, token, { requestId, expectedRevision, action });
     assert.equal(response.status, 200, JSON.stringify(response.body));
     const task = response.body.task as TaskSnapshot;
-    assert.deepEqual(await f.frame<TaskSnapshot>('task', value => value.id === task.id && value.revision === task.revision), task);
+    assert.deepEqual(await f.frame<TaskSnapshot>('task', value => value.id === task.id && value.revision === task.revision), forOpenPage(task));
     assert.deepEqual((await f.request<{ task: TaskSnapshot }>(`/api/agent/tasks/${task.id}`, f.worker.token)).body.task, task);
     return task;
   };
@@ -168,7 +174,10 @@ test('Human thread snapshots expose structured state and Human messages cannot b
     channel: f.channel.id, contract: f.taskContract }).task;
   const thread = await f.request<{ task: TaskSnapshot }>(`/api/ui/channels/${f.channel.id}/messages?threadId=${task.id}`);
   assert.equal(thread.status, 200);
-  assert.deepEqual(thread.body.task, JSON.parse(JSON.stringify(task)));
+  assert.deepEqual(thread.body.task, forOpenPage(JSON.parse(JSON.stringify(task)) as TaskSnapshot));
+  // What the task card of a page opened before #474 renders when it reconnects, and threw on without the list.
+  const opened = thread.body.task as TaskSnapshot & { contract: { dependencies: string[] } };
+  assert.equal(`Dependencies: ${opened.contract.dependencies.join(', ') || 'none'}`, 'Dependencies: none');
   const reply = await f.request(`/api/ui/channels/${f.channel.id}/messages`, undefined, { body: 'Done, accepted.', threadId: task.id });
   assert.equal(reply.status, 200);
   assert.deepEqual(f.hive.tasks.get(f.brain.agent, task.id), task, 'a Human reply in the task thread changes nothing');

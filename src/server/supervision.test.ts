@@ -9,7 +9,6 @@ import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
 import { DEFAULT_STALLED_AFTER_MS } from "../shared/needs-you.ts";
 import { WAKE_UP_REPORT_MAX_AGE_MS, type SupervisionMetrics, type SupervisionView } from "../shared/supervision.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
-import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
@@ -149,92 +148,6 @@ test("blocks by reason, and how long a blocked task waited: a block while blocke
   assert.deepEqual(windows(beta, m => [m.tasks.blocks.total, m.resolution.blocked.appeared]),
     { "7d": [0, 0], "30d": [1, 0], "90d": [1, 0] }, "a block counts where it was raised; its wait where it began");
   assert.equal(view.overall["7d"].tasks.blocks.total, 3);
-});
-
-test("a blocked task paused and resumed to blocked waits on, under its block; the wait ends with whoever took it out", t => {
-  const f = fixture(t), now = Date.now();
-  const control = (task: { id: string }, action: unknown) => f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(),
-    expectedRevision: f.hive.tasks.get(f.human, task.id).revision, action });
-  const blocked = () => f.scope(f.view(now), "alpha")["7d"].resolution.blocked;
-  const listed = () => f.hive.needsYou.view(f.human).projects.flatMap(group => group.items).filter(item => item.kind === "blocked");
-  const task = f.assign(f.brainA, f.workerA, "Ship the importer");
-  f.event(f.workerA, task, { type: "accept" });
-  const block = f.event(f.workerA, task, { type: "block", needed: "Access to the staging database", reason: "permission" });
-  f.at(block.message.id, now - 2 * HOUR);
-  const [item] = listed();
-  // A soft pause takes it out of Needs you; the resume puts it back, blocked, under the same block.
-  f.at(control(task, { type: "pause", mode: "soft" }).message.id, now - 100 * MINUTE);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, 20 * MINUTE), otherwise: none, untimed: 0 }, "paused by Human");
-  control(task, { type: "resume" });
-  assert.equal(f.hive.tasks.get(f.human, task.id).state, "blocked");
-  assert.deepEqual(listed().map(entry => [entry.id, entry.since]), [[item!.id, now - 2 * HOUR]], "Needs you lists it again");
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 }, "the resume ends nothing: it waits");
-  // Paused again and left paused: Human's own resolution, at the last pause.
-  f.at(control(task, { type: "pause", mode: "soft" }).message.id, now - HOUR);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, HOUR), otherwise: none, untimed: 0 });
-  // Resumed, then the worker goes on: the one wait, from the block to the worker's event.
-  control(task, { type: "resume" });
-  f.at(f.event(f.workerA, task, { type: "accept" }).message.id, now - 30 * MINUTE);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 90 * MINUTE), untimed: 0 });
-  // Blocked again later and cancelled by Human: a new wait, Human's.
-  f.at(f.event(f.workerA, task, { type: "block", needed: "Which region?", reason: "decision" }).message.id, now - 20 * MINUTE);
-  f.at(control(task, { type: "cancel", reason: "Not needed" }).message.id, now - 5 * MINUTE);
-  assert.deepEqual(blocked(), { appeared: 2, waiting: 0, byYou: timed(1, 15 * MINUTE), otherwise: timed(1, 90 * MINUTE), untimed: 0 });
-});
-
-/** A task-bound worker launched from a template (a hard pause needs one), on its task, accepted. */
-function templateTask(t: TestContext) {
-  const f = fixture(t);
-  const spec: WorkerTemplateSpec = { label: "Worker", description: "Task worker", software: "codex2", model: "", effort: "", extraFlags: "",
-    environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 1, enabled: true };
-  const template = f.hive.workerTemplates.create(f.human, f.alpha.id, { slug: "worker", spec });
-  const requested = f.hive.workerOrchestration.request(f.hive.identity.getAgent(f.brainA.id), { requestId: randomUUID(),
-    template: template.slug, contract: contract("Ship the exporter") });
-  const next = (kind: "launch" | "kill") => {
-    const command = f.hive.launcherQueue.next("http://127.0.0.1:7520");
-    assert.equal(command?.kind, kind);
-    return command!;
-  };
-  const launch = next("launch");
-  assert.ok(launch.kind === "launch");
-  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
-  const worker = f.hive.identity.join({ role: "worker", claim: /hmc_[0-9a-f]{48}/.exec(launch.command)![0] }).agent;
-  const task = { id: requested.task.id };
-  f.event(worker, task, { type: "accept" });
-  const control = (action: unknown) => f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(),
-    expectedRevision: f.hive.tasks.get(f.human, task.id).revision, action });
-  /** Hard-pauses the task and closes the worker's session, as Server.app does after the grace period. */
-  const hardPause = () => {
-    const pause = control({ type: "pause", mode: "hard" });
-    f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
-    f.hive.launcherQueue.result(next("kill").id, { status: "killed" });
-    return pause;
-  };
-  return { ...f, worker, task, control, next, hardPause };
-}
-
-test("a hard pause of a blocked task: a relaunch that fails leaves it paused, one that succeeds puts it back to blocked", t => {
-  const f = templateTask(t), now = Date.now();
-  const blocked = () => f.scope(f.view(now), "alpha")["7d"].resolution.blocked;
-  const block = f.event(f.worker, f.task, { type: "block", needed: "Permission to push", reason: "permission" });
-  f.at(block.message.id, now - 3 * HOUR);
-  f.at(f.hardPause().message.id, now - 2 * HOUR);
-  f.control({ type: "resume" });
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, HOUR), otherwise: none, untimed: 0 }, "paused until relaunched");
-  f.hive.launcherQueue.result(f.next("launch").id, { status: "failed" });
-  assert.equal(f.hive.tasks.get(f.human, f.task.id).state, "paused");
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, HOUR), otherwise: none, untimed: 0 }, "a failed relaunch: still paused");
-  // Its cleanup done, Human resumes again and the worker relaunches: blocked again, waiting under the same block.
-  f.hive.launcherQueue.result(f.next("kill").id, { status: "killed" });
-  f.control({ type: "resume" });
-  const relaunch = f.next("launch");
-  f.hive.identity.join({ role: "worker", resumeName: f.worker.name });
-  f.hive.launcherQueue.result(relaunch.id, { status: "launched", session: relaunch.session });
-  assert.equal(f.hive.tasks.get(f.human, f.task.id).state, "blocked");
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 });
-  // The worker takes it up: one wait, from the block, through the pause.
-  f.at(f.event(f.worker, f.task, { type: "accept" }).message.id, now - HOUR);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
 });
 
 test("tasks assigned in the window and the share reworked after a review", t => {

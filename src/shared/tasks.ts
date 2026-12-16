@@ -13,7 +13,6 @@ const text = z.string().trim().min(1).max(700);
 const line = z.string().trim().min(1).max(240);
 const lines = z.array(line).max(8)
   .describe('[] when none.');
-const ids = z.array(z.string().uuid()).max(12).refine(v => new Set(v).size === v.length, "Duplicate IDs");
 const seqs = z.array(z.number().int().positive().safe()).max(12).refine(v => new Set(v).size === v.length, "Duplicate sequences")
   .describe('Visible message seqs; [] when none.');
 const hasControl = (value: string) => [...value].some(char => {
@@ -28,18 +27,27 @@ const artifact = z.string().min(1).max(500).refine(v => {
   catch { return false; }
 }, "Use a relative artifact reference or HTTP(S) URL without credentials");
 
-export const taskContractSchema = z.object({
+/**
+ * A contract's `dependencies` (task IDs it waited for) were removed (#474). Clients from before still send the field,
+ * mostly `[]`: it is taken and dropped before the contract is checked, so it is never stored or listed in a schema. A
+ * stored contract or task event from before may still carry it; nothing reads it.
+ */
+const withoutRemovedDependencies = (value: unknown) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.hasOwn(value, 'dependencies')) return value;
+  const { dependencies: _removed, ...contract } = value as Record<string, unknown>;
+  return contract;
+};
+export const taskContractSchema = z.preprocess(withoutRemovedDependencies, z.object({
   objective: text.describe('Put longer material in scope items.'),
   scope: lines,
   nonGoals: lines,
   // At least one, so not the "[] when none" of the other lists.
   acceptanceCriteria: z.array(line).min(1).max(8),
-  dependencies: ids.describe('Task UUIDs this depends on (not seqs or prose); [] when none.'),
   worktree: relative.optional().describe('Relative worktree; omit when unused, never send an empty string.'),
   branch: z.string().trim().min(1).max(200).refine(v => !/\s/.test(v) && !hasControl(v), 'Use a branch reference without whitespace or control characters').optional()
     .describe('Branch without whitespace; omit when unused, never send an empty string.'),
   evidenceSeqs: seqs.describe('Evidence seqs both assigner and worker can already read; [] if unsure. References never grant access.'),
-}).strict();
+}).strict());
 export const taskResultSchema = z.object({
   summary: text,
   artifacts: z.array(artifact).max(8).describe('Relative paths or HTTP(S) URLs.'),
@@ -73,7 +81,8 @@ export const BLOCK_REASON_LABELS: Record<BlockReason, string> = {
 export type TaskCheckpoint = {
   version: number; taskRevision: number; contractVersion: number;
   workerId: string; objective: string; worktree?: string; branch?: string;
-  savedAt: number; state: TaskState; messageId: string; messageSeq: number;
+  /** The task's state when it was saved; `paused` only in one saved while Human held the task, before #474. */
+  savedAt: number; state: TaskState | 'paused'; messageId: string; messageSeq: number;
   data: TaskCheckpointInput;
 };
 /** A block reason inline, as in `Needs (permission): …`: `human authorization`, `permission`, `environment`… */
@@ -81,7 +90,6 @@ export const blockReasonLabel = (reason: BlockReason): string => reason === 'aut
 export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('checkpoint'), checkpoint: taskCheckpointInputSchema }).strict(),
   z.object({ type: z.literal('accept') }).strict(),
-  z.object({ type: z.literal('reject'), reason: text }).strict(),
   z.object({ type: z.literal('block'), needed: text, reason: z.enum(BLOCK_REASONS).optional()
     .describe('authorization: Human must allow an action; permission: your CLI or sandbox refused one; environment: tools, network, credentials.') }).strict(),
   z.object({ type: z.literal('result'), result: taskResultSchema }).strict(),
@@ -105,12 +113,20 @@ export const taskEventSchema = z.object({
 export type TaskContract = z.infer<typeof taskContractSchema>;
 export type TaskResult = z.infer<typeof taskResultSchema>;
 export type TaskAction = z.infer<typeof taskActionSchema>;
-export type TaskState = 'sent' | 'delivered' | 'accepted' | 'rejected' | 'blocked' | 'result_submitted' | 'changes_requested' | 'accepted_complete'
-  | 'paused'
+/**
+ * A contract as request hashes took it before #474 removed `dependencies`: with the list in its place, `[]` for every
+ * request since. A request made before the upgrade was hashed with the list it sent, which its stored assign or revise
+ * event still holds: a retry is checked against that hash too, so it still matches the request it repeats.
+ */
+export function hashedContract({ objective, scope, nonGoals, acceptanceCriteria, ...rest }: TaskContract,
+  dependencies: readonly unknown[] = []) {
+  return { objective, scope, nonGoals, acceptanceCriteria, dependencies, ...rest };
+}
+export type TaskState = 'sent' | 'delivered' | 'accepted' | 'blocked' | 'result_submitted' | 'changes_requested' | 'accepted_complete'
+  /** Only read: a task its worker rejected before the reject action was removed (#474). Finished; a revise reopens it. */
+  | 'rejected'
   /** Closed by Hivemind because the assigned worker was removed (#215); a revise reassigns it. */
   | 'cancelled';
-export type TaskPause = { mode: 'soft' | 'hard'; requestId: string; previousState: TaskState;
-  requestedAt: number; graceUntil: number | null; stopRequestedAt?: number; closedAt?: number; resumeRequestId?: string };
 export type TaskEnvelope = {
   taskId: string; channelId: string; revision: number; contractVersion: number;
   actorId: string; actorRole: 'brain' | 'worker' | 'human'; assignerId: string; workerId: string;
@@ -124,10 +140,7 @@ export type TaskEnvelope = {
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
     // `rejected` is only read: task history written while a launch could wait for Human's approval.
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
-    { type: 'pause'; mode: 'soft' | 'hard'; reason?: string } |
-    { type: 'resume'; reason?: string } |
-    { type: 'cancel'; reason: string } |
-    { type: 'hard_stop_requested' } | { type: 'hard_stopped' };
+    { type: 'cancel'; reason: string };
 };
 /**
  * Task events of the removed advisory claims stay in a thread's history. Nothing writes them any more; a reader
@@ -135,20 +148,18 @@ export type TaskEnvelope = {
  */
 export const LEGACY_CLAIM_ACTIONS = ['claim', 'renew_claim', 'release_claim', 'reconcile_claim'] as const;
 export type LegacyClaimAction = { type: (typeof LEGACY_CLAIM_ACTIONS)[number] };
+/**
+ * Task events of actions removed in #474 stay in a thread's history: a worker's reject, and Human's pause, resume and
+ * the hard stop that followed a hard pause. Nothing writes them any more.
+ */
+export type LegacyTaskAction = { type: 'reject'; reason: string } | { type: 'pause'; mode: 'soft' | 'hard'; reason?: string } |
+  { type: 'resume'; reason?: string } | { type: 'hard_stop_requested' } | { type: 'hard_stopped' };
 /** A task event as stored and read back: a current envelope, or one of an action that was since removed. */
-export type StoredTaskEnvelope = TaskEnvelope | (Omit<TaskEnvelope, 'action'> & { action: LegacyClaimAction });
-/** A task validates at most this many prerequisites, direct and transitive. */
-export const DEPENDENCY_GRAPH_LIMIT = 256;
-/** Each immediate prerequisite of a task, as its reader may see it. */
-export type TaskCoordinationView = {
-  dependencies: Array<{ taskId: string; status: 'accepted_complete' | 'not_complete' | 'unavailable' }>;
-};
+export type StoredTaskEnvelope = TaskEnvelope | (Omit<TaskEnvelope, 'action'> & { action: LegacyClaimAction | LegacyTaskAction });
 export type TaskSnapshot = {
   checkpoint?: TaskCheckpoint;
-  coordination?: TaskCoordinationView;
   /** Why the task was cancelled; cleared when it is revised. */
   cancellation?: { reason: string; at: number };
-  pause?: TaskPause;
   jobId?: string | null;
   id: string; channelId: string; assignerId: string; assignerName: string; workerId: string; workerName: string;
   revision: number; contractVersion: number; state: TaskState; contract: TaskContract;
@@ -190,16 +201,12 @@ export function taskBody(envelope: TaskEnvelope): string {
   const a = envelope.action;
   const header = `Task ${a.type} · ${envelope.taskId} · revision ${envelope.revision} / contract ${envelope.contractVersion}`;
   if (a.type === 'launch') return `${header}\nWorker launch ${a.state}. Request ${a.requestId}.`;
-  if (a.type === 'pause') return `${header}\nHuman paused this task (${a.mode}). Save a checkpoint and stop work.${a.reason ? ` Reason: ${a.reason}` : ''}`;
-  if (a.type === 'resume') return `${header}\nHuman resumed this task. Re-read the current contract and saved handoff before continuing.${a.reason ? ` Reason: ${a.reason}` : ''}`;
   if (a.type === 'cancel') return `${header}\nHuman cancelled this task. Stop work immediately. Reason: ${a.reason}`;
-  if (a.type === 'hard_stopped') return `${header}\nThe worker session was closed after the hard-pause grace period.`;
-  if (a.type === 'hard_stop_requested') return `${header}\nThe hard-pause grace period ended; the worker session is being closed.`;
   if (a.type === 'assign' || a.type === 'revise') {
     const c = a.contract;
     return [header, a.type === 'revise' ? `Reason: ${quoted(a.reason)}` : '', `Objective: ${quoted(c.objective)}`,
       `Scope: ${quotedList(c.scope) || 'none specified'}`, `Non-goals: ${quotedList(c.nonGoals) || 'none specified'}`,
-      `Acceptance: ${quotedList(c.acceptanceCriteria)}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
+      `Acceptance: ${quotedList(c.acceptanceCriteria)}`,
       `Worktree: ${c.worktree ?? 'not specified'}; branch: ${c.branch ?? 'not specified'}`,
       `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`,
       // Written by Hivemind from the project settings, never from the brain's text; taskEvent.authorization holds the same.
@@ -216,7 +223,6 @@ export function taskBody(envelope: TaskEnvelope): string {
       `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`].join('\n');
   }
   if (a.type === 'accept') return `${header}\nWorker explicitly accepted the current contract.`;
-  if (a.type === 'reject') return `${header}\nReason: ${a.reason}`;
   if (a.type === 'block') return `${header}\nDecision/input needed: ${a.needed}${a.reason ? `\nBlock reason: ${BLOCK_REASON_LABELS[a.reason]}` : ''}`;
   if (a.type === 'review') return `${header}\nReview: ${a.decision}\n${a.summary}\nEvidence seqs: ${a.evidenceSeqs.join(', ') || 'none'}`;
   if (a.type !== 'result') throw new Error('Unknown task action');

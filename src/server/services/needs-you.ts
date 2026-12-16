@@ -337,7 +337,7 @@ export class NeedsYouService {
       const rules = this.deps.authorization.counts();
       const groups = new Map<string, NeedsYouProject>(projects.map(project => [project.id, {
         project: { id: project.id, slug: project.slug, name: project.name },
-        running: { tasks: 0, paused: 0, brains: 0, workers: 0, checkpoint: null },
+        running: { tasks: 0, brains: 0, workers: 0, checkpoint: null },
         rules: rules.get(project.id) ?? { revision: 0, count: 0 }, jobs: [], items: [], moreQuestions: 0, moreAuthorizations: 0,
       }]));
       const byWorker = this.tasks(groups, new Map(agents.map(agent => [agent.id, agent.name])), at);
@@ -399,7 +399,7 @@ export class NeedsYouService {
         delegated.push({ ...entry, as: "assigner" });
         byWorker.set(task.assignerId, delegated);
       }
-      if (task.state === "paused") running.paused++; else running.tasks++;
+      running.tasks++;
       const checkpoint = task.checkpoint;
       if (checkpoint && (!running.checkpoint || checkpoint.savedAt > running.checkpoint.savedAt)) {
         const workerName = checkpoint.workerId === task.workerId ? task.workerName : names.get(checkpoint.workerId) ?? "a former worker";

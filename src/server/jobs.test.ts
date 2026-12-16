@@ -20,7 +20,7 @@ function fixture(t: TestContext) {
   const origin = hive.messages.postMessage(human, { channel: channel.id, body: 'Build my request' });
   const open = (requestId = randomUUID()) => hive.jobs.resolve(brain, { title: 'Human request', originMessageId: origin.id }, requestId);
   const task = () => hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name,
-    contract: { objective: 'Deliver part', scope: [], nonGoals: [], acceptanceCriteria: ['Checked'], dependencies: [], evidenceSeqs: [] } }).task;
+    contract: { objective: 'Deliver part', scope: [], nonGoals: [], acceptanceCriteria: ['Checked'], evidenceSeqs: [] } }).task;
   return { hive, human, project, brain, brainToken: brainSession.token, worker, open, task, origin };
 }
 const status = (code: number) => (e: unknown) => e instanceof HiveError && e.status === code;
@@ -77,13 +77,15 @@ test('HTTP job and task-control contracts reject agent authority on Human action
   // Jobs open only through request_worker now (#473).
   assert.equal((await post('/api/agent/jobs/events', { requestId: randomUUID(), type: 'open', title: 'HTTP job' }, f.brainToken)).status, 404);
   const task = f.task();
-  const input = { requestId: randomUUID(), expectedRevision: task.revision, action: { type: 'pause', mode: 'soft' } };
+  const input = { requestId: randomUUID(), expectedRevision: task.revision, action: { type: 'cancel', reason: 'No longer needed' } };
   assert.equal((await post(`/api/ui/tasks/${task.id}/control`, input, f.brainToken)).status, 403);
-  const paused = await post(`/api/ui/tasks/${task.id}/control`, input);
-  assert.equal(paused.status, 200);
-  assert.equal(((await paused.json()) as { task: { state: string } }).task.state, 'paused');
   assert.equal((await post(`/api/ui/tasks/${task.id}/control`, { ...input, extra: true })).status, 400);
+  assert.equal((await post(`/api/ui/tasks/${task.id}/control`, { ...input, action: { type: 'pause', mode: 'soft' } })).status, 400,
+    'pause was removed (#474)');
   const snapshot = await (await app.request('/api/ui/snapshot')).json() as { agentWork: Record<string, unknown>; agents: Array<{ id: string; activity: { since: number } }> };
   assert.ok(snapshot.agentWork[f.worker.id]);
   assert.ok(snapshot.agents.find(a => a.id === f.brain.id)!.activity.since);
+  const cancelled = await post(`/api/ui/tasks/${task.id}/control`, input);
+  assert.equal(cancelled.status, 200);
+  assert.equal(((await cancelled.json()) as { task: { state: string } }).task.state, 'cancelled');
 });

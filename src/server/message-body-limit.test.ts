@@ -110,7 +110,7 @@ test("long progress bodies are still digested to an excerpt; the full originals 
 test("task events follow BODY_MAX: a large checkpoint is accepted and delivered in full within the wait budget", async t => {
   const f = fixture(t);
   const contract = { objective: "Run the study", scope: ["study"], nonGoals: [], acceptanceCriteria: ["Report numbers"],
-    dependencies: [], evidenceSeqs: [] };
+    evidenceSeqs: [] };
   const task = f.hive.tasks.assign(f.brain.agent, { requestId: "assign-long", worker: f.worker.agent.name, contract }).task;
   const event = (requestId: string, action: TaskAction) => f.hive.tasks.event(f.worker.agent, task.id,
     { requestId, expectedRevision: f.hive.tasks.get(f.worker.agent, task.id).revision, action });

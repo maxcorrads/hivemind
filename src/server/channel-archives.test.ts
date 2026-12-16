@@ -14,7 +14,7 @@ function fixture(t: TestContext) {
   const human = hive.identity.getAgent('human'), brain = hive.identity.join({ role: 'brain' }), worker = hive.identity.join({ role: 'worker', seniority: 'mid' });
   const channel = hive.channels.createChannel(brain.agent, { name: 'fixture-sensors', type: 'private', memberNames: [worker.agent.name] });
   const contract = { objective: 'Check synthetic sensor input', scope: ['fixture only'], nonGoals: ['No devices'],
-    acceptanceCriteria: ['Report the known value'], dependencies: [], evidenceSeqs: [] };
+    acceptanceCriteria: ['Report the known value'], evidenceSeqs: [] };
   const assign = (id = channel.id) => hive.tasks.assign(brain.agent, { requestId: `assign-${++n}`, channel: id, worker: worker.agent.name, contract }).task;
   const taskEvent = (id: string, action: unknown, actor = worker.agent) => hive.tasks.event(actor, id, { requestId: `task-${++n}`,
     expectedRevision: hive.tasks.get(actor, id).revision, action });

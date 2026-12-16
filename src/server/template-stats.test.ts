@@ -19,7 +19,7 @@ const HOUR = 60 * 60 * 1000, DAY = 24 * HOUR;
 const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Codex", description: "Implement a task",
   software: "codex", model: "gpt-6-sol", effort: "high", extraFlags: "", environment: {}, secretNames: [], seniority: "mid",
   focus: "", maxConcurrent: 8, enabled: true, ...patch });
-const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [],
+const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"],
   evidenceSeqs: [] });
 const result = { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] };
 const status = (code: number) => (error: unknown) => error instanceof HiveError && error.status === code;
@@ -34,6 +34,7 @@ function fixture(t: TestContext) {
   t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const human = hive.identity.getAgent("human");
   const project = hive.projects.createProject(human, { name: "Stats", slug: "stats", worktree: dir });
+  hive.projects.updateProject(human, project.slug, { maxPermissionProfile: "full" });
   const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
   const template = hive.workerTemplates.create(human, project.id, { slug: "codex", spec: spec() });
   const other = hive.workerTemplates.create(human, project.id, { slug: "claude", spec: spec({ label: "Claude", software: "claude" }) });
@@ -67,19 +68,16 @@ function fixture(t: TestContext) {
   /** The brain replaces the task's ended worker (cancelled, or its launch failed) with a new worker of `slug`. */
   const replace = (taskId: string, slug = "codex") => run("Replacement", { taskId, expectedRevision: revision(taskId) }, slug);
   const cancel = (taskId: string) => control(taskId, { type: "cancel", reason: "Not needed" });
-  /** Human hard-pauses the task and Server.app closes the worker's session. */
-  const hardStop = (taskId: string) => {
-    const paused = control(taskId, { type: "pause", mode: "hard" });
-    hive.tasks.sweepHardPauses(paused.task.pause!.graceUntil!);
-    const kill = hive.launcherQueue.next(SERVER);
-    assert.ok(kill && kill.kind === "kill");
-    hive.launcherQueue.result(kill.id, { status: "killed" });
-  };
-  /** Human resumes it: Server.app relaunches the same worker, which succeeds or fails. */
-  const resume = (taskId: string, outcome: "launched" | "failed") => {
-    control(taskId, { type: "resume" });
-    const relaunch = dispatch();
-    hive.launcherQueue.result(relaunch.id, outcome === "launched" ? { status: "launched", session: relaunch.session } : { status: "failed" });
+  /**
+   * The worker blocks on a permission and its brain relaunches it with Full: Server.app closes the worker's session, then
+   * starts the relaunch, which succeeds or fails.
+   */
+  const relaunch = async ({ taskId, worker }: { taskId: string; worker: Agent }, outcome: "launched" | "failed") => {
+    event(worker, taskId, { type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
+    await hive.workerOrchestration.relaunch(brain, { requestId: randomUUID(), worker: worker.name, permissionProfile: "full" }, async () => ({}));
+    const launch = dispatch();
+    hive.launcherQueue.result(launch.id, outcome === "launched" ? { status: "launched", session: launch.session } : { status: "failed" });
+    return launch;
   };
   /** Moves the time a task was first given to a worker (its first assignment message). */
   const assignedAgo = (taskId: string, ago: number) => updateRows(hive, "messages", { created_at: Date.now() - ago }, { id: taskId });
@@ -87,8 +85,8 @@ function fixture(t: TestContext) {
     { expectedRevision: hive.workerTemplates.get(template.id).revision, spec: spec(patch) });
   const stats = (window?: string): TemplateStatsView => hive.templateStats.forProject(human, project.id, window);
   const of = (view: TemplateStatsView, id = template.id): TemplateStats => view.templates.find(entry => entry.templateId === id)!;
-  return { dir, hive, human, project, brain, template, other, dispatch, event, control, handle, run, replace, cancel, hardStop,
-    resume, assignedAgo, edit, stats, of };
+  return { dir, hive, human, project, brain, template, other, dispatch, event, control, handle, run, replace, cancel, relaunch,
+    assignedAgo, edit, stats, of };
 }
 
 test("rework over every task, review rounds, time to acceptance and blocks per template, by the revision each worker ran", t => {
@@ -262,14 +260,13 @@ test("a worker Human starts from a template counts under the revision it recorde
   assert.equal(edited.revision, 2);
 });
 
-test("a hard resume that launched another revision makes the task mixed; one that failed leaves it with its revision", t => {
+test("a relaunch that launched another revision makes the task mixed; one that failed leaves it with its revision", async t => {
   const f = fixture(t);
   const resumed = f.run("Resumed task");
   resumed.work({ type: "accept" });
   f.edit({ model: "gpt-6-terra", effort: "low" });
-  f.hardStop(resumed.taskId);
-  f.resume(resumed.taskId, "launched");
-  assert.equal(f.hive.tasks.get(f.human, resumed.taskId).pause, undefined, "the resume launched");
+  const launched = await f.relaunch(resumed, "launched");
+  assert.equal(f.hive.launcherQueue.get(launched.requestId).state, "launched");
   const back = f.handle(resumed.taskId, f.hive.identity.join({ role: "worker", resumeName: resumed.worker.name }).agent);
   back.work({ type: "block", needed: "Need a decision on the schema", reason: "decision" });
   back.work({ type: "accept" });
@@ -278,13 +275,12 @@ test("a hard resume that launched another revision makes the task mixed; one tha
   back.work({ type: "result", result });
   back.review("accepted");
 
-  // Started on revision 2; the resume after another edit fails, so revision 3 never ran; Human cancels.
-  const failed = f.run("Failed resume");
+  // Started on revision 2; the relaunch after another edit fails, so revision 3 never ran; Human cancels.
+  const failed = f.run("Failed relaunch");
   failed.work({ type: "accept" });
   f.edit({ model: "gpt-6-luna" });
-  f.hardStop(failed.taskId);
-  f.resume(failed.taskId, "failed");
-  assert.equal(f.hive.tasks.get(f.human, failed.taskId).state, "paused");
+  await f.relaunch(failed, "failed");
+  assert.equal(f.hive.tasks.get(f.human, failed.taskId).state, "blocked");
   f.cancel(failed.taskId);
 
   const codex = f.of(f.stats());
@@ -293,9 +289,10 @@ test("a hard resume that launched another revision makes the task mixed; one tha
   assert.ok(codex.mixed);
   assert.deepEqual(counts(codex.mixed), { tasks: 1, accepted: 1, open: 0, closed: 0, reviewed: 1, reworked: 1, reworkShare: 1, reviewRounds: 2 });
   assert.equal(codex.mixed.blocks.byReason.decision, 1);
+  assert.equal(codex.mixed.blocks.byReason.permission, 1);
 });
 
-test("a launch records the revision it ran, and its dispatch the one Server.app started; a resume what it relaunched", t => {
+test("a launch records the revision it ran, and its dispatch the one Server.app started; a relaunch what it relaunched", async t => {
   const f = fixture(t);
   const snapshot = (id: string) => JSON.parse(String(readValue(f.hive, "launch_requests", "template_snapshot", { id })));
   const requested = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "codex", contract: contract("Queued") });
@@ -318,10 +315,8 @@ test("a launch records the revision it ran, and its dispatch the one Server.app 
   assert.deepEqual(f.of(f.stats()).revisions.map(group => [group.revision, group.effort]), [[2, "low"]]);
 
   f.edit({ label: "Codex heavy", effort: "high" });
-  f.hardStop(requested.task.id);
-  f.control(requested.task.id, { type: "resume" });
-  const resumeId = f.hive.tasks.get(f.human, requested.task.id).pause!.resumeRequestId!;
-  assert.equal(snapshot(resumeId).revision, 3);
+  const relaunched = await f.relaunch({ taskId: requested.task.id, worker }, "launched");
+  assert.equal(snapshot(relaunched.requestId).revision, 3);
 });
 
 test("statistics are Human-only, check the window and are served over HTTP", async t => {
