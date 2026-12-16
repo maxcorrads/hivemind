@@ -375,6 +375,12 @@ export function plannerStatistics(owner: DbOwner, table: string): Record<string,
     .map(row => [String(row.idx ?? ""), String(row.stat)]));
 }
 
+/** The tables `PRAGMA optimize` would analyze now, as its debugging mode lists them (it analyzes nothing). */
+export function optimizePlan(owner: DbOwner): string[] {
+  return dbOf(owner).prepare("PRAGMA optimize(0xffff)").all()
+    .map(row => String(Object.values(row)[0]).replace(/^ANALYZE "main"\."(.*)"$/, "$1"));
+}
+
 /** A planner statistic: table, index (null for the table itself) and the `sqlite_stat1` stat text. */
 export type PlannerStatistic = readonly [table: string, index: string | null, stat: string];
 

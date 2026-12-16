@@ -30,6 +30,13 @@ import type { DatabaseSync } from "node:sqlite";
  */
 export type TransactionOptions = { immediate?: boolean; exclusive?: boolean };
 
+/** `PRAGMA optimize`'s default mask: analyze the tables that need it, within a row limit. */
+const OPTIMIZE_MASK = 0xfffe;
+/** Its debugging bit: list each ANALYZE it would run, run none. */
+const OPTIMIZE_LIST_ONLY = 0x1;
+/** Rows per index `PRAGMA optimize` reads when it analyzes a table (SQLITE_DEFAULT_OPTIMIZE_LIMIT). */
+export const OPTIMIZE_ANALYSIS_LIMIT = 2000;
+
 export class Storage {
   private static readonly handles = new WeakMap<DatabaseSync, Storage>();
 
@@ -55,10 +62,23 @@ export class Storage {
     return this.depth > 0;
   }
 
-  /** Lets SQLite refresh the planner statistics it considers stale (cheap; run periodically, never inside a transaction). */
-  optimize(): void {
+  /**
+   * Refreshes the planner statistics SQLite considers stale, as `PRAGMA optimize` does, except those of `skip`.
+   * PRAGMA optimize analyzes a table whose index has no statistics or whose size changed tenfold since; even within
+   * its row limit, that blocked for 1.4-10 s for the messages of a copy of a real hive. Here its debugging mode lists
+   * those tables without analyzing anything, and each one not skipped is analyzed with the row limit PRAGMA optimize
+   * applies. Never inside a transaction.
+   */
+  optimize(skip: readonly string[] = []): void {
     if (this.depth > 0) throw new Error("PRAGMA optimize must run outside a transaction");
-    this.db.exec("PRAGMA optimize");
+    const planned = this.db.prepare(`PRAGMA optimize(${OPTIMIZE_MASK | OPTIMIZE_LIST_ONLY})`).all()
+      .map(row => String(Object.values(row)[0]));
+    const tables = planned.flatMap(step => {
+      const match = /^ANALYZE "((?:[^"]|"")+)"\."((?:[^"]|"")+)"$/.exec(step);
+      if (!match) throw new Error(`PRAGMA optimize planned an unexpected step: ${step}`);
+      return match[1] === "main" ? [match[2]!.replaceAll('""', '"')] : [];
+    });
+    this.analyze(tables.filter(table => !skip.includes(table)), OPTIMIZE_ANALYSIS_LIMIT);
   }
 
   /**
@@ -68,6 +88,7 @@ export class Storage {
   analyze(tables: readonly string[], limit: number): void {
     if (this.depth > 0) throw new Error("ANALYZE must run outside a transaction");
     if (!Number.isSafeInteger(limit) || limit <= 0) throw new Error("analyze needs a positive row limit");
+    if (tables.length === 0) return;
     const previous = Number((this.db.prepare("PRAGMA analysis_limit").get() as { analysis_limit: number }).analysis_limit);
     this.db.exec(`PRAGMA analysis_limit = ${limit}`);
     try {

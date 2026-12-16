@@ -251,9 +251,9 @@ export async function runCli(argv: string[]): Promise<void> {
     const { compactHive } = await import("./server/compact.ts");
     const result = compactHive();
     const size = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
-    console.log(`gc attachments=${result.gc.attachments} blobs=${result.gc.blobs}`);
     console.log(`compact ${size(result.before.bytes)} -> ${size(result.after.bytes)}, page size ${result.before.pageSize} -> ` +
       `${result.after.pageSize}, VACUUM ${(result.vacuumMs / 1000).toFixed(1)} s`);
+    console.log(`gc attachments=${result.gc.attachments} blobs=${result.gc.blobs}`);
     console.log(`backup ${result.backup} (the database before compacting; delete it once Hivemind runs well)`);
     return;
   }

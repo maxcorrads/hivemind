@@ -5,7 +5,9 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { Hive } from "./hive.ts";
 import { ANALYSIS_ROW_LIMIT, ANALYZED_TABLES, runMaintenance } from "./maintenance.ts";
-import { countRows, inTransaction, plannerStatistics, pragmaValue, queryPlan, recordStatements, seedPlannerStatistics, type PlannerStatistic } from "./test-fixtures.ts";
+import { OPTIMIZE_ANALYSIS_LIMIT } from "./storage.ts";
+import { countRows, inTransaction, optimizePlan, plannerStatistics, pragmaValue, queryPlan, recordStatements, seedPlannerStatistics,
+  type PlannerStatistic } from "./test-fixtures.ts";
 
 function tempHive(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-planner-"));
@@ -22,11 +24,11 @@ function tempHive(t: TestContext) {
 /** The rows SQLite believes a table has: the first number of each index's stat, the largest (partial indexes hold fewer). */
 const rowsBelieved = (stats: Record<string, string>) => Math.max(...Object.values(stats).map(stat => Number(stat.split(" ")[0])));
 
-test("maintenance refreshes the statistics of the small hot tables that PRAGMA optimize leaves stale, never messages", t => {
+test("maintenance refreshes the statistics of the small hot tables that PRAGMA optimize leaves stale", t => {
   const { hive } = tempHive(t);
   runMaintenance(hive, { retentionDays: 30 });
   const agents = countRows(hive, "agents");
-  // Statistics 3x off, as after the table grew since its last analysis: PRAGMA optimize waits for a far larger drift.
+  // Statistics 3x off, as after the table grew since its last analysis: PRAGMA optimize waits for a tenfold drift.
   const stale = Object.entries(plannerStatistics(hive, "agents"))
     .map(([index, stat]): PlannerStatistic => [ "agents", index || null, stat.replace(/^\d+/, String(agents * 3)) ]);
   assert.ok(stale.length > 1, "the fixture's agents table has analyzed indexes");
@@ -34,15 +36,41 @@ test("maintenance refreshes the statistics of the small hot tables that PRAGMA o
   hive.storage.optimize();
   assert.equal(rowsBelieved(plannerStatistics(hive, "agents")), agents * 3, "PRAGMA optimize alone keeps the stale statistics");
 
-  const messageStats = plannerStatistics(hive, "messages");
   const statements = recordStatements(hive, () => runMaintenance(hive, { retentionDays: 30 }));
-  const analyzed = statements.filter(sql => /\bANALYZE\b/i.test(sql));
-  assert.deepEqual(analyzed, ANALYZED_TABLES.map(table => `ANALYZE "${table}"`), "only the listed tables, by name: never a bare ANALYZE");
-  assert.deepEqual(statements.filter(sql => /analysis_limit|PRAGMA optimize/.test(sql)),
-    ["PRAGMA optimize", "PRAGMA analysis_limit", `PRAGMA analysis_limit = ${ANALYSIS_ROW_LIMIT}`, "PRAGMA analysis_limit = 0"]);
-  assert.ok(!ANALYZED_TABLES.includes("messages" as never));
+  // PRAGMA optimize lists only messages, which is skipped: the hot tables alone are analyzed, by name.
+  assert.deepEqual(statements.filter(sql => /\bANALYZE\b|analysis_limit|PRAGMA optimize/i.test(sql)), [
+    "PRAGMA optimize(65535)", "PRAGMA analysis_limit", `PRAGMA analysis_limit = ${ANALYSIS_ROW_LIMIT}`,
+    ...ANALYZED_TABLES.map(table => `ANALYZE "${table}"`), "PRAGMA analysis_limit = 0"]);
   assert.equal(rowsBelieved(plannerStatistics(hive, "agents")), agents, "the targeted ANALYZE refreshed them");
-  assert.deepEqual(plannerStatistics(hive, "messages"), messageStats, "messages keeps its statistics");
+});
+
+test("maintenance analyzes what PRAGMA optimize would, within its row limit, except messages: neither missing nor tenfold stale", t => {
+  const { hive, human } = tempHive(t);
+  // A new hive: no table has statistics yet, and PRAGMA optimize would analyze messages with the others.
+  assert.deepEqual(plannerStatistics(hive, "messages"), {});
+  const first = optimizePlan(hive);
+  assert.ok(first.includes("messages"), first.join(", "));
+  const others = first.filter(table => table !== "messages" && !ANALYZED_TABLES.includes(table as never));
+  assert.ok(others.length > 0, "the plan has tables besides messages and the hot ones");
+  const statements = recordStatements(hive, () => runMaintenance(hive, { retentionDays: 30 }));
+  assert.deepEqual(statements.filter(sql => /\bANALYZE\b|analysis_limit/i.test(sql)).slice(0, others.length + 3), [
+    "PRAGMA analysis_limit", `PRAGMA analysis_limit = ${OPTIMIZE_ANALYSIS_LIMIT}`, ...others.map(table => `ANALYZE "${table}"`), "PRAGMA analysis_limit = 0"]);
+  assert.equal(OPTIMIZE_ANALYSIS_LIMIT, 2000, "PRAGMA optimize's own limit");
+  for (const table of others) assert.notDeepEqual(plannerStatistics(hive, table), {}, table);
+  assert.deepEqual(plannerStatistics(hive, "messages"), {}, "the first pass leaves messages without statistics");
+  assert.deepEqual(optimizePlan(hive), ["messages"], "everything else is analyzed");
+
+  // Statistics a hundred times off, which the connection plans with: PRAGMA optimize would analyze messages again.
+  const believed = countRows(hive, "messages") * 100;
+  const seeded = LARGE_HIVE.filter(([table]) => table === "messages")
+    .map(([table, index, stat]): PlannerStatistic => [table, index, stat.replace(/^\d+/, String(believed))]);
+  seedPlannerStatistics(hive, seeded);
+  hive.reads.readSnapshot(human);
+  assert.ok(optimizePlan(hive).includes("messages"), "tenfold stale and used");
+  const stale = plannerStatistics(hive, "messages");
+  assert.equal(rowsBelieved(stale), believed);
+  runMaintenance(hive, { retentionDays: 30 });
+  assert.deepEqual(plannerStatistics(hive, "messages"), stale, "a later pass keeps them as they are");
 });
 
 test("a targeted ANALYZE keeps the connection's analysis limit and never runs inside a transaction", t => {
@@ -104,36 +132,40 @@ function largeTableNames(sql: string): Set<string> {
   return names;
 }
 
-test("with a large hive's statistics, the sweeps and the Human's snapshot read large tables only through an index", t => {
-  const { hive, human } = tempHive(t);
-  seedPlannerStatistics(hive, LARGE_HIVE);
-  // What `serve` runs every 15 seconds, and what every open web UI loads.
-  const sweepExpired = recordStatements(hive, () => hive.launcherQueue.sweepExpired());
-  const statements = [...sweepExpired, ...recordStatements(hive, () => {
-    hive.identity.sweepPresence();
-    hive.tasks.sweepHardPauses();
-    hive.activity.sweep();
-    hive.needsYou.refresh();
-    hive.reads.readSnapshot(human);
-    hive.channels.listChannels(human);
-    hive.tasks.workStatus();
-  })];
-  const plans = new Map([...new Set(statements)].filter(sql => /^\s*(?:WITH|SELECT|UPDATE|DELETE|INSERT)\b/i.test(sql))
-    .map(sql => [sql, queryPlan(hive, sql)] as const));
-  assert.ok(plans.size > 10, "the hot paths were recorded");
+// Maintenance never analyzes messages: a hive keeps the statistics it has or, if new, none.
+for (const messages of ["as a large hive has them", "none"] as const) {
+  test(`with a large hive's statistics (messages: ${messages}), the sweeps and the Human's snapshot read large tables only through an index`, t => {
+    const { hive, human } = tempHive(t);
+    seedPlannerStatistics(hive, messages === "none" ? LARGE_HIVE.filter(([table]) => table !== "messages") : LARGE_HIVE);
+    if (messages === "none") assert.deepEqual(plannerStatistics(hive, "messages"), {});
+    // What `serve` runs every 15 seconds, and what every open web UI loads.
+    const sweepExpired = recordStatements(hive, () => hive.launcherQueue.sweepExpired());
+    const statements = [...sweepExpired, ...recordStatements(hive, () => {
+      hive.identity.sweepPresence();
+      hive.tasks.sweepHardPauses();
+      hive.activity.sweep();
+      hive.needsYou.refresh();
+      hive.reads.readSnapshot(human);
+      hive.channels.listChannels(human);
+      hive.tasks.workStatus();
+    })];
+    const plans = new Map([...new Set(statements)].filter(sql => /^\s*(?:WITH|SELECT|UPDATE|DELETE|INSERT)\b/i.test(sql))
+      .map(sql => [sql, queryPlan(hive, sql)] as const));
+    assert.ok(plans.size > 10, "the hot paths were recorded");
 
-  // The launch sweep searches the state index instead of reading every launch request (in request order, as before).
-  assert.deepEqual(sweepExpired.map(sql => queryPlan(hive, sql)), [
-    "SEARCH launch_requests USING INDEX idx_launch_requests_state (state=?)\nUSE TEMP B-TREE FOR ORDER BY"]);
-  // Unread counts per channel come from the covering index alone.
-  const unreadCounts = [...plans].filter(([sql]) => /COUNT\(\*\) AS n/.test(sql) && /GROUP BY m\.channel_id/.test(sql));
-  assert.ok(unreadCounts.length > 0, "the snapshot counts unread messages");
-  for (const [, plan] of unreadCounts) assert.match(plan, /USING COVERING INDEX idx_messages_unread_cover \(channel_id=\?\)/);
+    // The launch sweep searches the state index instead of reading every launch request (in request order, as before).
+    assert.deepEqual(sweepExpired.map(sql => queryPlan(hive, sql)), [
+      "SEARCH launch_requests USING INDEX idx_launch_requests_state (state=?)\nUSE TEMP B-TREE FOR ORDER BY"]);
+    // Unread counts per channel come from the covering index alone.
+    const unreadCounts = [...plans].filter(([sql]) => /COUNT\(\*\) AS n/.test(sql) && /GROUP BY m\.channel_id/.test(sql));
+    assert.ok(unreadCounts.length > 0, "the snapshot counts unread messages");
+    for (const [, plan] of unreadCounts) assert.match(plan, /USING COVERING INDEX idx_messages_unread_cover \(channel_id=\?\)/);
 
-  const scans = [...plans].flatMap(([sql, plan]) => {
-    const large = largeTableNames(sql);
-    return plan.split("\n").filter(step => { const name = /^SCAN (\w+)/.exec(step)?.[1]; return name !== undefined && large.has(name); })
-      .map(step => `${step}  <=  ${sql.replace(/\s+/g, " ").slice(0, 120)}`);
+    const scans = [...plans].flatMap(([sql, plan]) => {
+      const large = largeTableNames(sql);
+      return plan.split("\n").filter(step => { const name = /^SCAN (\w+)/.exec(step)?.[1]; return name !== undefined && large.has(name); })
+        .map(step => `${step}  <=  ${sql.replace(/\s+/g, " ").slice(0, 120)}`);
+    });
+    assert.deepEqual(scans, []);
   });
-  assert.deepEqual(scans, []);
-});
+}

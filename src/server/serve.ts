@@ -214,13 +214,21 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
         reject(new Error("Shutdown drain deadline exceeded; connections terminated"));
       }, grace);
     });
-    const drained = Promise.allSettled([httpClosed, wsClosed, checkpointerStopped]).then(results => {
-      // An injected Hive belongs to its caller and may be reused by another server.
-      if (!opts.hive) hive.close();
+    // The deadline bounds the connections' drain only. The hive closes once they are closed and the checkpoint
+    // worker's connection too, and the home stays locked until then, deadline or not: no other server or
+    // `hivemind gc --compact` takes it while this one still has the database open.
+    const network = Promise.allSettled([httpClosed, wsClosed]).then(results => {
       const failed = results.find(result => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     });
-    shutdownTask = Promise.race([drained, deadline]).finally(() => { clearTimeout(timer); lock.release(); });
+    const drained = Promise.race([network, deadline]).finally(() => clearTimeout(timer));
+    // An injected Hive belongs to its caller and may be reused by another server.
+    const closed = Promise.allSettled([httpClosed, wsClosed, checkpointerStopped]).then(() => { if (!opts.hive) hive.close(); });
+    shutdownTask = Promise.allSettled([drained, closed]).then(results => {
+      lock.release();
+      const failed = results.find(result => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+    });
     return shutdownTask;
   };
   return { server, agentServer, hive, port, agentPort, shutdown, ready, agentReady };
