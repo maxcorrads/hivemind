@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import { after, afterEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { TERMINAL_COPY_MAX_BYTES, type NativeMessage } from "./native-bridge.ts";
-import { clipboardText, copyTerminalText, handleClipboardOsc } from "./terminal-clipboard.ts";
+import {
+  clipboardText, copyGesture, copyTerminalText, handleClipboardOsc, watchCopyGestures, COPY_GESTURE_MS, type CopyGesture,
+} from "./terminal-clipboard.ts";
 
 // Copying in the in-app terminal (docs/terminal-broker.md#copying): tmux's OSC 52 to the app's clipboard message, or to
-// navigator.clipboard in a browser. The last tests run a real xterm.js parser (no renderer: the terminal is never
-// opened), as the app's screen has it.
+// navigator.clipboard in a browser, only right after the user's own copy gesture in that view. The last tests run a
+// real xterm.js parser (no renderer: the terminal is never opened), as the app's screen has it.
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, self: window });
@@ -106,22 +108,99 @@ test("an app that refuses the message leaves the copy to navigator.clipboard", (
   assert.deepEqual(browserCopies, ["done-42"]);
 });
 
-/** A real xterm.js terminal with the handler, what it copied, what it answered and the text it shows. */
-function terminal() {
+// ---- The copy gesture ------------------------------------------------------------------------------------------
+
+test("a gesture lets one copy through within its window, and only one", () => {
+  const clock = { now: 1000 };
+  const gesture = copyGesture(() => clock.now);
+  assert.equal(gesture.take(), false, "no gesture yet");
+  gesture.arm();
+  assert.equal(gesture.take(), true);
+  assert.equal(gesture.take(), false, "single-use");
+  gesture.arm();
+  clock.now += COPY_GESTURE_MS;
+  assert.equal(gesture.take(), true, "still within the window at its end");
+  gesture.arm();
+  clock.now += COPY_GESTURE_MS + 1;
+  assert.equal(gesture.take(), false, "expired");
+  assert.equal(COPY_GESTURE_MS, 3000);
+});
+
+/** A terminal host in the page watched for `gesture`, by default one that counts how often it is armed. */
+function watched(real?: CopyGesture) {
+  const element = window.document.createElement("div");
+  window.document.body.appendChild(element);
+  const arms = { count: 0 };
+  const gesture: CopyGesture = real ?? { arm: () => { arms.count++; }, take: () => false };
+  // happy-dom's Window, as the DOM's (whose name the import shadows here).
+  const stop = watchCopyGestures(element as unknown as HTMLElement, gesture,
+    window as unknown as Parameters<typeof watchCopyGestures>[2]);
+  const mouse = (target: { dispatchEvent(event: unknown): boolean }, type: "mousedown" | "mouseup",
+    init: { x: number; y: number; button?: number; detail?: number }) =>
+    target.dispatchEvent(new window.MouseEvent(type, { bubbles: true, cancelable: true, clientX: init.x, clientY: init.y,
+      button: init.button ?? 0, detail: init.detail ?? 1 }));
+  const key = (name: string) => element.dispatchEvent(new window.KeyboardEvent("keydown", { key: name, bubbles: true }));
+  return { element, arms, stop, mouse, key, remove: () => { stop(); element.remove(); } };
+}
+
+test("a drag, a double or triple click, or a key in the terminal arms its gesture; a plain click does not", () => {
+  const view = watched();
+  view.mouse(view.element, "mousedown", { x: 10, y: 10 });
+  view.mouse(view.element, "mouseup", { x: 80, y: 10 });
+  assert.equal(view.arms.count, 1, "a drag");
+  view.mouse(view.element, "mousedown", { x: 10, y: 10 });
+  view.mouse(window.document.body, "mouseup", { x: 10, y: 300 });
+  assert.equal(view.arms.count, 2, "a drag that ends outside the terminal");
+  view.mouse(view.element, "mousedown", { x: 10, y: 10 });
+  view.mouse(view.element, "mouseup", { x: 10, y: 10 });
+  assert.equal(view.arms.count, 2, "a plain click selects nothing");
+  for (const detail of [2, 3]) {
+    view.mouse(view.element, "mousedown", { x: 10, y: 10, detail });
+    view.mouse(view.element, "mouseup", { x: 10, y: 10, detail });
+  }
+  assert.equal(view.arms.count, 4, "a double click copies a word, a triple click a line");
+  view.mouse(view.element, "mousedown", { x: 10, y: 10, button: 2 });
+  view.mouse(view.element, "mouseup", { x: 80, y: 10, button: 2 });
+  view.mouse(window.document.body, "mousedown", { x: 10, y: 10 });
+  view.mouse(view.element, "mouseup", { x: 80, y: 10 });
+  assert.equal(view.arms.count, 4, "not another button, nor a drag begun elsewhere");
+  view.key("Enter");
+  view.key("y");
+  assert.equal(view.arms.count, 6, "tmux's copy mode takes keys too");
+  view.key("Shift");
+  view.key("Meta");
+  assert.equal(view.arms.count, 6, "a modifier alone is not an action");
+  view.stop();
+  view.mouse(view.element, "mousedown", { x: 10, y: 10 });
+  view.mouse(view.element, "mouseup", { x: 80, y: 10 });
+  view.key("Enter");
+  assert.equal(view.arms.count, 6, "nothing once the view is gone");
+  view.remove();
+});
+
+// ---- A real xterm.js parser -------------------------------------------------------------------------------------
+
+/** A real xterm.js terminal with the handler and its own gesture on `clock`: what it copied, answered and shows. */
+function terminal(clock = { now: 0 }) {
   const term = new Terminal({ cols: 40, rows: 4, allowProposedApi: false });
+  const gesture = copyGesture(() => clock.now);
   const copies: string[] = [];
   const answers: string[] = [];
-  handleClipboardOsc(term.parser, text => copies.push(text));
+  handleClipboardOsc(term.parser, gesture, text => copies.push(text));
   term.onData(data => answers.push(data));
   const write = (data: string) => new Promise<void>(resolve => term.write(data, resolve));
   const line = (row: number) => term.buffer.active.getLine(row)?.translateToString(true) ?? "";
-  return { term, copies, answers, write, line };
+  return { term, gesture, copies, answers, write, line };
 }
 
-test("xterm hands tmux's OSC 52 to the handler, which copies it and shows nothing", async () => {
-  const { term, copies, answers, write, line } = terminal();
-  // As tmux sends it on a mouse copy (BEL-terminated, no Pc), then with ST.
-  await write(`before\x1b]52;;${base64("done-42")}\x07after`);
+/** tmux's OSC 52 for a copy (BEL-terminated, no Pc). */
+const tmuxCopy = (text: string) => `\x1b]52;;${base64(text)}\x07`;
+
+test("xterm hands tmux's OSC 52 to the handler, which copies it after the user's gesture and shows nothing", async () => {
+  const { term, gesture, copies, answers, write, line } = terminal();
+  gesture.arm();
+  await write(`before${tmuxCopy("done-42")}after`);
+  gesture.arm();
   await write(`\x1b]52;c;${base64("second")}\x1b\\!`);
   assert.deepEqual(copies, ["done-42", "second"]);
   assert.equal(line(0), "beforeafter!", "the sequence is never shown");
@@ -130,12 +209,66 @@ test("xterm hands tmux's OSC 52 to the handler, which copies it and shows nothin
 });
 
 test("xterm's OSC 52 queries are never answered, and malformed or oversized sets change nothing", async () => {
-  const { term, copies, answers, write, line } = terminal();
+  const { term, gesture, copies, answers, write, line } = terminal();
+  gesture.arm();
   await write("\x1b]52;c;?\x07\x1b]52;;?\x1b\\");
   await write("\x1b]52;c;not base64!\x07\x1b]52;z;YQ==\x07\x1b]52;c;\x07");
   await write(`\x1b]52;;${base64("a".repeat(TERMINAL_COPY_MAX_BYTES + 1))}\x07ok`);
   assert.deepEqual(copies, []);
   assert.deepEqual(answers, [], "no reply reaches the program, so nothing can read the clipboard");
   assert.equal(line(0), "ok");
+  await write(tmuxCopy("done-42"));
+  assert.deepEqual(copies, ["done-42"], "none of them used up the gesture");
   term.dispose();
+});
+
+test("an OSC 52 without the user's gesture is dropped: none at all, a second copy, or one after the window", async () => {
+  const clock = { now: 0 };
+  const { term, gesture, copies, write } = terminal(clock);
+  // A host's output before its tmux starts, a program reaching tmux's socket: nothing the user did here.
+  await write(tmuxCopy("unasked"));
+  gesture.arm();
+  await write(tmuxCopy("done-42") + tmuxCopy("again"));
+  gesture.arm();
+  clock.now += COPY_GESTURE_MS + 1;
+  await write(tmuxCopy("late"));
+  assert.deepEqual(copies, ["done-42"]);
+  term.dispose();
+});
+
+test("tmux sends a copy to every viewer of the pane; only the view the user dragged in writes it", async () => {
+  const here = terminal();
+  const there = terminal();
+  const hereHost = watched(here.gesture);
+  const thereHost = watched(there.gesture);
+  hereHost.mouse(hereHost.element, "mousedown", { x: 10, y: 10 });
+  hereHost.mouse(hereHost.element, "mouseup", { x: 80, y: 10 });
+  await here.write(tmuxCopy("done-42"));
+  await there.write(tmuxCopy("done-42"));
+  assert.deepEqual(here.copies, ["done-42"]);
+  assert.deepEqual(there.copies, [], "the other view (another window, a second terminal) drops it");
+  hereHost.remove();
+  thereHost.remove();
+  here.term.dispose();
+  there.term.dispose();
+});
+
+test("a CAN drops a sequence a lost stream cut short, which the redraw would otherwise end as a truncated copy", async () => {
+  const cut = `\x1b]52;;${base64("done-42").slice(0, 6)}`;
+  const redraw = "\x1b[Hredraw";
+  const without = terminal();
+  without.gesture.arm();
+  await without.write(cut);
+  await without.write(redraw);
+  assert.deepEqual(without.copies, ["done"], "the redraw's ESC ends the OSC as if whole");
+  without.term.dispose();
+
+  const cancelled = terminal();
+  cancelled.gesture.arm();
+  await cancelled.write(cut);
+  await cancelled.write("\x18"); // what TerminalView writes when the stream is lost
+  await cancelled.write(redraw);
+  assert.deepEqual(cancelled.copies, []);
+  assert.equal(cancelled.line(0), "redraw");
+  cancelled.term.dispose();
 });

@@ -222,7 +222,10 @@ public final class TerminalBridgeRouter {
       begin()
       relay(.conversationsFind(host: host, agents: agents), id: id)
     case .terminalCopy(let text):
-      // The app's own clipboard: no broker, no answer.
+      // The app's own clipboard: no broker, no answer. The page sends it only
+      // for a copy right after the user's own gesture in that terminal view
+      // (docs/terminal-broker.md#copying); here it is checked like any
+      // terminal message, by the trust gate and BridgeMessage.
       environment.copy?(text)
     default:
       break

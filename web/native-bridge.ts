@@ -359,9 +359,9 @@ export type TerminalMessage =
   /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); answered with conversations-found. */
   | { type: "conversations-find"; id: string; host: string; agents: ConversationAgent[] }
   /**
-   * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 (web/terminal-clipboard.ts):
-   * Hivemind.app puts it on the Mac's clipboard. Never relayed to the broker, never answered. 1 byte to
-   * TERMINAL_COPY_MAX_BYTES of UTF-8. See docs/terminal-broker.md#copying.
+   * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 right after the user's
+   * copy gesture in that view (web/terminal-clipboard.ts): Hivemind.app puts it on the Mac's clipboard. Never relayed
+   * to the broker, never answered. 1 byte to TERMINAL_COPY_MAX_BYTES of UTF-8. See docs/terminal-broker.md#copying.
    */
   | { type: "terminal-copy"; text: string };
 

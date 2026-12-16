@@ -1,7 +1,7 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { handleClipboardOsc } from "./terminal-clipboard.ts";
+import { copyGesture, handleClipboardOsc, watchCopyGestures } from "./terminal-clipboard.ts";
 import type { TerminalScreen } from "./TerminalView.tsx";
 import { terminalFont, terminalTheme } from "./use-terminal.ts";
 
@@ -26,11 +26,13 @@ export async function createScreen(host: HTMLElement): Promise<TerminalScreen> {
     macOptionClickForcesSelection: true,
     allowProposedApi: false,
   });
-  // tmux's copies reach the clipboard (docs/terminal-broker.md#copying).
-  handleClipboardOsc(term.parser);
+  // tmux's copy reaches the clipboard right after the user's own copy gesture here (docs/terminal-broker.md#copying).
+  const gesture = copyGesture();
+  handleClipboardOsc(term.parser, gesture);
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(host);
+  const stopGestures = watchCopyGestures(host, gesture);
   fit.fit();
   return {
     get cols() { return term.cols; },
@@ -50,6 +52,6 @@ export async function createScreen(host: HTMLElement): Promise<TerminalScreen> {
     fit: () => { try { fit.fit(); } catch { /* not laid out */ } },
     focus: () => term.focus(),
     retheme: () => { term.options.theme = terminalTheme(); },
-    dispose: () => term.dispose(),
+    dispose: () => { stopGestures(); term.dispose(); },
   };
 }

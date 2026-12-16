@@ -604,7 +604,11 @@ The Swift code lives in `macos/`:
 - `HivemindApp` and `HivemindServerApp` are thin app shells over it.
 
 Its tests use fake processes, a fake tmux and fake PTYs, and never start node or
-tmux, open a PTY or a socket:
+tmux, open a PTY or a socket, with one exception: `TmuxClipboardTests` runs the
+installed tmux, on a server of its own with its socket in a temporary folder
+(never `-L hivemind`), with clients attached in PTYs, to check what tmux sends
+them as OSC 52 ([Copying](terminal-broker.md#copying)). It is skipped where
+tmux is not installed.
 
 ```bash
 swift test --package-path macos

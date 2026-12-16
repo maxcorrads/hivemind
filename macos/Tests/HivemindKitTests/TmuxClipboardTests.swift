@@ -3,11 +3,14 @@ import Foundation
 import Testing
 @testable import HivemindKit
 
-// What tmux sends its client as OSC 52 under Hivemind's config (docs/terminal-broker.md#copying), against the real
-// tmux. The in-app terminal puts on the clipboard whatever reaches its tmux client as OSC 52, so a copy the user makes
-// with the mouse must reach the client, and an OSC 52 that a program in a pane prints must not. A tmux server of the
-// test's own (-S, a socket in a temporary folder; never -L hivemind) runs TmuxCommand.configText, with one client
-// attached in a PTY as the broker attaches it (TERM TmuxCommand.clientTerm). Skipped where tmux is not installed.
+// What tmux sends its clients as OSC 52 under Hivemind's config (docs/terminal-broker.md#copying), against the real
+// tmux. The in-app terminal sees every OSC 52 that reaches its tmux client, and this shows why the page, not tmux,
+// decides which may write the clipboard (only one right after the user's own copy gesture in that view): tmux sends
+// the user's copy to every client showing the pane, and anything that reaches tmux's socket can send one. It drops
+// only an OSC 52 that a program prints in a pane (set-clipboard external). A tmux server of the test's own (-S, a
+// socket in a temporary folder; never -L hivemind) runs TmuxCommand.configText, with clients attached in PTYs as the
+// broker attaches them (TERM TmuxCommand.clientTerm). The one Swift test that runs tmux and opens PTYs; skipped where
+// tmux is not installed.
 
 private let tmuxPath = TmuxLocator().locate()
 
@@ -17,34 +20,44 @@ private let osc52 = Data([0x1b, 0x5d, 0x35, 0x32, 0x3b])
 @Suite(.enabled(if: tmuxPath != nil, "tmux is not installed"))
 struct TmuxClipboardTests {
   @Test(.timeLimit(.minutes(1)))
-  func onlyACopyTmuxMakesReachesTheClientAsOSC52() throws {
-    let tmux = try TmuxProbe(executable: tmuxPath!)
+  func whatTmuxSendsItsClientsAsOSC52() throws {
+    let tmux = try TmuxServer(executable: tmuxPath!)
     defer { tmux.stop() }
+    // The view the user drags in, and another on the same session (a second window, or Terminal.app).
+    let viewer = try tmux.attach()
+    let other = try tmux.attach()
     #expect(try tmux.run("show-options", "-s", "set-clipboard") == "set-clipboard external\n")
 
-    // A program in the pane sets the clipboard (and clears the screen, so "done-42" lands on the first row).
+    // A program in the pane sets the clipboard (and clears the screen, so "done-42" lands on the first row): tmux
+    // drops it.
     try tmux.type(#"printf '\033[H\033[2J\033]52;c;%s\a' ZnJvbS10aGUtcGFuZQ==; echo done-$((40+2))"#)
-    #expect(tmux.waitFor { $0.range(of: Data("done-42".utf8)) != nil }, "the pane ran it")
-    #expect(tmux.output.range(of: osc52) == nil, "a pane's OSC 52 never reaches the client")
+    for client in [viewer, other] {
+      #expect(client.waitFor { $0.range(of: Data("done-42".utf8)) != nil }, "the pane ran it")
+      #expect(client.output.range(of: osc52) == nil, "a pane's own OSC 52 reaches no client")
+    }
     #expect(try tmux.run("list-buffers") == "", "nor becomes a tmux buffer")
 
-    // The user drags over "done-42" and lets go, as xterm.js reports it (SGR mouse, 1-based cells).
+    // The user drags over "done-42" in one client and lets go, as xterm.js reports it (SGR mouse, 1-based cells):
+    // tmux sends the copy to every client showing the pane, so each view must tell its own copies from the others'.
     for report in ["\u{1b}[<0;1;1M", "\u{1b}[<32;4;1M", "\u{1b}[<32;8;1M", "\u{1b}[<0;8;1m"] {
-      tmux.press(report)
+      viewer.press(report)
       usleep(50_000)
     }
-    #expect(tmux.waitFor { TmuxProbe.clipboardSets(in: $0).isEmpty == false }, "tmux sent its copy")
-    #expect(TmuxProbe.clipboardSets(in: tmux.output) == ["done-42"])
+    for client in [viewer, other] {
+      #expect(client.waitFor { TmuxServer.clipboardSets(in: $0) == ["done-42"] }, "tmux sent the copy to \(client.name)")
+    }
+
+    // Anything that reaches tmux's socket can send one too: a program in a pane has it in $TMUX.
+    try tmux.run("set-buffer", "-w", "-t", other.name, "from-the-socket")
+    #expect(other.waitFor { TmuxServer.clipboardSets(in: $0) == ["done-42", "from-the-socket"] })
   }
 }
 
-/// A tmux server in a temporary folder with one client attached in a PTY, and what that client printed.
-private final class TmuxProbe {
+/// A tmux server in a temporary folder, with a session running /bin/sh.
+private final class TmuxServer {
   let executable: String
   let folder: URL
-  private(set) var output = Data()
-  private var master: Int32 = -1
-  private var client: Process?
+  private var clients: [TmuxClient] = []
 
   init(executable: String) throws {
     self.executable = executable
@@ -54,22 +67,17 @@ private final class TmuxProbe {
     try Data(TmuxCommand.configText.utf8).write(to: folder.appendingPathComponent("tmux.conf"))
     do {
       try run("new-session", "-d", "-s", "hm-clip", "-x", "80", "-y", "24", "/bin/sh")
-      try attach()
-      // tmux turns on SGR mouse reports in its client for `mouse on`, as it does in xterm.js.
-      guard waitFor({ $0.range(of: Data("\u{1b}[?1006h".utf8)) != nil }) else {
-        throw ProbeError(message: "the client did not attach with mouse reports on")
-      }
     } catch {
       stop()
       throw error
     }
   }
 
-  private var environment: [String: String] {
+  var environment: [String: String] {
     ["PATH": "/usr/bin:/bin", "HOME": folder.path, "LANG": "en_US.UTF-8", "TERM": TmuxCommand.clientTerm, "PS1": "$ "]
   }
 
-  private func arguments(_ command: [String]) -> [String] {
+  func arguments(_ command: [String]) -> [String] {
     ["-u", "-S", folder.appendingPathComponent("s").path, "-f", folder.appendingPathComponent("tmux.conf").path] + command
   }
 
@@ -101,6 +109,72 @@ private final class TmuxProbe {
     try run("send-keys", "-t", "hm-clip", "Enter")
   }
 
+  /// A client attached in a PTY of 80×24, once tmux has turned on its SGR mouse reports (`mouse on`), as it does in
+  /// xterm.js.
+  func attach() throws -> TmuxClient {
+    let client = try TmuxClient(server: self)
+    clients.append(client)
+    guard client.waitFor({ $0.range(of: Data("\u{1b}[?1006h".utf8)) != nil }) else {
+      throw ProbeError(message: "\(client.name) did not attach with mouse reports on")
+    }
+    return client
+  }
+
+  /// The text of every OSC 52 set in `data` (ESC ] 52 ; Pc ; base64 BEL).
+  static func clipboardSets(in data: Data) -> [String] {
+    var texts: [String] = []
+    var rest = data[...]
+    while let start = rest.range(of: osc52) {
+      guard let end = rest[start.upperBound...].firstIndex(of: 0x07) else { break }
+      let fields = String(decoding: rest[start.upperBound..<end], as: UTF8.self).split(separator: ";", maxSplits: 1,
+                                                                                         omittingEmptySubsequences: false)
+      if fields.count == 2, let decoded = Data(base64Encoded: String(fields[1])) {
+        texts.append(String(decoding: decoded, as: UTF8.self))
+      }
+      rest = rest[(end + 1)...]
+    }
+    return texts
+  }
+
+  func stop() {
+    _ = try? run("kill-server")
+    for client in clients { client.close() }
+    try? FileManager.default.removeItem(at: folder)
+  }
+}
+
+/// `tmux attach-session` in a PTY, and what it printed.
+private final class TmuxClient {
+  /// The PTY's device, which tmux names the client by.
+  let name: String
+  private(set) var output = Data()
+  private let master: Int32
+  private let process = Process()
+
+  init(server: TmuxServer) throws {
+    var size = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+    var master: Int32 = -1
+    var slave: Int32 = -1
+    guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw ProbeError(message: "openpty failed") }
+    self.master = master
+    name = ttyname(slave).map { String(cString: $0) } ?? ""
+    _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
+    let terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
+    process.executableURL = URL(fileURLWithPath: server.executable)
+    process.arguments = server.arguments(["attach-session", "-t", "=hm-clip"])
+    process.environment = server.environment
+    process.standardInput = terminal
+    process.standardOutput = terminal
+    process.standardError = terminal
+    do {
+      try process.run()
+    } catch {
+      Darwin.close(master)
+      throw error
+    }
+    try terminal.close()
+  }
+
   /// What the terminal sends the client: keys, or here mouse reports.
   func press(_ input: String) {
     let bytes = Array(input.utf8)
@@ -124,48 +198,10 @@ private final class TmuxProbe {
     }
   }
 
-  /// The text of every OSC 52 set in `data` (ESC ] 52 ; Pc ; base64 BEL).
-  static func clipboardSets(in data: Data) -> [String] {
-    var texts: [String] = []
-    var rest = data[...]
-    while let start = rest.range(of: osc52) {
-      guard let end = rest[start.upperBound...].firstIndex(of: 0x07) else { break }
-      let fields = String(decoding: rest[start.upperBound..<end], as: UTF8.self).split(separator: ";", maxSplits: 1,
-                                                                                         omittingEmptySubsequences: false)
-      if fields.count == 2, let decoded = Data(base64Encoded: String(fields[1])) {
-        texts.append(String(decoding: decoded, as: UTF8.self))
-      }
-      rest = rest[(end + 1)...]
-    }
-    return texts
-  }
-
-  private func attach() throws {
-    var size = winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
-    var slave: Int32 = -1
-    guard openpty(&master, &slave, nil, nil, &size) == 0 else { throw ProbeError(message: "openpty failed") }
-    _ = fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK)
-    let terminal = FileHandle(fileDescriptor: slave, closeOnDealloc: true)
-    let process = Process()
-    process.executableURL = URL(fileURLWithPath: executable)
-    process.arguments = arguments(["attach-session", "-t", "=hm-clip"])
-    process.environment = environment
-    process.standardInput = terminal
-    process.standardOutput = terminal
-    process.standardError = terminal
-    try process.run()
-    client = process
-    try terminal.close()
-  }
-
-  func stop() {
-    _ = try? run("kill-server")
-    if let client {
-      if client.isRunning { client.terminate() }
-      client.waitUntilExit()
-    }
-    if master >= 0 { close(master) }
-    try? FileManager.default.removeItem(at: folder)
+  func close() {
+    if process.isRunning { process.terminate() }
+    process.waitUntilExit()
+    Darwin.close(master)
   }
 }
 
