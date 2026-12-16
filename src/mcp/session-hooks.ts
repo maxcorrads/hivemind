@@ -50,22 +50,63 @@ export type ListeningState = {
   waits: number;
   /** The last `wait` failed for good: the inbox session was superseded, the identity is gone or the protocol changed. */
   ended: boolean;
-  /** This process blocked a stop, and no `wait` has returned mail since. */
+  /** This process blocked a stop, and no `wait` has returned new mail since. */
   blocked: boolean;
 };
 
 /**
  * Whether Claude's turn may end (docs/agent-connection.md#claude-code-the-stop-hook). It may when the process never
  * joined or its wait failed for good (the standing orders say to stop), or while a `wait` is in flight. Otherwise it is
- * blocked once: `stop_hook_active` (the turn goes on because a Stop hook blocked it) with no mail read since this
- * process blocked lets it end, so the hook cannot loop, and an agent told to stop ends its turn a second time. Mail read
- * since the block is new work: ending the turn after it is blocked again. `turnEnded`: the turn ends with the agent
+ * blocked once: `stop_hook_active` (the turn goes on because a Stop hook blocked it) with no new mail read since this
+ * process blocked lets it end, so the hook cannot loop, and an agent told to stop ends its turn a second time. New mail
+ * read since the block is new work: ending the turn after it is blocked again. `turnEnded`: the turn ends with the agent
  * joined and not waiting, which the server hears of.
  */
 export function claudeStopDecision(stopHookActive: boolean, state: ListeningState): { block: boolean; turnEnded: boolean } {
   if (!state.joined || state.ended || state.waits > 0) return { block: false, turnEnded: false };
   if (stopHookActive && state.blocked) return { block: false, turnEnded: true };
   return { block: true, turnEnded: false };
+}
+
+/**
+ * One MCP process's listening, which its Stop hook asks about (claudeStopDecision). Only new mail rearms the hook after
+ * a block: a delivery that `wait` returns again because it was not acknowledged is the same mail (also when a new
+ * session is offered it again), so an agent that keeps ending its turn on it is blocked once, not on every replay. Only
+ * a new session key starts afresh; the same key joined again leaves a block standing.
+ */
+export class Listening {
+  /** `wait` calls in flight in this process. */
+  waits = 0;
+  /** The last `wait` failed for good (ListeningState.ended). */
+  ended = false;
+  /** This process blocked a stop, and no `wait` has returned new mail since. */
+  blocked = false;
+  /** The delivery of the last mail a `wait` returned here: a redelivery repeats it. */
+  private delivery: string | null = null;
+
+  /** A successful join; `newSession` when it gave this process another session key than the one it held. */
+  joined(newSession: boolean): void {
+    this.ended = false;
+    if (newSession) this.blocked = false;
+  }
+
+  /** A `wait` returned mail, `deliveryId` its delivery: new mail unless it is the delivery the last one returned. */
+  mailRead(deliveryId: string | undefined): void {
+    this.ended = false;
+    if (deliveryId !== undefined && deliveryId === this.delivery) return;
+    this.delivery = deliveryId ?? null;
+    this.blocked = false;
+  }
+
+  /** A `wait` failed for good: the inbox session was superseded, the identity is gone or the protocol changed. */
+  waitFailed(): void { this.ended = true; }
+
+  /** Claude's Stop hook asks whether the turn may end (claudeStopDecision); a block is remembered. */
+  stop(joined: boolean, stopHookActive: boolean): { block: boolean; turnEnded: boolean } {
+    const decision = claudeStopDecision(stopHookActive, { joined, waits: this.waits, ended: this.ended, blocked: this.blocked });
+    if (decision.block) this.blocked = true;
+    return decision;
+  }
 }
 
 export type SessionHookRequest = { op: "claude-stop"; stopHookActive: boolean } | { op: "turn-ended" };
@@ -211,7 +252,10 @@ function readConfig(file: string): string {
   }
 }
 
-/** A cursor over TOML text, for the little `codexOwnNotify` needs: strings, arrays, and skipping anything else. */
+/** A bare TOML key, read where the cursor is. */
+const BARE_KEY = /[A-Za-z0-9_-]+/y;
+
+/** A cursor over TOML text, for the little `codexOwnNotify` needs: keys, strings, arrays, and skipping anything else. */
 class Toml {
   i = 0;
   constructor(readonly text: string) {}
@@ -274,6 +318,30 @@ class Toml {
       this.i += 1;
     }
   }
+  /**
+   * A key at the cursor, as its parts: bare, basic or literal, dotted with optional spaces around the dots
+   * (`features.shell_tool`, `"a b" . 'c'`). Null when it is malformed.
+   */
+  key(): string[] | null {
+    const parts: string[] = [];
+    for (;;) {
+      this.skip(false);
+      const c = this.char;
+      let part: string | null = null;
+      if (c === '"' || c === "'") {
+        if (!this.text.startsWith(c.repeat(3), this.i)) part = this.string();
+      } else {
+        BARE_KEY.lastIndex = this.i;
+        part = BARE_KEY.exec(this.text)?.[0] ?? null;
+        if (part !== null) this.i += part.length;
+      }
+      if (part === null) return null;
+      parts.push(part);
+      this.skip(false);
+      if (this.char !== ".") return parts;
+      this.i += 1;
+    }
+  }
   /** A value: strings and arrays as read, anything else (numbers, dates, inline tables) skipped as `undefined`. */
   value(): unknown {
     const c = this.char;
@@ -308,8 +376,9 @@ class Toml {
 }
 
 /**
- * The `notify` command of a Codex config.toml: the top-level key's array of strings, or null when there is none or it
- * cannot be read. Only what comes before the first table counts, as in TOML.
+ * The `notify` command of a Codex config.toml: the top-level key's array of strings, the program first (not empty; its
+ * arguments may be), or null when there is none or it cannot be read. Only what comes before the first table counts,
+ * as in TOML; dotted keys on the way (`features.shell_tool = true`) are other keys.
  */
 export function codexOwnNotify(text: string): string[] | null {
   const toml = new Toml(text);
@@ -317,13 +386,14 @@ export function codexOwnNotify(text: string): string[] | null {
     toml.skip(true);
     const c = toml.char;
     if (c === undefined || c === "[") return null;
-    const key = /^(?:([A-Za-z0-9_-]+)|"([^"\\\n]*)"|'([^'\n]*)')[ \t]*=[ \t]*/.exec(text.slice(toml.i));
-    if (!key) return null;
-    toml.i += key[0].length;
+    const key = toml.key();
+    if (!key || toml.text.charAt(toml.i) !== "=") return null;
+    toml.i += 1;
+    toml.skip(false);
     const value = toml.value();
     if (value === null) return null;
-    if ((key[1] ?? key[2] ?? key[3]) === "notify")
-      return Array.isArray(value) && value.length > 0 && value.every(item => typeof item === "string" && item) ? value as string[] : null;
+    if (key.length === 1 && key[0] === "notify")
+      return Array.isArray(value) && value.length > 0 && value.every(item => typeof item === "string") && value[0] !== "" ? value as string[] : null;
     toml.skip(false);
     if (toml.char === "#") toml.toLineEnd();
     if (toml.char !== undefined && toml.char !== "\n" && toml.char !== "\r") return null;

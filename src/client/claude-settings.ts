@@ -9,11 +9,14 @@ import { claudeSettingsWithProfile, isPermissionProfile, PERMISSION_PROFILES } f
 
 /** The settings file the broker gave the session for its Claude status-line tap (docs/accounts.md#claude-status-line-tap). */
 const TAP_SETTINGS_VARIABLE = "HIVEMIND_CLAUDE_SETTINGS";
-/** A tap's settings are a few hundred bytes; a larger file is not one. */
+/** A tap's settings are a few hundred bytes, and a launch's own a few kilobytes; a larger file is not one. */
 const MAX_BASE_BYTES = 256 * 1024;
 
+/** How `hivemind claude-settings` is run. */
+export const CLAUDE_SETTINGS_USAGE = `Usage: hivemind claude-settings [${PERMISSION_PROFILES.join("|")}] [--merge <settings file>]`;
+
 /**
- * The tap's settings to keep, or null with the reason to say. The tap is not worth a launch: a file that cannot be
+ * A settings file's object, or null with the reason to say. The tap is not worth a launch: a tap file that cannot be
  * read leaves the session with its profile and its own status line.
  */
 function baseSettings(file: string | undefined): { settings: Record<string, unknown> | null; problem: string | null } {
@@ -37,6 +40,28 @@ export function claudeStopHookCommand(): string {
 }
 
 /**
+ * The launch's own settings file (its CLI flags' `--settings`) laid over the tap's: its keys win, as when Claude read it
+ * last, and the hooks of both run, the tap's first (docs/agent-connection.md#claude-code-the-stop-hook).
+ */
+export function claudeSettingsWithOwn(base: Record<string, unknown>, own: Record<string, unknown>): Record<string, unknown> {
+  const hooks: Record<string, unknown> = { ...(isObject(base.hooks) ? base.hooks : {}) };
+  for (const [event, entries] of Object.entries(isObject(own.hooks) ? own.hooks : {}))
+    hooks[event] = Array.isArray(hooks[event]) && Array.isArray(entries) ? [...hooks[event], ...entries] : entries;
+  const merged = { ...base, ...own };
+  if (isObject(base.hooks) || isObject(own.hooks)) merged.hooks = hooks;
+  return merged;
+}
+
+/** `claude-settings [profile] [--merge <file>]`'s words: the profile, if any, and the launch's own settings file, if any. */
+export function claudeSettingsArgs(args: string[]): { profile: string | undefined; merge: string | undefined } {
+  const at = args.indexOf("--merge");
+  const merge = at >= 0 ? args[at + 1] : undefined;
+  const rest = at >= 0 ? [...args.slice(0, at), ...args.slice(at + 2)] : args;
+  if (rest.length > 1 || (at >= 0 && !merge)) throw new Error(CLAUDE_SETTINGS_USAGE);
+  return { profile: rest[0], merge };
+}
+
+/**
  * `settings` with Hivemind's Stop hook added after any Stop hooks it already has (docs/agent-connection.md#claude-code-the-stop-hook).
  * Claude runs the hooks of every settings source, so the user's own Stop hooks still run beside it.
  */
@@ -47,20 +72,29 @@ export function claudeSettingsWithStopHook(settings: Record<string, unknown>, co
 }
 
 /**
- * `hivemind claude-settings [profile]`: writes the Claude settings file of a launch and returns its path, which the
- * launch command passes to `--settings` (docs/agent-connection.md#claude-code-the-stop-hook). The file holds Hivemind's
- * Stop hook; the profile's `permissions` when the launch has a permission profile (docs/worker-templates.md#permissions);
- * and the status-line tap's settings when the session has them (HIVEMIND_CLAUDE_SETTINGS). It is named by its content, in
+ * `hivemind claude-settings [profile] [--merge <file>]`: writes the Claude settings file of a launch and returns its
+ * path, which the launch command passes to `--settings` (docs/agent-connection.md#claude-code-the-stop-hook). The file
+ * holds Hivemind's Stop hook; the profile's `permissions` when the launch has a permission profile
+ * (docs/worker-templates.md#permissions); the status-line tap's settings when the session has them
+ * (HIVEMIND_CLAUDE_SETTINGS); and the settings file the launch's own CLI flags passed to `--settings` (`own`, read from
+ * the folder the launch runs in, as Claude would), since Claude reads only the last `--settings`. An own file that
+ * cannot be read fails, so Claude does not start without it. The file is named by its content, in
  * `<HIVEMIND_HOME>/claude-settings` (0700, files 0600), so launches with the same settings share one file and a file is
- * never rewritten under a running session. The user's own Claude settings are never read or written: Claude merges this
- * file with them.
+ * never rewritten under a running session. The user's own Claude settings are never written: Claude merges this file
+ * with them.
  */
 export function writeClaudeLaunchSettings(profile: string | undefined, env: NodeJS.ProcessEnv = process.env,
-  warn: (line: string) => void = line => console.error(line), stopHook = claudeStopHookCommand()): string {
-  if (profile !== undefined && !isPermissionProfile(profile)) throw new Error(`Usage: hivemind claude-settings [${PERMISSION_PROFILES.join("|")}]`);
+  warn: (line: string) => void = line => console.error(line), stopHook = claudeStopHookCommand(), own?: string): string {
+  if (profile !== undefined && !isPermissionProfile(profile)) throw new Error(CLAUDE_SETTINGS_USAGE);
   const base = baseSettings(env[TAP_SETTINGS_VARIABLE]);
   if (base.problem) warn(`hivemind: the Claude status-line tap is left out (${base.problem})`);
-  const settings = profile ? claudeSettingsWithProfile(base.settings, profile) : base.settings ?? {};
+  let settings = base.settings ?? {};
+  if (own !== undefined) {
+    const read = baseSettings(path.resolve(own));
+    if (!read.settings) throw new Error(`hivemind: the --settings file of the launch's CLI flags cannot be used (${read.problem})`);
+    settings = claudeSettingsWithOwn(settings, read.settings);
+  }
+  if (profile) settings = claudeSettingsWithProfile(settings, profile);
   const text = `${JSON.stringify(claudeSettingsWithStopHook(settings, stopHook), null, 2)}\n`;
   const folder = path.join(path.resolve(env.HIVEMIND_HOME ?? path.join(os.homedir(), ".hivemind")), "claude-settings");
   mkdirSync(folder, { recursive: true, mode: 0o700 });

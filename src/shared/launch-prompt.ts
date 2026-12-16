@@ -433,18 +433,41 @@ const CLAUDE_SETTINGS_VARIABLE = "hivemind_claude_settings";
 
 /**
  * Every Claude launch (docs/agent-connection.md#claude-code-the-stop-hook). Before Claude starts, the session's shell runs
- * Hivemind's CLI: `claude-settings [profile]` writes a settings file with Hivemind's Stop hook, the permission profile's
- * permissions when the launch has one (docs/worker-templates.md#permissions), and the status-line tap's settings when the
- * broker set HIVEMIND_CLAUDE_SETTINGS (docs/accounts.md#claude-status-line-tap), and prints its path. Claude gets that
- * one file with `--settings` (it reads only the last `--settings` it is given), and starts only when the file was
- * written, so a launch never runs without its profile. Without `hivemindCli` (a preview with no launch context) the
- * command names `hivemind` itself.
+ * Hivemind's CLI: `claude-settings [profile] [--merge <file>]` writes a settings file with Hivemind's Stop hook, the
+ * permission profile's permissions when the launch has one (docs/worker-templates.md#permissions), the status-line tap's
+ * settings when the broker set HIVEMIND_CLAUDE_SETTINGS (docs/accounts.md#claude-status-line-tap), and the settings file
+ * the launch's own CLI flags passed to `--settings` (`own`), and prints its path. Claude gets that one file with
+ * `--settings` (it reads only the last `--settings` it is given), and starts only when the file was written, so a launch
+ * never runs without its profile, its hook or its own settings. Without `hivemindCli` (a preview with no launch
+ * context) the command names `hivemind` itself.
  */
-function claudeLaunchSettings(hivemindCli: string | undefined, profile: string | null): { prepare: string; flag: string } {
+function claudeLaunchSettings(hivemindCli: string | undefined, profile: string | null, own: string | null): { prepare: string; flag: string } {
+  const args = (profile ? ` ${profile}` : "") + (own ? ` --merge ${shSingleQuote(own)}` : "");
   return {
-    prepare: `${CLAUDE_SETTINGS_VARIABLE}="$(${hivemindCli?.trim() || "hivemind"} claude-settings${profile ? ` ${profile}` : ""})"`,
+    prepare: `${CLAUDE_SETTINGS_VARIABLE}="$(${hivemindCli?.trim() || "hivemind"} claude-settings${args})"`,
     flag: `--settings "$${CLAUDE_SETTINGS_VARIABLE}"`,
   };
+}
+
+/**
+ * A Claude launch's own `--settings` among its CLI flags (`--settings <file>` or `--settings=<file>`, before any `--`):
+ * the flags without it, and its file, which goes into Hivemind's settings file instead (claudeLaunchSettings), since
+ * Claude reads only the last `--settings` it is given. Given more than once, the last one counts, as in Claude. A
+ * `--settings` with no file is refused. The flags are plain words (sanitizeExtraFlags): no quoting to undo.
+ */
+export function claudeOwnSettings(extraFlags: string): { flags: string; own: string | null } {
+  const words = extraFlags.split(" ").filter(Boolean);
+  const kept: string[] = [];
+  let own: string | null = null;
+  for (let i = 0; i < words.length; i += 1) {
+    const word = words[i]!;
+    if (word === "--") { kept.push(...words.slice(i)); break; }
+    const value = word === "--settings" ? words[++i] : word.startsWith("--settings=") ? word.slice("--settings=".length) : null;
+    if (value === null) { kept.push(word); continue; }
+    if (!value || value === "--" || value.startsWith("-")) throw new Error("CLI flags: --settings needs a settings file");
+    own = value;
+  }
+  return own === null ? { flags: extraFlags, own } : { flags: kept.join(" "), own };
 }
 
 /**
@@ -465,8 +488,10 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
   const profile = isPermissionProfile(input.permissionProfile) ? input.permissionProfile : null;
   const conflict = permissionFlagConflict(family, extraFlags, profile);
   if (conflict) throw new Error(conflict);
-  // Claude takes Hivemind's Stop hook, its profile and the tap's settings (when the launch has them) from one file.
-  const claudeSettings = family === "claude" ? claudeLaunchSettings(input.hivemindCli, profile) : null;
+  // Claude takes Hivemind's Stop hook, its profile, the tap's settings and its flags' own `--settings` file (when the
+  // launch has them) from one file.
+  const own = family === "claude" ? claudeOwnSettings(extraFlags) : { flags: extraFlags, own: null };
+  const claudeSettings = family === "claude" ? claudeLaunchSettings(input.hivemindCli, profile, own.own) : null;
   const flags = [
     claudeSettings ? claudeSettings.flag : "",
     profile ? permissionProfileFlags(family, profile) : "",
@@ -475,7 +500,7 @@ export function buildLaunchCommand(input: LaunchInput): LaunchCommand {
     input.hivemindMcp && input.codexMcpFlags && family === "codex"
       ? codexMcpOverrides(input.hivemindMcp, launchCwd(input)) : "",
     family === "codex" ? codexNotifyOverride(input.hivemindCli) : "",
-    extraFlags,
+    own.flags,
     // Codex's `resume` is a subcommand: after the options, right before the prompt.
     conversation ? conversationArgs(software, conversation) : "",
     input.hivemindMcp && softwareFamily(software) === "claude"
@@ -512,7 +537,7 @@ function launchCwd(input: Pick<LaunchInput, "workspacePath" | "cdWorktree">): st
 }
 
 /** A Claude launch's first step, which writes its settings file (claudeLaunchSettings). */
-const CLAUDE_SETTINGS_STEP = new RegExp(`^${CLAUDE_SETTINGS_VARIABLE}="\\$\\([^\\n]*? claude-settings(?: [a-z-]+)?\\)" && `);
+const CLAUDE_SETTINGS_STEP = new RegExp(`^${CLAUDE_SETTINGS_VARIABLE}="\\$\\([^\\n]*? claude-settings(?: [a-z-]+)?(?: --merge '[^'\\n]*')?\\)" && `);
 
 /**
  * The command preview: `cd -- <path> && <command>` (or just the command), newline-terminated. `environment` (the

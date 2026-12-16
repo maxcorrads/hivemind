@@ -22,7 +22,7 @@ import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '
 import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
-import { claudeStopDecision, sessionHookSocketPath, startSessionHookServer, type ListeningState } from "./session-hooks.ts";
+import { Listening, sessionHookSocketPath, startSessionHookServer } from "./session-hooks.ts";
 import { inboxFolder } from "./inbox-folder.ts";
 import { leanToolList } from "./lean-schema.ts";
 import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
@@ -137,7 +137,7 @@ export async function startMcp() {
   // Keeping agents listening (./session-hooks.ts): once joined in a Hivemind tmux session, this process answers the
   // session's Claude Stop hook and Codex notify, from what it knows of its own waits.
   const hookSession = terminalSessionName(process.env.HIVEMIND_TMUX_SESSION);
-  const listening: Omit<ListeningState, "joined"> = { waits: 0, ended: false, blocked: false };
+  const listening = new Listening();
   const reportTurnEnded = () => {
     if (!closing && sessionToken) agentRequest("POST", "/api/agent/turn-ended", {}, sessionToken, 10_000).catch(() => undefined);
   };
@@ -151,8 +151,7 @@ export async function startMcp() {
     try {
       hookServer = startSessionHookServer(sessionHookSocketPath(hookSession), {
         claudeStop: stopHookActive => {
-          const decision = claudeStopDecision(stopHookActive, { ...listening, joined: Boolean(sessionToken) });
-          if (decision.block) listening.blocked = true;
+          const decision = listening.stop(Boolean(sessionToken), stopHookActive);
           if (decision.turnEnded) reportTurnEnded();
           return decision.block;
         },
@@ -208,10 +207,11 @@ export async function startMcp() {
         undefined,
         extra.signal,
       );
-      if (sessionToken !== result.token) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
+      const newSession = sessionToken !== result.token;
+      if (newSession) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
       sessionToken = result.token;
       joinedName = result.agent.name;
-      listening.ended = false; listening.blocked = false;
+      listening.joined(newSession);
       ensureHeartbeat();
       startIdleServer();
       startHookServer();
@@ -390,8 +390,9 @@ export async function startMcp() {
     "wait",
     { ...declared("wait"), inputSchema: {} },
     async (_args, extra) => {
-      // Counted for the session's Stop hook: a wait in flight is listening; mail read is new work; a wait that fails
-      // for good (superseded, gone, protocol changed) means stop, as the standing orders say.
+      // Counted for the session's Stop hook: a wait in flight is listening; new mail read is new work (a redelivery of
+      // the same mail is not); a wait that fails for good (superseded, gone, protocol changed) means stop, as the
+      // standing orders say.
       listening.waits += 1;
       try {
         startHookServer();
@@ -415,10 +416,10 @@ export async function startMcp() {
             ),
           { signal: extra.signal },
         );
-        listening.ended = false; listening.blocked = false;
+        listening.mailRead(result.delivery?.id);
         return text(waitView(result));
       } catch (error) {
-        if (!extra.signal.aborted && !isTransientWaitError(error)) listening.ended = true;
+        if (!extra.signal.aborted && !isTransientWaitError(error)) listening.waitFailed();
         throw error;
       } finally {
         listening.waits -= 1;

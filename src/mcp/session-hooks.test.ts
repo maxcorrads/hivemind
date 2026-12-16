@@ -118,6 +118,19 @@ test("Claude's Stop hook keeps a joined agent waiting, lets it stop when told to
       mail(name);
       await until(() => turnEnded(name), "the server to hear the turn ended");
 
+      // It calls wait but never acknowledges, so the same batch comes back with the same delivery: new mail the first
+      // time, so ending the turn after it is blocked once; each replay after that is the same mail, and the turn ends.
+      const offered = await call<{ delivery: { id: string } }>(claude, "wait");
+      assert.deepEqual(await stopHook(claudeSession, true), { decision: "block", reason: CLAUDE_STOP_REASON });
+      for (let replay = 0; replay < 2; replay += 1) {
+        const again = await call<{ delivery: { id: string } }>(claude, "wait");
+        assert.equal(again.delivery.id, offered.delivery.id, "redelivered");
+        assert.deepEqual(await stopHook(claudeSession, true), {}, "the same mail is no new work");
+      }
+      // Joined again with the same session key: the block stands.
+      await call(claude, "join", { role: "worker", seniority: "mid", project: "acme" });
+      assert.deepEqual(await stopHook(claudeSession, true), {});
+
       // Codex: its notify after a turn, with the JSON as the last argument.
       const codexSession = session("codex");
       const codex = await connect("codex-mcp-client", hive.identity.join({ role: "worker", seniority: "mid", project: "acme" }).token, codexSession);

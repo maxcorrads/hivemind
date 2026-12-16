@@ -399,9 +399,12 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/join', async c => {
     const body = await requestJson(c.req.raw);
     const bearer = (c.req.header('authorization') ?? '').replace(/^Bearer\s+/i, '').trim();
+    const token = bearer || body.token || null;
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
-      token: bearer || body.token || null, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
+      token, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
+    // The join is the agent at work; another session key starts its session's activity evidence afresh.
+    hive.activity.joined(result.agent.id, result.token !== token);
     // A returning agent is not sent its orders again, only the revision of its project's authorization rules: when its
     // orders show another one, it rereads them (docs/authorization-rules.md).
     const authorization = hive.authorization.snapshot(result.agent.projectId);

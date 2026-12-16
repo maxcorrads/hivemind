@@ -193,7 +193,8 @@ read or written. When Hivemind Server.app gave the session its
 one settings file. The files are kept in `<HIVEMIND_HOME>/clients/claude-settings` (folder 0700, files 0600), named by
 their content: launches with the same settings share one, and a file is never rewritten under a running session. An
 Unmanaged launch runs `hivemind claude-settings` with no profile: its file holds the Stop hook (and the tap's settings)
-and no permissions.
+and no permissions. A `--settings` of its CLI flags is merged into that file
+([the Stop hook](agent-connection.md#claude-code-the-stop-hook)), not passed beside it.
 
 **Codex.** `-a never` everywhere, so what the sandbox refuses fails instead of waiting for an approval, and
 `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, so Hivemind's own tools, such as submitting a result,

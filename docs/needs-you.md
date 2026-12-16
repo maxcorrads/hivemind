@@ -99,7 +99,8 @@ At the end of the view:
   The threshold is for an agent that may still be at work without calling Hivemind (a long build): one whose last
   activity was a finished turn, as its CLI reported it ([Keeping agents listening](agent-connection.md#keeping-agents-listening)),
   is not working, so it is marked stalled a minute after that turn or its mail, whichever is later, and listed at once.
-  An agent launched from Hivemind with Codex is listed that way about a minute after it stopped listening; a Claude Code
+  One already marked stalled by the 5 minutes whose turn then ends is listed once that minute has passed too, not as
+  the turn ends. An agent launched from Hivemind with Codex is listed that way about a minute after it stopped listening; a Claude Code
   agent is sent back to `wait` by its Stop hook first, and listed that way only when it ends its turn again.
 - **List an open session once its agent has been disconnected for** 1, 2, 3, 6 (the default), 12, 24 or 48 hours.
 
@@ -294,7 +295,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   revision it moves, the session and a replacement made under its name, a host's clock, the notice, a new item per
   stall, mail behind a full window of chatter through an hour of heartbeats and a snapshot, and leaving when listening
   again, read, offline, archived or removed; never Human, a reserved worker or an agent with no mail; one whose turn
-  ended listed a minute after its mail, threshold or not), running work and the newest checkpoint (its own worker, stale after a
+  ended listed a minute after its mail, threshold or not, as one item read before any sweep, and a minute after a turn
+  that ends once already stalled), running work and the newest checkpoint (its own worker, stale after a
   reassignment),
   disconnected sessions (threshold, reported list, host labels, the fallback match, removed agents, contradicted and
   ambiguous labels, a name on two hosts, a row left online by a server that slept, the presence sweep), host problems
@@ -302,9 +304,12 @@ See [Storage, backup and restore](storage-and-backup.md).
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
-  moving the projection; a finished turn's minute, taken back by anything after it, and `POST /api/agent/turn-ended`.
-- `src/mcp/session-hooks.unit.test.ts` and `src/mcp/session-hooks.test.ts`: Claude Code's Stop hook and Codex's notify
-  ([Keeping agents listening](agent-connection.md#keeping-agents-listening)).
+  moving the projection, and with one start from its first read; a finished turn's minute, also after the five
+  minutes, taken back by anything after it (a join too); a join with another session key starting afresh (the
+  superseded wait's end fenced out, the old session's turn forgotten); and `POST /api/agent/turn-ended`.
+- `src/mcp/session-hooks.unit.test.ts` and `src/mcp/session-hooks.test.ts`: Claude Code's Stop hook (blocked once per
+  new mail: not again for a redelivery or a repeated join) and Codex's notify (its own `notify` read past dotted keys,
+  with empty arguments) ([Keeping agents listening](agent-connection.md#keeping-agents-listening)).
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
   unset.

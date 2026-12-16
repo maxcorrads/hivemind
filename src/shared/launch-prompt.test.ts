@@ -13,6 +13,8 @@ import {
   buildModelFlags,
   buildLaunchCommand,
   buildLaunchPrompt,
+  claudeOwnSettings,
+  launchBlockText,
   CODEX_MCP_ENV_VARS,
   codexMcpOverrides,
   codexNotifyOverride,
@@ -290,6 +292,46 @@ test("every Claude launch gets Hivemind's settings file, which carries the broke
   for (const software of ["codex", "gemini", "agent"]) assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /claude-settings|--settings/);
 });
 
+test("a Claude launch's own --settings goes into Hivemind's settings file, so Claude still gets one file with the hook", () => {
+  const input = { ...base, software: "claude", model: "opus", cdWorktree: false };
+  const step = (own: string) => `hivemind_claude_settings="$(hivemind claude-settings --merge '${own}')" && `;
+  for (const [flags, own, kept] of [
+    ["--verbose --settings own.json --debug", "own.json", "--verbose --debug"],
+    ["--settings=/Users/me/claude/own.json", "/Users/me/claude/own.json", ""],
+    ["--settings first.json --verbose --settings=second.json", "second.json", "--verbose"],
+  ] as const) {
+    assert.deepEqual(claudeOwnSettings(flags), { flags: kept, own });
+    const block = buildLaunchBlock({ ...input, extraFlags: flags });
+    assert.ok(block.startsWith(`${step(own)}HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS} --model opus ${kept ? `${kept} ` : ""}'`), block.slice(0, 200));
+    assert.equal(block.match(/--settings/g)?.length, 1, "Claude reads only the last --settings: it gets one");
+    // The preview shows the launch's environment after that step, on the command that starts Claude.
+    assert.ok(launchBlockText(buildLaunchCommand({ ...input, extraFlags: flags }), { TOOL_DISABLE_CACHE: "1" })
+      .startsWith(`${step(own)}TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='brain' claude `));
+  }
+  // The profile comes first; an Unmanaged template may pass --settings, a managed profile may not.
+  assert.ok(buildLaunchBlock({ ...input, role: "worker", seniority: "mid", permissionProfile: "unmanaged", extraFlags: "--settings own.json" })
+    .startsWith(`${step("own.json")}HIVEMIND_ROLE='worker' claude ${CLAUDE_SETTINGS} --model opus '`));
+  assert.throws(() => buildLaunchBlock({ ...input, role: "worker", seniority: "mid", permissionProfile: "development", extraFlags: "--settings own.json" }),
+    /CLI flags set permissions themselves \(--settings\)/);
+  // Without one, the flags are as given; after `--` a word is no flag; a --settings with no file is refused.
+  assert.deepEqual(claudeOwnSettings("--verbose  --debug"), { flags: "--verbose  --debug", own: null });
+  assert.deepEqual(claudeOwnSettings("--verbose -- --settings own.json"), { flags: "--verbose -- --settings own.json", own: null });
+  for (const flags of ["--settings", "--settings=", "--settings --verbose", "--settings -- own.json"])
+    assert.throws(() => buildLaunchBlock({ ...input, extraFlags: flags }), /CLI flags: --settings needs a settings file/, flags);
+  // Other CLIs keep theirs.
+  assert.match(buildLaunchBlock({ ...base, software: "gemini", extraFlags: "--settings own.json" }), / --settings own\.json '/);
+  // In a shell: the CLI gets the file to merge, Claude gets one --settings, Hivemind's.
+  const fake = `function hivemind() { printf '%s|' "$@" >&2; printf '%s\\n' ${SETTINGS_FILE}; }\n`;
+  const capture = `function claude() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
+  const block = buildLaunchBlock({ ...input, extraFlags: "--verbose --settings own.json" });
+  for (const [shell, ...args] of process.platform === "darwin" ? [["zsh", "-f"], ["/bin/bash", "-f"]] : [["/bin/bash", "-f"]]) {
+    const result = spawnSync(shell!, args, { input: fake + capture + block, encoding: "utf8", env: childEnv() });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, "claude-settings|--merge|own.json|");
+    assert.deepEqual(JSON.parse(result.stdout), ["--settings", SETTINGS_FILE, "--model", "opus", "--verbose", buildLaunchPrompt(input)], shell);
+  }
+});
+
 test("every Codex launch runs Hivemind's notify after each turn, with this Hivemind's CLI, and no other CLI does", () => {
   const cli = "HIVEMIND_HOME='/Users/me/.hivemind/clients' '/opt/node' '/opt/it'\\''s hive/cli.js'";
   assert.equal(codexNotifyOverride(cli), "-c " + shSingleQuote(`notify=["/bin/sh", "-c", ${JSON.stringify(`${cli} codex-notify "$@"`)}, "hivemind"]`));
@@ -300,7 +342,7 @@ test("every Codex launch runs Hivemind's notify after each turn, with this Hivem
   // Codex runs the program with its JSON as one more argument: the shell hands it to the CLI as one word.
   const [command, flag, script, name] = JSON.parse(CODEX_NOTIFY_VALUE.slice("notify=".length)) as string[];
   const payload = JSON.stringify({ type: "agent-turn-complete", "last-assistant-message": "it's \"done\" $HOME `x`" });
-  const result = spawnSync(command!, [flag!, `function hivemind() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }; ${script}`,
+  const result = spawnSync(command!, [flag!, `hivemind() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }; ${script}`,
     name!, payload], { encoding: "utf8", env: childEnv() });
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), ["codex-notify", payload]);

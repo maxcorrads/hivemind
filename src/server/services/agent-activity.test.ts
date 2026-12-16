@@ -293,3 +293,117 @@ test("#463: POST /api/agent/turn-ended records the finished turn for the caller 
   hive.messages.postMessage(human, { channel: hive.channels.openDm(human, worker.agent.name).id, body: "Still there?" });
   assert.equal(hive.activity.stall(agent(), Date.now() + ACTIVITY_TURN_END_STALL_MS + 1_000)?.turnEnded, true);
 });
+
+test("#463: reads of a stall before any sweep name it the same, and the sweep keeps that start while still publishing it", () => {
+  const f = fixture();
+  f.activity.action(f.agent.id, START);
+  f.activity.turnEnded(f.agent.id, START + 1_000);
+  f.queue(1, START + 2_000);
+  const at = START + 2_000 + ACTIVITY_TURN_END_STALL_MS;
+  f.heartbeat(at + 2_000);
+  // Needs you reads the stall on every view, notice and long poll; none of them moves the projection.
+  const reads = [at, at + 1, at + 1_000, at + 2_000].map(time => f.activity.stall(f.agent, time));
+  assert.deepEqual(reads.map(read => [read?.since, read?.turnEnded]), [[at, true], [at, true], [at, true], [at, true]]);
+  const published = f.published.length;
+  f.activity.sweep(at + 2_000);
+  assert.equal(f.published.length, published + 1, "the stall is still the sweep's to publish");
+  assert.equal(f.activity.forAgent(f.agent, 1, at + 2_000).since, at, "it starts when it was first seen");
+  assert.equal(f.activity.stall(f.agent, at + 3_000)?.since, at);
+  // Once it is over, the next stall is another one, with its own start.
+  f.activity.action(f.agent.id, at + 4_000);
+  const next = at + 4_000 + ACTIVITY_STALL_MS;
+  f.heartbeat(next + 1);
+  assert.equal(f.activity.stall(f.agent, next)?.since, next);
+  assert.equal(f.activity.stall(f.agent, next + 1)?.since, next);
+  // A read that sees no stall forgets the start it saw: the agent went quiet past presence, then came back.
+  const g = fixture();
+  g.queue(1, START);
+  g.heartbeat(START + ACTIVITY_STALL_MS);
+  assert.equal(g.activity.stall(g.agent, START + ACTIVITY_STALL_MS)?.since, START + ACTIVITY_STALL_MS);
+  assert.equal(g.activity.stall(g.agent, START + ACTIVITY_STALL_MS + ACTIVITY_ACTION_GRACE_MS + 1), null, "offline");
+  const back = START + ACTIVITY_STALL_MS + ACTIVITY_ACTION_GRACE_MS + 2;
+  g.heartbeat(back);
+  assert.equal(g.activity.stall(g.agent, back)?.since, back);
+});
+
+test("#463: a turn that ends after the fallback already stalled the agent is taken for a finished turn only a minute later", () => {
+  const f = fixture();
+  f.activity.action(f.agent.id, START);
+  f.queue(1, START + 1_000);
+  // Its mail has waited six minutes: stalled by today's detection, which Needs you lists after its threshold.
+  const ended = START + 1_000 + ACTIVITY_STALL_MS + 60_000;
+  f.heartbeat(ended);
+  assert.equal(f.activity.stall(f.agent, ended)?.turnEnded, false);
+  f.activity.turnEnded(f.agent.id, ended);
+  assert.equal(f.activity.stall(f.agent, ended)?.turnEnded, false, "the turn ended just now");
+  f.heartbeat(ended + ACTIVITY_TURN_END_STALL_MS - 1);
+  assert.equal(f.activity.stall(f.agent, ended + ACTIVITY_TURN_END_STALL_MS - 1)?.turnEnded, false);
+  f.heartbeat(ended + ACTIVITY_TURN_END_STALL_MS);
+  const stall = f.activity.stall(f.agent, ended + ACTIVITY_TURN_END_STALL_MS);
+  assert.deepEqual([stall?.turnEnded, stall?.since], [true, ended], "the same stall, now a finished turn's");
+});
+
+test("#463: a join that replaces the session starts its evidence afresh, and any join takes back a finished turn", () => {
+  // The new session took over while the old one's wait was in flight: the old wait's end, early or late, is not its own.
+  for (const late of [false, true]) {
+    const f = fixture();
+    const old = f.activity.waitStarted(f.agent.id, "session-1", START);
+    if (!late) f.activity.waitEnded(f.agent.id, old, "superseded", START + 1_000);
+    f.activity.joined(f.agent.id, true, START + 1_000);
+    if (late) f.activity.waitEnded(f.agent.id, old, "superseded", START + 1_001);
+    assert.equal(f.activity.forAgent(f.agent, 0, START + 1_001).state, "offline", `${late ? "late" : "early"} end: not superseded`);
+    // Its own finished turn counts: mail stalls it a minute later.
+    f.activity.turnEnded(f.agent.id, START + 2_000);
+    f.queue(1, START + 3_000);
+    f.heartbeat(START + 3_000 + ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(f.activity.stall(f.agent, START + 3_000 + ACTIVITY_TURN_END_STALL_MS)?.turnEnded, true);
+  }
+  // The old session's turn had ended, with no wait: that turn is not the new session's, nor the same session's joined again.
+  for (const replaced of [true, false]) {
+    const g = fixture();
+    g.activity.action(g.agent.id, START);
+    g.activity.turnEnded(g.agent.id, START + 1_000);
+    g.activity.joined(g.agent.id, replaced, START + 2_000);
+    g.queue(1, START + 3_000);
+    g.heartbeat(START + 3_000 + ACTIVITY_TURN_END_STALL_MS);
+    assert.equal(g.activity.stall(g.agent, START + 3_000 + ACTIVITY_TURN_END_STALL_MS), null, "no finished turn since the join");
+    assert.equal(g.activity.forAgent(g.agent, 1, START + 3_000 + ACTIVITY_TURN_END_STALL_MS).state, "working",
+      "the action before the join still counts; the join itself is no action");
+    g.heartbeat(START + 3_000 + ACTIVITY_STALL_MS);
+    assert.equal(g.activity.stall(g.agent, START + 3_000 + ACTIVITY_STALL_MS)?.turnEnded, false, "today's detection stays");
+  }
+  // A join with the same key leaves a superseded inbox as it was: only a wait or an action from the session clears it.
+  const h = fixture();
+  h.activity.sessionSuperseded(h.agent.id, START);
+  h.activity.joined(h.agent.id, false, START + 1);
+  assert.equal(h.activity.forAgent(h.agent, 0, START + 1).state, "superseded");
+});
+
+test("#463 integration: a resume by name takes over the activity of the session its wait superseded", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-agent-takeover-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  t.after(() => { hive.delivery.cancelWaits(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const app = createApp(hive);
+  const human = hive.identity.getAgent("human");
+  const project = hive.projects.listProjects()[0] ?? hive.projects.createProject(human, { name: "Acme", slug: "acme" });
+  const first = hive.identity.join({ role: "worker", seniority: "mid", project: project.slug });
+  const worker = first.agent;
+  const post = (route: string, body: unknown, token?: string) => app.request(`/api/agent${route}`, { method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const agent = () => hive.identity.getAgent(worker.id);
+  // The old session waits; a new process resumes the agent by name, which supersedes that wait.
+  const waiting = hive.delivery.wait(worker, 60_000, undefined, { sessionId: hive.delivery.openInboxSession(worker, randomUUID()) });
+  const resumed = await post("/join", { role: "worker", seniority: "mid", project: project.slug, resume: worker.name });
+  assert.equal(resumed.status, 200);
+  const { token } = await resumed.json() as { token: string };
+  assert.notEqual(token, first.token);
+  await assert.rejects(waiting, /superseded/);
+  assert.notEqual(hive.activity.forAgent(agent()).state, "superseded", "the new session took over");
+  // Its CLI's finished turn counts: mail makes it stalled a minute later, which Needs you lists at once.
+  assert.equal((await post("/turn-ended", {}, token)).status, 200);
+  hive.messages.postMessage(human, { channel: hive.channels.openDm(human, worker.name).id, body: "Still there?" });
+  assert.equal(hive.activity.stall(agent(), Date.now() + ACTIVITY_TURN_END_STALL_MS + 1_000)?.turnEnded, true);
+  // Joined again with that key: the finished turn is taken back, as by any other request.
+  assert.equal((await post("/join", { role: "worker", seniority: "mid", project: project.slug }, token)).status, 200);
+  assert.equal(hive.activity.stall(agent(), Date.now() + ACTIVITY_TURN_END_STALL_MS + 1_000), null);
+});

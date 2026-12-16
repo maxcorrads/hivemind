@@ -164,18 +164,25 @@ without Hivemind. Cursor keeps [its own stop hook](#cursor).
 ### Claude Code: the Stop hook
 
 Before Claude starts, the session's shell runs this Hivemind's CLI (the remote runtime's on a host):
-`hivemind claude-settings [profile]` writes a settings file and prints its path, and Claude starts with
-`--settings <that file>`, only when the file was written. The file holds:
+`hivemind claude-settings [profile] [--merge <file>]` writes a settings file and prints its path, and Claude starts
+with `--settings <that file>`, only when the file was written. The file holds:
 
 - `hooks.Stop`: one command hook, `<node> <hivemind cli> claude-stop-hook`, by absolute paths (the CLI as it runs:
   compiled, or a checkout's source through `tsx`), with `"timeout": 30`;
 - the [permission profile](worker-templates.md#permissions)'s `permissions`, when the launch has one;
 - the [status-line tap](accounts.md#claude-status-line-tap)'s settings, when Hivemind Server.app set
-  `HIVEMIND_CLAUDE_SETTINGS` for the session. A Stop hook of the tap's comes before Hivemind's.
+  `HIVEMIND_CLAUDE_SETTINGS` for the session. A Stop hook of the tap's comes before Hivemind's;
+- the settings file the launch's own CLI flags pass to `--settings` (the Launch sheet's, or an Unmanaged template's:
+  a managed [permission profile](worker-templates.md#permissions) refuses the flag), since Claude reads only the last
+  `--settings` it is given. The launch command takes `--settings <file>` (or `--settings=<file>`, the last one when
+  given more than once, never after `--`) out of the flags and passes it to `claude-settings --merge`, which reads it
+  from the folder the launch runs in, as Claude would: its keys win over the tap's, and the hooks of both run, each
+  event's in that order, Hivemind's Stop hook last. A file that cannot be read (missing, not a JSON object) fails the
+  launch, so Claude never starts without it; a `--settings` with no file is refused when the command is built.
 
 The files are kept in `<HIVEMIND_HOME>/clients/claude-settings` (folder 0700, files 0600), named by their content:
-`<profile>-<hash>.json`, or `launch-<hash>.json` without a profile. Your own settings files are never read or written;
-Claude merges this file with them, and your own Stop hooks run as well.
+`<profile>-<hash>.json`, or `launch-<hash>.json` without a profile. Your own settings files are never written, and
+only the one your CLI flags name is read; Claude merges this file with the others, and your own Stop hooks run as well.
 
 When Claude ends a turn, the hook asks the session's MCP process, and answers:
 
@@ -187,16 +194,17 @@ When Claude ends a turn, the hook asks the session's MCP process, and answers:
   in flight, and after a `wait` that failed for good (the inbox session was superseded, the identity is gone or the
   protocol changed: the standing orders say to stop).
 - **It cannot loop.** Claude sets `stop_hook_active` while a turn goes on because a Stop hook blocked it. A stop with
-  `stop_hook_active` and no mail read since this MCP process last blocked one ends the turn: an agent that was told
-  to stop ends its turn a second time and stops, and so does one whose `wait` keeps failing. Mail read since the block
-  is new work, so a stop after it is blocked again, however long the agent has been running; a new prompt starts
-  afresh.
+  `stop_hook_active` and no new mail read since this MCP process last blocked one ends the turn: an agent that was told
+  to stop ends its turn a second time and stops, and so does one whose `wait` keeps failing. New mail read since the
+  block is new work, so a stop after it is blocked again, however long the agent has been running; a new prompt starts
+  afresh. Mail is new when its delivery is not the one the last `wait` returned: a batch that `wait` returns again
+  because it was not acknowledged (same `delivery.id`) is the same mail, so an agent that keeps ending its turn without
+  `ack_delivery` is blocked once, not on every replay. A `join` with the session key the process already holds leaves
+  a block standing; only a new session key starts afresh.
 - **A turn that ends that way is reported.** When the hook lets a joined agent stop with no `wait` in flight, the MCP
   process tells the server (`POST /api/agent/turn-ended`, below), as Codex's notify does.
 
-What remains: a template whose CLI flags pass a `--settings` of their own (only an Unmanaged one may) replaces
-Hivemind's file, since Claude reads only the last `--settings`, and its sessions get neither the hook nor the tap;
-`--bare`, `--safe-mode`, `disableAllHooks` and `allowManagedHooksOnly` turn Claude's hooks off.
+What remains: `--bare`, `--safe-mode`, `disableAllHooks` and `allowManagedHooksOnly` turn Claude's hooks off.
 
 ### Codex turn ends
 
@@ -211,14 +219,20 @@ Hivemind's CLI (the remote runtime's on a host). `hivemind codex-notify`:
 
 1. **Runs your own `notify` first**, since the override replaces it for the session: the top-level `notify` array of
    `$CODEX_HOME/config.toml` (or `~/.codex/config.toml`), read each time, started with the same JSON argument and not
-   waited for. A `notify` set in a profile (`-p`) is not read. A program that cannot start is ignored.
+   waited for. Its first string is the program, which may not be empty; its arguments may be. Other top-level keys on
+   the way, dotted ones included (`features.shell_tool = true`), are skipped. A `notify` set in a profile (`-p`) is not
+   read. A program that cannot start is ignored.
 2. **Tells the session's MCP process the turn ended**, which tells the server unless a `wait` is in flight there.
 
 The server keeps the time (`POST /api/agent/turn-ended`: Bearer token, an empty JSON body, `{ok: true}`; neither an
 action nor a wait, so the agent is not shown working). While the agent's last activity that the server saw is that
-finished turn (no `wait` and no other request since), mail that waits for it makes it stalled one minute after the turn
-ended or the mail came, whichever is later, instead of five minutes after; Needs you then lists it at once, without the
-threshold you chose ([Needs you](needs-you.md#the-thresholds)). Anything the agent does afterwards takes that back.
+finished turn (no `wait` and no other request since, `join` included), mail that waits for it makes it stalled one
+minute after the turn ended or the mail came, whichever is later, instead of five minutes after; Needs you then lists
+it at once, without the threshold you chose ([Needs you](needs-you.md#the-thresholds)). An agent the five minutes
+already made stalled whose turn then ends is listed that way once that minute has passed too. Anything the agent does
+afterwards takes that back. A `join` that gives the agent another session key (a resume by name, a claim) starts its
+evidence afresh: the old session's finished turn, and its `wait` that the new session superseded, are not the new
+session's.
 Without the report (a Codex home whose `[mcp_servers.hivemind]` does not forward `HIVEMIND_TMUX_SESSION`, a server
 restart in between), today's detection stays: stalled five minutes after the mail or the agent's last request.
 

@@ -60,7 +60,7 @@ function help() {
   hivemind claude-stop-hook
   hivemind codex-notify JSON
   hivemind conversations < agents.json
-  hivemind claude-settings [read-only|development|full]
+  hivemind claude-settings [read-only|development|full] [--merge FILE]
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -174,9 +174,11 @@ export async function runCli(argv: string[]): Promise<void> {
 
   if (cmd === "claude-settings") {
     // Every Claude launch (docs/agent-connection.md#claude-code-the-stop-hook): its command runs this before Claude
-    // starts, with the launch's permission profile if any, and passes the printed file to `--settings`.
-    const { writeClaudeLaunchSettings } = await import("./client/claude-settings.ts");
-    console.log(writeClaudeLaunchSettings(argv[1]));
+    // starts, with the launch's permission profile and its CLI flags' own `--settings` file if any, and passes the
+    // printed file to `--settings`.
+    const { claudeSettingsArgs, writeClaudeLaunchSettings } = await import("./client/claude-settings.ts");
+    const { profile, merge } = claudeSettingsArgs(argv.slice(1));
+    console.log(writeClaudeLaunchSettings(profile, process.env, undefined, undefined, merge));
     return;
   }
 

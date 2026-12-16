@@ -5,7 +5,7 @@
 /** `command` without a Claude launch's settings step and flag, and without a Codex launch's `notify`. */
 export function withoutListeningHooks(command: string): string {
   return command
-    .replace(/hivemind_claude_settings="\$\([^\n]*? claude-settings(?: [a-z-]+)?\)" && /g, "")
+    .replace(/hivemind_claude_settings="\$\([^\n]*? claude-settings(?: [a-z-]+)?(?: --merge '[^'\n]*')?\)" && /g, "")
     .replace(/ --settings "\$hivemind_claude_settings"/g, "")
     .replace(/ -c 'notify=\[.*?, "hivemind"\]'/g, "");
 }

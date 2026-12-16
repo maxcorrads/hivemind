@@ -5,7 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { cursorIdleSocketPath } from "./cursor-idle.ts";
 import {
-  CLAUDE_STOP_REASON, CODEX_NOTIFY_CHAINED, claudeStopDecision, claudeStopHookOutput, codexNotify, codexOwnNotify,
+  CLAUDE_STOP_REASON, CODEX_NOTIFY_CHAINED, claudeStopDecision, claudeStopHookOutput, codexNotify, codexOwnNotify, Listening,
   sessionHookSocketPath, type ListeningState, type SessionHookRequest,
 } from "./session-hooks.ts";
 
@@ -23,6 +23,42 @@ test("a joined agent with no wait in flight is told to wait, once per stretch wi
   assert.deepEqual(claudeStopDecision(true, { ...joined, blocked: false }), { block: true, turnEnded: false });
   // A new prompt (no stop_hook_active) is a new stretch.
   assert.deepEqual(claudeStopDecision(false, { ...joined, blocked: true }), { block: true, turnEnded: false });
+});
+
+test("only new mail rearms the hook: a redelivery of the same unacknowledged batch, or the same session joined again, does not", () => {
+  const block = { block: true, turnEnded: false };
+  const end = { block: false, turnEnded: true };
+  const listening = new Listening();
+  listening.joined(true);
+  listening.mailRead("delivery-1");
+  assert.deepEqual(listening.stop(true, false), block, "a joined agent with no wait in flight is sent back to wait");
+  // It calls wait without acknowledging: the same batch comes back with the same delivery, again and again.
+  for (let replay = 0; replay < 3; replay += 1) {
+    listening.mailRead("delivery-1");
+    assert.deepEqual(listening.stop(true, true), end, `replay ${replay}: the same mail is no new work, so the turn ends`);
+  }
+  // Joined again with the same session key (a repeated join): the block stands.
+  listening.joined(false);
+  assert.deepEqual(listening.stop(true, true), end);
+  // New mail is new work: ending the turn after it is blocked once more, then allowed.
+  listening.mailRead("delivery-2");
+  assert.deepEqual(listening.stop(true, true), block);
+  listening.mailRead("delivery-2");
+  assert.deepEqual(listening.stop(true, true), end);
+  // A new session key starts afresh, even for a delivery the old session was given (a takeover offers it again).
+  listening.joined(true);
+  assert.deepEqual(listening.stop(true, true), block);
+  listening.mailRead("delivery-2");
+  assert.deepEqual(listening.stop(true, true), end, "the first mail of the new session rearms nothing it was not blocked for");
+  // A wait in flight, or one that failed for good, lets the turn end; mail read clears the failure.
+  listening.waits += 1;
+  assert.deepEqual(listening.stop(true, false), allow);
+  listening.waits -= 1;
+  listening.waitFailed();
+  assert.deepEqual(listening.stop(true, false), allow);
+  listening.mailRead("delivery-3");
+  assert.deepEqual(listening.stop(true, false), block);
+  assert.deepEqual(listening.stop(false, false), allow, "never before join");
 });
 
 test("the turn ends as usual before join, while a wait is in flight, and after a wait that failed for good", () => {
@@ -71,8 +107,14 @@ test("a Codex config's own notify is read as TOML: the top-level array of string
     `approval_policy = "never"`, `tools = { web_search = true, "a]b" = 1 }`, `limits = [[1, 2], [3]]`, `big = 1_000`,
     `text = """`, `notify = ["fake"]`, `"""`, `when = 1979-05-27T07:32:00Z`, `"quoted key" = 'x' # trailing`,
     `notify = ["/usr/local/bin/notifier", "--from", "codex"]`, ``].join("\n")), ["/usr/local/bin/notifier", "--from", "codex"]);
+  // Dotted keys, of any kind of part and with spaces around the dots, are other keys on the way.
+  assert.deepEqual(codexOwnNotify([`features.shell_tool = true`, `"tools" . 'web_search'.enabled = false`,
+    `sandbox_workspace_write.network_access=true`, `notify.x = 1`, `notify = ["/opt/notifier"]`, ``].join("\n")), ["/opt/notifier"]);
+  // An argument may be empty; the program may not.
+  assert.deepEqual(codexOwnNotify(`notify = ["/opt/notifier", "", "--quiet"]\n`), ["/opt/notifier", "", "--quiet"]);
   for (const text of ["", `model = "gpt-6"\n`, `[profiles.fast]\nnotify = ["in a table"]\n`, `notify = []\n`, `notify = "one string"\n`,
-    `notify = ["ok", 1]\n`, `notify = [""]\n`, `notify = ["unterminated]\n`, `notify = ["a"\n`, `= ["x"]\n`])
+    `notify = ["ok", 1]\n`, `notify = [""]\n`, `notify = ["", "turn-ended"]\n`, `notify = ["unterminated]\n`, `notify = ["a"\n`, `= ["x"]\n`,
+    `features. = true\nnotify = ["x"]\n`, `"""multi""" = 1\nnotify = ["x"]\n`])
     assert.equal(codexOwnNotify(text), null, JSON.stringify(text));
 });
 
