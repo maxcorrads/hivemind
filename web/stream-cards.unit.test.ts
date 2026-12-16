@@ -10,7 +10,9 @@ const block = (reason?: string): StoredTaskEnvelope => ({ taskId: "t1", channelI
   action: { type: "block", needed: "git push was refused by the sandbox", ...(reason ? { reason } : {}) } } as StoredTaskEnvelope);
 
 test("a block's headline says what it needs, and why when the worker said", () => {
-  assert.equal(taskEventLabel(block("permission")), "Blocked");
+  // The card's label names the reason too (#427), as the statistics count it.
+  assert.equal(taskEventLabel(block("permission")), "Blocked · Permissions");
+  assert.equal(taskEventLabel(block()), "Blocked");
   assert.equal(taskEventHeadline(block("permission")), "Needs (permission): git push was refused by the sandbox");
   assert.equal(taskEventHeadline(block("authorization")), "Needs (human authorization): git push was refused by the sandbox");
   assert.equal(taskEventHeadline(block()), "Needs: git push was refused by the sandbox");

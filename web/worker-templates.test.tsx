@@ -36,7 +36,8 @@ test("the command preview uses the launch builder and reports what it refuses", 
 
 test("the command preview runs the pinned account's command with Software's flags", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
-  const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const };
+  // Unmanaged keeps the status-line tap's own flag; a profile's settings file carries the tap instead (below).
+  const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const, permissionProfile: "unmanaged" as const };
   const plain = templateCommandPreview(spec, project);
   const pinned = templateCommandPreview(spec, project, { driver: "claude", command: "claude-work" });
   assert.ok(plain.ok && pinned.ok);
@@ -304,14 +305,15 @@ test("a template pinned to an account that names its command previews that comma
   await until(() => accountSelect() !== null);
   assert.deepEqual(Array.from(accountSelect()!.options).map(option => option.textContent),
     ["Follow the Sequential policy", "Claude work (claude-work)", "Claude plain"]);
-  assert.match(preview(), /HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS/);
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings"/);
   assert.ok(f.host.textContent!.includes(note), "the policy picks at launch");
 
   await act(async () => {
     accountSelect()!.value = wrapped.id;
     accountSelect()!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
-  assert.match(preview(), /HIVEMIND_ROLE='worker' claude-work \$\{HIVEMIND_CLAUDE_SETTINGS/, "Software stays claude: the tap flag is still there");
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude-work --settings "\$hivemind_claude_settings"/,
+    "Software stays claude: its profile's settings file, which carries the tap, is still there");
   assert.equal(f.host.textContent!.includes(note), false, "a pin leaves nothing to choose");
   await f.type("Name", "Claude pinned");
   await f.type("Slug", "claude-pinned");

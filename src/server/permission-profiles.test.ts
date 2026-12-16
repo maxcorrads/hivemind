@@ -10,7 +10,7 @@ import { HiveError, type Agent } from "../shared/types.ts";
 import { RELAUNCH_STARTUP_MS } from "./launcher-queue.ts";
 import type { CliConversation } from "../shared/cli-conversations.ts";
 import type { PermissionProfile, TemplatePermissionProfile } from "../shared/permission-profiles.ts";
-import type { TaskEnvelope } from "../shared/tasks.ts";
+import { BLOCK_REASON_LABELS, type TaskEnvelope } from "../shared/tasks.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { cliHome, type ConversationFinder } from "./services/worker-orchestration.ts";
 import { listRows } from "./test-fixtures.ts";
@@ -147,7 +147,7 @@ test("a block records its reason in the task event, the thread and the roster st
   assert.equal(f.hive.tasks.workStatus()[worker.id]!.task!.blockReason, undefined);
 
   const blocked = f.event(worker, taskId, { type: "block", needed: "git push was refused by the sandbox", reason: "permission" });
-  assert.match(blocked.message.body, /Decision\/input needed: git push was refused by the sandbox\nBlock reason: permission$/);
+  assert.match(blocked.message.body, /Decision\/input needed: git push was refused by the sandbox\nBlock reason: Permissions$/);
   assert.equal(f.hive.tasks.pendingBlockReason(taskId), "permission");
   assert.deepEqual(f.hive.tasks.workStatus()[worker.id]!.task, { id: taskId, channelId: blocked.task.channelId, state: "blocked",
     objective: "Build a settings view", needed: "git push was refused by the sandbox", blockReason: "permission" });
@@ -156,9 +156,9 @@ test("a block records its reason in the task event, the thread and the roster st
   assert.deepEqual(envelopes.filter(envelope => envelope.action.type === "block").map(envelope => envelope.action),
     [{ type: "block", needed: "Which API version?" }, { type: "block", needed: "git push was refused by the sandbox", reason: "permission" }]);
 
-  for (const reason of ["authorization", "environment", "decision", "other"]) {
+  for (const reason of ["authorization", "environment", "decision", "other"] as const) {
     const next = f.event(worker, taskId, { type: "block", needed: "Something else", reason });
-    assert.match(next.message.body, new RegExp(`Block reason: ${reason.replace("_", " ")}$`));
+    assert.ok(next.message.body.endsWith(`\nBlock reason: ${BLOCK_REASON_LABELS[reason]}`), next.message.body);
     assert.equal(f.hive.tasks.pendingBlockReason(taskId), reason);
   }
   assert.throws(() => f.event(worker, taskId, { type: "block", needed: "x", reason: "bored" }), status(400));
@@ -332,7 +332,7 @@ test("a queued relaunch never overrides a pause, a revision or a newer block: it
   // The worker blocks again, for another reason, before its session closes.
   const reblocked = f.blocked("codex");
   const third = await f.relaunch(reblocked.worker, "development");
-  f.event(reblocked.worker, reblocked.taskId, { type: "block", needed: "Which API version?", reason: "human_authorization" });
+  f.event(reblocked.worker, reblocked.taskId, { type: "block", needed: "Which API version?", reason: "authorization" });
   f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
   failedWith(third.request.id);
   // Retrying a relaunch that no longer applies settles it rather than closing anything.

@@ -433,8 +433,12 @@ test("agent_account_command upgrades a hive with accounts: each keeps its paths 
   assert.deepEqual(after.agent_accounts!.map(row => (row as { command: string }).command), ["", "", "claude-work"]);
   const { agent_accounts: _accounts, ...rest } = after, { agent_accounts: _before, ...restBefore } = before;
   // The human row is seeded and the launcher key and escrow rows may appear at first open; nothing else changes.
+  // Later migrations may add columns of their own (permission_profiles: projects.max_permission_profile): compare those that were there.
   for (const table of ["agent_account_policies", "agent_account_usage", "projects", "worker_templates"]) {
-    assert.deepEqual(rest[table], restBefore[table], table);
+    const columns = Object.keys((restBefore[table]?.[0] ?? {}) as object);
+    const kept = (rows: unknown[] | undefined) => rows?.map(row => Object.fromEntries(columns.map(column => [column, (row as Record<string, unknown>)[column]])));
+    assert.deepEqual(kept(rest[table]), kept(restBefore[table]), table);
+    assert.equal(rest[table]?.length, restBefore[table]?.length, table);
   }
 });
 

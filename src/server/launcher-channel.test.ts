@@ -16,9 +16,10 @@ import { CLAUDE_SETTINGS_FLAG, type LaunchContext } from "../shared/launch-promp
 import { packageVersion } from "../shared/package-root.ts";
 
 const SECRET = Buffer.alloc(32, 0x61);
+// Unmanaged: these launches are checked word for word, without a profile's flags (permission-profiles.test.ts has those).
 const spec = (cap = 2): WorkerTemplateSpec => ({ label: "Worker", description: "Task work", software: "codex2",
   model: "gpt-6-sol", effort: "high", extraFlags: "", environment: { TASK_ENV: "safe" }, secretNames: [],
-  seniority: "mid", focus: "tasks", maxConcurrent: cap, enabled: true });
+  seniority: "mid", focus: "tasks", maxConcurrent: cap, enabled: true, permissionProfile: "unmanaged" });
 
 function fixture(t: TestContext, cap = 2) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-launcher-channel-"));

@@ -313,9 +313,9 @@ permission notes of `worker_templates` and `fetch_file` were added.
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | 2026-12-15 | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 135 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 135 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 907 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 275 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 275 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 17 047 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.
 
