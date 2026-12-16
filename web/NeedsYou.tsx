@@ -6,6 +6,7 @@ import {
 import type { Agent, Message, Project } from "../src/shared/types.ts";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
 import { api } from "./api.ts";
+import { JobList, retryJobMarks, useJobsSeen } from "./JobStatus.tsx";
 import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard } from "./QuestionCard.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
@@ -33,7 +34,7 @@ type Props = {
 
 /** Groups that have something to show, the sidebar's project first; quiet projects are only named. */
 export function needsYouGroups(view: NeedsYouView, current: string): { shown: NeedsYouProject[]; quiet: NeedsYouProject[] } {
-  const busy = (group: NeedsYouProject) => group.items.length > 0 || group.moreQuestions > 0 ||
+  const busy = (group: NeedsYouProject) => group.items.length > 0 || group.moreQuestions > 0 || group.jobs.length > 0 ||
     group.running.tasks + group.running.paused + group.running.workers > 0;
   const ordered = [...view.projects].sort((a, b) => Number(b.project.slug === current) - Number(a.project.slug === current) ||
     Number(b.items.length + b.moreQuestions > 0) - Number(a.items.length + a.moreQuestions > 0));
@@ -65,6 +66,8 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
       const next = await api.needsYou();
       if (ticket !== generation.current) return;
       setView(next); setError(null);
+      // The server answers again: seen markers that failed to reach it go now.
+      retryJobMarks();
     } catch (failure) {
       if (ticket === generation.current) setError(String((failure as Error).message || failure));
     } finally { if (ticket === generation.current) setLoading(false); }
@@ -76,6 +79,8 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
   useEffect(() => () => { generation.current++; }, []);
 
   const groups = view ? needsYouGroups(view, current) : { shown: [], quiet: [] };
+  // Every open job this view shows is opened: its changes since Human last looked stay marked while the view shows.
+  const baselines = useJobsSeen(groups.shown.flatMap(group => group.jobs), view !== null);
   return <>
     <header className="desk-h needs-you-head">
       <div>
@@ -96,7 +101,9 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
           <h2>{group.project.name}</h2>
           <p>{runningLine(group)}</p>
         </header>
-        {group.running.checkpoint && <Checkpoint checkpoint={group.running.checkpoint} onOpenThread={onOpenThread} />}
+        {group.jobs.length > 0 && <JobList jobs={group.jobs} baselines={baselines} showBrain onOpenThread={onOpenThread} />}
+        {group.running.checkpoint && !inJob(group, group.running.checkpoint.taskId) &&
+          <Checkpoint checkpoint={group.running.checkpoint} onOpenThread={onOpenThread} />}
         {group.items.length === 0 && group.moreQuestions === 0 && <p className="empty needs-you-none">Nothing waits for you here.</p>}
         {group.items.map(item => <ItemCard key={item.id} item={item} agents={agents} projects={projects} onOpenThread={onOpenThread}
           onMessageBrain={onMessageBrain} onResume={onResume} onOpenAgent={onOpenAgent} />)}
@@ -108,6 +115,11 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
   </>;
+}
+
+/** Whether a task is one of the open jobs' the group lists, with its own next action there. */
+function inJob(group: NeedsYouProject, taskId: string): boolean {
+  return group.jobs.some(job => job.tasks.some(task => task.id === taskId));
 }
 
 /** The project's newest checkpoint, with the worker that saved it; one saved before a revision or reassignment says so. */

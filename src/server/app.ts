@@ -172,6 +172,12 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/tasks/:id', c => c.json({ item: hive.taskViews.get(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/jobs', c => c.json({ jobs: hive.jobs.list(hive.identity.getAgent('human'),
     c.req.query('project') ? projectRef(c.req.query('project')!).id : undefined) }));
+  // Each open job's status (docs/needs-you.md#jobs): one brain's for its DM, and Human's seen marker per job.
+  ui.get('/jobs/status', c => c.json({ jobs: hive.jobStatus.view(hive.identity.getAgent('human'), c.req.query('brain') || undefined) }));
+  ui.post('/jobs/seen', async c => {
+    hive.needsYou.markJobsSeen(hive.identity.getAgent('human'), await requestJson(c.req.raw));
+    return c.json({ ok: true });
+  });
   ui.post('/jobs/:id/close', async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ job: hive.jobs.close(hive.identity.getAgent('human'), c.req.param('id'), body.expectedRevision) });

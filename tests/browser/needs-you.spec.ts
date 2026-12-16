@@ -1,9 +1,10 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixtures.ts";
 
+import type { JobStatus } from "../../src/shared/job-status.ts";
 import type { NeedsYouView } from "../../src/shared/needs-you.ts";
 import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
-import type { Snapshot } from "../../web/api.ts";
+import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
 // Needs you (#423): what waits for Human, per project, in a real browser: the sidebar's live count, each item's
 // action, and the accessibility of the view.
@@ -23,12 +24,29 @@ const question: Message = { id: "q1", seq: 2, channelId: room.id, threadId: null
     { question: "Ship the release today?", header: "Release", multiSelect: false, options: [
       { label: "Ship", description: "Tag and publish now" }, { label: "Hold", description: "Wait for the fix" }] }] } };
 
+// An open job (#462): Atlas's, one task accepted, Forge's in review and Quill's new since Human last looked.
+const job: JobStatus = { id: "job-1", projectId: hive.id, title: "Release 2.0", state: "active", createdAt: now - 3_600_000,
+  brain: { id: atlas.id, name: atlas.name }, counts: { accepted: 1, cancelled: 0, total: 3 }, seq: 40, seenSeq: 30,
+  finished: [{ seq: 12, outcome: "accepted" }], tasks: [
+    { id: "t2", channelId: room.id, objective: "Write the changelog", worker: { id: forge.id, name: forge.name }, phase: "review",
+      since: now - 20 * 60_000, note: "The changelog covers every merged change", seq: 25,
+      checkpoint: { nextAction: "Wait for the review", lastStep: "Listed the merged changes", savedAt: now - 30 * 60_000,
+        worker: { id: forge.id, name: forge.name }, objective: "Write the changelog", freshness: "current" } },
+    { id: "t3", channelId: room.id, objective: "Tag the release", worker: { id: idle.id, name: idle.name }, phase: "launching",
+      since: now - 2 * 60_000, note: null, checkpoint: null, seq: 40 }] };
+const dm: Channel = { id: "dm-atlas", name: "atlas", type: "dm", topic: null, createdBy: "human", createdAt: 1,
+  memberIds: ["human", "atlas"], projectId: hive.id, project: hive.slug };
+/** A message of Atlas in its DM with Human. */
+const said = (seq: number, body: string): Message => ({ id: `dm-${seq}`, seq, channelId: dm.id, threadId: null, authorId: atlas.id,
+  authorName: atlas.name, authorRole: atlas.role, body, kind: "chat", control: null, mentions: [], recipientIds: ["human"],
+  createdAt: now - (100 - seq) * 60_000 });
+
 const view = (revision: string, withQuestion = true): NeedsYouView => ({
   count: withQuestion ? 5 : 4, revision, at: now, sessionsKnown: true,
   settings: { disconnectedAfterMs: 6 * 3_600_000, stalledAfterMs: 10 * 60_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
-  projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0,
+  projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0, jobs: [job],
     running: { tasks: 1, paused: 0, brains: 1, workers: 1, checkpoint: { taskId: "t1", channelId: room.id, workerName: "Forge",
       objective: "Ship the settings page", nextAction: "Wire the form", savedAt: now - 300_000, stale: true } },
     items: [
@@ -45,12 +63,13 @@ const view = (revision: string, withQuestion = true): NeedsYouView => ({
 const json = (route: Route, body: unknown, status = 200) =>
   route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-async function install(page: Page) {
+async function install(page: Page, dmMessages: Message[] = []) {
   const reads = { readInstance: "needs-you-fixture", readRevision: 0, readSeq: 2, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
-  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge, idle], channels: [room], queued: {},
+  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge, idle], channels: [room, dm], queued: {},
     needsYou: { count: 5, revision: "r.1" } };
-  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[] } = { current: view("r.1"), sockets: [], settings: [] };
+  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[]; seen: unknown[] } =
+    { current: view("r.1"), sockets: [], settings: [], seen: [] };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
@@ -61,6 +80,16 @@ async function install(page: Page) {
     state.settings.push(route.request().postDataJSON());
     return json(route, { settings: route.request().postDataJSON() });
   });
+  await page.route("**/api/ui/jobs/status?brain=atlas", route => json(route, { jobs: [job] }));
+  await page.route("**/api/ui/jobs/seen", route => {
+    state.seen.push(route.request().postDataJSON());
+    return json(route, { ok: true });
+  });
+  await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
+  await page.route("**/api/ui/channels/*/messages*", route => json(route, {
+    ...(route.request().url().includes("/channels/dm-atlas/") ? { channel: dm, messages: dmMessages } : { channel: room, messages: [] }),
+    threadId: null,
+    hasOlder: false, hasNewer: false, threads: [], replyCounts: {}, snapshotSeq: 0, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload));
   await page.route("**/api/ui/questions/*/answer", route => json(route, { message: { ...question,
     questionSet: { ...question.questionSet!, status: "answered", answers: [{ selected: ["Hold"] }], answeredAt: Date.now(), answerMessageId: "a1" } },
   answer: { ...question, id: "a1", seq: 3 } }));
@@ -99,6 +128,13 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(stalled).toContainText("Session hm-alpha-atlas");
   for (const name of ["Wake up", "Resume…", "Open terminal"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
   await expect(stalled.getByRole("button", { name: "Wake up", exact: true })).toHaveAttribute("title", "Wake up needs Hivemind.app");
+  // Each open job: its progress and each open task's phase, next action and last step; what changed since it was seen.
+  const release = page.getByRole("listitem", { name: "Job: Release 2.0" });
+  await expect(release).toContainText("1 of 3 accepted · Atlas");
+  await expect(release.locator("li.job-status-task").first()).toContainText("Result: The changelog covers every merged change");
+  await expect(release.locator("li.job-status-task").first()).toContainText("Last: Listed the merged changes");
+  await expect(release.locator("li.job-status-task.changed")).toContainText("waiting for launch");
+  await expect.poll(() => state.seen).toEqual([{ jobs: [{ id: "job-1", seq: 40 }] }]);
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -148,4 +184,46 @@ test("an agent waiting at a prompt in its terminal shows the prompt's words, its
   for (const name of ["Open terminal", "Resume…"]) await expect(card.getByRole("button", { name })).toBeDisabled();
   await expect(card.getByRole("button", { name: "Open terminal" })).toHaveAttribute("title", "Open terminal needs Hivemind.app");
   await expectNoAxeViolations(page, "needs you with a prompt");
+});
+
+test("a brain's DM starts with its open jobs on one line, which opens their status and marks them seen", async ({ page }) => {
+  const state = await install(page);
+  await page.goto("/#/c/dm-atlas");
+  const line = page.getByRole("region", { name: "Open jobs of this brain" }).getByRole("button", { expanded: false });
+  await expect(line).toContainText("Release 2.0 · 1 of 3 accepted · 1 in review · 1 waiting for launch");
+  await expect(line).toContainText("Updated");
+  expect(state.seen).toEqual([]);
+  await expectNoAxeViolations(page, "brain DM, closed summary");
+  await line.click();
+  const summary = page.getByRole("region", { name: "Open jobs of this brain" });
+  await expect(summary.getByRole("button", { expanded: true })).toBeVisible();
+  await expect(summary.getByRole("listitem", { name: "Job: Release 2.0" })).toContainText("Tag the release");
+  await expect.poll(() => state.seen).toEqual([{ jobs: [{ id: "job-1", seq: 40 }] }]);
+  await expectNoAxeViolations(page, "brain DM, open summary");
+});
+
+test("a live DM stays at its newest message while the summary opens above it, so the next message shows live", async ({ page }) => {
+  // A long conversation: the stream overflows, and the DM opens on its newest message.
+  const messages = Array.from({ length: 40 }, (_, index) => said(index + 10,
+    `Progress note ${index}. ${"The release checklist moves on, one item at a time. ".repeat(4)}`));
+  const state = await install(page, messages);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.goto("/#/c/dm-atlas");
+  const stream = page.locator("main .stream[role=log]");
+  await expect(stream.getByText(messages.at(-1)!.body, { exact: true })).toBeVisible();
+  const gap = () => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+  await expect.poll(gap).toBeLessThan(3);
+  expect(await stream.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+
+  // The summary opens and takes height from the stream: the stream stays on its newest message.
+  await page.getByRole("region", { name: "Open jobs of this brain" }).getByRole("button", { expanded: false }).click();
+  await expect(page.getByRole("listitem", { name: "Job: Release 2.0" })).toBeVisible();
+  await expect.poll(gap).toBeLessThan(3);
+
+  // The next message arrives live: shown at once, no "Jump to recent", still at the bottom.
+  const live = said(60, "The release is tagged.");
+  state.sockets[0]!.send(JSON.stringify({ type: "message", payload: live, streamId: "needs-you", sequence: 2 }));
+  await expect(stream.getByText(live.body, { exact: true })).toBeVisible();
+  await expect(page.locator("main").getByRole("button", { name: /Jump to recent/ })).toHaveCount(0);
+  await expect.poll(gap).toBeLessThan(3);
 });

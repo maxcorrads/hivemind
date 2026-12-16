@@ -79,6 +79,18 @@
  },
  {
   "type": "index",
+  "name": "idx_job_task_status",
+  "tbl": "job_task_status",
+  "sql": "CREATE INDEX idx_job_task_status ON job_task_status(job_id, seq, phase)"
+ },
+ {
+  "type": "index",
+  "name": "idx_jobs_open",
+  "tbl": "jobs",
+  "sql": "CREATE INDEX idx_jobs_open ON jobs(brain_id) WHERE closed_at IS NULL AND state IN ('active','paused')"
+ },
+ {
+  "type": "index",
   "name": "idx_jobs_project",
   "tbl": "jobs",
   "sql": "CREATE INDEX idx_jobs_project ON jobs(project_id,updated_at)"
@@ -154,6 +166,18 @@
   "name": "idx_task_events_assignee",
   "tbl": "task_events",
   "sql": "CREATE INDEX idx_task_events_assignee ON task_events(json_extract(envelope,'$.workerId')) WHERE json_extract(envelope,'$.action.type') IN ('assign','revise')"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_events_state",
+  "tbl": "task_events",
+  "sql": "CREATE INDEX idx_task_events_state ON task_events(task_id) WHERE json_extract(envelope,'$.action.type') <> 'checkpoint'"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_open",
+  "tbl": "task_records",
+  "sql": "CREATE INDEX idx_task_open ON task_records(job_id) WHERE json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')"
  },
  {
   "type": "index",
@@ -358,6 +382,18 @@
   "name": "job_events",
   "tbl": "job_events",
   "sql": "CREATE TABLE job_events ( id TEXT PRIMARY KEY, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, actor_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, created_at INTEGER NOT NULL, UNIQUE(actor_id,request_id) )"
+ },
+ {
+  "type": "table",
+  "name": "job_seen",
+  "tbl": "job_seen",
+  "sql": "CREATE TABLE job_seen ( job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, seq INTEGER NOT NULL CHECK (seq >= 0), seen_at INTEGER NOT NULL )"
+ },
+ {
+  "type": "table",
+  "name": "job_task_status",
+  "tbl": "job_task_status",
+  "sql": "CREATE TABLE job_task_status ( task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE, job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE, shown TEXT NOT NULL, phase TEXT NOT NULL, since INTEGER NOT NULL, seq INTEGER NOT NULL CHECK (seq >= 0) )"
  },
  {
   "type": "table",
