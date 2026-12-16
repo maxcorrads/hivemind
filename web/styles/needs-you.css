@@ -5,7 +5,7 @@
   margin: 0 0 9px; border-bottom: 1px solid var(--line); }
 .needs-you-group-head h2 { margin: 0 0 8px; font-size: 15px; letter-spacing: -0.015em; }
 .needs-you-group-head p { margin: 0 0 8px; color: var(--mute); font-size: 12px; }
-.needs-you-checkpoint, .needs-you-more, .needs-you-quiet { margin: 6px 0 10px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
+.needs-you-more { margin: 6px 0 10px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
 .needs-you-link { padding: 0; color: var(--accent); text-align: left; text-decoration: underline; text-underline-offset: 2px; }
 .needs-you-card { margin-bottom: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
 .needs-you-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--mute); font-size: 12px; }
@@ -18,7 +18,6 @@
 .needs-you-actions:empty { display: none; }
 .needs-you-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 7px; background: var(--sunk); }
 .needs-you-confirm p { flex: 1 1 100%; margin: 0; font-size: 12px; }
-.needs-you-none { margin: 8px 0 14px; text-align: left; }
 /* An error stays where it happened: the load's above the groups, a card's in its card, Show more's under it. */
 .needs-you-stream .err { position: static; margin: 0 0 14px; border-color: color-mix(in oklch, var(--bad) 45%, transparent); font-size: 13px; }
 .needs-you-card .err, .needs-you-settings .err { margin: 10px 0 0; }
@@ -32,3 +31,22 @@
 }
 .needs-you-stale { color: var(--warn-ink); }
 .needs-you-warn { color: var(--ink); font-weight: 500; }
+/* One header line per project: what runs (a link to its Tasks view) and its newest checkpoint, tied to its task. */
+.needs-you-group-head { justify-content: flex-start; }
+.needs-you-group-head :is(h2, h3) { flex: none; margin: 0 0 8px; font-size: 15px; letter-spacing: -0.015em; }
+.needs-you-group-head p { flex: 1 1 320px; min-width: 0; overflow-wrap: anywhere; }
+.needs-you-group-head .needs-you-link { color: var(--ink2); }
+.needs-you-checkpoint .needs-you-link { color: var(--accent); }
+.needs-you-running-title { margin: 0 0 6px; color: var(--mute); font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.needs-you-running .needs-you-group-head { min-height: 0; margin-bottom: 4px; }
+.needs-you-running-only { margin: 6px 0 18px; color: var(--mute); font-size: 12.5px; overflow-wrap: anywhere; }
+.needs-you-kind { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.needs-you-project { color: var(--ink2); font-weight: 600; }
+.needs-you-actions + .agent-action-reasons { margin-top: 6px; }
+/* Every host with a problem in one card: a row per host with its own Retry, the hint once. */
+.needs-you-host-list { margin: 10px 0 0; padding: 0; list-style: none; }
+.needs-you-host-list li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); }
+.needs-you-host-list li:first-child { border-top: 0; padding-top: 0; }
+.needs-you-host-text { flex: 1 1 260px; min-width: 0; font-size: 13.5px; }
+.needs-you-host-text .needs-you-needed { margin: 2px 0 0; color: var(--ink2); }
+.needs-you-host-list li > .err { flex: 1 1 100%; }

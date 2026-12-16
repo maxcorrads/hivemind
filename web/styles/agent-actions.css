@@ -1,0 +1,36 @@
+/* The agent actions every view shares (web/AgentActions.tsx): a row of buttons, why the ones that are off are off, and
+   the confirmation before a session is stopped. Also the other navigation and status bits of #453: the settings menu's
+   groups, the project settings summaries, For you's one-line question rows and restart recovery's row actions. */
+.agent-action-reasons { margin: 8px 0 0; padding: 0; list-style: none; color: var(--mute); font-size: 12px; line-height: 1.45; }
+.agent-action-reasons li + li { margin-top: 2px; }
+.agent-action-reasons strong { color: var(--ink2); font-weight: 600; }
+.agent-panel .agent-action-reasons { margin-top: -6px; }
+
+.tool-section + .tool-section { margin-top: 0.25rem; padding-top: 0.25rem; border-top: 1px solid var(--line); }
+.tool-section-label { display: block; padding: 0.4rem 0.55rem 0.1rem; color: var(--mute); font-size: 0.68rem; font-weight: 600;
+  letter-spacing: 0.04em; text-transform: uppercase; }
+.tool-section .tool-group:last-child { border-bottom: 0; margin-bottom: 0; }
+
+.sheet .settings-section { display: flex; flex-direction: column; gap: 10px; margin: 4px 0; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+.sheet .settings-section h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.settings-summary { display: flex; align-items: center; gap: 10px; width: 100%; padding: 9px 10px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 13.5px; font-weight: 500; text-align: left; }
+.settings-summary:hover { background: var(--hover); }
+.settings-summary > span:first-child { flex: none; }
+.settings-summary-value { flex: 1; min-width: 0; color: var(--mute); font-weight: 400; text-align: right; }
+.settings-summary-value::before { content: "· "; }
+.settings-summary svg { flex: none; color: var(--mute); }
+
+.inbox-card.inbox-ask { align-items: center; }
+.inbox-ask .inbox-dot { margin-top: 0; }
+.inbox-ask-line { grid-column: 2 / 4; grid-row: 1; margin: 0; min-width: 0; color: var(--ink2); font-size: 13.5px; overflow-wrap: anywhere; }
+.inbox-ask-line strong { color: var(--ink); font-weight: 600; }
+.inbox-ask-where { color: var(--mute); }
+.inbox-ask-line .text-btn { padding: 0; font-size: 13px; font-weight: 500; color: var(--mute); }
+.inbox-ask-line .text-btn.inbox-open { font-weight: 600; color: var(--accent); }
+
+.recovery-list li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; }
+.recovery-list li > label.check { flex: 1 1 auto; min-width: 0; }
+.recovery-list .recovery-actions { display: flex; flex: none; gap: 6px; }
+.recovery-list .recovery-actions .btn { padding: 3px 9px; font-size: 12.5px; }
+.recovery-list li > .err { flex: 1 1 100%; }

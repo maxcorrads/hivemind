@@ -1,5 +1,6 @@
 import {
   ACTIVITY_ACTION_GRACE_MS,
+  ACTIVITY_ACTIVE_PUBLISH_MS,
   ACTIVITY_STALL_HINT,
   ACTIVITY_STALL_MS,
   ACTIVITY_SUPERSEDED_HINT,
@@ -31,6 +32,9 @@ type Observation = {
   queued: number;
   current: AgentActivity | null;
   lastLoggedState: AgentActivity['state'] | null;
+  /** The last action the UI was told of (`lastActiveAt` in the last `agent` event), and when that event went out. */
+  publishedWorkAt: number | null;
+  publishedAt: number | null;
 };
 
 /**
@@ -49,7 +53,7 @@ export class AgentActivityService {
     if (!value) {
       value = { nextWaitToken: 0, activeWaitToken: null, superseded: false,
         lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null,
-        queueSince: null, queued: 0, current: null, lastLoggedState: null };
+        queueSince: null, queued: 0, current: null, lastLoggedState: null, publishedWorkAt: null, publishedAt: null };
       this.observations.set(id, value);
     }
     return value;
@@ -76,7 +80,7 @@ export class AgentActivityService {
       if (reason === "mail") { entry.lastWorkAt = at; entry.lastIdleWaitAt = null; }
       else entry.lastIdleWaitAt = at;
     }
-    this.refresh(id, at);
+    this.refresh(id, at, undefined, reason === "mail" && this.activeNews(entry, at));
   }
 
   /** Only an actual inbox-session replacement marks superseded; replacing one HTTP wait does not. */
@@ -92,7 +96,17 @@ export class AgentActivityService {
     entry.lastWorkAt = at;
     entry.lastProgressAt = at;
     entry.superseded = false;
-    this.refresh(id, at);
+    this.refresh(id, at, undefined, this.activeNews(entry, at));
+  }
+
+  /**
+   * Whether the last action is news to the UI now: one it was not told of, the first seen or the first a publish period
+   * after the last `agent` event. Measured from that event, not from the previous action, so an agent that acts every
+   * few seconds is still published once a period, and the sweep publishes the last action of a burst.
+   */
+  private activeNews(entry: Observation, at: number): boolean {
+    if (entry.lastWorkAt === null || entry.lastWorkAt === entry.publishedWorkAt) return false;
+    return entry.publishedWorkAt === null || entry.publishedAt === null || at - entry.publishedAt >= ACTIVITY_ACTIVE_PUBLISH_MS;
   }
 
   /**
@@ -152,10 +166,11 @@ export class AgentActivityService {
     if (entry.current?.state !== next.state || entry.current?.hint !== next.hint) {
       entry.current = { ...next, since: at };
     }
-    return entry.current!;
+    return entry.lastWorkAt === null ? entry.current! : { ...entry.current!, lastActiveAt: entry.lastWorkAt };
   }
 
-  private refresh(id: string, at: number, queued?: number): void {
+  /** Recomputes the projection; publishes the agent when its state changed, or with `announce` (a new last action). */
+  private refresh(id: string, at: number, queued?: number, announce = false): void {
     const agent = this.deps.identity.getAgent(id);
     if (agent.role !== "brain" && agent.role !== "worker") return;
     const entry = this.observation(id);
@@ -171,7 +186,11 @@ export class AgentActivityService {
       }
     }
     entry.lastLoggedState = after.state;
-    if (before?.state !== after.state || before?.hint !== after.hint) this.deps.bus.emit("agent", agent);
+    if (announce || before?.state !== after.state || before?.hint !== after.hint) {
+      entry.publishedWorkAt = entry.lastWorkAt;
+      entry.publishedAt = at;
+      this.deps.bus.emit("agent", agent);
+    }
   }
 
   /** Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. */
@@ -180,7 +199,9 @@ export class AgentActivityService {
     const active = new Set(agents.map(agent => agent.id));
     for (const agent of agents) {
       const queued = agent.role === "brain" || agent.role === "worker" ? this.deps.delivery.queuedCount(agent.id) : 0;
-      this.refresh(agent.id, at, queued);
+      const entry = this.observations.get(agent.id);
+      // The last action of a burst the period held back goes out now.
+      this.refresh(agent.id, at, queued, entry ? this.activeNews(entry, at) : false);
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }

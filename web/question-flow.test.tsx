@@ -158,21 +158,41 @@ test("mounted app: a set answered in another window turns read-only on an older 
   for (let i = 0; i < 35; i++) hive.messages.postMessage(brain.agent, { channel: asked.channelId, body: `Status ${i}` });
   const { host, deliver, until } = await mount(t, hive, "#/inbox/acme/all", dir);
   const card = () => host.querySelector("section.question-card");
+  const row = () => host.querySelector(`article.inbox-ask[aria-label="${brain.agent.name} asks you a question"]`);
   const older = () => Array.from(host.querySelectorAll("button.older")).find(button => button.textContent === "Load older activity");
   await until(() => Boolean(older()), "the first page of Activity is shown, with an older page");
-  assert.equal(card(), null, "the set is not on the first page");
+  assert.equal(row(), null, "the set is not on the first page");
   await act(async () => (older() as unknown as HTMLButtonElement).click());
-  await until(() => Boolean(card()), "the set's card is on the older page");
-  assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Needs your answer/);
-  const option = (label: string) => Array.from(card()!.querySelectorAll("label"))
-    .find(item => item.querySelector("strong")?.textContent === label)!.querySelector("input") as unknown as HTMLInputElement;
-  await act(async () => option("Ship").click());
+  // Open, the set is one line in For you: its card is answered in Needs you, or in its thread.
+  await until(() => Boolean(row()), "the set's line is on the older page");
+  assert.equal(card(), null);
+  assert.match(row()!.textContent!, new RegExp(`^${brain.agent.name} asks you a question · Answer in Needs you · Mark read`));
 
   // Another window answers it; this one receives the live events as serve.ts forwards them.
   hive.questions.answer(human, asked.id, { answers: [{ selected: ["Hold"] }] });
   await deliver();
+  await until(() => Boolean(card()), "answered, the set shows its card with the answer");
+  assert.equal(row(), null);
   assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Answered/, "the loaded older page takes the answered set");
   assert.equal(card()!.querySelector("button[type=submit]"), null);
   assert.deepEqual(Array.from(card()!.querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Hold"]);
   assert.ok((Array.from(card()!.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
+});
+
+test("mounted app: For you lists an open authorization request in one line that leads to Needs you", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const brain = hive.identity.join({ role: "brain" }).agent, worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  const room = hive.channels.createChannel(brain, { name: "release", type: "public", memberNames: [worker.name] });
+  markInboxRead(hive);
+  hive.questions.ask(worker, { authorization: { action: "push_branch", request: "Push the importer branch" }, channel: room.id });
+  const { host, until } = await mount(t, hive, "#/inbox/acme", dir);
+  const row = () => host.querySelector(`article.inbox-ask[aria-label="${worker.name} asks for authorization"]`);
+  await until(() => Boolean(row()), "the request is one line in For you");
+  assert.match(row()!.textContent!, new RegExp(`^${worker.name} asks for authorization in #release · Answer in Needs you`));
+  assert.equal(host.querySelector("main.desk section.question-card"), null, "its card is in Needs you and in the thread");
+  const answer = Array.from(row()!.querySelectorAll("button")).find(button => button.textContent === "Answer in Needs you")!;
+  await act(async () => (answer as unknown as HTMLButtonElement).click());
+  await until(() => location.hash === "#/needs-you", "Needs you opens");
+  await until(() => Boolean(host.querySelector(`main.desk article[aria-label="Authorization from ${worker.name}"]`)), "with the request");
 });

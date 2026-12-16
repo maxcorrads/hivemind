@@ -1,8 +1,10 @@
 import { Archive, ArchiveRestore, Hash, Lock, UserPlus } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
-import type { ChannelTaskPage } from "../src/shared/tasks.ts";
+import type { AgentWork, ChannelTaskPage } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, ThreadStatus } from "../src/shared/types.ts";
+import { useNow } from "./AccountUsage.tsx";
 import { agentRuntime } from "./agent-runtime.ts";
+import { dmPeerStatus } from "./nav-model.ts";
 import { api, type UnreadTarget } from "./api.ts";
 import { Avatar } from "./Avatar.tsx";
 import { applyChannelMessage, recordChannelMessage } from "./channel-state.ts";
@@ -33,7 +35,7 @@ export type ChannelTab = "messages" | "tasks" | "terminal";
  * The selected channel: header with its members, tabs (Messages · Tasks, and Terminal for a DM with a
  * running session) and, on Messages, the message stream and composer.
  */
-export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
+export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, agentWork = {}, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
   go, onReopenThread, channelTick, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
@@ -44,6 +46,8 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   agents: Agent[];
   /** Who the composer offers for @mentions: Human and the agents of this project. */
   projectAgents: Agent[];
+  /** What each agent works on: a DM's header says its peer's. */
+  agentWork?: Record<string, AgentWork>;
   channel: ChannelPane;
   threadPaneId: string | null | undefined;
   stickBottom: MutableRefObject<boolean>;
@@ -143,7 +147,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     <>
       <header className={dm ? "desk-h channel-h dm-h" : "desk-h channel-h"}>
         <BackButton label="Back" onBack={onBack} />
-        {dm && activeChannel ? <DmTitle channel={activeChannel} agents={agents} openTasks={openTasks} /> : (
+        {dm && activeChannel ? <DmTitle channel={activeChannel} agents={agents} agentWork={agentWork} /> : (
           <div className="channel-h-title">
             <h1>
               {activeChannel?.type === "private" ? <Lock size={15} aria-hidden="true" /> : <Hash size={16} aria-hidden="true" />}
@@ -260,13 +264,15 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
 
 /**
  * A DM's title: the other side's avatar with presence, the name, its role and a status line. A DM between two
- * agents shows both. The heading keeps the channel name, which is how the DM is listed.
+ * agents shows both. The heading keeps the channel name, which is how the DM is listed. The status line's "active 4m
+ * ago" is redrawn as time passes, also while the DM is quiet.
  */
-function DmTitle({ channel, agents, openTasks }: { channel: Channel; agents: Agent[]; openTasks: number }) {
+function DmTitle({ channel, agents, agentWork }: { channel: Channel; agents: Agent[]; agentWork: Record<string, AgentWork> }) {
   const peers = dmPeers(channel, agents);
   const peer = peers.length === 1 ? peers[0] : undefined;
-  const status = peer && [peer.role === "worker" ? peer.seniority : null, peer.focus, peer.removedAt != null ? "removed" : peer.online ? "online" : "offline",
-    openTasks > 0 ? `${openTasks} open ${openTasks === 1 ? "task" : "tasks"}` : null].filter(Boolean).join(" · ");
+  // Redraws every half minute; the line is computed at the current time, so a fresher event never reads as future.
+  useNow();
+  const status = peer && dmPeerStatus(peer, agentWork[peer.id]);
   return (
     <div className="channel-h-title dm-title">
       {peers.length > 0 && (

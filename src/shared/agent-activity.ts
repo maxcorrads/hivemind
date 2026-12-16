@@ -7,7 +7,15 @@ export type AgentActivity = {
   since: number;
   /** A short factual explanation for states requiring attention. */
   hint?: string;
+  /**
+   * Unix milliseconds of the agent's last observed action on this server: a successful agent operation other than a
+   * heartbeat or a wait, or a wait that returned mail. Absent until this server has seen one (a restart forgets it).
+   */
+  lastActiveAt?: number;
 };
+
+/** An agent's last action is published at most this often (an `agent` event), so the UI's "active 4m ago" stays current. */
+export const ACTIVITY_ACTIVE_PUBLISH_MS = 60_000;
 
 /** Allow normal gaps between the MCP client's 20-second HTTP wait polls. */
 export const ACTIVITY_WAIT_GRACE_MS = 2 * MCP_WAIT_POLL_MS + 5_000;

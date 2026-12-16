@@ -1579,9 +1579,9 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   // In a browser the Launch sheet loads nothing: it only says that launching needs the macOS app.
   await page.setViewportSize({ width: 1180, height: 700 });
   await page.goto("/#/c/a");
+  // Launch agent is in the sidebar (no longer also in Settings).
   for (const title of ["Launch agent"]) {
-    await page.locator(".tools-menu > summary").click();
-    await page.getByTitle(title, { exact: true }).click();
+    await page.locator("aside.rail .launch-cta").click();
     const modal = page.locator(".modal"), sheet = modal.locator(".sheet");
     await expect(sheet).toBeVisible();
     const bounds = await sheet.boundingBox();

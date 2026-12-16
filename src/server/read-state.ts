@@ -152,6 +152,24 @@ export class ReadState {
     return Object.fromEntries(rows.map((r) => [r.id, r.n]));
   }
 
+  /**
+   * Of the unread For you rows per project id, the question sets still open to an answer: Needs you counts each of them
+   * already, so a badge that adds both counts them once. `reachable` is the question service's SQL for a set an answer
+   * can still reach, over the set `q`, its message `m`, its channel `c` and the asking agent `a`. It starts from the open
+   * sets, which are few, and never walks the unread backlog.
+   */
+  openQuestionCounts(actorId: string, channelIds: string[], reachable: string) {
+    const reason = this.reason(actorId);
+    const rows = this.db.prepare(`SELECT c.project_id AS id, COUNT(*) AS n FROM question_sets q
+        CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
+        LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
+        LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
+      WHERE q.answered_at IS NULL AND ${reachable} AND m.channel_id IN (${channelIds.map(() => "?").join(",") || "NULL"})
+        AND m.author_id != ? AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL AND (${reason.sql}) IS NOT NULL
+      GROUP BY c.project_id`).all(actorId, actorId, ...channelIds, actorId, ...reason.params) as { id: string; n: number }[];
+    return Object.fromEntries(rows.map((r) => [r.id, Number(r.n)]));
+  }
+
   /** Marks every unread For you row read (the Unread tab's "Mark all read"). */
   markMentions(actorId: string, channelIds: string[], projectId?: string) {
     const q = this.forYou(actorId, channelIds, { unreadOnly: true, projectId });

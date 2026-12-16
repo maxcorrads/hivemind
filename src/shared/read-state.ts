@@ -13,6 +13,11 @@ export type ReadSnapshot = ReadStamp & {
   mentionsHasMore: boolean;
   /** Unread For you messages per project slug: the sidebar's For you badge. */
   mentionCounts: Record<string, number>;
+  /**
+   * Of `mentionCounts`, the question sets still open to Human's answer, per project slug. Needs you counts them too, so
+   * the window title, the Dock badge and the Activity badge, which add both, subtract these to count each once.
+   */
+  questionUnread?: Record<string, number>;
 };
 
 export type MentionPage = ReadStamp & {

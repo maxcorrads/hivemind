@@ -65,9 +65,15 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     didFinishLaunching = true
-    // Restored windows, if any, exist by now.
-    if windows.isEmpty { openWindow(state: UIWindowState(hash: pendingURLRoute, zoom: pageZoom)) }
-    else if let pendingURLRoute { openNotice(target: pendingURLRoute, windowID: nil) }
+    // Restored windows, if any, exist by now. Each starts on Needs you when something waits there (`start`), unless
+    // the app was opened for a route: the first window then opens there, and a restored one goes there after `start`.
+    if windows.isEmpty {
+      let window = openWindow(state: UIWindowState(hash: pendingURLRoute, zoom: pageZoom))
+      if pendingURLRoute == nil { window.send(.start) }
+    } else {
+      for window in windows { window.send(.start) }
+      if let pendingURLRoute { openNotice(target: pendingURLRoute, windowID: nil) }
+    }
     pendingURLRoute = nil
     NotificationCenter.default.addObserver(
       forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
@@ -147,7 +153,9 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     NSApp.activate(ignoringOtherApps: true)
     let primary = windows.filter(\.isPrimary)
     guard let controller = primary.first(where: { $0.id == windowID }) ?? primary.first else {
-      openWindow(state: UIWindowState(hash: target, zoom: pageZoom))
+      // Opened for the notice's route, which the app's `start` (at launch) does not replace.
+      let window = openWindow(state: UIWindowState(hash: target, zoom: pageZoom))
+      if target != nil { window.keepRoute() }
       return
     }
     controller.showWindow(nil)

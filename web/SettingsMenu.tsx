@@ -10,7 +10,6 @@ export type SettingsMenuProps = {
   onLayout: (layout: Layout) => void;
   notifications: DesktopNotifications;
   onAccounts: () => void;
-  onLaunch: () => void;
   onHelp: () => void;
   /** Server-side policy shared by every Human session; absent until the snapshot loads. */
   autoArchive?: { enabled: boolean; onToggle: () => void };
@@ -24,11 +23,16 @@ const LAYOUTS: Array<[Layout, string]> = [["rail", "Project rail"], ["unified", 
 // choice the Human just made instead of dropping keyboard focus on <body>.
 let reopenAfterSwitch = 0;
 
-/** The Settings and tools menu: theme, layout, notifications, accounts, launch and help. */
+/**
+ * The Settings and tools menu, in two groups: This device (layout, theme, this browser's notifications) and Hive
+ * (settings every Human session shares, accounts and help). Launch agent is in the sidebar, not here.
+ */
 export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notifications,
-  onAccounts, onLaunch, onHelp, autoArchive, openRequest, iconOnly }: SettingsMenuProps & { iconOnly?: boolean }) {
+  onAccounts, onHelp, autoArchive, openRequest, iconOnly }: SettingsMenuProps & { iconOnly?: boolean }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const layoutLabel = useId();
+  const deviceLabel = useId();
+  const hiveLabel = useId();
   useEffect(() => {
     if (!menu.current || Date.now() - reopenAfterSwitch > 1000) return;
     reopenAfterSwitch = 0;
@@ -69,6 +73,8 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
         {iconOnly ? <Settings size={16} aria-hidden="true" /> : "Settings"}
       </summary>
       <div className="tools-popover">
+        <div className="tool-section" role="group" aria-labelledby={deviceLabel}>
+        <span className="tool-section-label" id={deviceLabel}>This device</span>
         <div className="tool-group">
           <span className="tool-group-label" id={layoutLabel}>Layout</span>
           <div className="seg" role="radiogroup" aria-labelledby={layoutLabel}>
@@ -92,6 +98,9 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
               : `Desktop notifications: ${notifications.enabled ? "on" : "off"}`}
           </button>
         )}
+        </div>
+        <div className="tool-section" role="group" aria-labelledby={hiveLabel}>
+        <span className="tool-section-label" id={hiveLabel}>Hive</span>
         {autoArchive && (
           <button type="button" className="tool-action" aria-pressed={autoArchive.enabled}
             title="Archive a task-bound worker's channel as soon as its task is accepted or cancelled"
@@ -102,12 +111,10 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
         <button type="button" className="tool-action" title="Accounts" onClick={onAccounts}>
           Accounts
         </button>
-        <button type="button" className="tool-action" title="Launch agent" onClick={onLaunch}>
-          Launch agent
-        </button>
         <button type="button" className="tool-action" title="How to join" onClick={onHelp}>
           Help
         </button>
+        </div>
       </div>
     </details>
   );

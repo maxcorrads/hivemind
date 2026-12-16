@@ -7,7 +7,8 @@ launcher queue. Hivemind Server.app executes the queued launches with the templa
 
 ## Editor
 
-**Project settings → Worker templates…** lists the project's templates. Each card shows the template's name and slug,
+**Project settings → What agents may do → Worker templates** (the row counts them, and those whose profile is
+Unmanaged: **Worker templates · 3, 1 Unmanaged**) lists the project's templates. Each card shows the template's name and slug,
 what it runs, its "when to use it" description, its [statistics](#statistics) as compact figures for the chosen window
 (tasks, accepted, rework, median to accept, blocks per task) and its [permission profile](#permissions) as a chip:
 **Unmanaged · brains cannot widen** is a warning, with **Choose a profile**, which opens the editor at Permissions; a
@@ -279,7 +280,7 @@ replaces that session, even after you give its template a profile.
 
 ### The project's maximum and relaunches
 
-**Project settings → Permission maximum** is how far a brain may widen a worker's profile without asking you. Every
+**Project settings → What agents may do → Permission maximum** is how far a brain may widen a worker's profile without asking you. Every
 project starts at Read-only, the narrowest profile, so a brain widens nothing until you raise it. It does not limit
 what a template itself picks. The sheet sends the maximum only when you changed it, together with the value it read:
 when another window changed it meanwhile, the save is refused ("changed elsewhere"), so an old sheet cannot put back a

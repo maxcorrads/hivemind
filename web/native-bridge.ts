@@ -65,6 +65,8 @@ export type NativeCommandHandlers = {
   settings: () => void;
   toggleTheme: () => void;
   navigate: (sel: Sel) => void;
+  /** The app just started with this window: Needs you when something waits there (docs/needs-you.md#the-view). */
+  start: () => void;
 };
 
 /** Runs one native command; false for anything unknown or malformed. */
@@ -77,6 +79,7 @@ export function runNativeCommand(detail: unknown, handlers: NativeCommandHandler
     case "new-channel": handlers.newChannel(); return true;
     case "settings": handlers.settings(); return true;
     case "toggle-theme": handlers.toggleTheme(); return true;
+    case "start": handlers.start(); return true;
     case "navigate":
       // Only in-app routes: parseHash reads anything else as #general.
       if (typeof hash !== "string" || !/^#\/\S+$/.test(hash)) return false;

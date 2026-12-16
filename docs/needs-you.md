@@ -11,35 +11,94 @@ and the terminal broker's sessions. No model is called and no token is spent.
 
 **Needs you** is at the top of the sidebar, with a count of everything that waits. It is the same in every project's
 sidebar, and there before the first project too: the view spans all projects (`#/needs-you`), and a host problem can
-need you in a hive with no project yet. The count updates live.
+need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh.
 
-The view has a group per project, the project in the sidebar first, then the others that have something to show.
-Projects with nothing running and nothing waiting are only named at the end.
+The count is where you already look, too:
 
-Each group starts with **what is running**: the active tasks (paused ones are counted apart), the brains and workers
-online, and the newest checkpoint saved by a worker of an open task, with its next action. The checkpoint names the
-worker that saved it and the objective it was saved for (hover the next action); one saved before the task was
-revised or reassigned says so, since its next action may no longer hold. Click the next action to open that task's
-thread. An agent still marked online but silent for longer than the threshold (a server that slept or restarted) is
-not counted: it is listed as disconnected.
+- **The window title and the Dock badge.** The page title (Hivemind.app's window title) counts everything that asks
+  for you, unread alerts and what waits here, and names this part: `(5) hivemind · 3 need you`. The Dock badge shows
+  the same total. On a phone, the Activity tab's badge adds it to the project's mentions, since Needs you sits there.
+  An unread question set that waits here is one thing asking for you, not two: the unread alerts leave it to this
+  count (the read state carries how many unread For you messages are open question sets, `questionUnread`), and a
+  DM's unread messages count once, as For you counts them.
+- **Where you land.** Hivemind.app opens on Needs you when it starts while something waits, whatever window it
+  restored (the app says so with the `start` command). A route the window was asked to open (a notification's
+  channel or thread) wins over it, whether it came before the page was ready or after; a server still starting (the
+  connect screen) does not lose it, and the first page that is ready gets it. A browser does the same when it opens
+  with no route. Nothing is marked read before the start has settled where it lands: a conversation restored at
+  start loads while the hive opens, and is acknowledged only once it is the view the start settled on. Picking a project in the rail or the project picker opens Needs you while
+  something of that project waits there, with that project in the sidebar and its group first; otherwise the
+  project's last view, as before. The snapshot and each `needs-you` event carry each project's share of the count
+  (`projects`, by project id) for this.
+
+The header says how many things wait and how long the oldest has: **3 things need you · oldest 52 min**. Under it, as
+in For you, **By project** or **All, oldest first** (remembered in this browser), and a chip per kind that waits now:
+Authorizations, Questions, Blocked, Not listening, Disconnected and Hosts. The server counts the question sets beyond
+those listed inline by kind (`moreAuthorizations`), so a project's only authorization request has its chip before it
+is loaded. Picking a project shows everything again, and a kind that leaves the view takes its chip with it for good.
+Changing the order or a filter loses nothing a card holds: a draft answer, a request on its way, a confirmation and
+the pause after Wake up or Retry are kept by the item (its question set, its session, its host).
+
+**By project** has a group per project with something waiting, the project in the sidebar first. **All, oldest first**
+lists every item of every project in one list, each card naming its project, and then what runs in each project.
+Hosts come after what waits in the projects, in one card. Projects where work runs and nothing waits are named in one
+line (**Running, nothing waits: Beta (1 active task, 2 agents online)**), each a link to its Tasks view; a project with
+neither is left out.
+
+Each project's header is **one line**: what runs there (the active tasks, paused ones counted apart, and the brains
+and workers online), a link to the project's Tasks view; then the newest checkpoint saved by a worker of an open task:
+when, by whom, the task it belongs to (a link to its thread) and its next action. A checkpoint saved before its task
+was revised or reassigned says so, since its next action may no longer hold; the task is named as it is now, and its
+link's tooltip gives the objective the checkpoint was saved for. An agent still marked online but silent for longer
+than the threshold (a server that slept or restarted) is not counted: it is listed as disconnected.
 
 Then **what waits for you**, oldest first:
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
-| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
-| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open terminal** shows the session, to see what the agent is doing. |
-| **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. | **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Stop…** only ends the session. **Open agent** opens the agent panel. |
+| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way, each in its place by age (in its project, and in the one list). Under a chip, the line says how many of that kind are left to load. For you lists an open set in one line (**Forge asks for authorization · Answer in Needs you**); its full card is here and in its thread. |
+| **Not listening** | A brain or worker is online, mail waits for it, and it has no `wait` in flight: its activity is *stalled* (the roster shows it too), for longer than the threshold (10 minutes unless you choose another). Hivemind marks an agent stalled once its mail has waited 5 minutes with no `wait` and no other request from it. Its `wait` may have been interrupted (a CLI's MCP host that restarted), or its CLI may sit at a prompt. It still looks online, since its MCP process keeps sending heartbeats, but nobody reads its mail. The card says how many messages wait, since when, and its session. | **Wake up** types one line into the agent's own session, then Return, asking it to call `wait`: only while its CLI waits at its prompt, with nothing on screen asking a question. **Open terminal** shows the session, to see what the agent is doing first. **Resume…** stops that session, then opens Launch agent on its host, which looks up the agent's last conversation and the account that holds it. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
+| **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. The card says what the agent leaves behind: its open tasks (up to three by name, each a link to its thread, the rest counted), for a brain those it delegated and whose results it reviews too (**delegated · waiting for its review**), and the mail queued for it: exactly, or **at least** so many when the inbox could not count it all, and never "no mail" when it could not count any. | **Open terminal** shows the session. **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Open agent** opens the agent panel. **Stop session…** only ends the session. |
 
-Hosts have a group of their own, since they belong to no project:
+Hosts belong to no project. Every host with a problem is in one card, after what waits in the projects, each with its
+own **Retry**; where hosts are set up, and **Show Hosts Log**, are said once:
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
 | **Host** | A [remote host](remote-hosts.md) cannot be reached, its Hivemind runtime failed to install, or the broker cannot list its sessions, for at least 2 minutes (a short drop raises nothing). The card says what went wrong in fixed words (the connection timed out, the login was refused, the sessions could not be listed…); ssh's and tmux's own lines, which can name the host's address, a user or a path, stay in Hivemind Server's Hosts log. | **Retry** retries this host only: a failed list is asked again over the connection the host has, a host that cannot be reached or whose runtime failed reconnects (as its **Reconnect** in the Hivemind Server menu does). **Show Hosts Log** opens the details. Hosts are set up in the Hivemind Server menu, under **Hosts**. |
 
-Resume, Stop, Wake up, Open terminal and Retry need Hivemind.app; in a browser the view shows the same items, with Stop,
-Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
+Resume, Stop session, Wake up, Open terminal and Retry need Hivemind.app; in a browser the view shows the same items,
+with Stop session, Wake up, Open terminal and Resume disabled, each saying why, and no Retry.
+
+### Agent actions
+
+Needs you's cards, the [agent panel](guide.md#the-agent-panel) and [restart recovery](terminal-broker.md#restart-recovery)
+offer one set of agent actions, under the same labels and in the same order: **Open terminal** · **Resume…** ·
+**Open agent** · **Stop session…**, the destructive one last. An agent that is not listening has **Wake up** first; the
+panel adds **Message** and, for a worker, **Clear context…**, and has no Open agent since it is that agent's panel.
+They are one implementation (`web/session-actions.tsx`): the same rules, the same confirmation and the same stop.
+Restart recovery, whose sessions are gone, offers **Resume** (that agent alone, where it ran, with its account and
+its last conversation, as **Resume N agents** does) and **Open agent** on each row, and says once under the list that
+Open terminal and Stop session are not offered because those sessions ended.
+
+An action that cannot run now is disabled, and the reason is written under the buttons, not only in a tooltip, one
+line per reason naming the actions it holds back: **Open terminal, Stop session: only in Hivemind.app, which has the
+terminal broker.** The reasons are the same everywhere: Hivemind.app only, the terminal broker not connected, no
+terminal session known for the agent, the broker not listing the session running, or not as the agent's, a session of
+the agent still running (Resume), a task-bound worker (its session ends when the worker is removed, from its agent
+panel: Stop session, and Resume while its session runs), and a removed or archived agent.
+
+- **Resume** needs Hivemind.app's broker. While the broker lists the agent's session running, Resume stops it first,
+  after the confirmation below, as Stop session would, and needs what Stop session needs; another session of the same
+  name holds it back. An agent online with no session Hivemind knows runs somewhere else, so Resume is off rather
+  than start it twice. Otherwise it opens Launch agent at once, where the agent last ran.
+
+Stop session and Resume ask first, the same way everywhere: **Stop hm-alpha-quill? The broker ends the session and
+whatever runs in it.** with **Keep running** and **Confirm stop**; **Resuming stops hm-alpha-quill first, then opens
+Launch agent for Quill, which looks up its last conversation and the account that holds it: check them there before
+you launch.** with **Keep running** and **Stop and resume**. Launch agent opens on the session's host and looks them up
+at once, as **Find last conversations** does; nothing launches until you choose to.
 
 - **Stop and Resume** go through the terminal broker, and only for the exact session the card names: its host, name
   and the time tmux created it. On a host, the broker lists the host afresh first, and stops nothing when that list
@@ -75,7 +134,8 @@ Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
 - **Open terminal** opens the Terminals sheet on the agent's session, as the agent panel's Open terminal does. The sheet
   opens a session by its name, so the button is on only while the broker lists exactly one live session of that name,
   the card's (the same host and creation time); a session made again under the name, or one of the same name on
-  another host, turns it off.
+  another host, turns it off. The sheet closes when the broker no longer lists
+  that session so: a session replaced under the same name never receives what you type for the old one.
 - **Resume** of an agent that is not listening needs its session to be stopped first, since the agent still runs
   there: it is the Disconnected card's Resume (the same confirmation and checks), and needs the broker to list the
   session as the agent's. Without a session Hivemind knows of (an agent started outside Hivemind's terminals), the card

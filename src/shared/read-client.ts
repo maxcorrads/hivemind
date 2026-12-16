@@ -1,8 +1,9 @@
 import type { ReadSnapshot, ReadStamp } from "./read-state.ts";
 
 export function readFields(snapshot: ReadSnapshot): ReadSnapshot {
-  const { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts } = snapshot;
-  return { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts };
+  const { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts, questionUnread } = snapshot;
+  return { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts,
+    questionUnread: questionUnread ?? {} };
 }
 
 /** Order only read-state responses, not general conversation/roster snapshots. */

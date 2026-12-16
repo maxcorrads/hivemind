@@ -53,7 +53,9 @@ test("read-state projection cannot overwrite roster, selection or messages in a 
   const fields = readFields(snapshot as ReadSnapshot);
   assert.equal("agents" in fields, false);
   assert.equal(fields.unread.a, 2);
-  assert.deepEqual(Object.keys(fields).sort(), ["readInstance", "readRevision", "readSeq", "unread", "mentions", "mentionsHasMore", "mentionCounts"].sort());
+  assert.deepEqual(Object.keys(fields).sort(), ["readInstance", "readRevision", "readSeq", "unread", "mentions", "mentionsHasMore", "mentionCounts",
+    "questionUnread"].sort());
+  assert.deepEqual(fields.questionUnread, {}, "a read state without it says none, never keeping an older count");
 });
 
 test("request ownership guards A-to-B-to-A navigation and ignores an aborted old response", () => {

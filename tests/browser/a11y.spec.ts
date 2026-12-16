@@ -214,7 +214,7 @@ test("worker template statistics: the list's figures, chips and comparison, the 
   await page.goto("/#/c/general");
   await expect(page.getByText("Starting the worker")).toBeVisible();
   await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
-  await page.getByRole("button", { name: "Worker templates…" }).click();
+  await page.getByRole("button", { name: /^Worker templates/ }).click();
   const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
   // Figures in tabular numbers, each with its label; on 3 tasks rework is a count.
   await expect(sheet.locator(".template-figures > div")).toHaveText(["tasks3", "accepted2", "rework1 of 3", "median to accept1 h 30 min",

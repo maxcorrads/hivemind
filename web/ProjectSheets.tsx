@@ -1,5 +1,8 @@
+import { useEffect, useState } from "react";
+import { ChevronRight } from "lucide-react";
 import type { Agent } from "../src/shared/types.ts";
-import { PERMISSION_PROFILES, PERMISSION_PROFILE_LABELS, type PermissionProfile } from "../src/shared/permission-profiles.ts";
+import { PERMISSION_PROFILES, PERMISSION_PROFILE_LABELS, templatePermissionProfile, UNMANAGED_PROFILE,
+  type PermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import type { ProjectSheets } from "./use-sheets.ts";
@@ -11,11 +14,56 @@ const PERMISSION_MAXIMUM_HELP: Record<PermissionProfile, string> = {
   full: "When a worker blocks on a permission, its brain may relaunch it with any wider profile, Full included, without asking you.",
 };
 
-export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates, onAuthorizationRules, refreshSnap, setErr }: {
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+/** One summary's count as last read: loading (nothing shown yet, or read again), read, or failed. */
+export type Loaded<T> = { state: "loading" } | { state: "ready"; value: T } | { state: "failed" };
+
+/**
+ * Reads one summary's count, again whenever `revisit` changes (a sub-sheet closed, having maybe saved). Each summary is
+ * read on its own, so one that fails never leaves the other's old value standing; a read again shows nothing until it
+ * answers, so a value from before a change is never shown as current.
+ */
+function useLoaded<T>(read: () => Promise<T>, keys: unknown[]): Loaded<T> {
+  const [loaded, setLoaded] = useState<Loaded<T>>({ state: "loading" });
+  useEffect(() => {
+    let current = true;
+    setLoaded({ state: "loading" });
+    read().then(value => { if (current) setLoaded({ state: "ready", value }); },
+      () => { if (current) setLoaded({ state: "failed" }); });
+    return () => { current = false; };
+  }, keys); // The read is given inline: `keys` say when it changes.
+  return loaded;
+}
+
+/** The project's worker templates, and those whose permission profile is Unmanaged. */
+type Templates = { templates: number; unmanaged: number };
+
+/** "3 rules", "No rules: agents ask you first"; while unknown, never a count that could mislead. */
+export function rulesSummary(rules: Loaded<number>): string {
+  if (rules.state !== "ready") return rules.state === "failed" ? "could not be loaded" : "…";
+  return rules.value ? plural(rules.value, "rule") : "No rules: agents ask you first";
+}
+
+/** "3, 1 Unmanaged", "None". */
+export function templatesSummary(templates: Loaded<Templates>): string {
+  if (templates.state !== "ready") return templates.state === "failed" ? "could not be loaded" : "…";
+  const { templates: count, unmanaged } = templates.value;
+  if (!count) return "None";
+  return `${count}${unmanaged ? `, ${unmanaged} ${PERMISSION_PROFILE_LABELS[UNMANAGED_PROFILE]}` : ""}`;
+}
+
+export function ProjectSettingsSheet({ form, project, projectId, name, agents, revisit, onWorkerTemplates, onAuthorizationRules, refreshSnap,
+  setErr }: {
   form: ProjectSheets;
   /** Slug of the project being edited. */
   project: string;
+  projectId: string;
+  /** Its saved name, for the heading. */
+  name: string;
   agents: Agent[];
+  /** Changes when a sub-sheet (rules, templates) closes: the summaries are read again. */
+  revisit?: unknown;
   onWorkerTemplates: () => void;
   /** Opens what the project's agents may do without asking Human (docs/authorization-rules.md). */
   onAuthorizationRules: () => void;
@@ -33,6 +81,10 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
     setEditingProject(null);
     setProjectDeleteConfirm("");
   };
+  // Rules by the project's id, as their sheet reads them; templates by its slug, as theirs does.
+  const rules = useLoaded(() => api.authorizationRules(projectId).then(({ rules }) => rules.rules.length), [projectId, revisit]);
+  const templates = useLoaded(() => api.workerTemplates(project).then(({ templates }): Templates => ({ templates: templates.length,
+    unmanaged: templates.filter(template => templatePermissionProfile(template.spec) === UNMANAGED_PROFILE).length })), [project, revisit]);
 
   return (
     <Modal onClose={close}>
@@ -57,9 +109,7 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
             .catch((ex) => setErr(String(ex.message || ex)));
         }}
       >
-        <h2>Project {project}</h2>
-        <button type="button" className="text-btn" onClick={onWorkerTemplates}>Worker templates…</button>
-        <button type="button" className="text-btn" onClick={onAuthorizationRules}>Authorization rules…</button>
+        <h2>{name} · Settings</h2>
         <label>
           Name
           <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} autoFocus />
@@ -69,18 +119,29 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
           <input value={newProjectTree} onChange={(e) => setNewProjectTree(e.target.value)} placeholder="absolute path" />
         </label>
         <p className="help-p">Join from this path, or pass project={project}. Agents cannot see other projects.</p>
-        <label>
-          Permission maximum
-          <select value={projectMaximum} aria-describedby="project-permission-help"
-            onChange={(e) => setProjectMaximum(e.target.value as PermissionProfile)}>
-            {PERMISSION_PROFILES.map((profile) => (
-              <option key={profile} value={profile}>
-                {PERMISSION_PROFILE_LABELS[profile]}{profile === PERMISSION_PROFILES[0] ? " (brains widen nothing)" : ""}
-              </option>
-            ))}
-          </select>
-        </label>
-        <p className="help-p" id="project-permission-help">{PERMISSION_MAXIMUM_HELP[projectMaximum]}</p>
+        <section className="settings-section" aria-labelledby="project-allowed-title">
+          <h3 id="project-allowed-title">What agents may do</h3>
+          <label>
+            Permission maximum
+            <select value={projectMaximum} aria-describedby="project-permission-help"
+              onChange={(e) => setProjectMaximum(e.target.value as PermissionProfile)}>
+              {PERMISSION_PROFILES.map((profile) => (
+                <option key={profile} value={profile}>
+                  {PERMISSION_PROFILE_LABELS[profile]}{profile === PERMISSION_PROFILES[0] ? " (brains widen nothing)" : ""}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p className="help-p" id="project-permission-help">{PERMISSION_MAXIMUM_HELP[projectMaximum]}</p>
+          <button type="button" className="settings-summary" onClick={onAuthorizationRules}>
+            <span>Authorization rules</span><span className="settings-summary-value">{rulesSummary(rules)}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="settings-summary" onClick={onWorkerTemplates}>
+            <span>Worker templates</span><span className="settings-summary-value">{templatesSummary(templates)}</span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </section>
         <div className="row">
           <button type="button" onClick={close}>
             Cancel

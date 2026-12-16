@@ -1,59 +1,178 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouBlocked, type NeedsYouDisconnected, type NeedsYouHost,
-  type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
+  DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked, type NeedsYouDisconnected,
+  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
 } from "../src/shared/needs-you.ts";
-import type { Agent, Message, Project } from "../src/shared/types.ts";
-import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
+import type { Agent, Message, Project, QueueEstimate } from "../src/shared/types.ts";
+import { useNow } from "./AccountUsage.tsx";
+import { AgentActionBar, type AgentAction } from "./AgentActions.tsx";
+import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
 import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard } from "./QuestionCard.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
+import {
+  disconnectedPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
+  useTerminalFor,
+} from "./session-actions.tsx";
 import { SessionsSheet } from "./SessionsSheet.tsx";
+import { StickyScope, useStickyState } from "./sticky-state.tsx";
 import { terminalHub, useTerminalState, type TerminalRequestError, type TerminalState } from "./use-terminal.ts";
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 type Props = {
   /** The revision the sidebar knows of; a new one reloads the view. */
   revision: string | undefined;
-  /** The project in the sidebar: its group comes first. */
+  /** The project in the sidebar: its group comes first. Picking another one shows everything again. */
   current: string;
   agents: Agent[];
   /** For the terminal Open terminal shows (the Terminals sheet names each session's project). */
   projects: Project[];
   onOpenThread: (channelId: string, threadId: string | null) => void;
   onMessageBrain: (item: NeedsYouBlocked) => void;
-  /** Opens Launch agent to resume `agent` on `host` (null for this Mac), where its stopped session ran. */
-  onResume: (agent: Agent, host: string | null) => void;
+  /** Opens Launch agent to resume `agent` on `host` (null for this Mac; undefined: where it last ran). */
+  onResume: (agent: Agent, host: string | null | undefined) => void;
   onOpenAgent: (agent: Agent) => void;
+  /** Opens a project's Tasks view (its running line). */
+  onOpenTasks: (project: string) => void;
 };
 
-/** Groups that have something to show, the sidebar's project first; quiet projects are only named. */
-export function needsYouGroups(view: NeedsYouView, current: string): { shown: NeedsYouProject[]; quiet: NeedsYouProject[] } {
-  const busy = (group: NeedsYouProject) => group.items.length > 0 || group.moreQuestions > 0 ||
-    group.running.tasks + group.running.paused + group.running.workers > 0;
-  const ordered = [...view.projects].sort((a, b) => Number(b.project.slug === current) - Number(a.project.slug === current) ||
-    Number(b.items.length + b.moreQuestions > 0) - Number(a.items.length + a.moreQuestions > 0));
-  return { shown: ordered.filter(busy), quiet: ordered.filter(group => !busy(group)) };
+/** How the view lists what waits: a group per project (the sidebar's first), or every item in one list, oldest first. */
+export type NeedsYouOrder = "project" | "oldest";
+const ORDER_KEY = "hivemind-needs-you-order";
+
+function loadOrder(): NeedsYouOrder {
+  try { return localStorage.getItem(ORDER_KEY) === "oldest" ? "oldest" : "project"; } catch { return "project"; }
 }
 
-/** The running line of a project: open tasks, online agents and the newest checkpoint's age. */
+/** What a filter chip picks: one kind of item, authorization requests apart from other question sets. */
+export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "disconnected" | "host";
+export type NeedsYouFilter = "all" | NeedsYouKind;
+const FILTERS: Array<[NeedsYouKind, string]> = [["authorization", "Authorizations"], ["question", "Questions"], ["blocked", "Blocked"],
+  ["stalled", "Not listening"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
+
+export function itemKind(item: NeedsYouItem): NeedsYouKind {
+  return item.kind === "question" ? questionKind(item.message) : item.kind;
+}
+const questionKind = (message: Message): NeedsYouKind => message.questionSet?.authorization ? "authorization" : "question";
+
+/** The question sets of a project the view has loaded beyond those listed inline (Show more). */
+export type LoadedQuestions = { messages: Message[]; hasMore: boolean };
+
+/**
+ * A project as the view shows it: its inline items and the question sets loaded on demand, in one list oldest first, and
+ * how many sets of each kind are still to load.
+ */
+export type ShownProject = NeedsYouProject & { left: { authorization: number; question: number }; canLoad: boolean };
+
+/** Each project with the sets loaded for it merged into its items, oldest first, and the sets still to load by kind. */
+export function withLoaded(view: NeedsYouView, loaded: Readonly<Record<string, LoadedQuestions>>): ShownProject[] {
+  return view.projects.map(group => {
+    const extra = loaded[group.project.id];
+    const listed = new Set(group.items.map(item => item.id));
+    const more: NeedsYouItem[] = (extra?.messages ?? []).map(message => ({ kind: "question" as const, id: `question:${message.id}`,
+      since: message.createdAt, message })).filter(item => !listed.has(item.id));
+    const items = [...group.items, ...more].sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
+    const authorizations = more.filter(item => itemKind(item) === "authorization").length;
+    const moreAuthorizations = Math.min(group.moreAuthorizations ?? 0, group.moreQuestions);
+    return { ...group, items, left: {
+      authorization: Math.max(0, moreAuthorizations - authorizations),
+      question: Math.max(0, group.moreQuestions - moreAuthorizations - (more.length - authorizations)),
+    }, canLoad: !extra || extra.hasMore };
+  });
+}
+
+/** How many of a project's unloaded sets a filter shows. */
+const leftFor = (group: ShownProject, filter: NeedsYouFilter) => !group.canLoad ? 0
+  : filter === "all" ? group.left.authorization + group.left.question
+    : filter === "authorization" || filter === "question" ? group.left[filter] : 0;
+
+/** The kinds the view has now, the sets still to load included by their kind. */
+export function presentKinds(view: Pick<NeedsYouView, "hosts">, projects: readonly ShownProject[]): Set<NeedsYouKind> {
+  const kinds = new Set<NeedsYouKind>();
+  for (const group of projects) {
+    for (const item of group.items) kinds.add(itemKind(item));
+    if (group.canLoad && group.left.authorization > 0) kinds.add("authorization");
+    if (group.canLoad && group.left.question > 0) kinds.add("question");
+  }
+  if (view.hosts.length) kinds.add("host");
+  return kinds;
+}
+
+const shows = (filter: NeedsYouFilter, kind: NeedsYouKind) => filter === "all" || filter === kind;
+
+const waiting = (group: NeedsYouProject) => group.items.length + group.moreQuestions > 0;
+const running = (group: NeedsYouProject) => group.running.tasks + group.running.paused + group.running.workers + group.running.brains > 0;
+
+/**
+ * The projects with something waiting, the sidebar's project first, and those with only running work, which are named
+ * in one line; a project with neither is left out.
+ */
+export function needsYouGroups<T extends NeedsYouProject>(view: { projects: readonly T[] }, current: string): { shown: T[]; runningOnly: T[] } {
+  const ordered = [...view.projects].sort((a, b) => Number(b.project.slug === current) - Number(a.project.slug === current));
+  return { shown: ordered.filter(waiting), runningOnly: ordered.filter(group => !waiting(group) && running(group)) };
+}
+
+/** Every listed item of every project in one list, oldest first, with its project. */
+export function oldestFirst<T extends NeedsYouProject>(view: { projects: readonly T[] }): Array<{ item: NeedsYouItem; group: T }> {
+  return view.projects.flatMap(group => group.items.map(item => ({ item, group })))
+    .sort((a, b) => a.item.since - b.item.since || a.item.id.localeCompare(b.item.id));
+}
+
+/** The running line of a project: open tasks and online agents. */
 export function runningLine(group: NeedsYouProject): string {
   const { tasks, paused, brains, workers } = group.running;
   return [plural(tasks, "active task"), ...(paused ? [`${paused} paused`] : []),
     `${plural(workers, "worker")} and ${plural(brains, "brain")} online`].join(" · ");
 }
 
+/** A project with only running work, in brief: "1 active task, 2 agents online". */
+export function runningBrief(group: NeedsYouProject): string {
+  const { tasks, paused, brains, workers } = group.running;
+  return [tasks ? plural(tasks, "active task") : null, paused ? `${paused} paused` : null,
+    brains + workers ? `${plural(brains + workers, "agent")} online` : null].filter(Boolean).join(", ");
+}
+
+/** How long something has waited: "under a minute", "52 min", "8 h", "3 days". */
+export function waitedFor(ms: number): string {
+  if (ms < MINUTE_MS) return "under a minute";
+  if (ms < HOUR_MS) return `${Math.floor(ms / MINUTE_MS)} min`;
+  if (ms < 2 * DAY_MS) return `${Math.floor(ms / HOUR_MS)} h`;
+  return `${Math.floor(ms / DAY_MS)} days`;
+}
+
+/** When the oldest item that waits began, or null with nothing waiting. Unlisted question sets are newer than the listed. */
+export function oldestWait(view: NeedsYouView): number | null {
+  const times = [...view.projects.flatMap(group => group.items.map(item => item.since)), ...view.hosts.map(host => host.since)];
+  return times.length ? Math.min(...times) : null;
+}
+
+/** The header's line: "3 things need you · oldest 52 min". */
+export function needsYouHeadline(view: NeedsYouView | null, now: number): string {
+  if (!view) return "What waits for you, in every project.";
+  if (view.count === 0) return "Nothing waits for you.";
+  const oldest = oldestWait(view);
+  const age = oldest === null ? "" : ` · ${view.count === 1 ? "waiting" : "oldest"} ${waitedFor(Math.max(0, now - oldest))}`;
+  return `${view.count === 1 ? "1 thing needs" : `${view.count} things need`} you${age}`;
+}
+
 /**
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
  * their worker needs, question sets answered on the card, agents that are not listening, sessions still open whose
  * agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
- * this view only shows it.
+ * this view only shows it, and a new revision announced by the stream reloads it. What a card holds (a draft answer, a
+ * request in flight, a confirmation, a pause) is kept by the item's identity, so changing the order or a filter, which
+ * mounts the cards again, loses none of it.
  */
-export function NeedsYou({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent }: Props) {
+export function NeedsYou(props: Props) {
+  return <StickyScope><NeedsYouPage {...props} /></StickyScope>;
+}
+
+function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onOpenTasks }: Props) {
   const [view, setView] = useState<NeedsYouView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -74,59 +193,204 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
   shown.current = view?.revision ?? null;
   useEffect(() => { if (revision === undefined || revision !== shown.current) void load(); }, [revision, load]);
   useEffect(() => () => { generation.current++; }, []);
+  const now = useNow();
+  const [order, setOrder] = useState(loadOrder);
+  const pickOrder = (next: NeedsYouOrder) => {
+    setOrder(next);
+    try { localStorage.setItem(ORDER_KEY, next); } catch { /* storage unavailable: the choice holds for this view */ }
+  };
 
-  const groups = view ? needsYouGroups(view, current) : { shown: [], quiet: [] };
+  const more = useLoadedQuestions(view);
+  const all = view ? withLoaded(view, more.loaded) : [];
+  const kinds = view ? presentKinds(view, all) : new Set<NeedsYouKind>();
+  const [picked, setPicked] = useState<NeedsYouFilter>("all");
+  // Picking a project shows everything again: a filter chosen for another project could hide what made the view open.
+  const shownFor = useRef(current);
+  useEffect(() => { if (shownFor.current !== current) { shownFor.current = current; setPicked("all"); } }, [current]);
+  // A kind that left the view takes its chip with it, for good: it does not come back on its own with a later item.
+  const lost = view !== null && picked !== "all" && !kinds.has(picked);
+  useEffect(() => { if (lost) setPicked("all"); }, [lost]);
+  const filter = lost ? "all" : picked;
+
+  const groups = needsYouGroups({ projects: all }, current);
+  const cards = { agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent };
+  const hosts = view && view.hosts.length > 0 && shows(filter, "host") ? <HostsCard hosts={view.hosts} /> : null;
+  const moreLine = (group: ShownProject, project?: string) => leftFor(group, filter) > 0 &&
+    <MoreLine key={`more-${group.project.id}`} group={group} filter={filter} project={project} busy={more.busy[group.project.id] ?? false}
+      error={more.errors[group.project.id] ?? null} onMore={() => more.fetch(group)} />;
   return <>
-    <header className="desk-h needs-you-head">
-      <div>
-        <h1>Needs you</h1>
-        <p>{view ? view.count === 0 ? "Nothing waits for you." : `${plural(view.count, "item")} wait for you.` : "What waits for you, per project."}</p>
+    <header className="desk-h inbox-header needs-you-head">
+      <div className="inbox-title">
+        <div>
+          <h1>Needs you</h1>
+          <p>{needsYouHeadline(view, now)}</p>
+        </div>
       </div>
-      <button type="button" className="btn" disabled={loading} onClick={() => void load()}>Refresh</button>
+      {view && view.count > 0 && <div className="inbox-bar">
+        <div className="seg inbox-tabs" role="group" aria-label="Order">
+          <button type="button" className={order === "project" ? "on" : ""} aria-pressed={order === "project"}
+            onClick={() => pickOrder("project")}>By project</button>
+          <button type="button" className={order === "oldest" ? "on" : ""} aria-pressed={order === "oldest"}
+            onClick={() => pickOrder("oldest")}>All, oldest first</button>
+        </div>
+        <i className="inbox-bar-rule" aria-hidden="true" />
+        <div className="inbox-filters" role="group" aria-label="Item type">
+          <button type="button" className={`filter-chip ${filter === "all" ? "on" : ""}`} aria-pressed={filter === "all"}
+            onClick={() => setPicked("all")}>All</button>
+          {FILTERS.filter(([kind]) => kinds.has(kind)).map(([kind, label]) =>
+            <button key={kind} type="button" className={`filter-chip ${filter === kind ? "on" : ""}`} aria-pressed={filter === kind}
+              onClick={() => setPicked(kind)}>{label}</button>)}
+        </div>
+      </div>}
     </header>
     <div className="stream needs-you-stream">
       {error && <p className="err with-actions" role="alert"><span>{error}</span>
         <button type="button" className="text-btn" disabled={loading} onClick={() => void load()}>Retry</button></p>}
       {!view && loading && <p role="status" className="empty">Loading…</p>}
-      {view && view.hosts.length > 0 && <section className="needs-you-group" aria-label="Hosts">
-        <header className="needs-you-group-head"><h2>Hosts</h2></header>
-        {view.hosts.map(host => <HostCard key={host.id} item={host} />)}
-      </section>}
-      {groups.shown.map(group => <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
-        <header className="needs-you-group-head">
-          <h2>{group.project.name}</h2>
-          <p>{runningLine(group)}</p>
-        </header>
-        {group.running.checkpoint && <Checkpoint checkpoint={group.running.checkpoint} onOpenThread={onOpenThread} />}
-        {group.items.length === 0 && group.moreQuestions === 0 && <p className="empty needs-you-none">Nothing waits for you here.</p>}
-        {group.items.map(item => <ItemCard key={item.id} item={item} agents={agents} projects={projects} onOpenThread={onOpenThread}
-          onMessageBrain={onMessageBrain} onResume={onResume} onOpenAgent={onOpenAgent} />)}
-        {group.moreQuestions > 0 && <MoreQuestions key={group.project.id} group={group} revision={view?.revision ?? ""}
-          onOpenThread={onOpenThread} />}
-      </section>)}
-      {view && groups.shown.length === 0 && view.hosts.length === 0 && <p className="empty">Nothing waits for you, and no work is running.</p>}
-      {groups.quiet.length > 0 && <p className="needs-you-quiet">Quiet: {groups.quiet.map(group => group.project.name).join(", ")}.</p>}
+      {view && order === "project" && <>
+        {groups.shown.map(group => {
+          const items = group.items.filter(item => shows(filter, itemKind(item)));
+          const line = moreLine(group);
+          if (!items.length && !line) return null;
+          return <section className="needs-you-group" key={group.project.id} aria-label={group.project.name}>
+            <ProjectHead group={group} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />
+            {items.map(item => <ItemCard key={item.id} item={item} {...cards} />)}
+            {line}
+          </section>;
+        })}
+        {hosts}
+        {filter === "all" && groups.runningOnly.length > 0 && <RunningOnly groups={groups.runningOnly} onOpenTasks={onOpenTasks} />}
+      </>}
+      {view && order === "oldest" && <>
+        {view.count > 0 && <section className="needs-you-group" aria-label="Oldest first">
+          {oldestFirst({ projects: all }).filter(({ item }) => shows(filter, itemKind(item))).map(({ item, group }) =>
+            <ItemCard key={item.id} item={item} project={group.project.name} {...cards} />)}
+          {all.map(group => moreLine(group, group.project.name))}
+        </section>}
+        {hosts}
+        {filter === "all" && view.projects.some(running) && <section className="needs-you-group needs-you-running" aria-label="Running">
+          <h2 className="needs-you-running-title">Running</h2>
+          {view.projects.filter(running).map(group =>
+            <ProjectHead key={group.project.id} group={group} level={3} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />)}
+        </section>}
+      </>}
+      {view && view.count === 0 && !view.projects.some(running) && <p className="empty">Nothing waits for you, and no work is running.</p>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
   </>;
 }
 
-/** The project's newest checkpoint, with the worker that saved it; one saved before a revision or reassignment says so. */
-function Checkpoint({ checkpoint, onOpenThread }: { checkpoint: NonNullable<NeedsYouProject["running"]["checkpoint"]> } &
-  Pick<Props, "onOpenThread">) {
-  return <p className="needs-you-checkpoint">
-    Last checkpoint · {checkpoint.workerName} · <RelativeTime at={checkpoint.savedAt} />
-    {checkpoint.stale && <span className="needs-you-stale"> · saved before the task was revised or reassigned, so it may be out of date</span>}:{" "}
-    <button type="button" className="needs-you-link" title={`Saved for: ${checkpoint.objective}`}
-      onClick={() => onOpenThread(checkpoint.channelId, checkpoint.taskId)}>{checkpoint.nextAction}</button>
+/**
+ * The question sets of each project beyond those listed inline, loaded on demand after the last listed one (Show more)
+ * and merged into the view's items, so they take their place by age and under every filter. A new revision reloads
+ * what was shown, so an answered set leaves and the rest stay in order.
+ */
+function useLoadedQuestions(view: NeedsYouView | null) {
+  const [loaded, setLoaded] = useState<Record<string, LoadedQuestions>>({});
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [errors, setErrors] = useState<Record<string, string | null>>({});
+  const tickets = useRef<Record<string, number>>({});
+  const after = (group: NeedsYouProject) =>
+    Math.max(0, ...group.items.flatMap(item => item.kind === "question" ? [item.message.seq] : []));
+  const fetchPage = useCallback(async (group: NeedsYouProject, from: number, keep: Message[]) => {
+    const id = group.project.id;
+    const mine = tickets.current[id] = (tickets.current[id] ?? 0) + 1;
+    setBusy(current => ({ ...current, [id]: true })); setErrors(current => ({ ...current, [id]: null }));
+    try {
+      const page = await api.openQuestions({ project: group.project.slug, afterSeq: from });
+      if (mine === tickets.current[id])
+        setLoaded(current => ({ ...current, [id]: { messages: [...keep, ...page.items.map(entry => entry.message)], hasMore: page.hasMore } }));
+    } catch (failure) {
+      if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: String((failure as Error).message || failure) }));
+    } finally { if (mine === tickets.current[id]) setBusy(current => ({ ...current, [id]: false })); }
+  }, []);
+  const latest = useRef(loaded);
+  latest.current = loaded;
+  const revision = view?.revision;
+  useEffect(() => {
+    if (!view) return;
+    for (const id of Object.keys(latest.current)) {
+      const group = view.projects.find(entry => entry.project.id === id);
+      if (group && group.moreQuestions > 0) void fetchPage(group, after(group), []);
+      else setLoaded(({ [id]: _gone, ...rest }) => rest);
+    }
+    // Only a new revision reloads; the view it belongs to comes with it.
+  }, [revision, fetchPage]);
+  useEffect(() => () => { for (const id of Object.keys(tickets.current)) tickets.current[id]!++; }, []);
+  const fetch = (group: NeedsYouProject) => {
+    const shown = latest.current[group.project.id];
+    void fetchPage(group, shown?.messages.at(-1)?.seq ?? after(group), shown?.messages ?? []);
+  };
+  return { loaded, busy, errors, fetch };
+}
+
+/** "2 more question sets waiting in Alpha. Show more": what a project has beyond what is listed, for the filter. */
+function MoreLine({ group, filter, project, busy, error, onMore }: { group: ShownProject; filter: NeedsYouFilter; project?: string;
+  busy: boolean; error: string | null; onMore: () => void }) {
+  const left = leftFor(group, filter);
+  const what = filter === "authorization" ? plural(left, "more authorization request") : plural(left, "more question set");
+  return <>
+    <p className="needs-you-more">
+      {what} waiting{project ? ` in ${project}` : ""}.{" "}
+      <button type="button" className="btn" disabled={busy} onClick={onMore}>{busy ? "Loading…" : "Show more"}</button>
+    </p>
+    {error && <p className="err" role="alert">{error}</p>}
+  </>;
+}
+
+/**
+ * A project's header, in one line: what runs there (a link to its Tasks view) and its newest checkpoint, tied to its
+ * task. One saved before the task was revised or reassigned says so, since its next action may no longer hold.
+ */
+function ProjectHead({ group, level = 2, onOpenTasks, onOpenThread }: { group: NeedsYouProject; level?: 2 | 3 } &
+  Pick<Props, "onOpenTasks" | "onOpenThread">) {
+  const checkpoint = group.running.checkpoint;
+  const Heading = level === 2 ? "h2" : "h3";
+  return <header className="needs-you-group-head">
+    <Heading>{group.project.name}</Heading>
+    <p>
+      <button type="button" className="needs-you-link" title={`Open the tasks of ${group.project.name}`}
+        onClick={() => onOpenTasks(group.project.slug)}>{runningLine(group)}</button>
+      {checkpoint && <span className="needs-you-checkpoint">
+        {" · "}Last checkpoint <RelativeTime at={checkpoint.savedAt} /> by {checkpoint.workerName} on{" "}
+        <button type="button" className="needs-you-link"
+          title={checkpoint.objective === checkpoint.task ? "Open the task's thread" : `Saved for: ${checkpoint.objective}`}
+          onClick={() => onOpenThread(checkpoint.channelId, checkpoint.taskId)}>{checkpoint.task}</button>
+        : {checkpoint.nextAction}
+        {checkpoint.stale && <span className="needs-you-stale"> (saved before the task was revised or reassigned, so it may be out of date)</span>}
+      </span>}
+    </p>
+  </header>;
+}
+
+/** The projects where work runs and nothing waits, named in one line, each a link to its Tasks view. */
+function RunningOnly({ groups, onOpenTasks }: { groups: NeedsYouProject[] } & Pick<Props, "onOpenTasks">) {
+  return <p className="needs-you-running-only">Running, nothing waits:{" "}
+    {groups.map((group, index) => <span key={group.project.id}>
+      {index > 0 && "; "}
+      <button type="button" className="needs-you-link" title={`Open the tasks of ${group.project.name}`}
+        onClick={() => onOpenTasks(group.project.slug)}>{group.project.name}</button> ({runningBrief(group)})
+    </span>)}.
   </p>;
 }
 
-function QuestionItem({ message: m, since, onOpenThread }: { message: Message; since: number } & Pick<Props, "onOpenThread">) {
+type CardProps = { agents: Agent[]; projects: Project[]; project?: string } &
+  Pick<Props, "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent">;
+
+/** The top line of a card: its kind, the project (in the list of every project), and how long it has waited. */
+function CardTop({ tone, kind, project, children }: { tone: string; kind: string; project?: string; children?: ReactNode }) {
+  return <div className="needs-you-card-top">
+    <span className="needs-you-kind"><span className={`tone-chip ${tone}`}>{kind}</span>
+      {project && <span className="needs-you-project">{project}</span>}</span>
+    <span>{children}</span>
+  </div>;
+}
+
+function QuestionItem({ message: m, since, project, onOpenThread }: { message: Message; since: number; project?: string } &
+  Pick<Props, "onOpenThread">) {
   const kind = m.questionSet?.authorization ? "Authorization" : "Question";
   return <article className="needs-you-card" aria-label={`${kind} from ${m.authorName}`}>
-    <div className="needs-you-card-top"><span className="tone-chip accent">{kind}</span>
-      <span>{m.authorName} asked <RelativeTime at={since} /></span></div>
+    <CardTop tone="accent" kind={kind} project={project}>{m.authorName} asked <RelativeTime at={since} /></CardTop>
     <QuestionCard m={m} />
     <div className="needs-you-actions">
       <button type="button" className="btn" onClick={() => onOpenThread(m.channelId, m.threadId ?? m.id)}>Open conversation</button>
@@ -134,53 +398,13 @@ function QuestionItem({ message: m, since, onOpenThread }: { message: Message; s
   </article>;
 }
 
-/**
- * The project's question sets beyond those listed inline, loaded on demand after the last listed one and answered on
- * their cards as well. A new revision reloads what was shown, so an answered set leaves and the rest stay in order.
- */
-function MoreQuestions({ group, revision, onOpenThread }: { group: NeedsYouProject; revision: string } & Pick<Props, "onOpenThread">) {
-  const listed = group.items.flatMap(item => item.kind === "question" ? [item.message.seq] : []);
-  const after = listed.length ? Math.max(...listed) : 0;
-  const [loaded, setLoaded] = useState<{ messages: Message[]; hasMore: boolean } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const ticket = useRef(0);
-  const fetchPage = useCallback(async (from: number, keep: Message[]) => {
-    const mine = ++ticket.current;
-    setBusy(true); setError(null);
-    try {
-      const page = await api.openQuestions({ project: group.project.slug, afterSeq: from });
-      if (mine === ticket.current) setLoaded({ messages: [...keep, ...page.items.map(entry => entry.message)], hasMore: page.hasMore });
-    } catch (failure) {
-      if (mine === ticket.current) setError(String((failure as Error).message || failure));
-    } finally { if (mine === ticket.current) setBusy(false); }
-  }, [group.project.slug]);
-  const shown = useRef(false);
-  shown.current = loaded !== null;
-  useEffect(() => { if (shown.current) void fetchPage(after, []); }, [revision, after, fetchPage]);
-  useEffect(() => () => { ticket.current++; }, []);
-  const left = group.moreQuestions - (loaded?.messages.length ?? 0);
-  return <>
-    {loaded?.messages.map(message => <QuestionItem key={message.id} message={message} since={message.createdAt} onOpenThread={onOpenThread} />)}
-    {(!loaded || loaded.hasMore) && left > 0 && <p className="needs-you-more">
-      {plural(left, "more question set")} waiting.{" "}
-      <button type="button" className="btn" disabled={busy}
-        onClick={() => void fetchPage(loaded?.messages.at(-1)?.seq ?? after, loaded?.messages ?? [])}>
-        {busy ? "Loading…" : "Show more"}</button>
-    </p>}
-    {error && <p className="err" role="alert">{error}</p>}
-  </>;
-}
-
-function ItemCard({ item, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent }:
-  { item: NeedsYouItem; agents: Agent[]; projects: Project[] } & Pick<Props, "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent">) {
-  if (item.kind === "question") return <QuestionItem message={item.message} since={item.since} onOpenThread={onOpenThread} />;
+function ItemCard({ item, agents, projects, project, onOpenThread, onMessageBrain, onResume, onOpenAgent }: { item: NeedsYouItem } & CardProps) {
+  if (item.kind === "question") return <QuestionItem message={item.message} since={item.since} project={project} onOpenThread={onOpenThread} />;
   if (item.kind === "blocked") {
     const brain = agents.find(agent => agent.id === item.brain.id);
     const gone = !brain || brain.removedAt !== undefined || brain.archivedAt !== undefined;
     return <article className="needs-you-card" aria-label={`Blocked task: ${item.task.objective}`}>
-      <div className="needs-you-card-top"><span className="tone-chip warn">Blocked</span>
-        <span>since <RelativeTime at={item.since} /></span></div>
+      <CardTop tone="warn" kind="Blocked" project={project}>since <RelativeTime at={item.since} /></CardTop>
       <h3>{item.task.objective}</h3>
       <p className="needs-you-needed"><strong>{item.worker.name} needs:</strong> {item.needed || "no reason given"}</p>
       <p className="needs-you-meta">Assigned by {item.brain.name}</p>
@@ -191,167 +415,79 @@ function ItemCard({ item, agents, projects, onOpenThread, onMessageBrain, onResu
       </div>
     </article>;
   }
-  if (item.kind === "stalled") return <StalledCard item={item} agents={agents} projects={projects} onResume={onResume} />;
-  return <DisconnectedCard item={item} agents={agents} onResume={onResume} onOpenAgent={onOpenAgent} />;
+  if (item.kind === "stalled") return <StalledCard item={item} agents={agents} projects={projects} project={project}
+    onResume={onResume} onOpenAgent={onOpenAgent} />;
+  return <DisconnectedCard item={item} agents={agents} projects={projects} project={project} onResume={onResume}
+    onOpenAgent={onOpenAgent} onOpenThread={onOpenThread} />;
 }
 
-/** The agent's presence a confirmation stands on: what, if it changes, withdraws the question. */
-type Presence = (agent: Agent) => unknown[];
-/** A disconnected agent: whether it came back, and when it was last seen. */
-const disconnectedPresence: Presence = agent => [agent.online, agent.lastSeenAt, agent.terminalSession ?? null];
-/** An agent that is not listening is online, and heard from every few minutes: whether it is still online and stalled. */
-const stalledPresence: Presence = agent => [agent.online, agent.activity?.state ?? null, agent.terminalSession ?? null];
-
-/** What a confirmation is about: the exact session, what vouches for it, and the agent's presence. */
-function stopIdentity(agent: Agent, target: ReturnType<typeof stopTarget>, presence: Presence = disconnectedPresence): string | null {
-  return target && JSON.stringify([target.authority, target.session.host ?? null, target.session.name, target.session.createdAt,
-    ...presence(agent)]);
+/** The mail queued for an agent as the server could count it: exactly, at least so many, or not at all. */
+export function queuedMail(queued: QueueEstimate | number, agent: string): string {
+  const estimate = typeof queued === "number" ? { atLeast: queued, exact: true } : queued;
+  if (estimate.exact) return estimate.atLeast ? `${plural(estimate.atLeast, "message")} queued for ${agent}` : "no mail queued";
+  return estimate.atLeast ? `at least ${plural(estimate.atLeast, "message")} queued for ${agent}`
+    : `mail queued for ${agent} not counted`;
 }
 
-/** A confirmation withdrawn because what it was about changed. */
-const SESSION_CHANGED = "The session changed while you were asked. Check it again before stopping it.";
+/** An open task as a card names it: what the agent does with it, as its worker or as the brain that delegated it. */
+const taskState = (task: NeedsYouAgentTask) => task.as === "assigner"
+  ? `delegated · ${task.state === "result_submitted" ? "waiting for its review" : STATE_LABEL[task.state]}` : STATE_LABEL[task.state];
 
-/** Resuming on the session's host needs that host up: checked before anything is stopped. */
-async function destinationProblem(host: { id: string; label: string } | null): Promise<string | null> {
-  if (!host) return null;
-  const known = (await api.hosts()).hosts.find(entry => entry.id === host.id);
-  return known?.online ? null : `${host.label} is ${known ? "offline" : "no longer one of Hivemind Server's hosts"}: ` +
-    "nothing was stopped. Retry the host first, or stop the session and launch the agent elsewhere.";
+/**
+ * "Open tasks: Ship the importer (working), Write the docs (delegated · waiting for its review) and 1 more · 3 messages
+ * queued": what the agent leaves behind, the tasks it works on and those it delegated and reviews.
+ */
+function LeftBehind({ item, onOpenThread }: { item: NeedsYouDisconnected } & Pick<Props, "onOpenThread">) {
+  const mail = queuedMail(item.queued, item.agent.name);
+  if (!item.tasks.length) return <p className="needs-you-needed">No open tasks · {mail}</p>;
+  return <p className="needs-you-needed">
+    <strong>Open tasks:</strong>{" "}
+    {item.tasks.map((task, index) => <span key={`${task.as ?? "worker"}:${task.id}`}>
+      {index > 0 && (index === item.tasks.length - 1 && !item.moreTasks ? " and " : ", ")}
+      <button type="button" className="needs-you-link" onClick={() => onOpenThread(task.channelId, task.id)}>{task.objective}</button>
+      {" "}({taskState(task)})
+    </span>)}
+    {item.moreTasks > 0 && ` and ${item.moreTasks} more`} · {mail}
+  </p>;
 }
 
 /**
- * The exact session a card names, and what Human may do to it after a confirmation: Stop it, or Resume (stop it, then
- * open Launch agent on its host). Each, and a stalled agent's Wake up and Open terminal, needs the app's broker to list exactly
- * that session as the agent's (stopTarget): the broker's record of the agent's name, or, for a session launched as a new
- * agent, Human's confirmation of that exact session. A confirmation lasts only while the session, its authority and the
- * agent's presence stay as they were, it is checked again on the broker's latest list right before the action, and the
- * broker checks it once more itself.
+ * A session still open whose agent left: the agent's actions as everywhere (session-actions.tsx). Resume stops the stale
+ * session first (a launch into a running session would not run the agent again), then opens Launch agent on the host it
+ * ran on. The card says what the agent leaves behind: its open tasks and its queued mail.
  */
-function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisconnected["session"] | null, presence: Presence,
-  onResume: Props["onResume"]) {
-  const terminals = useTerminalState();
-  const expected: ExpectedSession | null = session && { name: session.name, host: session.host?.id ?? null, createdAt: session.createdAt };
-  const target = expected && stopTarget(agent, agents, terminals, expected);
-  const identity = stopIdentity(agent, target, presence);
-  const latest = useRef({ agent, agents });
-  latest.current = { agent, agents };
-  const [confirm, setConfirm] = useState<{ action: SessionAction; identity: string } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState<string | null>(null);
-  // The session, its owner's record or the agent changed while Human was asked: the question no longer stands.
-  useEffect(() => {
-    if (!confirm || confirm.identity === identity) return;
-    setConfirm(null);
-    setMessage(SESSION_CHANGED);
-  }, [confirm, identity]);
-  const listedRunning = Boolean(expected && terminals.sessions?.some(entry => entry.name === expected.name &&
-    (entry.host ?? null) === expected.host && entry.alive));
-  /** The confirmed identity still holds on the broker's latest list; throws otherwise. */
-  const recheck = (hub: NonNullable<ReturnType<typeof terminalHub>>, confirmed: string, what: string) => {
-    const now = latest.current;
-    if (!expected || stopIdentity(now.agent, stopTarget(now.agent, now.agents, hub.state, expected), presence) !== confirmed)
-      throw new Error(`the session changed while you were asked; nothing was ${what}`);
-  };
-  const stop = async (confirmed: string) => {
-    const hub = terminalHub();
-    if (!hub || !session || !expected) throw new Error("The native terminal broker is unavailable.");
-    try { await api.agentRuntimeEvent(agent.id, "stop_requested", session.name); } catch { /* the stop still runs */ }
-    recheck(hub, confirmed, "stopped");
-    await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
-    try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
-  };
-  /** Runs the confirmed action. */
-  const run = async (action: SessionAction) => {
-    const confirmed = confirm?.identity;
-    setConfirm(null); setMessage(null);
-    if (!confirmed || confirmed !== identity) { setMessage(SESSION_CHANGED); return; }
-    setBusy(true);
-    try {
-      if (action === "resume") {
-        const problem = await destinationProblem(session?.host ?? null);
-        if (problem) { setMessage(problem); return; }
-      }
-      await stop(confirmed);
-      if (action === "resume") onResume(agent, expected?.host ?? null);
-      else setMessage(`Session ${session?.name} stopped.`);
-    } catch (failure) {
-      setMessage(`Could not stop the session: ${String((failure as Error).message || failure)}`);
-    } finally { setBusy(false); }
-  };
-  const ask = (action: SessionAction) => { if (identity) { setMessage(null); setConfirm({ action, identity }); } };
-  /** The session as the broker's latest list has it, still the card's and the agent's (the page's own check before a wake). */
-  const current = () => {
-    const hub = terminalHub(), now = latest.current;
-    return hub && expected && stopIdentity(now.agent, stopTarget(now.agent, now.agents, hub.state, expected), presence) === identity
-      ? hub : null;
-  };
-  return { terminals, expected, target, identity, confirm, setConfirm, busy, message, setMessage, listedRunning, run, ask, current,
-    unnamed: target?.authority === "unnamed", started: target ? new Date(target.session.createdAt).toLocaleString() : "" };
-}
-
-type SessionAction = "stop" | "resume";
-
-/**
- * A session still open whose agent left: Resume stops the stale session first (a launch into a running session would
- * not run the agent again), then opens Launch agent on the host it ran on; Stop only ends the session. Both need the
- * app's broker to list exactly the session the card names (useSessionActions), and the broker refuses the kill when the
- * session it finds by that name is another (a later session of the same name).
- */
-function DisconnectedCard({ item, agents, onResume, onOpenAgent }: { item: NeedsYouDisconnected; agents: Agent[] } &
-  Pick<Props, "onResume" | "onOpenAgent">) {
+function DisconnectedCard({ item, agents, projects, project, onResume, onOpenAgent, onOpenThread }: { item: NeedsYouDisconnected } &
+  Omit<CardProps, "onMessageBrain">) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
   const actions = useSessionActions(agent, agents, item.session, disconnectedPresence, onResume);
-  const { target, confirm, busy, ask } = actions;
-  const where = item.session.host ? ` on ${item.session.host.label}` : "";
-  // Resume without a stop only when the broker does not list the session running: Launch agent refuses a running one.
-  const resumeBlocked = !target && actions.listedRunning;
+  const [terminal, setTerminal] = useTerminalFor(actions);
+  const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent });
   return <article className="needs-you-card" aria-label={`Disconnected: ${agent.name}`}>
-    <div className="needs-you-card-top"><span className="tone-chip muted">Disconnected</span>
-      <span>last seen <RelativeTime at={item.since} /></span></div>
+    <CardTop tone="muted" kind="Disconnected" project={project}>last seen <RelativeTime at={item.since} /></CardTop>
     <h3>{agent.name} left Hivemind, but its session is still open</h3>
-    <p className="needs-you-meta">Session {item.session.name}{where}</p>
-    <div className="needs-you-actions">
-      <button type="button" className="btn" disabled={busy || resumeBlocked}
-        title={resumeBlocked ? "Hivemind cannot tell this running session is this agent's: end it from Terminal sessions first" : undefined}
-        onClick={() => target ? ask("resume") : onResume(agent, actions.expected!.host)}>Resume…</button>
-      <button type="button" className="btn btn-danger" disabled={busy || !target}
-        title={target ? undefined : "Stop needs Hivemind.app, with this exact session listed by its broker"}
-        onClick={() => ask("stop")}>Stop…</button>
-      <button type="button" className="btn" onClick={() => onOpenAgent(agent)}>Open agent</button>
-    </div>
-    {confirm && target && <div className="needs-you-confirm" role="group" aria-label={confirm.action === "stop" ? "Confirm session stop" : "Confirm resume"}>
-      <UnnamedWarning actions={actions} agent={agent} session={item.session.name} where={where} />
-      <p>{confirm.action === "stop" ? `Stop ${item.session.name}${where}? The broker ends the session and whatever runs in it.`
-        : `Resuming stops ${item.session.name}${where} first, then opens Launch agent for ${agent.name}${where}.`}</p>
-      <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>Keep running</button>
-      <button type="button" className="btn btn-danger" disabled={busy || confirm.identity !== actions.identity}
-        onClick={() => void actions.run(confirm.action)}>
-        {confirm.action === "stop" ? "Confirm Stop" : "Stop and resume"}</button>
-    </div>}
+    <LeftBehind item={item} onOpenThread={onOpenThread} />
+    <p className="needs-you-meta">Session {item.session.name}{actions.where}</p>
+    <AgentActionBar actions={bar} className="needs-you-actions" />
+    <SessionActionConfirm actions={actions} agent={agent} />
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
+    {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
+      onClose={() => setTerminal(null)} />}
   </article>;
-}
-
-/** A session launched as a new agent: the broker cannot vouch for its owner, so Human is told and decides. */
-function UnnamedWarning({ actions, agent, session, where }: { actions: ReturnType<typeof useSessionActions>; agent: Agent;
-  session: string; where: string }) {
-  if (!actions.unnamed) return null;
-  return <p className="needs-you-warn">Hivemind cannot confirm that {session}{where} is {agent.name}&apos;s: it
-    was launched as a new agent, and {agent.name} reported it when it joined. It started {actions.started}. Go on only if that is
-    {" "}{agent.name}&apos;s session.</p>;
 }
 
 /** How long Wake up stays off after a line may have been typed: time for the agent to take the turn and call wait. */
 export const WAKE_PAUSE_MS = 30_000;
 
-/** Why an action on a stalled agent's session cannot run, or null when it can. */
-function sessionBlocker(item: NeedsYouStalled, terminals: TerminalState, target: unknown, action: string): string | null {
-  if (!item.session) return `Hivemind knows no terminal session of ${item.agent.name}: it may run outside Hivemind's terminals, ` +
-    "or Hivemind Server has not reported its sessions yet";
-  if (!terminals.native) return `${action} needs Hivemind.app`;
-  if (terminals.broker !== "connected") return `${action} needs Hivemind Server's terminal broker`;
-  if (!target) return `${action} needs this exact session listed by the broker as ${item.agent.name}'s`;
-  return null;
+/** Re-renders when `until` passes. */
+function useUntil(until: number): boolean {
+  const [, tick] = useState(0);
+  const waiting = until > Date.now();
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = window.setTimeout(() => tick(n => n + 1), Math.max(0, until - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [until, waiting]);
+  return waiting;
 }
 
 const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
@@ -360,32 +496,22 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  * An agent that is not listening: online, with mail queued and no wait in flight (docs/needs-you.md). Wake up types one
  * line and Return into its own session, so its CLI takes a turn and calls wait: one click, no question, since the
  * broker types only while the CLI waits at its composer with no prompt on screen, and presses Return only once the
- * composer holds exactly the line. Resume stops the session after a confirmation, then opens Launch agent on its host,
- * which looks up its last conversation and account. Open terminal shows the session, to see what it is doing. Each acts
- * on the exact session the card names.
+ * composer holds exactly the line. Then the agent's actions as everywhere, on the exact session the card names; Resume
+ * and Stop session after a confirmation. The pause after Wake up is kept by that session, so it holds however the view is
+ * ordered or filtered meanwhile.
  */
-function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStalled; agents: Agent[]; projects: Project[] } &
-  Pick<Props, "onResume">) {
+function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouStalled; agents: Agent[];
+  projects: Project[]; project?: string } & Pick<Props, "onResume" | "onOpenAgent">) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
   const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume);
-  const { target, confirm, busy, ask, terminals } = actions;
-  const [terminal, setTerminal] = useState<string | null>(null);
-  const [waking, setWaking] = useState(false);
-  const [paused, setPaused] = useState(false);
-  // One line per click, and a pause after any that may have typed: the agent needs a moment to take the turn and call wait.
-  useEffect(() => {
-    if (!paused) return;
-    const timer = window.setTimeout(() => setPaused(false), WAKE_PAUSE_MS);
-    return () => window.clearTimeout(timer);
-  }, [paused]);
-  const where = item.session?.host ? ` on ${item.session.host.label}` : "";
+  const { busy, where } = actions;
+  const [terminal, setTerminal] = useTerminalFor(actions);
+  // One line per click, and a pause after any that may have typed: the agent needs a moment to take the turn and call
+  // wait. Both are kept by the session, so they hold however the view is ordered or filtered meanwhile.
+  const [pausedUntil, setPausedUntil] = useStickyState(`${sessionKey(agent, item.session)}:wake-pause`, 0);
+  const [waking, setWaking] = useStickyState(`${sessionKey(agent, item.session)}:waking`, false);
+  const paused = useUntil(pausedUntil);
   const line = wakeUpLine(item.queued);
-  const wakeBlocker = agent.role === "human" ? "Human is never woken" : sessionBlocker(item, terminals, target, "Wake up");
-  const resumeBlocker = sessionBlocker(item, terminals, target, "Resume");
-  // The Terminals sheet attaches by name: only when the broker lists one live session of that name, the card's exact one.
-  const namesakes = item.session ? terminals.sessions?.filter(entry => entry.name === item.session!.name && entry.alive).length ?? 0 : 0;
-  const openBlocker = namesakes > 1 ? `Another session named ${item.session!.name} is listed too: open it from Terminals instead`
-    : sessionBlocker(item, terminals, target, "Open terminal");
   const wake = async () => {
     actions.setMessage(null);
     const hub = actions.current();
@@ -398,7 +524,7 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     try {
       const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
         { project: agent.project, agent: agent.name }, line);
-      setPaused(true);
+      setPausedUntil(Date.now() + WAKE_PAUSE_MS);
       actions.setMessage(outcome === "sent"
         ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
           "if it does not, open its terminal."
@@ -410,38 +536,31 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     } catch (failure) {
       const error = failure as TerminalRequestError;
       if (error.code === "no-answer") {
-        setPaused(true);
+        setPausedUntil(Date.now() + WAKE_PAUSE_MS);
         actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
           "Open its terminal to check before waking it again.");
       } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
       else actions.setMessage(`Could not wake ${agent.name}: ${String(error.message || failure)}`);
     } finally { setWaking(false); }
   };
+  const bar: AgentAction[] = [
+    { id: "wake", label: waking ? "Waking…" : paused ? "Woken" : "Wake up", busy: busy || waking || paused,
+      blocked: agent.role === "human" ? "Human is never woken" : actions.blocker,
+      hint: paused ? `Give ${agent.name} a moment to call wait`
+        : `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`,
+      onClick: () => void wake() },
+    // Nothing else acts on the session while a wake runs.
+    ...sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
+      .map(action => waking && (action.id === "resume" || action.id === "stop") ? { ...action, busy: true } : action),
+  ];
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
   return <article className="needs-you-card" aria-label={`Not listening: ${agent.name}`}>
-    <div className="needs-you-card-top"><span className="tone-chip warn">Not listening</span>
-      <span>since <RelativeTime at={item.since} /></span></div>
+    <CardTop tone="warn" kind="Not listening" project={project}>since <RelativeTime at={item.since} /></CardTop>
     <h3>{agent.name} is online but not waiting for mail</h3>
     <p className="needs-you-needed">{mail} queued for {agent.name}, and no wait in flight.</p>
     <p className="needs-you-meta">{item.session ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
-    <div className="needs-you-actions">
-      <button type="button" className="btn" disabled={busy || waking || paused || Boolean(wakeBlocker)}
-        title={wakeBlocker ?? (paused ? `Give ${agent.name} a moment to call wait` :
-          `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`)}
-        onClick={() => void wake()}>{waking ? "Waking…" : paused ? "Woken" : "Wake up"}</button>
-      <button type="button" className="btn" disabled={busy || waking || Boolean(resumeBlocker)} title={resumeBlocker ?? undefined}
-        onClick={() => ask("resume")}>Resume…</button>
-      <button type="button" className="btn" disabled={Boolean(openBlocker)} title={openBlocker ?? undefined}
-        onClick={() => setTerminal(item.session!.name)}>Open terminal</button>
-    </div>
-    {confirm && target && item.session && <div className="needs-you-confirm" role="group" aria-label="Confirm resume">
-      <UnnamedWarning actions={actions} agent={agent} session={item.session.name} where={where} />
-      <p>Resuming stops {item.session.name}{where} first, then opens Launch agent for {agent.name}{where}, which looks up its last
-        conversation and the account that holds it: check them there before you launch.</p>
-      <button type="button" className="btn" onClick={() => actions.setConfirm(null)}>Keep running</button>
-      <button type="button" className="btn btn-danger" disabled={busy || confirm.identity !== actions.identity}
-        onClick={() => void actions.run("resume")}>Stop and resume</button>
-    </div>}
+    <AgentActionBar actions={bar} className="needs-you-actions" />
+    <SessionActionConfirm actions={actions} agent={agent} />
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
     {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
       onClose={() => setTerminal(null)} />}
@@ -458,47 +577,56 @@ const HOST_PROBLEM: Record<NeedsYouHost["problem"]["kind"], string> = {
 const RETRY_PAUSE_MS = 15_000;
 
 /**
- * A host with a problem. Retry goes to this host only, through the terminal broker's authenticated connection: a
- * failed list is asked again over the connection it has, a host that cannot be reached reconnects. Show Hosts Log
- * opens the details, which stay in Hivemind Server; hosts are set up in its menu.
+ * Every host with a problem, in one card after what waits in the projects: each says what went wrong and has its own
+ * Retry; where hosts are set up, and the log with the details, are said once.
  */
-function HostCard({ item }: { item: NeedsYouHost }) {
+function HostsCard({ hosts }: { hosts: NeedsYouHost[] }) {
   const terminals = useTerminalState();
-  const [state, setState] = useState<"idle" | "asking" | "asked">("idle");
-  const [error, setError] = useState<string | null>(null);
+  return <article className="needs-you-card needs-you-hosts" aria-label="Hosts">
+    <CardTop tone="bad" kind={hosts.length === 1 ? "Host" : `${hosts.length} hosts`} />
+    <ul className="needs-you-host-list">{hosts.map(host => <HostRow key={host.id} item={host} terminals={terminals} />)}</ul>
+    <p className="needs-you-meta">Hosts are set up in the Hivemind Server menu, under Hosts; its log has the details.</p>
+    {terminals.native && <div className="needs-you-actions">
+      <button type="button" className="btn" onClick={() => showHostsLog()}>Show Hosts Log</button>
+    </div>}
+  </article>;
+}
+
+/**
+ * A host with a problem. Retry goes to this host only, through the terminal broker's authenticated connection: a
+ * failed list is asked again over the connection it has, a host that cannot be reached reconnects. Its request and the
+ * pause after it are kept by the host, so they hold however the view is ordered or filtered meanwhile.
+ */
+function HostRow({ item, terminals }: { item: NeedsYouHost; terminals: TerminalState }) {
+  const key = `host:${item.host.id}`;
+  const [asking, setAsking] = useStickyState(`${key}:asking`, false);
+  const [pausedUntil, setPausedUntil] = useStickyState(`${key}:retry-pause`, 0);
+  const [error, setError] = useStickyState<string | null>(`${key}:error`, null);
   // A host that fails again stays listed: Retry comes back after a pause.
-  useEffect(() => {
-    if (state !== "asked") return;
-    const timer = window.setTimeout(() => setState("idle"), RETRY_PAUSE_MS);
-    return () => window.clearTimeout(timer);
-  }, [state]);
+  const paused = useUntil(pausedUntil);
   const retry = async () => {
     const hub = terminalHub();
     if (!hub) return;
-    setState("asking"); setError(null);
+    setAsking(true); setError(null);
     try {
       await hub.retryHost(item.host.id);
-      setState("asked");
+      setPausedUntil(Date.now() + RETRY_PAUSE_MS);
     } catch (failure) {
       setError(`Could not ask Hivemind Server to retry: ${String((failure as Error).message || failure)}`);
-      setState("idle");
-    }
+    } finally { setAsking(false); }
   };
   const canRetry = terminals.native && terminals.broker === "connected";
-  return <article className="needs-you-card" aria-label={`Host ${item.host.label}`}>
-    <div className="needs-you-card-top"><span className="tone-chip bad">Host</span>
-      <span>since <RelativeTime at={item.since} /></span></div>
-    <h3>{item.host.label} {HOST_PROBLEM[item.problem.kind]}</h3>
-    <p className="needs-you-needed">{item.problem.message}</p>
-    <p className="needs-you-meta">Hosts are set up in the Hivemind Server menu, under Hosts; its log has the details.</p>
-    <div className="needs-you-actions">
-      {terminals.native && <button type="button" className="btn" disabled={!canRetry || state !== "idle"}
-        title={canRetry ? undefined : "Retry needs Hivemind Server's terminal broker"} onClick={() => void retry()}>
-        {state === "asking" ? "Asking…" : state === "asked" ? "Retrying…" : "Retry"}</button>}
-      {terminals.native && <button type="button" className="btn" onClick={() => showHostsLog()}>Show Hosts Log</button>}
+  return <li aria-label={`Host ${item.host.label}`}>
+    <div className="needs-you-host-text">
+      <strong>{item.host.label} {HOST_PROBLEM[item.problem.kind]}</strong>
+      <span className="needs-you-meta"> · since <RelativeTime at={item.since} /></span>
+      <p className="needs-you-needed">{item.problem.message}</p>
     </div>
+    {terminals.native && <button type="button" className="btn" disabled={!canRetry || asking || paused}
+      title={canRetry ? undefined : "Retry needs Hivemind Server's terminal broker"} onClick={() => void retry()}>
+      {asking ? "Asking…" : paused ? "Retrying…" : "Retry"}</button>}
     {error && <p className="err" role="alert">{error}</p>}
-  </article>;
+  </li>;
 }
 
 function Settings({ view, onSaved }: { view: NeedsYouView; onSaved: () => void }) {

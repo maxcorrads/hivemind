@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { BellRing, ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
+import { BellRing, ChevronDown, ChevronRight, ChevronsUpDown, History, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
 import { isLiveSearchQuery } from "../src/shared/search-query.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
@@ -347,19 +347,21 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
       <div className="group">
         <div className="group-h">
           <span>Direct messages</span>
+          {/* Reopens a closed conversation: a history icon, since "+" means "new" for Channels. */}
           <button
             type="button"
             className="plus"
             data-dm-open={project.slug}
-            title="Reopen a closed conversation"
-            aria-label={`Open a closed conversation in ${project.name}`}
+            title="Closed conversations"
+            aria-label={`Closed conversations in ${project.name}`}
+            aria-expanded={dmPicker === project.slug}
             onClick={() => {
               setDmMenu(null);
               setDmPickQ("");
               setDmPicker((cur) => (cur === project.slug ? null : project.slug));
             }}
           >
-            <Plus size={14} aria-hidden="true" />
+            <History size={14} aria-hidden="true" />
           </button>
         </div>
         {dmPicker === project.slug && (

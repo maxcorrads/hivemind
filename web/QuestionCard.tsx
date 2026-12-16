@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { type FormEvent } from "react";
 import { AUTHORIZATION_ACTION_LABELS, authorizationOutcome, type AuthorizationOutcome } from "../src/shared/authorization.ts";
 import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
+import { useStickyState } from "./sticky-state.tsx";
 
 /** What Human has picked for one question so far: option labels, and whether the free-text answer is on. */
 export type QuestionDraft = { selected: string[]; other: boolean; text: string };
@@ -59,7 +60,8 @@ function refusedState(failure: unknown): QuestionSetView | undefined {
  * "Other" with a text field for a written answer. Native controls, so the keyboard works as in any form: Tab moves
  * between questions, the arrow keys between the options of a single selection, Space ticks, Enter in a text field
  * submits. Submit sends every answer at once; from then on the card shows the choices, read-only. A set answered or
- * closed meanwhile shows the server's state with its reason.
+ * closed meanwhile shows the server's state with its reason. Inside a StickyScope (Needs you), the draft and a submit in
+ * flight are kept by the set's message, so the card mounted again (another order or filter) has them still.
  */
 export function QuestionCard({ m, submit = api.answerQuestions }: {
   m: Message;
@@ -67,11 +69,12 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
   submit?: (id: string, answers: QuestionChoice[]) => Promise<{ message: Message }>;
 }) {
   // The answer this card just sent, or the state a refusal carried, until the stream delivers the updated message.
-  const [sent, setSent] = useState<QuestionSetView | null>(null);
+  const key = `question:${m.id}`;
+  const [sent, setSent] = useStickyState<QuestionSetView | null>(`${key}:sent`, null);
   const set = m.questionSet?.status === "open" && sent ? sent : m.questionSet!;
-  const [drafts, setDrafts] = useState<QuestionDraft[]>(() => set.questions.map(() => EMPTY));
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [drafts, setDrafts] = useStickyState<QuestionDraft[]>(`${key}:drafts`, () => set.questions.map(() => EMPTY));
+  const [busy, setBusy] = useStickyState(`${key}:busy`, false);
+  const [error, setError] = useStickyState<string | null>(`${key}:error`, null);
   const open = set.status === "open";
   const shown = open ? drafts : set.questions.map((_, index) => storedDraft(set.answers?.[index]));
   const ready = shown.every(draftReady);

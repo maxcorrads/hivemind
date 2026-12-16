@@ -4,6 +4,7 @@ import type { FeedOptions, ReadState } from "../read-state.ts";
 import type { ChannelService } from "./channels.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
+import { REACHABLE } from "./questions.ts";
 
 export type ReadServiceDeps = Core & {
   readonly readState: ReadState;
@@ -158,12 +159,14 @@ export class ReadService {
       const ids = this.unreadChannels(actor).map((channel) => channel.id);
       const page = this.deps.readState.page(actor.id, ids);
       const counts = this.deps.readState.mentionCounts(actor.id, ids);
+      const open = actor.role === "human" ? this.deps.readState.openQuestionCounts(actor.id, ids, REACHABLE) : {};
       return {
         ...this.deps.readState.stamp(),
         unread: this.deps.readState.counts(actor.id, ids),
         mentions: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id),
         mentionsHasMore: page.hasMore,
         mentionCounts: Object.fromEntries(channels.map((channel) => [channel.project, counts[channel.projectId] ?? 0])),
+        questionUnread: Object.fromEntries(channels.map((channel) => [channel.project, open[channel.projectId] ?? 0])),
       };
     });
   }
