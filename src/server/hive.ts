@@ -34,6 +34,7 @@ import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
 import { TimelineStore } from "./timeline.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
+import { walCheckpoints, type WalCheckpoints } from "./wal-checkpointer.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
 import { ChannelService } from "./services/channels.ts";
 import { DeliveryService } from "./services/delivery.ts";
@@ -127,6 +128,8 @@ export class Hive {
   /** The tmux sessions Server.app's broker last reported (docs/needs-you.md); in memory, unknown until it reports. */
   readonly terminalSessions = new TerminalSessionCatalog();
   readonly home: string;
+  /** WAL checkpoints on a worker thread instead of inside commits (wal-checkpointer.ts): `serve` starts them. */
+  readonly walCheckpoints: WalCheckpoints;
 
   readonly files!: FileService;
   readonly projects!: ProjectService;
@@ -174,6 +177,7 @@ export class Hive {
     mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     preparePrivateDatabase(dbPath);
     this.db = new DatabaseSync(dbPath);
+    this.walCheckpoints = walCheckpoints(this.db, dbPath);
     this.storage = Storage.for(this.db);
     this.bus.bindStorage(this.storage);
     const partial: Partial<ServiceRegistry> = { storage: this.storage, bus: this.bus, home: this.home, traffic: this.traffic, waiters: new Waiters(), hosts: this.hosts,
@@ -249,7 +253,7 @@ export class Hive {
     this.channels.addHumanToAllChannels();
   }
 
-  /** Closes the database. Stop the runtimes that use it (HTTP) first. */
+  /** Closes the database. Stop the runtimes that use it (HTTP, walCheckpoints) first. */
   close() {
     this.db.close();
   }

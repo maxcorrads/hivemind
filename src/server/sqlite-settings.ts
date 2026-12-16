@@ -13,8 +13,15 @@ export const PAGE_CACHE_KIB = 64 * 1024;
  */
 export const MMAP_BYTES = 1024 * 1024 * 1024;
 
+/**
+ * Size the WAL file is cut back to when it starts over after a checkpoint. Without a limit it keeps the size of its
+ * largest burst; with the checkpoints of wal-checkpointer.ts it can grow past its usual size when they fall behind.
+ */
+export const JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+
 /** Per-connection settings of every Hive connection (the server and `hivemind gc`), after journal_mode. */
 export function applyConnectionSettings(db: DatabaseSync): void {
   db.exec(`PRAGMA mmap_size = ${MMAP_BYTES}`);
   db.exec(`PRAGMA cache_size = -${PAGE_CACHE_KIB}`);
+  db.exec(`PRAGMA journal_size_limit = ${JOURNAL_SIZE_LIMIT_BYTES}`);
 }

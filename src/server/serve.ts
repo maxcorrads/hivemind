@@ -159,6 +159,9 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
   const stopMaintenance = startMaintenance(hive, { retentionDays: retention });
+  // An injected Hive belongs to its caller, who keeps SQLite's own checkpoints (tests); a served one checkpoints
+  // its WAL on a worker thread, not inside the commits of message sends.
+  if (!opts.hive) hive.walCheckpoints.start();
   const listen = (target: Server, wanted: number, announce: (actual: number) => void) => new Promise<number>((resolve, reject) => {
     target.once("error", reject);
     target.listen(wanted, "127.0.0.1", () => {
@@ -196,6 +199,8 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     clearInterval(heartbeat);
     if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();
+    // Its connection must close before the hive's: the last one to close checkpoints and removes the WAL.
+    const checkpointerStopped = opts.hive ? Promise.resolve() : hive.walCheckpoints.stop();
     for (const [type, forward] of forwarders) hive.bus.off(type, forward);
     hive.delivery.cancelWaits();
     for (const ws of clients) ws.close(1001, "server shutdown");
@@ -209,7 +214,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
         reject(new Error("Shutdown drain deadline exceeded; connections terminated"));
       }, grace);
     });
-    const drained = Promise.allSettled([httpClosed, wsClosed]).then(results => {
+    const drained = Promise.allSettled([httpClosed, wsClosed, checkpointerStopped]).then(results => {
       // An injected Hive belongs to its caller and may be reused by another server.
       if (!opts.hive) hive.close();
       const failed = results.find(result => result.status === "rejected");
