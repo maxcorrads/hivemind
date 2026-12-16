@@ -1,5 +1,4 @@
 import { useEffect } from "react";
-import { isLiveSearchQuery } from "../src/shared/search-query.ts";
 import type { ChannelPane } from "./use-channel-pane.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
 import type { ThreadPane } from "./use-thread-pane.ts";
@@ -8,11 +7,12 @@ import type { ThreadPane } from "./use-thread-pane.ts";
  * (Re)loads the selected channel and thread whenever the selection or the
  * connection changes, and acknowledges only the panes React committed for it.
  */
-export function useConversationLoads({ selectedChannelId, threadId, missingChannel, query, hive, channel, thread, setErr }: {
+export function useConversationLoads({ selectedChannelId, threadId, missingChannel, searching, hive, channel, thread, setErr }: {
   selectedChannelId: string | null;
   threadId: string | null;
   missingChannel: boolean;
-  query: string;
+  /** The search desk covers the channel pane: nothing in it counts as read. */
+  searching: boolean;
   hive: Pick<HiveSnapshot, "channelReads" | "threadReads" | "reconnectTick">;
   channel: ChannelPane;
   thread: ThreadPane;
@@ -45,10 +45,10 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   // A read receipt is sent only after React committed a pane belonging to the
   // current selection. HTTP GETs and obsolete panes cannot acknowledge content.
   useEffect(() => {
-    const valid = !isLiveSearchQuery(query) && !missingChannel && selectedChannelId && pane?.channel.id === selectedChannelId && pane.threadId === null;
+    const valid = !searching && !missingChannel && selectedChannelId && pane?.channel.id === selectedChannelId && pane.threadId === null;
     channelReads.current?.update(valid ? { channelId: selectedChannelId, threadId: null } : null,
       valid ? pane.messages.filter((m) => m.authorId !== "human").map((m) => m.seq) : []);
-  }, [pane, selectedChannelId, missingChannel, query, reconnectTick]);
+  }, [pane, selectedChannelId, missingChannel, searching, reconnectTick]);
   useEffect(() => {
     const valid = !missingChannel && selectedChannelId && threadId && threadPane?.channel.id === selectedChannelId && threadPane.threadId === threadId;
     threadReads.current?.update(valid ? { channelId: selectedChannelId, threadId } : null,

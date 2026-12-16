@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { BellRing, ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
-import { isLiveSearchQuery } from "../src/shared/search-query.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
 import { AgentList } from "./AgentList.tsx";
@@ -83,7 +82,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Escape") setQuery("");
-            if (e.key === "Enter" && isLiveSearchQuery(query)) {
+            if (e.key === "Enter" && query.trim()) {
               e.preventDefault();
               onSearchNow();
             }

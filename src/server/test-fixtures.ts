@@ -90,6 +90,13 @@ export function listRows(owner: DbOwner, table: string, options: ListOptions = {
     .all(...clause.args).map(row => ({ ...row }));
 }
 
+/** Every row of `table`, by rowid, or by primary key for a WITHOUT ROWID table (such as an FTS5 index's config). */
+export function allRows(owner: DbOwner, table: string): Row[] {
+  const db = dbOf(owner);
+  const withoutRowid = Boolean((db.prepare("SELECT wr FROM pragma_table_list(?)").get(table) as { wr: number } | undefined)?.wr);
+  return db.prepare(`SELECT * FROM ${ident(table)}${withoutRowid ? "" : " ORDER BY rowid"}`).all().map(row => ({ ...row }));
+}
+
 /** The name of every table of the hive, for a before/after comparison of the whole database. */
 export function tableNames(owner: DbOwner): string[] {
   return dbOf(owner).prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
@@ -110,6 +117,45 @@ export function rowsContaining(owner: DbOwner, table: string, column: string, fr
 /** SQLite's plan for a statement, one step per line: for assertions that a query reads an index, not a table. */
 export function queryPlan(owner: DbOwner, sql: string, args: readonly SQLInputValue[] = []): string {
   return dbOf(owner).prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => String(row.detail)).join("\n");
+}
+
+/** Seqs of the messages whose search index entry matches an FTS5 `match` expression, ascending. */
+export function searchIndexSeqs(owner: DbOwner, match: string): number[] {
+  return dbOf(owner).prepare("SELECT rowid FROM messages_fts WHERE messages_fts MATCH ? ORDER BY rowid").all(match)
+    .map(row => Number(row.rowid));
+}
+
+/** Empties the search index and marks every message as waiting for the backfill, as migration 58 leaves an upgraded hive. */
+export function resetSearchIndex(owner: DbOwner): void {
+  const db = dbOf(owner);
+  db.exec("INSERT INTO messages_fts(messages_fts) VALUES ('delete-all'); DELETE FROM message_search_backfill");
+  db.prepare("INSERT INTO message_search_backfill (singleton, indexed_through, last_seq) SELECT 1, 0, MAX(seq) FROM messages").run();
+}
+
+/**
+ * The LIKE search that the FTS5 index replaced (#460), verbatim: the oracle that search results are compared with.
+ * `scope` selects the ids of the channels the searcher sees; returns at most `limit + 1` seqs, newest first.
+ */
+export function legacySearchSeqs(owner: DbOwner, input: { projectId: string; scope: { sql: string; args: SQLInputValue[] };
+  tokens: readonly string[]; before: number; limit: number }): number[] {
+  const params: SQLInputValue[] = [input.projectId, ...input.scope.args, input.before];
+  const tokenSql = input.tokens.map((token) => {
+    const like = `%${token.replace(/\\/g, "\\\\").replace(/[%_]/g, "\\$&")}%`;
+    params.push(like, like, like, like, like, like);
+    let extra = "";
+    if (/^\d+$/.test(token)) {
+      extra = " OR m.seq = ?";
+      params.push(Number(token));
+    }
+    return `(m.body LIKE ? ESCAPE '\\' OR a.name LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\'
+      OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.name LIKE ? ESCAPE '\\')
+      OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.emoji LIKE ? ESCAPE '\\')
+      OR EXISTS (SELECT 1 FROM agents ma WHERE instr(m.mentions, ma.id) > 0 AND ma.name LIKE ? ESCAPE '\\') ${extra})`;
+  });
+  params.push(input.limit + 1);
+  return dbOf(owner).prepare(`SELECT m.seq FROM messages m JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = m.author_id
+    WHERE c.project_id = ? AND c.id IN (${input.scope.sql}) AND m.seq < ? AND ${tokenSql.join(" AND ")}
+    ORDER BY m.seq DESC LIMIT ?`).all(...params).map(row => Number(row.seq));
 }
 
 /** Parsed JSON `snapshot` column of a stored task. */

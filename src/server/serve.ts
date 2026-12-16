@@ -17,7 +17,7 @@ import { createStaticWeb } from "./static-web.ts";
 import { WS_HEARTBEAT_MS } from "../shared/realtime.ts";
 import { heartbeatClients, sendRealtime } from "./websocket-policy.ts";
 import { packageRoot } from "../shared/package-root.ts";
-import { retentionDays, startMaintenance } from "./maintenance.ts";
+import { retentionDays, startMaintenance, startSearchIndexBackfill } from "./maintenance.ts";
 import { takeInstanceSecret } from "./instance-proof.ts";
 
 /** Hive events forwarded verbatim to every web UI socket. */
@@ -159,6 +159,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
   const stopMaintenance = startMaintenance(hive, { retentionDays: retention });
+  const stopSearchBackfill = startSearchIndexBackfill(hive);
   const listen = (target: Server, wanted: number, announce: (actual: number) => void) => new Promise<number>((resolve, reject) => {
     target.once("error", reject);
     target.listen(wanted, "127.0.0.1", () => {
@@ -196,6 +197,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     clearInterval(heartbeat);
     if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();
+    stopSearchBackfill();
     for (const [type, forward] of forwarders) hive.bus.off(type, forward);
     hive.delivery.cancelWaits();
     for (const ws of clients) ws.close(1001, "server shutdown");

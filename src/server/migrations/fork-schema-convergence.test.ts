@@ -5,6 +5,7 @@ import { test, type TestContext } from "node:test";
 import { botCapabilities } from "./bot-capabilities.ts";
 import { applyMigrations, LATEST_VERSION, MIGRATIONS, schemaVersion } from "./index.ts";
 import { hasColumn } from "./schema.ts";
+import { allRows } from "../test-fixtures.ts";
 
 // Migration 39 converges two shipped fork schemas (Bot preview 31 and Bot+terminal 32) with upstream 31–38.
 // Every path must still reach the current schema; drop_project_bots later retires the bot identity.
@@ -24,7 +25,7 @@ function previousSchema(t: TestContext): DatabaseSync {
 function rowsOf(db: DatabaseSync): Record<string, unknown[]> {
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").all();
   return Object.fromEntries(tables.map(({ name }) =>
-    [String(name), db.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
+    [String(name), allRows(db, String(name))]));
 }
 
 // drop_jev, drop_telegram, drop_unused_coordination, drop_project_bots and drop_launch_approval_and_name_aliases

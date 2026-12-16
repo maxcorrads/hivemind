@@ -95,6 +95,19 @@ export class ChannelService implements ChannelAccess {
     };
   }
 
+  /**
+   * The same rule as visibleChannelScope, as a condition on the channel aliased `c` (null: every channel). A search
+   * checks it on the few channels it meets instead of first listing every channel the actor sees.
+   */
+  visibleChannelCondition(actor: Agent): { sql: string; args: SQLInputValue[] } | null {
+    if (actor.role === "human") return null;
+    return {
+      sql: `c.project_id = ? AND (c.type != 'brains' OR ? = 'brain')
+            AND EXISTS (SELECT 1 FROM channel_members mine WHERE mine.channel_id = c.id AND mine.agent_id = ?)`,
+      args: [actor.projectId, actor.role, actor.id],
+    };
+  }
+
   listChannels(actor: Agent): Channel[] {
     const scope = this.visibleChannelScope(actor);
     type Joined = ChannelRow & { project_slug: string | null };

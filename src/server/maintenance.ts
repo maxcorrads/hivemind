@@ -66,3 +66,33 @@ export function startMaintenance(hive: Hive, options: {
   first.unref();
   return () => { clearTimeout(first); if (interval) clearInterval(interval); };
 }
+
+/** Pause between two steps of the search index backfill, so requests run in between. */
+export const SEARCH_BACKFILL_GAP_MS = 25;
+/** After a failed step (a busy database), the next one waits this long. */
+export const SEARCH_BACKFILL_RETRY_MS = 5_000;
+
+/**
+ * Fills the search index of an upgraded hive in the background (docs/search.md): one bounded step, a pause, the next,
+ * until nothing is left; search uses the index-free path meanwhile. The returned function stops it (call it before
+ * closing the hive); a later start resumes where it stopped.
+ */
+export function startSearchIndexBackfill(hive: Pick<Hive, "messageQueries">, options: { gapMs?: number; retryMs?: number } = {}): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let stopped = false;
+  const schedule = (ms: number) => {
+    if (stopped) return;
+    timer = setTimeout(step, ms);
+    timer.unref();
+  };
+  const step = () => {
+    try {
+      if (hive.messageQueries.buildSearchIndex()) schedule(options.gapMs ?? SEARCH_BACKFILL_GAP_MS);
+    } catch (error) {
+      console.error(`hivemind search index backfill failed: ${error instanceof Error ? error.message : String(error)}`);
+      schedule(options.retryMs ?? SEARCH_BACKFILL_RETRY_MS);
+    }
+  };
+  schedule(options.gapMs ?? SEARCH_BACKFILL_GAP_MS);
+  return () => { stopped = true; clearTimeout(timer); };
+}

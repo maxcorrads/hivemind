@@ -1,7 +1,6 @@
-import type { SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
 import { digestExpansionSchema } from "../../shared/digest.ts";
-import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
+import { clampSearchLimit, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
   FILES_PER_MESSAGE,
@@ -18,6 +17,7 @@ import {
 } from "../../shared/types.ts";
 import type { ChannelService } from "./channels.ts";
 import type { Core, MessageReader, ProjectDirectory } from "./ports.ts";
+import { findMessages, searchIndexComplete, searchIndexStep, type SearchScope } from "./message-search.ts";
 import { questionViews } from "./questions.ts";
 import { agentLabelSql, batches, type MessageRow } from "./rows.ts";
 
@@ -25,12 +25,15 @@ export type MessageRef = { id: string; channelId: string; threadId: string | nul
 export type WakeHeader = Record<string, any>;
 
 export type MessageQueriesDeps = Core & {
-  readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "listChannels" | "visibleChannelScope">;
+  readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "visibleChannelCondition">;
   readonly projects: { searchProject(actor: Agent, slug?: string | null): ReturnType<ProjectDirectory["getProject"]> };
 };
 
 /** Message reads: hydration (authors, provenance, attachments, reactions), history pages, digests and search. */
 export class MessageQueries implements MessageReader {
+  /** Once true, the search index holds every message and stays so (the backfill never restarts). */
+  private searchIndexed = false;
+
   constructor(private readonly deps: MessageQueriesDeps) {}
 
   private get db() { return this.deps.storage.db; }
@@ -286,74 +289,42 @@ export class MessageQueries implements MessageReader {
     const tokens = parseSearchQuery(input.q ?? "");
     if (tokens.length === 0) throw new HiveError(400, "Search needs a query");
     const project = this.deps.projects.searchProject(actor, input.project);
-    let channels = this.deps.channels.listChannels(actor).filter((ch) => ch.projectId === project.id);
+    // The scope stays in SQL: listing every visible channel would cost more than the search itself.
+    let channelScope: SearchScope["channels"];
     if (input.channel) {
       const ch = this.deps.channels.getChannel(input.channel, project.id);
       if (!this.deps.channels.canSeeChannel(actor, ch) || ch.projectId !== project.id) {
         throw new HiveError(403, "Cannot search this channel");
       }
-      channels = [ch];
+      channelScope = { sql: "c.id = ?", args: [ch.id] };
+    } else {
+      // Human sees every channel of the project (null); anyone else only theirs.
+      channelScope = this.deps.channels.visibleChannelCondition(actor);
     }
-    if (channels.length === 0) return { hits: [], hasMore: false };
     const limit = clampSearchLimit(input.limit);
     const before =
       Number.isFinite(input.beforeSeq) && Number(input.beforeSeq) > 0
         ? Number(input.beforeSeq)
         : Number.MAX_SAFE_INTEGER;
-    const channelScope = input.channel
-      ? { sql: "SELECT id FROM channels WHERE id = ?", args: [channels[0]!.id] }
-      : this.deps.channels.visibleChannelScope(actor);
-    const params: SQLInputValue[] = [project.id, ...channelScope.args, before];
-    const tokenSql = tokens.map((token) => {
-      const like = likeNeedle(token);
-      params.push(like, like, like, like, like, like);
-      let extra = "";
-      if (/^\d+$/.test(token)) {
-        extra = " OR m.seq = ?";
-        params.push(Number(token));
-      }
-      return `(
-        m.body LIKE ? ESCAPE '\\'
-        OR a.name LIKE ? ESCAPE '\\'
-        OR c.name LIKE ? ESCAPE '\\'
-        OR EXISTS (SELECT 1 FROM attachments att WHERE att.message_id = m.id AND att.name LIKE ? ESCAPE '\\')
-        OR EXISTS (SELECT 1 FROM reactions r WHERE r.message_id = m.id AND r.emoji LIKE ? ESCAPE '\\')
-        OR EXISTS (
-          SELECT 1 FROM agents ma
-          WHERE instr(m.mentions, ma.id) > 0 AND ma.name LIKE ? ESCAPE '\\'
-        )
-        ${extra}
-      )`;
-    });
-    params.push(limit + 1);
-    const rows = this.db.prepare(
-      `SELECT m.id
-       FROM messages m
-       JOIN channels c ON c.id = m.channel_id
-       JOIN agents a ON a.id = m.author_id
-       WHERE c.project_id = ?
-         AND c.id IN (${channelScope.sql})
-         AND m.seq < ?
-         AND ${tokenSql.join(" AND ")}
-       ORDER BY m.seq DESC
-       LIMIT ?`,
-    ).all(...params) as { id: string }[];
+    this.searchIndexed ||= searchIndexComplete(this.db);
+    const rows = findMessages(this.db, tokens, { projectId: project.id, channels: channelScope }, before, limit,
+      { indexed: this.searchIndexed });
     const hasMore = rows.length > limit;
     const page = rows.slice(0, limit);
     const messages = this.loadMessagesByIds(
       page.map((row) => row.id),
       actor.id,
     );
-    const byId = new Map(channels.map((ch) => [ch.id, ch]));
+    const bySeq = new Map(page.map((row) => [row.seq, row]));
     return {
       hasMore,
       hits: messages.map((msg) => {
-        const ch = byId.get(msg.channelId) ?? this.deps.channels.getChannel(msg.channelId);
+        const row = bySeq.get(msg.seq)!;
         return {
           seq: msg.seq,
           channelId: msg.channelId,
-          channelName: ch.name,
-          channelType: ch.type,
+          channelName: row.channelName,
+          channelType: row.channelType,
           threadId: msg.threadId,
           authorName: msg.authorName,
           authorRole: msg.authorRole,
@@ -365,6 +336,14 @@ export class MessageQueries implements MessageReader {
         };
       }),
     };
+  }
+
+  /**
+   * One bounded step of filling the search index with the messages stored before it existed (docs/search.md):
+   * true while work is left. The server runs it between requests until it returns false.
+   */
+  buildSearchIndex(): boolean {
+    return this.deps.storage.transaction(() => searchIndexStep(this.db));
   }
 
   /** Thread records of a channel; with `roots`, only those threads (a page's window). */

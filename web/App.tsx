@@ -117,7 +117,7 @@ export function App() {
 
   const selectedChannelId = sel.kind === "channel" ? sel.id : null;
   const missingChannel = Boolean(snap && sel.kind === "channel" && !snap.channels.some((c) => c.id === sel.id));
-  useConversationLoads({ selectedChannelId, threadId, missingChannel, query: search.query, hive,
+  useConversationLoads({ selectedChannelId, threadId, missingChannel, searching: search.searching, hive,
     channel: channelPane, thread: threadState, setErr });
   const [theme, setTheme] = useTheme();
   const { layout, setLayout, unified } = useLayout();
