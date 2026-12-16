@@ -6,6 +6,12 @@ export type ReadStamp = {
   readSeq: number;
 };
 
+/**
+ * The `read-state` event: Human's read state moved to this stamp. A Mark unread also says which rows it marked, so
+ * every window holds them unread (`createUnreadMarks`), not only the one where Human marked them.
+ */
+export type ReadStateEvent = ReadStamp & { unreadFrom?: { channelId: string; fromSeq: number } };
+
 export type ReadSnapshot = ReadStamp & {
   /** Unread messages per channel id: what makes a channel bold with a dot (docs/unread-navigation.md#badges). */
   unread: Record<string, number>;

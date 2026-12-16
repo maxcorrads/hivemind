@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
-import type { ReadSnapshot, ReadStamp } from "../src/shared/read-state.ts";
+import type { ReadSnapshot, ReadStateEvent } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Channel } from "../src/shared/types.ts";
 import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
@@ -21,6 +21,11 @@ const READ_REFRESH_GAP_MS = 2000;
  * leaving the pane sends what it still owes at once.
  */
 const RECEIPT_GAP_MS = 5000;
+/**
+ * The longest a `read-state` event waits for this window's receipts in flight, whose answers usually carry it: a
+ * receipt that does not answer must not hold back what another window changed.
+ */
+const READ_CATCH_UP_MS = 3000;
 
 /**
  * The hive snapshot plus the read-state fence, refresh and receipt queues that
@@ -85,13 +90,14 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       const next = await api.readState(signal);
       if (!signal.aborted && !acceptRead(next, ticket) && readFence.current.current(ticket)) refresh.request();
     }, paced, onError);
-    const catchUp = createReadCatchUp((stamp) => readFence.current.behind(stamp), () => refresh.request());
+    const catchUp = createReadCatchUp((stamp) => readFence.current.behind(stamp), () => refresh.request(),
+      { defer: later, waitMs: READ_CATCH_UP_MS });
     const marks = createUnreadMarks();
     const makeQueue = () => createReceiptQueue((scope, seqs, signal) => catchUp.track((async () => {
       const ticket = readFence.current.ticket();
       const next = await api.markMessagesSeen(scope.channelId, scope.threadId, seqs, signal);
       if (!signal.aborted && !acceptRead(next, ticket)) refresh.request();
-    })()), later, onError, { gapMs: RECEIPT_GAP_MS, onFailure: () => refresh.request(), marks });
+    })()), later, onError, { gapMs: RECEIPT_GAP_MS, onFailure: () => refresh.request(), onMissed: () => refresh.request(), marks });
     readRefresh.current = refresh;
     readCatchUp.current = catchUp;
     channelReads.current = makeQueue();
@@ -146,9 +152,31 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     if (channelEvents.current.loads > 0) channelEvents.current.received.push(channel);
     setSnap(previous => previous ? { ...previous, channels: upsertChannel(previous.channels, channel) } : previous);
   }, []);
+  /** How many `channel` events each channel received, so an HTTP answer they overtook does not undo them. */
+  const channelEventCounts = useRef(new Map<string, number>());
+  /** A `channel` event: the channel as the server has it now. */
+  const receiveChannelEvent = useCallback((channel: Channel) => {
+    channelEventCounts.current.set(channel.id, (channelEventCounts.current.get(channel.id) ?? 0) + 1);
+    receiveChannel(channel);
+  }, [receiveChannel]);
+  /**
+   * Called as a request that answers with `channelId` (an invite) starts; what it returns takes that answer in, unless
+   * a `channel` event of the channel came meanwhile. The answer may be older than such an event (another window invited
+   * too), and the server sends the request's own change as an event after it.
+   */
+  const channelAnswer = useCallback((channelId: string) => {
+    const since = channelEventCounts.current.get(channelId) ?? 0;
+    return (channel: Channel) => { if ((channelEventCounts.current.get(channel.id) ?? 0) === since) receiveChannel(channel); };
+  }, [receiveChannel]);
 
-  /** A `read-state` event: some window (maybe this one) changed the read state; catch up unless it is already here. */
-  const receiveReadState = useCallback((stamp: ReadStamp) => readCatchUp.current?.event(stamp), []);
+  /**
+   * A `read-state` event: some window (maybe this one) changed the read state; catch up unless it is already here. A
+   * Mark unread holds its rows here too, so a receipt this window still owes for them does not read them again.
+   */
+  const receiveReadState = useCallback((event: ReadStateEvent) => {
+    if (event.unreadFrom) unreadMarks.current?.hold(event.unreadFrom.channelId, event.unreadFrom.fromSeq, event.readSeq);
+    readCatchUp.current?.event(event);
+  }, []);
 
   /** Full replacement also clears an old worker's work after a task is revised onto a new one. */
   const receiveAgentWork = useCallback((agentWork: Record<string, AgentWork>) => {
@@ -216,7 +244,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   return {
     snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads, unreadMarks,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage, receiveChannel, receiveReadState,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage, receiveChannel, receiveChannelEvent, channelAnswer, receiveReadState,
   };
 }
 

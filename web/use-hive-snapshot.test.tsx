@@ -226,3 +226,20 @@ test('a channel received while an older snapshot loads survives it, where the se
   assert.deepEqual(names(), ['general']);
   assert.deepEqual(f.errors, []);
 });
+
+test("an invite's answer that a newer channel event overtook does not undo it", async t => {
+  const f = await fixture(t);
+  const room = (memberIds: string[]): Snapshot['channels'][number] => ({ id: 'room', name: 'room', type: 'public', topic: null,
+    createdBy: 'human', createdAt: 1, memberIds, projectId: 'p', project: 'acme' });
+  const members = () => f.hive.snap?.channels.find(each => each.id === 'room')?.memberIds.length;
+  await f.load('refreshSnap').finish({ ...snapshot(), channels: [room(['human', 'a'])] });
+  // The invite starts; another window invites too, and its event comes before this invite's answer.
+  const answer = f.hive.channelAnswer('room');
+  await act(async () => f.hive.receiveChannelEvent(room(['human', 'a', 'b', 'c'])));
+  await act(async () => answer(room(['human', 'a', 'b'])));
+  assert.equal(members(), 4, 'the older answer is dropped');
+  // Without an event meanwhile (a socket that is down), the answer is taken in at once.
+  const next = f.hive.channelAnswer('room');
+  await act(async () => next(room(['human', 'a', 'b', 'c', 'd'])));
+  assert.equal(members(), 5);
+});

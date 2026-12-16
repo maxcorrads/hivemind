@@ -516,11 +516,8 @@ export function App() {
         onOpenAgent={agent => setAgentPanelId(agent.id)} />
 
       {channelSheets.inviteOpen && activeChannel && (
-        <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents}
-          onInvited={async (channel) => {
-            receiveChannel(channel);
-            if (sel.kind === "channel") await channelPane.loadChannel(sel.id);
-          }}
+        <InviteSheet form={channelSheets} channel={activeChannel} agents={snap.agents} onInvite={hive.channelAnswer}
+          onInvited={async () => { if (sel.kind === "channel") await channelPane.loadChannel(sel.id); }}
           setErr={setErr} />
       )}
 
