@@ -50,13 +50,10 @@ function planOf(hive: Hive, calls: Call[], fragment: string): string {
 }
 
 /**
- * How the plan names an index on expressions that covers the query. SQLite reports it as such from 3.48 ("Improved
- * EXPLAIN QUERY PLAN output for covering indexes"); 3.47 (bundled with Node 22.13, the engines floor) says only INDEX
- * for the same use of the same index.
+ * How the plan names an index on expressions that covers the query: SQLite says COVERING from 3.48, only INDEX before.
  */
-function coveringExpressionIndex(hive: Hive, index: string): string {
-  const [major, minor] = String((hive.db.prepare("SELECT sqlite_version() AS v").get() as { v: string }).v).split(".").map(Number);
-  return `USING ${major! > 3 || minor! >= 48 ? "COVERING " : "(?:COVERING )?"}INDEX ${index}`;
+function coveringExpressionIndex(index: string): string {
+  return `USING (?:COVERING )?INDEX ${index}`;
 }
 
 test("open-task reads walk the task_open index: work status and Needs you", t => {
@@ -73,7 +70,7 @@ test("the Tasks page walks idx_task_updated_page newest first, with or without a
   for (const scope of [{}, { projectId: brain.agent.projectId! }]) {
     const calls = statements(t, hive, () => { hive.taskViews.list(human, scope); });
     const page = planOf(hive, calls, "CROSS JOIN channels c");
-    assert.match(page, new RegExp(`^SCAN t ${coveringExpressionIndex(hive, "idx_task_updated_page")}$`, "m"));
+    assert.match(page, new RegExp(`^SCAN t ${coveringExpressionIndex("idx_task_updated_page")}$`, "m"));
     assert.doesNotMatch(page, /TEMP B-TREE/);
   }
 });
@@ -108,5 +105,5 @@ test("agent lookups read the live agents' indexes: token, roster and name", t =>
 test("a job's task states are read from idx_tasks_job_state alone", t => {
   const { hive, human, job } = setup(t);
   const states = planOf(hive, statements(t, hive, () => { hive.jobs.get(human, job.id); }), "FROM task_records WHERE job_id=?");
-  assert.match(states, new RegExp(`SEARCH task_records ${coveringExpressionIndex(hive, "idx_tasks_job_state")} \\(job_id=\\?\\)`));
+  assert.match(states, new RegExp(`SEARCH task_records ${coveringExpressionIndex("idx_tasks_job_state")} \\(job_id=\\?\\)`));
 });

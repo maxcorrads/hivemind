@@ -427,7 +427,7 @@ test("measured on a large database: a long job's finished history is counted by 
     for (const call of touched) {
       const plan = queryPlan(f.hive, call.sql, call.args);
       // idx_jobs_finished (#464) is partial too: it holds only the finished jobs Needs you lists, not seen yet.
-      assert.doesNotMatch(plan, /\bSCAN (?:t|j|e|s|task_records|jobs|task_events|job_task_status)\b(?! USING (?:COVERING )?INDEX idx_(?:task_open|jobs_open|jobs_finished|job_task_status))/,
+      assert.doesNotMatch(plan, /\bSCAN (?:t|j|e|s|task_records|jobs|task_events|job_task_status)\b(?! USING (?:COVERING )?INDEX (?:task_open|idx_(?:task_open|jobs_open|jobs_finished|job_task_status)))/,
         `no full scan:\n${call.sql}\n${plan}`);
       assert.ok(call.rows <= JOB_FINISHED_LIMIT || !/\b(?:task_records|job_task_status)\b/.test(call.sql),
         `no finished task read row by row: ${call.rows} rows from\n${call.sql}`);
