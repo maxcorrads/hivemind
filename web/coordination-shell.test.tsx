@@ -100,7 +100,7 @@ test('mounted Human App follows task review without offering generic task status
   globalThis.WebSocket = BrowserSocket as unknown as typeof WebSocket;
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
-  const events = ['message', 'task', 'channel-archive', 'agent', 'queued', 'thread', 'channel'] as const;
+  const events = ['message', 'task', 'channel-archive', 'agent', 'queued', 'channel'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => BrowserSocket.current?.event(type, payload);
     hive.bus.on(type, listener); return listener;
@@ -115,7 +115,6 @@ test('mounted Human App follows task review without offering generic task status
   assert.ok(thread(), 'the URL opens the persisted task thread');
   assert.match(thread()!.textContent!, /Review the mounted fixture/);
   assert.deepEqual([...host.querySelectorAll<HTMLButtonElement>('[role=tab]')].map(tab => tab.textContent?.replace(/\d+$/, '')), ['Messages', 'Tasks']);
-  assert.equal(thread()!.querySelector('.thread-tools [data-thread-status]'), null, 'Human cannot use generic status to accept-complete a task');
   const event = async (requestId: string, action: unknown, actor = worker) => {
     await act(async () => { hive.tasks.event(actor, initial.id, { requestId,
       expectedRevision: hive.tasks.get(actor, initial.id).revision, action }); });
@@ -165,5 +164,4 @@ test('mounted Human App follows task review without offering generic task status
   assert.ok(reopen);
   await act(async () => reopen.click());
   assert.match(thread()!.querySelector('.thread-tools .task-chip')!.textContent!, /accepted complete/);
-  assert.equal(thread()!.querySelector('.thread-tools [data-thread-status]'), null);
 });

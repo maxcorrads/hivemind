@@ -19,24 +19,13 @@
 .thread-resizer:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 @media (max-width: 960px) { .thread-resizer { display: none; } }
 
-/* Header: "Thread #channel", the status pill (or the task chip) and the close button. */
+/* Header: "Thread #channel", the task chip of a task thread and the close button. */
 .thread > .thread-h { height: 52px; align-items: center; justify-content: flex-start; gap: 8px; padding: 0 12px 0 18px; }
 .thread-h > div:not(.thread-tools) { flex: 1; min-width: 0; }
 .thread-h h1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
 .thread-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--mute); font-size: 13px; font-weight: 400; letter-spacing: 0; }
 .thread-tools { gap: 6px; }
 .thread-tools .task-chip { padding-block: 5px; font-size: 12px; }
-
-.status-menu > summary { border-radius: 999px; }
-.status-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 999px;
-  font-size: 12px; font-weight: 600; color: var(--ink); white-space: nowrap; text-transform: none; }
-.status-chip.st-blocked, .status-chip.st-done { color: var(--ink); }
-.status-chip::after { content: none; }
-.status-chip > .lucide { color: var(--mute); }
-.status-menu > summary:hover .status-chip, .status-menu[open] .status-chip { background: var(--hover); }
-.status-dot { flex: none; width: 7px; height: 7px; background: color-mix(in oklch, var(--mute) 45%, transparent); }
-.status-menu [role=menuitemradio] { width: 100%; min-height: 30px; padding: 0 8px; border-radius: 6px; font-size: 13px; text-transform: none; }
-.status-menu [role=menuitemradio][aria-checked=true] { font-weight: 600; background: var(--active); }
 
 /* Task state chip, here and in the channel's Tasks tab: the tone-chip look keyed by taskTone(). The dot is painted
    in the background and the box is inline-block so ::first-letter can sentence-case the raw state ("accepted complete"). */

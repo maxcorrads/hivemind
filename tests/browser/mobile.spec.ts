@@ -24,7 +24,7 @@ const root = message("root", 1, "build", "Ship the release?");
 const reply = message("reply", 2, "build", "Checking the changelog", "root");
 
 function payload(ch: Channel, messages: Message[], extra: Partial<ChannelPayload> = {}): ChannelPayload {
-  return { channel: ch, threadId: null, messages, hasOlder: false, hasNewer: false, threads: [], replyCounts: {},
+  return { channel: ch, threadId: null, messages, hasOlder: false, hasNewer: false, replyCounts: {},
     snapshotSeq: Math.max(0, ...messages.map(m => m.seq)), cursors: { before: messages[0]?.seq, after: messages.at(-1)?.seq },
     ...extra };
 }

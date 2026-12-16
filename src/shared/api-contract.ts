@@ -49,8 +49,6 @@ export const channelInputSchema = z.object({ name: nameSchema,
   memberNames: memberNamesSchema.optional(), project: z.string().min(1).max(32).nullish(),
 }).strict();
 export const reactionInputSchema = z.object({ emoji: z.string().trim().min(1).max(64), present: z.boolean().optional() }).strict();
-export const threadResponseSchema = z.object({ id: z.string(), channelId: z.string(),
-  status: z.enum(["open", "in_progress", "blocked", "done"]).nullable() }).strict();
 export function validated<T>(schema: z.ZodType<T>, input: unknown): T {
   const result = schema.safeParse(input);
   if (!result.success) {

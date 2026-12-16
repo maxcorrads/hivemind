@@ -68,7 +68,7 @@ function mount(t: TestContext) {
 
 /** useSend wired to a Composer, as ChannelDesk does, with an in-memory channel pane. */
 function SendHarness({ errors }: { errors: string[] }) {
-  const [pane, setPane] = useState<ChannelPayload | null>({ channel, threadId: null, messages: [], threads: [], replyCounts: {} });
+  const [pane, setPane] = useState<ChannelPayload | null>({ channel, threadId: null, messages: [], replyCounts: {} });
   const sel: Sel = { kind: 'channel', id: channel.id };
   const selRef = useRef<Sel>(sel), threadIdRef = useRef<string | null>(null);
   const channelPane = { pane, setPane, channelStream: useRef(null), channelJournal: useRef(null),
@@ -233,8 +233,7 @@ test('typing re-renders only the composer; a live update re-renders only the cha
   let update!: (fn: (pane: ChannelPayload | null) => ChannelPayload | null) => void;
   const messages = Array.from({ length: 50 }, (_, i) => message(i + 1));
   function Desk() {
-    const [pane, setPane] = useState<ChannelPayload | null>({ channel, threadId: null, messages,
-      threads: [{ id: 'm-3', channelId: channel.id, status: 'blocked' }], replyCounts: { 'm-3': 2 } });
+    const [pane, setPane] = useState<ChannelPayload | null>({ channel, threadId: null, messages, replyCounts: { 'm-3': 2 } });
     update = setPane;
     const channelPane = { pane, setPane, channelStream: useRef(null), channelJournal: useRef(null),
       loadChannel: async () => {} } as unknown as ChannelPane;
@@ -244,7 +243,7 @@ test('typing re-renders only the composer; a live update re-renders only the cha
   }
   await f.render(<Desk />);
   assert.equal(f.host.querySelectorAll('article.msg').length, 50);
-  assert.match(f.host.querySelector('article.msg:nth-of-type(3)')!.textContent!, /blocked/);
+  assert.match(f.host.querySelector('article.msg:nth-of-type(3)')!.textContent!, /2 replies/);
   const perRender = rendered / 50;
   assert.equal(perRender, 2, 'each image attachment resolves its URL twice per render');
   rendered = 0;

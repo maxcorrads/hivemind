@@ -207,7 +207,6 @@ export class TaskStore {
       if (!this.deps.jobs) throw new HiveError(500, 'Job store is unavailable');
       this.deps.jobs.syncForTask(task.id);
     }
-    this.deps.messages.ensureThread(task.id, task.channelId);
     return id;
   }
   private record(task: TaskSnapshot) {

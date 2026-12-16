@@ -1,4 +1,4 @@
-import type { Message, Thread } from '../src/shared/types.ts';
+import type { Message } from '../src/shared/types.ts';
 import type { TaskSnapshot } from '../src/shared/tasks.ts';
 import { ApiError, type ChannelPayload, type UnreadTarget } from './api.ts';
 import type { Sel } from './selection.ts';
@@ -20,7 +20,7 @@ export type ThreadView = {
   unreadJump?: UnreadTarget;
   confirmations?: Message[];
   pendingLoad?: {
-    id: number; liveMessages: Message[]; liveThread?: Thread; truncated?: boolean;
+    id: number; liveMessages: Message[]; truncated?: boolean;
     /** Fresher states of messages (a reaction, an answered question set) for the page this load returns, never new rows. */
     liveUpdates?: Message[];
   };
@@ -126,15 +126,6 @@ export function receiveThreadUpdate(view: ThreadView, message: Message): ThreadV
   return { ...view, pendingLoad, pendingMessages, pane };
 }
 
-/** A status event belongs to the selected thread, including while HTTP is pending. */
-export function receiveThreadStatus(view: ThreadView, thread: Thread): ThreadView {
-  if (view.channelId !== thread.channelId || view.threadId !== thread.id) return view;
-  const pendingLoad = view.pendingLoad ? { ...view.pendingLoad, liveThread: thread } : undefined;
-  return { ...view, pendingLoad, pane: view.pane ? {
-    ...view.pane, threads: [...view.pane.threads.filter(item => item.id !== thread.id), thread],
-  } : null };
-}
-
 export function receiveThreadTask(view: ThreadView, task: TaskSnapshot): ThreadView {
   if (view.channelId !== task.channelId || view.threadId !== task.id) return view;
   if (!view.pane) return { ...view, pendingTask: reconcileTask(view.pendingTask, task) };
@@ -151,12 +142,10 @@ export function receiveThreadSnapshot(view: ThreadView | null, threadId: string,
     mergeMessages(mergeMessages(view.confirmations ?? [], currentMessages), data.messages),
     view.pendingLoad.liveMessages,
   ), view.pendingLoad.liveUpdates ?? []);
-  const liveThread = view.pendingLoad.liveThread;
-  const threads = liveThread ? [...data.threads.filter(thread => thread.id !== liveThread.id), liveThread] : data.threads;
   return {
     ...view, pendingMessages: [], pendingTask: undefined, pendingLoad: undefined,
     historyTruncated: undefined, returnToLive: undefined, unreadJump: undefined, confirmations: undefined,
-    pane: boundLivePane({ ...data, threads, historyThrough: holdThrough ?? (returnToLive ? undefined : view.pane?.historyThrough),
+    pane: boundLivePane({ ...data, historyThrough: holdThrough ?? (returnToLive ? undefined : view.pane?.historyThrough),
       unreadTarget: !returnToLive && view.pane?.historyThrough !== undefined ? view.pane.unreadTarget : undefined,
       deferredLive: holdThrough !== undefined ? Boolean(data.hasNewer) : returnToLive ? undefined : view.pane?.deferredLive,
       messages: messages.filter(message => belongs(view, message)),

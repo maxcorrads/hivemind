@@ -3,8 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { atlas, channelPage, conversation, forge, id, launchReadme, now, prism, replies, root, scout, shipping,
-  threads } from './readme-fixtures.mjs';
+import { atlas, channelPage, conversation, forge, id, launchReadme, now, prism, replies, root, scout, shipping } from './readme-fixtures.mjs';
 
 const output = path.join(root, 'docs/images/demo.gif');
 const viewport = { width: 1280, height: 800 };
@@ -84,7 +83,6 @@ try {
   await push(replies[2]);
   await pause(2600);
   await push(replies[3]);
-  send('thread', { ...threads[0], status: 'done', updatedAt: now });
   work({ [atlas.id]: brain(2), [prism.id]: working[prism.id], [scout.id]: working[scout.id] });
   await pause(2800);
   await settle();

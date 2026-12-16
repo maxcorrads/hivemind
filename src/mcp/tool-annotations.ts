@@ -49,7 +49,6 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   ack_delivery: writes({ repeatable: true }),
   // The same name is refused the second time.
   create_channel: writes(),
-  set_thread_status: writes({ repeatable: true }),
   // Every call posts another "invited" line.
   invite: writes(),
   // Tells a worker to discard its task memory; every call sends the order again.

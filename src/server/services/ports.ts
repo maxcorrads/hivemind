@@ -98,11 +98,11 @@ type Poster<K extends keyof MessagePoster> = { readonly messages: Pick<MessagePo
 type ChannelScopes = { readonly channels: Pick<ChannelService, "channelIdsIn"> };
 
 export type TaskCoordinationDeps = Core & Channels;
-/** Coordination records insert their own message (and thread root) inside their transaction. */
-type CoordinationWriter<K extends "insertCoordinationMessage" | "ensureThread"> = { readonly messages: Pick<MessageService, K> };
+/** Coordination records insert their own message inside their transaction. */
+type CoordinationWriter<K extends "insertCoordinationMessage"> = { readonly messages: Pick<MessageService, K> };
 
 export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
-  Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage" | "ensureThread"> & {
+  Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage"> & {
     readonly messages: Pick<MessageService, "moveTaskThread">;
     readonly launcherQueue: Pick<LauncherQueue, "createResume" | "boundTaskId">;
     readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask" | "stopForHardPause" | "retryHardStop">;

@@ -73,7 +73,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
       send: [["body"], { requestId: "string", body: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       create_channel: [["name"], { name: "string", type: "string", topic: "string", members: "array" }],
-      set_thread_status: [["threadId", "status"], { threadId: "string", status: "string" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
       clear_context: [["agent"], { agent: "string" }],
       attach: [["path"], { requestId: "string", path: "string", body: "string", channel: "string", to: "string", threadId: "string", mime: "string", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
@@ -118,7 +117,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["join", "role", ["brain", "worker"]],
       ["join", "seniority", ["junior", "mid", "senior"]],
       ["create_channel", "type", ["public", "private"]],
-      ["set_thread_status", "status", ["open", "in_progress", "blocked", "done"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
       ["attach", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
@@ -197,7 +195,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["send", { body: 17 }], ["send", { body: "x", attachmentIds: [7] }], ["send", { body: "x", channel: null }],
     ["create_channel", { name: "x", type: "brains" }], ["create_channel", { name: "x", topic: null }],
     ["create_channel", { name: "x", members: [42] }],
-    ["set_thread_status", { threadId: "x", status: "unknown" }], ["set_thread_status", { status: "open" }],
     ["invite", { channel: "general", members: "Atlas" }], ["clear_context", { agent: null }],
     ["attach", { path: null }], ["attach", { path: "not-read", body: 0 }],
     ["fetch_file", { id: null }], ["fetch_file", { seq: "1" }], ["fetch_file", { index: null }],

@@ -2,7 +2,7 @@
 
 Structured tasks add authenticated facts to ordinary, readable chat. They do not
 launch an agent, execute code, download evidence or grant project/tool permissions.
-Existing `send`, replies, attachments and free-form thread status continue to work.
+Existing `send`, replies and attachments continue to work.
 
 ## Contract and identity
 
@@ -57,7 +57,7 @@ this feature does not execute or automatically unblock dependencies.
 Transport receipt is also retained separately: a worker may explicitly accept a
 contract read from history without an inbox ACK, in which case `receivedAt` remains
 null. Review acceptance records a decision, not independent execution of tests by
-Hivemind. Old generic `set_thread_status` cannot overwrite a structured task's state.
+Hivemind.
 
 Only `revise` changes the worker or contract. It requires a reason and a complete
 replacement contract, increments the contract version, resets receipt/acceptance

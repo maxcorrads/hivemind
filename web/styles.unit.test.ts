@@ -166,10 +166,12 @@ test("keyboard focus stays visible on every control and main input", () => {
   assert.match(css, /\.composer-box:has\(textarea:focus-visible\) \{ outline: 2px solid/);
 });
 
-test("no dead rules for the removed hive column or the removed Jev views remain", () => {
+test("no dead rules for the removed hive column, the removed Jev views or the removed thread status remain", () => {
   assert.doesNotMatch(css, /\.hive\b/);
   for (const source of [css, overlaysCss, channelCss])
     assert.doesNotMatch(source, /\.jev-|\.routing-(?:strip|sheet|summary|warning|events?|executions)\b/);
+  for (const source of [css, channelCss, read("./styles/thread.css")])
+    assert.doesNotMatch(source, /\.st\b|\.st-|\.status-(?:menu|chip|dot)\b/);
 });
 
 test("status chips stay readable on their tint over every surface they sit on, a hovered row included", () => {

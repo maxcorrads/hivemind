@@ -90,13 +90,10 @@ test("real stdio tools cannot read, search, DM or mutate another project's messa
     ["search", { q: secret, channel: channel.id }],
     ["send", { to: beta.agent.name, body: "must never be delivered" }],
     ["send", { channel: channel.id, body: "must never be written" }],
-    ["set_thread_status", { threadId: root.id, status: "done" }],
   ] satisfies Array<[string, Record<string, unknown>]>) {
     const result = await f.call(client, name, args);
     assert.equal(result.isError, true, name);
     assert.ok(!text(result).includes(secret), `${name} leaked content in its error`);
   }
-  const thread = f.hive.messageQueries.threadsInChannel(channel.id).find(thread => thread.id === root.id);
-  assert.equal(thread?.status, "open");
   assert.deepEqual(f.hive.messageQueries.listMessages(beta.agent, channel.id, { limit: 100 }).messages, before);
 });

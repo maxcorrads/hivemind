@@ -280,7 +280,7 @@ orders and docs name tools by their `name`.
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
 | `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
-| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
+| `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 

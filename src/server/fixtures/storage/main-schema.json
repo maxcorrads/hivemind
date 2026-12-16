@@ -169,12 +169,6 @@
  },
  {
   "type": "index",
-  "name": "idx_threads_channel",
-  "tbl": "threads",
-  "sql": "CREATE INDEX idx_threads_channel ON threads(channel_id)"
- },
- {
-  "type": "index",
   "name": "inbox_agent_receipts",
   "tbl": "inbox_deliveries",
   "sql": "CREATE INDEX inbox_agent_receipts ON inbox_deliveries(agent_id, acknowledged_at)"
@@ -454,12 +448,6 @@
   "name": "task_request_aliases",
   "tbl": "task_request_aliases",
   "sql": "CREATE TABLE task_request_aliases (actor_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE, PRIMARY KEY(actor_id, request_id))"
- },
- {
-  "type": "table",
-  "name": "threads",
-  "tbl": "threads",
-  "sql": "CREATE TABLE threads ( id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, status TEXT )"
  },
  {
   "type": "table",

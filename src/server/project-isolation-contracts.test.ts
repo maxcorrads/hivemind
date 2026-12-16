@@ -122,15 +122,6 @@ test("project isolation covers channels, history, search, DMs, waits, mentions, 
   assert.ok(betaMail.mentions.some((message) => message.id === betaMention.id));
   hive.delivery.acknowledgeInbox(betaWorker.agent, betaSession, betaMail.delivery.id);
 
-  const betaThread = hive.messageQueries.threadsInChannel(betaGeneral.id).find((thread) => thread.id === betaRoot.id);
-  assert.ok(betaThread);
-  assert.throws(
-    () => hive.messages.setThreadStatus(alphaBrain.agent, betaRoot.id, "done"),
-    /Cannot access thread/,
-  );
-  const unchanged = hive.messageQueries.threadsInChannel(betaGeneral.id).find((thread) => thread.id === betaRoot.id);
-  assert.equal(unchanged?.status, "open");
-
   started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
@@ -166,13 +157,4 @@ test("project isolation covers channels, history, search, DMs, waits, mentions, 
     { name: betaWorker.agent.name },
   );
   assert.ok([403, 404].includes(dmHttp.status));
-
-  const threadHttp = await httpJson(
-    base,
-    "POST",
-    `/api/agent/threads/${betaRoot.id}/status`,
-    alphaBrain.token,
-    { status: "done" },
-  );
-  assert.equal(threadHttp.status, 403);
 });

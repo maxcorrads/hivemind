@@ -138,7 +138,7 @@ test("a worker asks in the channel and thread it works in; only Human is address
 });
 
 test("a question set is validated before anything is written", t => {
-  const f = fixture(t), tables = ["messages", "question_sets", "channels", "threads"];
+  const f = fixture(t), tables = ["messages", "question_sets", "channels"];
   const before = countTables(f.hive, tables);
   const option = (label: string) => ({ label, description: `About ${label}` });
   const invalid: Array<[string, unknown]> = [

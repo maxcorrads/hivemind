@@ -1,8 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { createRequestGate } from "../src/shared/read-client.ts";
-import type { Message, ThreadStatus } from "../src/shared/types.ts";
+import type { Message } from "../src/shared/types.ts";
 import { api, type ChannelPayload, type UnreadTarget } from "./api.ts";
-import { upsertById } from "./labels.ts";
 import { hasSelectionInStream, holdLivePane, isReadingHistory } from "./pane-window.ts";
 import type { Selection } from "./use-selection.ts";
 import { hashFor } from "./selection.ts";
@@ -188,13 +187,6 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
     }
   };
 
-  const setStatus = (channelId: string, root: string, status: ThreadStatus) => {
-    api.setStatus(root, status).then(({ thread }) => {
-      if (selRef.current.kind !== "channel" || selRef.current.id !== channelId || threadIdRef.current !== root) return;
-      setThreadPane((current) => current?.threadId === root ? { ...current, threads: upsertById(current.threads, thread) } : current);
-    }).catch((error) => { if (error?.name !== "AbortError") setErr(String(error)); });
-  };
-
   const refreshThread = (channelId: string, root: string) => {
     loadThread(channelId, root, undefined, true).catch((error) => { if (error?.name !== "AbortError") setErr(String(error)); });
   };
@@ -247,7 +239,7 @@ export function useThreadPane({ sel, threadId, selRef, threadIdRef, viewingThrea
 
   return {
     threadView, setThreadView, threadPane, setThreadPane, threadStream, threadLoad, threadJumpIntent, loadThread, onThreadMessage, onThreadUpdate,
-    setStatus, refreshThread, loadEarlier, loadNewer, cancelUnreadJump, onThreadScrollIntent, onThreadScroll,
+    refreshThread, loadEarlier, loadNewer, cancelUnreadJump, onThreadScrollIntent, onThreadScroll,
   };
 }
 

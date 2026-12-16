@@ -12,7 +12,7 @@ const answered = (seq: number) => message(seq, { questionSet: { askerId: "atlas"
 /** The newest page of a thread longer than one page: replies 101 to 180, with older ones still to load. */
 const page = (): ChannelPayload => ({ channel: { id: "channel" } as ChannelPayload["channel"], threadId: "m1",
   messages: Array.from({ length: 80 }, (_, index) => message(101 + index)), hasOlder: true, cursors: { before: 101 },
-  threads: [], replyCounts: {} });
+  replyCounts: {} });
 const seqs = (messages: Message[] | undefined) => messages?.map(item => item.seq) ?? [];
 
 test("an update to a message outside the loaded page leaves the page and its edge for Load earlier as they were", () => {

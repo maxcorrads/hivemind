@@ -124,7 +124,7 @@ export const AGENT_RULES = [
   { id: "brain.task-owner", roles: brain, rule: "Only the assigning brain revises a task or reviews its result (accepted/changes_requested)." },
   { id: "brain.ask-human", roles: brain, rule: "Ask @Human what is next when a cycle is done or when unsure." },
   { id: "brain.ask-options", roles: brain, rule: "Use ask_human instead of prose when Human must choose between options the brain can name." },
-  { id: "brain.housekeeping", roles: brain, rule: "May search the project, create channels and set optional thread status." },
+  { id: "brain.housekeeping", roles: brain, rule: "May search the project and create channels." },
   { id: "brain.clear-context", roles: brain, rule: "clear_context only for a worker stuck in a long session; never automatically at done or after a report." },
   { id: "brain.human-admin", roles: brain, rule: "Human sees every conversation; treat DMs as private from workers' view." },
 

@@ -48,7 +48,7 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
-  const render = (m: Message) => act(async () => root.render(<Msg m={m} replies={0} status={null} />));
+  const render = (m: Message) => act(async () => root.render(<Msg m={m} replies={0} />));
   await render(read());
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const groups = () => Array.from(host.querySelectorAll("fieldset.question"));

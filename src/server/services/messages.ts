@@ -9,8 +9,6 @@ import {
   HUMAN_ID,
   type Agent,
   type Message,
-  type Thread,
-  type ThreadStatus,
 } from "../../shared/types.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { SendRequests } from "../send-requests.ts";
@@ -41,7 +39,7 @@ export type MessageServiceDeps = Core & {
 /**
  * The message write path: posting (with idempotent request IDs, recipients,
  * attachments and trace provenance), system notices,
- * thread status, clear_context control messages and reactions.
+ * clear_context control messages and reactions.
  */
 export class MessageService implements MessagePoster {
 
@@ -127,11 +125,6 @@ export class MessageService implements MessagePoster {
       ).run(id, ch.id, input.threadId ?? null, actor.id, body, kind,
         input.control ?? null, JSON.stringify(mentions), t, input.eventType ?? null, JSON.stringify(recipients));
       this.deps.timeline.recordMessage(id, { traceId: trace.traceId, causeMessageId: trace.causeMessageId });
-      if (input.threadId) {
-        this.db.prepare(
-          `INSERT OR IGNORE INTO threads (id, channel_id, status) VALUES (?, ?, 'open')`,
-        ).run(input.threadId, ch.id);
-      }
       if (attachmentIds.length) this.deps.files.bindAttachments(id, attachmentIds);
       // Transport receipts participate in the same message/attachment transaction.
       persistReceipt?.(this.deps.messageQueries.getMessageById(id));
@@ -168,17 +161,10 @@ export class MessageService implements MessagePoster {
     return Number((this.db.prepare("SELECT seq FROM messages WHERE id = ?").get(input.id) as { seq: number }).seq);
   }
 
-  /** Registers a thread root (without a status) if it has none yet. */
-  ensureThread(threadId: string, channelId: string) {
-    this.db.prepare("INSERT OR IGNORE INTO threads(id, channel_id, status) VALUES (?, ?, NULL)").run(threadId, channelId);
-  }
-
   /** Move only a task root and its thread, leaving unrelated messages in the old channel. */
   moveTaskThread(taskId: string, fromChannelId: string, toChannelId: string): void {
     this.db.prepare("UPDATE messages SET channel_id=? WHERE channel_id=? AND (id=? OR thread_id=?)")
       .run(toChannelId, fromChannelId, taskId, taskId);
-    this.db.prepare("UPDATE threads SET channel_id=? WHERE id=? AND channel_id=?")
-      .run(toChannelId, taskId, fromChannelId);
   }
 
   postSystem(channelId: string, body: string) {
@@ -188,26 +174,6 @@ export class MessageService implements MessagePoster {
     } catch {
       // bootstrap edge
     }
-  }
-
-  setThreadStatus(actor: Agent, threadId: string, status: ThreadStatus | null): Thread {
-    if (this.deps.tasks.has(threadId)) throw new HiveError(409, 'Use structured task events; generic thread status cannot change a task');
-    const row = this.db.prepare(
-      `SELECT m.id, m.channel_id FROM messages m WHERE m.id = ?`,
-    ).get(threadId) as { id: string; channel_id: string } | undefined;
-    if (!row) throw new HiveError(404, "Thread not found");
-    if (status !== null && !["open", "in_progress", "blocked", "done"].includes(status)) {
-      throw new HiveError(400, "Invalid thread status");
-    }
-    const ch = this.deps.channels.getChannel(row.channel_id);
-    if (!this.deps.channels.canSeeChannel(actor, ch)) throw new HiveError(403, "Cannot access thread");
-    return this.deps.storage.transaction(() => {
-      this.db.prepare(`INSERT INTO threads (id, channel_id, status) VALUES (?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET status = excluded.status`).run(threadId, row.channel_id, status);
-      const thread = this.db.prepare('SELECT id, channel_id AS channelId, status FROM threads WHERE id=?').get(threadId) as Thread;
-      this.deps.storage.afterCommit(() => this.deps.bus.emit('thread', thread));
-      return thread;
-    });
   }
 
   clearContext(actor: Agent, targetName: string): Message {

@@ -160,18 +160,16 @@ test('Human UI creation and explicit invitation remain separate from assigning w
   assert.equal((await f.request(`/api/agent/tasks/${assigned.body.task.id}`, outsider.token)).status, 403);
 });
 
-test('Human thread snapshots expose structured state but generic thread edits cannot bypass brain review', { timeout: 15000 }, async t => {
+test('Human thread snapshots expose structured state and Human messages cannot bypass brain review', { timeout: 15000 }, async t => {
   const f = await fixture(t);
   const task = f.hive.tasks.assign(f.brain.agent, { requestId: 'human-visible-task', worker: f.worker.agent.name,
     channel: f.channel.id, contract: f.taskContract }).task;
-  const thread = await f.request<{ task: TaskSnapshot; threads: Array<{ id: string; channelId: string }> }>(
-    `/api/ui/channels/${f.channel.id}/messages?threadId=${task.id}`);
+  const thread = await f.request<{ task: TaskSnapshot }>(`/api/ui/channels/${f.channel.id}/messages?threadId=${task.id}`);
   assert.equal(thread.status, 200);
   assert.deepEqual(thread.body.task, JSON.parse(JSON.stringify(task)));
-  assert.equal(thread.body.threads.find(value => value.id === task.id)!.channelId, f.channel.id);
-  const rejected = await f.request(`/api/ui/threads/${task.id}/status`, undefined, { status: 'done' });
-  assert.equal(rejected.status, 409);
-  assert.deepEqual(f.hive.tasks.get(f.brain.agent, task.id), task);
+  const reply = await f.request(`/api/ui/channels/${f.channel.id}/messages`, undefined, { body: 'Done, accepted.', threadId: task.id });
+  assert.equal(reply.status, 200);
+  assert.deepEqual(f.hive.tasks.get(f.brain.agent, task.id), task, 'a Human reply in the task thread changes nothing');
   const dm = await f.request<{ channel: { id: string } }>('/api/ui/dms', undefined, { name: f.worker.agent.name });
   assert.equal(dm.status, 200);
   const ordinary = await f.request<{ message: Message }>(`/api/ui/channels/${dm.body.channel.id}/messages`, undefined,

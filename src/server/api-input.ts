@@ -67,7 +67,6 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/\/messages\/[^/]+\/reactions$/.test(path)) return reactionInputSchema;
   if (/\/(?:dms|clear-context)$/.test(path)) return destination;
   if (/\/channels\/[^/]+\/invite$/.test(path)) return invite;
-  if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
   if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH')
     return project.pick({ name: true, worktree: true }).partial().extend({ maxPermissionProfile: z.enum(PERMISSION_PROFILES).optional(),

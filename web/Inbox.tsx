@@ -87,7 +87,7 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
             {!item.read && box === "all" && <em className="inbox-unread">Unread</em>}
           </div>
           <time className="inbox-time" dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{when(m.createdAt)}</time>
-          <Msg m={m} replies={0} status={null} />
+          <Msg m={m} replies={0} />
           <div className="inbox-actions">
             <button type="button" className="text-btn inbox-open" onClick={() => onOpen(item)}>{m.threadId ? "Open thread" : "Open conversation"}</button>
             {!item.read && <button type="button" className="text-btn" disabled={marking.includes(m.id)} onClick={() => {

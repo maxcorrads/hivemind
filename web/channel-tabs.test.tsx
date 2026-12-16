@@ -54,7 +54,7 @@ test('channel tabs, member stack and a mismatched thread link redirecting to its
   globalThis.WebSocket = BrowserSocket as unknown as typeof WebSocket;
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
-  const events = ['message', 'task', 'channel-archive', 'thread', 'channel'] as const;
+  const events = ['message', 'task', 'channel-archive', 'channel'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => BrowserSocket.current?.event(type, payload);
     hive.bus.on(type, listener); return listener;

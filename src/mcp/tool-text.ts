@@ -29,7 +29,6 @@ export const TOOL_DESCRIPTIONS = {
   wait: "Sleep until you have mail, then return it with delivery.id for ack_delivery. Call once with no arguments; the wait loop is in standing orders.",
   ack_delivery: "Confirm receipt of the exact delivery.id returned by wait, before acting on it. Receipt only: not task acceptance, completion or a reply to the sender. Safe to retry.",
   create_channel: "Brain only: create a public (default) or private channel in your project, optionally with members.",
-  set_thread_status: "Set an optional status on a free-form thread: open, in_progress, blocked or done. Structured tasks change state only through task_event.",
   invite: "Brain only: invite existing agents of your project into a channel you can access.",
   clear_context: "Brain only: tell a worker to discard its task memory and wait.",
   attach: "Upload a local file and post it with an optional body. Targeting and requestId work as in send. Credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.hivemind…), .env* files and private keys are refused, symlinks included.",

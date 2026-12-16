@@ -1,7 +1,7 @@
 import { Archive, ArchiveRestore, Hash, Lock, UserPlus } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react";
 import type { ChannelTaskPage } from "../src/shared/tasks.ts";
-import type { Agent, Channel, Message, ThreadStatus } from "../src/shared/types.ts";
+import type { Agent, Channel, Message } from "../src/shared/types.ts";
 import { agentRuntime } from "./agent-runtime.ts";
 import { api, type UnreadTarget } from "./api.ts";
 import { Avatar } from "./Avatar.tsx";
@@ -64,7 +64,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
 }) {
   const { pane, setPane, channelStream, channelJournal, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
-  const statuses = useMemo(() => new Map<string, ThreadStatus | null>((pane?.threads ?? []).map((t) => [t.id, t.status])), [pane?.threads]);
   const firstUnreadSeq = loaded ? pane.firstUnreadSeq ?? null : null;
   const messages = loaded ? pane.messages : NO_MESSAGES;
   const rows = useMemo(() => streamRows(messages, { firstUnreadSeq }), [messages, firstUnreadSeq]);
@@ -210,7 +209,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
             grouped={row.grouped}
             threadOpen={threadPaneId === row.message.id}
             replies={pane?.replyCounts[row.message.id] ?? 0}
-            status={statuses.get(row.message.id) ?? null}
             taskRoute={row.message.taskEvent &&
               `${agentNames[row.message.taskEvent.assignerId] ?? "Brain"} → ${agentNames[row.message.taskEvent.workerId] ?? "worker"}`}
             onThread={onThread}

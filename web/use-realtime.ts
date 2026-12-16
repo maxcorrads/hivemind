@@ -3,14 +3,14 @@ import type { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem } from "../src/shared/read-state.ts";
 import type { AgentWork, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { NeedsYouSummary } from "../src/shared/needs-you.ts";
-import type { Agent, Channel, InboxStatus, Message, Thread } from "../src/shared/types.ts";
+import type { Agent, Channel, InboxStatus, Message } from "../src/shared/types.ts";
 import { connectWs, type Snapshot } from "./api.ts";
-import { applyChannelMessage, recordChannelMessage, recordChannelThread } from "./channel-state.ts";
+import { applyChannelMessage, recordChannelMessage } from "./channel-state.ts";
 import { createThrottle, createUpdateBatch } from "./coalesce.ts";
 import { upsertById } from "./labels.ts";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { parseHash, type Sel } from "./selection.ts";
-import { selectThread, receiveThreadStatus, receiveThreadTask } from './thread-state.ts';
+import { selectThread, receiveThreadTask } from './thread-state.ts';
 import type { ChannelPane } from "./use-channel-pane.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
 import type { Selection } from "./use-selection.ts";
@@ -132,17 +132,6 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       if (ev.type === "channel") {
         const ch = ev.payload as Channel;
         setSnap((s) => (s ? { ...s, channels: upsertById(s.channels, ch) } : s));
-        return;
-      }
-      if (ev.type === "thread") {
-        const thread = ev.payload as Thread;
-        recordChannelThread(channelJournal.current, thread);
-        if (viewingThread(thread.channelId, thread.id))
-          setThreadView(view => receiveThreadStatus(selectThread(view, thread.channelId, thread.id), thread));
-        setPane((p) => {
-          if (!p || p.channel.id !== thread.channelId || !p.messages.some((message) => message.id === thread.id)) return p;
-          return { ...p, threads: upsertById(p.threads, thread) };
-        });
         return;
       }
       if (ev.type === "queued") {

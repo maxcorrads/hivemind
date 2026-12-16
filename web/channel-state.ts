@@ -1,4 +1,4 @@
-import type { Message, Thread } from "../src/shared/types.ts";
+import type { Message } from "../src/shared/types.ts";
 import { LIVE_MESSAGE_WINDOW } from "../src/shared/realtime.ts";
 import type { ChannelPayload } from "./api.ts";
 import { boundLivePane } from "./pane-window.ts";
@@ -7,13 +7,12 @@ import { boundLivePane } from "./pane-window.ts";
 export type ChannelJournal = {
   channelId: string;
   messages: Map<string, { message: Message; inserted: boolean }>;
-  threads: Map<string, Thread>;
   confirmations: Map<string, Message>;
   overflow: boolean;
 };
 
 export function beginChannelJournal(channelId: string, confirmations: Message[] = []): ChannelJournal {
-  const journal: ChannelJournal = { channelId, messages: new Map(), threads: new Map(), confirmations: new Map(), overflow: false };
+  const journal: ChannelJournal = { channelId, messages: new Map(), confirmations: new Map(), overflow: false };
   for (const message of confirmations) recordChannelConfirmation(journal, message);
   return journal;
 }
@@ -40,12 +39,6 @@ export function recordChannelMessage(journal: ChannelJournal | null, message: Me
     inserted: inserted || Boolean(previous?.inserted),
   });
   boundJournal(journal, journal.messages);
-}
-
-export function recordChannelThread(journal: ChannelJournal | null, thread: Thread): void {
-  if (!journal || journal.channelId !== thread.channelId) return;
-  journal.threads.set(thread.id, thread);
-  boundJournal(journal, journal.threads);
 }
 
 export function applyChannelMessage(pane: ChannelPayload | null, message: Message, inserted = true): ChannelPayload | null {
@@ -85,7 +78,7 @@ export function reconcileChannelSnapshot(
     if (!message.threadId && (inserted || byId.has(message.id))) byId.set(message.id, message);
   }
   // The server scopes thread aggregates to the page it returns. Roots kept from the previous window
-  // (older pages, held history) keep their counts and statuses, which live events already updated.
+  // (older pages, held history) keep their counts, which live events already updated.
   const dataRoots = new Set(data.messages.map(message => message.id));
   const carry = <T,>(values: Record<string, T> | undefined) => held || older
     ? Object.fromEntries(Object.entries(values ?? {}).filter(([id]) => byId.has(id) && !dataRoots.has(id))) : {};
@@ -108,9 +101,6 @@ export function reconcileChannelSnapshot(
       replySeqs[message.threadId] = Math.max(replySeqs[message.threadId] ?? 0, message.seq);
     }
   }
-  const threads = new Map([...(held || older ? previous?.threads ?? [] : []).filter(thread => !dataRoots.has(thread.id)), ...data.threads]
-    .map(thread => [thread.id, thread]));
-  for (const thread of journal.threads.values()) threads.set(thread.id, thread);
   const pane = boundLivePane({ ...data,
     // Background refreshes keep the committed jump's short-lived anchor.
     // Explicit history/live navigation must not resurrect it.
@@ -125,10 +115,10 @@ export function reconcileChannelSnapshot(
     hasOlder: older ? data.hasOlder : held ? previous!.hasOlder : data.hasOlder,
     hasNewer: held ? previous!.hasNewer : data.hasNewer,
     cursors: held ? { ...previous!.cursors, ...(older ? { before: data.cursors?.before } : {}) } : data.cursors,
-    threads: [...threads.values()], replyCounts: counts, replySeqs,
+    replyCounts: counts, replySeqs,
   });
   const roots = new Set(pane.messages.map(message => message.id));
-  return { ...pane, threads: pane.threads.filter(thread => roots.has(thread.id)),
+  return { ...pane,
     replyCounts: Object.fromEntries(Object.entries(pane.replyCounts).filter(([id]) => roots.has(id))),
     replySeqs: Object.fromEntries(Object.entries(pane.replySeqs ?? {}).filter(([id]) => roots.has(id))),
   };

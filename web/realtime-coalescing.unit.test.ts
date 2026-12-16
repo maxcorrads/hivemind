@@ -83,7 +83,6 @@ test('a held pane stays bounded while paging back: the oldest rows are kept and 
   const count = HELD_MESSAGE_WINDOW + 300;
   const pane: ChannelPayload = { channel: { id: 'c' } as ChannelPayload['channel'], threadId: null,
     messages: Array.from({ length: count }, (_, i) => row(i + 1)), historyThrough: count, hasOlder: true,
-    threads: [{ id: 'm-1', channelId: 'c', status: 'open' }, { id: `m-${count}`, channelId: 'c', status: 'done' }],
     replyCounts: { 'm-1': 1, [`m-${count}`]: 4 } };
   const bounded = boundLivePane(pane);
   assert.equal(bounded.messages.length, HELD_MESSAGE_WINDOW);
@@ -91,7 +90,6 @@ test('a held pane stays bounded while paging back: the oldest rows are kept and 
   assert.equal(bounded.historyThrough, HELD_MESSAGE_WINDOW);
   assert.equal(bounded.deferredLive, true, 'the dropped newest rows are offered through Return to live');
   assert.equal(bounded.hasOlder, true);
-  assert.deepEqual(bounded.threads.map(t => t.id), ['m-1']);
   assert.deepEqual(bounded.replyCounts, { 'm-1': 1 });
   assert.ok(HELD_MESSAGE_WINDOW > LIVE_MESSAGE_WINDOW);
   const small = { ...pane, messages: pane.messages.slice(0, 10), historyThrough: 10 };

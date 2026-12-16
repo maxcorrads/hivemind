@@ -1,6 +1,4 @@
-import type { Agent, Channel, ThreadStatus } from "../src/shared/types.ts";
-
-export const STATUSES: ThreadStatus[] = ["open", "in_progress", "blocked", "done"];
+import type { Agent, Channel } from "../src/shared/types.ts";
 
 export function seniorityBars(agent: Agent): number {
   if (agent.role !== "worker") return 0;

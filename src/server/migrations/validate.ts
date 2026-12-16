@@ -12,7 +12,6 @@ export function validateCoreStorage(db: DatabaseSync): void {
     ["projects", ["id", "slug", "name", "worktree", "created_at"], ["id"]],
     ["channel_members", ["channel_id", "agent_id"], ["channel_id,agent_id"]],
     ["messages", ["seq", "id", "channel_id", "thread_id", "author_id", "body", "kind", "control", "mentions", "created_at"], ["seq"]],
-    ["threads", ["id", "channel_id", "status"], ["id"]],
     ["reads", ["agent_id", "channel_id", "last_read_seq"], ["agent_id,channel_id"]],
     ["attachments", ["id", "message_id", "name", "mime", "bytes", "sha256", "created_by", "created_at"], ["id"]],
     ["reactions", ["message_id", "agent_id", "emoji", "created_at"], ["message_id,agent_id,emoji"]],

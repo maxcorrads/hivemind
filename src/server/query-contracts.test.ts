@@ -244,21 +244,17 @@ test("channel pages scope thread aggregates to their window and read them throug
   seedMessages(hive, Array.from({ length: 2_000 }, (_, i) => ({ id: `root-${i}`, channelId: channel.id, authorId: "human", body: `root ${i}`, createdAt: 1 })));
   seedMessages(hive, Array.from({ length: 2_000 }, (_, i) => ({ id: `reply-${i}`, channelId: channel.id, authorId: "human", body: "reply",
     threadId: `root-${i}`, createdAt: 1 })));
-  insertRows(hive, "threads", Array.from({ length: 2_000 }, (_, i) => ({ id: `root-${i}`, channel_id: channel.id, status: "open" })));
   const observed = record(t, hive);
   const response = await createApp(hive).request(`/api/ui/channels/${channel.id}/messages?limit=20`);
   const calls = [...observed.calls]; observed.restore();
-  const body = await response.json() as { messages: Message[]; threads: { id: string }[]; replyCounts: Record<string, number> };
+  const body = await response.json() as { messages: Message[]; replyCounts: Record<string, number> };
   assert.equal(body.messages.length, 20);
   const roots = body.messages.map(message => message.id).filter(id => id.startsWith("root-")).sort();
   assert.ok(roots.length > 0);
   assert.deepEqual(Object.keys(body.replyCounts).sort(), roots);
   assert.ok(Object.values(body.replyCounts).every(n => n === 1));
-  assert.deepEqual(body.threads.map(thread => thread.id).sort(), roots);
-  const threads = calls.find(call => /FROM threads\s+WHERE id IN/.test(call.sql))!;
   const counts = calls.find(call => /COUNT\(\*\) AS n FROM messages/.test(call.sql))!;
-  assert.ok(threads.count <= 20 && counts.count <= 20, "aggregates never return rows outside the page");
-  assert.doesNotMatch(plan(hive, threads), /SCAN threads/);
+  assert.ok(counts.count <= 20, "aggregates never return rows outside the page");
   assert.match(plan(hive, counts), /SEARCH messages USING (?:COVERING )?INDEX idx_messages_channel_thread_seq \(channel_id=\? AND thread_id=\?\)/);
   assert.doesNotMatch(plan(hive, counts), /SCAN messages/);
 });

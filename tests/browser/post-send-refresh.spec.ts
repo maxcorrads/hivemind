@@ -43,7 +43,7 @@ async function fixture(page: Page, inThread: boolean) {
     readInstance: 'post-send-fixture', readSeq: seq, readRevision: revision, unread: {}, mentionCounts: {},
     mentions: [], mentionsHasMore: false, queued: {} });
   const data = (messages: Message[], tid = threadId, ch = a): ChannelPayload => ({ channel: ch, threadId: tid, messages,
-    threads: [{ id: root.id, channelId: a.id, status: 'open' }], replyCounts: {},
+    replyCounts: {},
     snapshotSeq: Math.max(0, ...messages.map(m => m.seq)), hasOlder: false, hasNewer: false,
     ...(tid === root.id && task ? { task } : {}) });
   const json = (route: Route, body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });

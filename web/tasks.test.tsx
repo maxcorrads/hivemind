@@ -44,7 +44,7 @@ function message(seq: number, threadId: string | null = task.id): Message {
 function snapshot(currentTask: TaskSnapshot | undefined = task, messages: Message[] = []): ChannelPayload {
   return { channel: { id: task.channelId, name: 'Room', type: 'private', topic: null, createdBy: 'b',
     createdAt: 0, memberIds: ['b', 'w'], projectId: 'project', project: 'project' },
-    threadId: task.id, task: currentTask, messages, threads: [], replyCounts: {} };
+    threadId: task.id, task: currentTask, messages, replyCounts: {} };
 }
 
 function loaded(data: ChannelPayload) {
