@@ -552,7 +552,8 @@ export function LaunchSheet({
   // Only where the page can launch (the apps) and only for OpenCode, whose opencode-go and Zen providers read it.
   const showOpencodeKey = native && launchSoftware.some((name) => softwareFamily(name) === "opencode");
   // Only where launches run in tmux (the apps): without env_vars a Codex agent never reports its session.
-  const showCodexEnvHint = native && launchSoftware.some((name) => softwareFamily(name) === "codex");
+  // A launch on a host passes env_vars on the command line (codexMcpOverrides).
+  const showCodexEnvHint = native && !hostId && launchSoftware.some((name) => softwareFamily(name) === "codex");
   useEffect(() => { if (!showOpencodeKey) setOpencodeKey(""); }, [showOpencodeKey]);
   const opencodeKeyValue = showOpencodeKey ? opencodeKey.trim() : "";
   const opencodeKeyProblem = opencodeKeyValue ? terminalSecretProblem(opencodeKeyValue) : null;

@@ -32,12 +32,20 @@ export type LaunchContext = {
   botInstructions: string;
   botError?: string;
   hivemindMcp: { command: string; args: string[]; env: Record<string, string> };
+  /**
+   * Set on a remote host (docs/remote-hosts.md#launch): a Codex launch passes hivemindMcp on its command line
+   * (codexMcpOverrides), as Claude does. The host's `config.toml` is not relied on: its block names a runtime version that
+   * a later install removes, and a home Hivemind does not know (an alias's `CODEX_HOME`) never gets it rewritten.
+   */
+  codexMcpFlags?: boolean;
 };
 
 export type LaunchInput = {
   botProject?: string;
   botInstructions?: string;
   hivemindMcp?: LaunchContext["hivemindMcp"];
+  /** Codex gets hivemindMcp on its command line (LaunchContext.codexMcpFlags). */
+  codexMcpFlags?: boolean;
   software: string;
   extraFlags?: string;
   model?: string | null;
@@ -72,12 +80,51 @@ export function shSingleQuote(value: string): string {
 
 /** Resolve tools for the seat's own project, including multi-project resume. */
 export function projectLaunchTools(context: LaunchContext | undefined,
-  project: { id: string; slug: string } | undefined, role: LaunchRole): Pick<LaunchInput, "botProject" | "botInstructions" | "hivemindMcp"> {
+  project: { id: string; slug: string } | undefined, role: LaunchRole): Pick<LaunchInput, "botProject" | "botInstructions" | "hivemindMcp" | "codexMcpFlags"> {
   const matches = project && context?.project?.id === project.id && context.project.slug === project.slug;
   if (!matches) throw new Error("Hivemind connection is unavailable or still loading");
-  if (role === "worker") return { hivemindMcp: context!.hivemindMcp };
+  const mcp = { hivemindMcp: context!.hivemindMcp, ...(context!.codexMcpFlags ? { codexMcpFlags: true } : {}) };
+  if (role === "worker") return mcp;
   if (context!.botError) throw new Error(context!.botError);
-  return { botProject: project.slug, botInstructions: context!.botInstructions, hivemindMcp: context!.hivemindMcp };
+  return { botProject: project.slug, botInstructions: context!.botInstructions, ...mcp };
+}
+
+/** Tool timeout for the Hivemind MCP server: high enough that a sleeping `wait` is not killed (docs/agent-connection.md). */
+export const MCP_TOOL_TIMEOUT_SEC = 28800;
+
+/**
+ * How long Codex waits for the Hivemind MCP server to start, in place of its 10 s default: a checkout starts it
+ * through tsx, which is slow while many agents start at once (docs/agent-connection.md).
+ */
+export const MCP_STARTUP_TIMEOUT_SEC = 60;
+
+/** The variables Codex hands the Hivemind MCP server, beyond its fixed set (docs/agent-connection.md). */
+export const CODEX_MCP_ENV_VARS = ["HIVEMIND_TMUX_SESSION", "HIVEMIND_ROLE"] as const;
+
+/** A TOML basic string: JSON's escapes, plus DEL, which JSON leaves as it is and TOML refuses. */
+function tomlString(value: string): string {
+  return JSON.stringify(value).replace(/\x7f/g, "\\u007F");
+}
+
+/**
+ * Codex's `-c` overrides that give it `mcp` as its `hivemind` MCP server for one launch, whatever the home's
+ * `config.toml` has: what `hivemind mcp-config --codex` writes (command, args, env, env_vars and both timeouts). Each
+ * value is TOML, each override one single-quoted word, before any subcommand.
+ */
+export function codexMcpOverrides(mcp: LaunchContext["hivemindMcp"]): string {
+  const set = (key: string, value: string) => "-c " + shSingleQuote(`mcp_servers.hivemind.${key}=${value}`);
+  const env = Object.entries(mcp.env).map(([name, value]) => {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) throw new Error(`MCP variable ${name} cannot be passed to Codex`);
+    return set(`env.${name}`, tomlString(value));
+  });
+  return [
+    set("command", tomlString(mcp.command)),
+    set("args", `[${mcp.args.map(tomlString).join(", ")}]`),
+    ...env,
+    set("env_vars", `[${CODEX_MCP_ENV_VARS.map(tomlString).join(", ")}]`),
+    set("startup_timeout_sec", String(MCP_STARTUP_TIMEOUT_SEC)),
+    set("tool_timeout_sec", String(MCP_TOOL_TIMEOUT_SEC)),
+  ].join(" ");
 }
 
 export function effectiveSoftware(raw: string): string {
@@ -358,6 +405,7 @@ export function buildLaunchCommand(input: LaunchInput): { cwd: string | null; co
     software === "claude" ? CLAUDE_SETTINGS_FLAG : "",
     buildModelFlags(software, input.model, input.effort),
     sanitizeExtraFlags(input.extraFlags ?? ""),
+    input.hivemindMcp && input.codexMcpFlags && softwareFamily(software) === "codex" ? codexMcpOverrides(input.hivemindMcp) : "",
     // Codex's `resume` is a subcommand: after the options, right before the prompt.
     conversation ? conversationArgs(software, conversation) : "",
     input.hivemindMcp && softwareFamily(software) === "claude"

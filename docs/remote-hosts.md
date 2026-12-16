@@ -231,9 +231,17 @@ server does not know a host's home, so the MCP is `/bin/sh -c` with one line tha
 version under `$HOME` there and runs its `node` with `server/bin/hivemind.mjs mcp` (the bundle's entry, which runs
 `dist/node/cli.js`), with `HIVEMIND_HOME` set to `~/Library/Application Support/Hivemind/clients` on the host. Its
 environment is `HIVEMIND_URL=http://127.0.0.1:7422` (the remote agent port) and an empty `HIVEMIND_TOKEN`; nothing in
-it names a path of the control Mac. A host that is not in the catalog answers 404. As today only a Claude launch puts
-the MCP on its command line; a Codex home's `[mcp_servers.hivemind]` on a host comes with [Accounts](#accounts)
-(shipped: the same script, written by Server.app into the home's `config.toml`).
+it names a path of the control Mac. A host that is not in the catalog answers 404. A Claude launch puts the MCP on its
+command line (`--mcp-config`). So does a Codex launch on a host: the context says `codexMcpFlags`, and the command gets
+`-c mcp_servers.hivemind.<key>=<TOML>` overrides before any subcommand (`codexMcpOverrides` in
+src/shared/launch-prompt.ts): `command`, `args`, each `env` variable, `env_vars = ["HIVEMIND_TMUX_SESSION",
+"HIVEMIND_ROLE"]`, `startup_timeout_sec` and `tool_timeout_sec`, as `hivemind mcp-config --codex` writes them. Codex
+takes `-c` over `config.toml`, so the launch does not depend on the home's block: that block names a runtime version,
+and an install keeps only the newest older one (above), so a block left from two versions
+ago names a folder that is gone, and nothing rewrites the block of a home Hivemind does not know (an alias such as
+`CODEX_HOME=~/.codex-work codex`). A launch on this Mac adds nothing: the home's `config.toml` names this Mac's
+installed CLI. A Codex home's `[mcp_servers.hivemind]` on a host still comes with [Accounts](#accounts) (the same
+script, written by Server.app into the home's `config.toml`), for a Codex session started there by hand.
 
 ## Launch
 
@@ -384,7 +392,8 @@ details:
   a Codex account on a host puts this version's block back when the file differs (a failure is logged and the session
   starts with what the file has). Each write goes through a temporary file created exclusively, no link followed, at
   0600 (the file may hold an MCP server's token), which gets the file's mode once complete and replaces it. A Codex
-  launch without an account on a host uses the host's `~/.codex` as it is.
+  launch without an account on a host leaves the home's `config.toml` as it is; every Codex launch on a host gets the
+  MCP on its command line anyway ([Remote runtime](#remote-runtime), `codexMcpFlags`).
 - **Same account check.** Prepare, and every launch of an account on a host, reads where its login lives there
   (`AccountLogin`: the shadow, else the home, else the default; for a Claude primary with neither path,
   `~/.claude.json`): the layout's login check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the

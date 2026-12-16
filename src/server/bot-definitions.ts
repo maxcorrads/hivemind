@@ -629,6 +629,8 @@ export function launchContext(
         HIVEMIND_TOKEN: "",
       },
     },
+    // A host's config.toml may name a removed runtime, or be one Hivemind never wrote (docs/remote-hosts.md#launch).
+    ...(host ? { codexMcpFlags: true } : {}),
   };
   try {
     const bound = project

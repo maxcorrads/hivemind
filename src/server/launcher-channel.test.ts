@@ -632,9 +632,11 @@ test("a host's launch context is its remote runtime on the agent forward, and na
   assert.equal((await f.app.request(`/api/ui/launch-context?project=project&host=${catalogHost(1).id}`)).status, 404);
   const local = await (await f.app.request("/api/ui/launch-context?project=project")).json() as LaunchContext;
   assert.equal(local.hivemindMcp.command, process.execPath, "no host: this Mac's MCP, as before hosts");
+  assert.equal(local.codexMcpFlags, undefined, "no host: Codex keeps its config.toml");
   assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [catalogHost(1)] })).status, 200);
   const remote = await (await f.app.request(`/api/ui/launch-context?project=project&host=${catalogHost(1).id}`)).json() as LaunchContext;
   assert.equal(remote.hivemindMcp.command, "/bin/sh");
+  assert.equal(remote.codexMcpFlags, true, "a host: Codex gets the MCP on its command line");
   assert.deepEqual(remote.hivemindMcp.env, { HIVEMIND_URL: "http://127.0.0.1:7422", HIVEMIND_TOKEN: "" });
   assert.equal(remote.hivemindMcp.args[0], "-c");
   assert.ok(remote.hivemindMcp.args[1]!.endsWith(`"$support/remote/${packageVersion()}"/server/bin/hivemind.mjs mcp`));
