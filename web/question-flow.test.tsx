@@ -179,6 +179,11 @@ test("mounted app: a set answered in another window turns read-only on an older 
   assert.equal(card()!.querySelector("button[type=submit]"), null);
   assert.deepEqual(Array.from(card()!.querySelectorAll(".answer-grid > div")).map(item => item.textContent), ["ReleaseHold"]);
   assert.equal(card()!.querySelector("input"), null, "nothing left to choose");
+  // Answering read the set (the answer's receipt): the older page takes its read state too, not only the newest page.
+  const entry = () => card()!.closest("article.inbox-item")!;
+  await until(() => entry().classList.contains("read"), "the answered entry on the older page reads as read");
+  assert.equal(entry().querySelector(".inbox-unread"), null, "no Unread mark");
+  assert.equal(Array.from(entry().querySelectorAll("button")).some(button => button.textContent === "Mark read"), false, "no Mark read");
 });
 
 test("mounted app: For you lists an open authorization request in one line that leads to Needs you", async t => {
