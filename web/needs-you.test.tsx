@@ -647,6 +647,30 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
     ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!), "and the sheet says what it found");
 });
 
+test("mounted app: Wake up withdraws an open Stop confirmation, and nothing stops the session while the line goes", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0,
+    createdAt: 0 }] });
+  await ui.click("Stop session…", card());
+  const confirm = ui.button("Confirm stop", card())!;
+  assert.equal(confirm.disabled, false);
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 1, "the wake is sent");
+  assert.equal(card().querySelector('[aria-label="Confirm session stop"]'), null, "the confirmation is withdrawn");
+  await act(async () => confirm.click());
+  await ui.settle();
+  for (const label of ["Resume…", "Stop session…"]) assert.equal(ui.button(label, card())!.disabled, true, `${label} waits for the wake`);
+  assert.deepEqual(killOf(ui.posted), [], "nothing was stopped");
+  await ui.fromApp({ type: "terminal-error", id: wakesOf(ui.posted)[0]!.id, code: "not-ready", stream: null,
+    message: `${f.atlas.name} is showing a prompt in its terminal: open it to answer` });
+  await ui.until(() => ui.button("Wake up", card())?.disabled === false, "the wake is done");
+  assert.equal(ui.button("Stop session…", card())!.disabled, false, "Stop session is back");
+});
+
 test("mounted app: Resume waits for the broker's list, and never opens Launch agent beside a stalled agent's session it cannot stop", async t => {
   const f = stalledSeed();
   const ui = await mount(t, f.hive, "#/needs-you", f.dir);

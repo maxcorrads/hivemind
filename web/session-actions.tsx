@@ -137,8 +137,9 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
   };
-  /** Runs the confirmed action. Resolves true when it was done. */
+  /** Runs the confirmed action. Resolves true when it was done; never while another action on the session runs. */
   const run = async (action: SessionAction) => {
+    if (busy) return false;
     const confirmed = confirm?.identity;
     setConfirm(null); setMessage(null);
     if (!confirmed || confirmed !== identity) { setMessage(SESSION_CHANGED); return false; }
@@ -168,14 +169,23 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     return hub && expected && stopIdentity(now.agent, stopTarget(now.agent, now.agents, hub.state, expected), presence) === identity
       ? hub : null;
   };
-  const ask = (action: SessionAction) => { if (identity) { setMessage(null); setConfirm({ action, identity }); } };
+  const ask = (action: SessionAction) => { if (identity && !busy) { setMessage(null); setConfirm({ action, identity }); } };
+  /**
+   * Runs `task` (a stalled agent's wake) as the session's one action: a confirmation that was open is withdrawn, and
+   * Stop and Resume, their confirmation included, wait until it is done.
+   */
+  const exclusive = async (task: () => Promise<void>) => {
+    if (busy) return;
+    setConfirm(null); setBusy(true);
+    try { await task(); } finally { setBusy(false); }
+  };
   /** Resume…: asks first when it stops the session, else opens Launch agent at once. */
   const resume = () => {
     if (resumeStops) ask("resume");
     else onResume(agent, session ? session.host?.id ?? null : undefined);
   };
   return { terminals, session, expected, target, identity, confirm, setConfirm, busy, message, setMessage, listedRunning, listedExact,
-    run, ask, resume, current, where, blocker, stopBlocker, resumeBlocker, terminalBlocker, unnamed: target?.authority === "unnamed",
+    run, ask, exclusive, resume, current, where, blocker, stopBlocker, resumeBlocker, terminalBlocker, unnamed: target?.authority === "unnamed",
     started: target ? new Date(target.session.createdAt).toLocaleString() : "" };
 }
 

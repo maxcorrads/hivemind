@@ -895,31 +895,34 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       actions.setMessage(`The broker no longer lists ${item.session?.name ?? "the session"} as ${agent.name}'s: nothing was typed.`);
       return;
     }
-    setWaking(true);
-    try {
-      const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
-        { project: agent.project, agent: agent.name }, line);
-      record(outcome, clickedAt);
-      setPausedUntil(Date.now() + WAKE_PAUSE_MS);
-      actions.setMessage(outcome === "sent"
-        ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
-          "if it does not, open its terminal."
-        : outcome === "not-sent"
-          ? `Typed the line into ${session.name}${where} but did not press Return: the composer did not show exactly the line, or ` +
-            "a prompt appeared. Open its terminal to check, then press Return there or clear the line."
-          : `${item.session?.host?.label ?? "Hivemind Server"} stopped answering while the line went: Hivemind cannot tell whether it ` +
-            "was typed or sent. Open its terminal to check.");
-    } catch (failure) {
-      const error = failure as TerminalRequestError;
-      // No answer in time: the line may have been typed. Any other failure typed nothing.
-      record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
-      if (error.code === "no-answer") {
+    // Stop and Resume wait for it: a confirmation open meanwhile is withdrawn, and none runs while the line goes.
+    await actions.exclusive(async () => {
+      setWaking(true);
+      try {
+        const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
+          { project: agent.project, agent: agent.name }, line);
+        record(outcome, clickedAt);
         setPausedUntil(Date.now() + WAKE_PAUSE_MS);
-        actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
-          "Open its terminal to check before waking it again.");
-      } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
-      else actions.setMessage(`Could not wake ${agent.name}: ${reasonOf(failure)}. Open its terminal to see what it is doing.`);
-    } finally { setWaking(false); }
+        actions.setMessage(outcome === "sent"
+          ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
+            "if it does not, open its terminal."
+          : outcome === "not-sent"
+            ? `Typed the line into ${session.name}${where} but did not press Return: the composer did not show exactly the line, or ` +
+              "a prompt appeared. Open its terminal to check, then press Return there or clear the line."
+            : `${item.session?.host?.label ?? "Hivemind Server"} stopped answering while the line went: Hivemind cannot tell whether it ` +
+              "was typed or sent. Open its terminal to check.");
+      } catch (failure) {
+        const error = failure as TerminalRequestError;
+        // No answer in time: the line may have been typed. Any other failure typed nothing.
+        record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
+        if (error.code === "no-answer") {
+          setPausedUntil(Date.now() + WAKE_PAUSE_MS);
+          actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
+            "Open its terminal to check before waking it again.");
+        } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
+        else actions.setMessage(`Could not wake ${agent.name}: ${reasonOf(failure)}. Open its terminal to see what it is doing.`);
+      } finally { setWaking(false); }
+    });
   };
   const bar: AgentAction[] = [
     { id: "wake", label: waking ? "Waking…" : paused ? "Woken" : "Wake up", primary: true, busy: busy || waking || paused,
@@ -927,9 +930,8 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       hint: paused ? `Give ${agent.name} a moment to call wait`
         : `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`,
       onClick: () => void wake() },
-    // Nothing else acts on the session while a wake runs.
-    ...sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
-      .map(action => waking && (action.id === "resume" || action.id === "stop") ? { ...action, busy: true } : action),
+    // Nothing else acts on the session while a wake runs: it holds the session's actions (actions.exclusive).
+    ...sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent }),
   ];
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
   return <article className="needs-you-card tone-warn" aria-label={`Not listening: ${agent.name}`} {...queued(item.id)}>
