@@ -472,6 +472,24 @@ test("gc does not upgrade the schema under a running older server", async (t) =>
   assert.deepEqual(out, []);
 });
 
+test("gc --compact prints what it collected, the new layout and the backup to delete", async (t) => {
+  const { out } = harness(t);
+  // The owner runs it with the server stopped: no agent token.
+  delete process.env.HIVEMIND_TOKEN;
+  const offline = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-compact-"));
+  process.env.HIVEMIND_HOME = offline;
+  t.after(() => {
+    process.env.HIVEMIND_HOME = home;
+    rmSync(offline, { recursive: true, force: true });
+  });
+  await runCli(["gc", "--compact"]);
+  assert.equal(out.length, 3, out.join("\n"));
+  assert.equal(out[0], "gc attachments=0 blobs=0");
+  assert.match(out[1]!, /^compact \d+\.\d MiB -> \d+\.\d MiB, page size 4096 -> 16384, VACUUM \d+\.\d s$/);
+  assert.ok(out[2]!.startsWith(`backup ${path.join(offline, "hive-before-compact-")}`), out[2]);
+  assert.ok(out[2]!.endsWith(".db (the database before compacting; delete it once Hivemind runs well)"), out[2]);
+});
+
 test("search prints hits, DM names and the next page hint", async (t) => {
   const { calls, out } = harness(t, { hits: [], hasMore: false }, {
     hits: [

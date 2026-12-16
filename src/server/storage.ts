@@ -12,7 +12,8 @@ import type { DatabaseSync } from "node:sqlite";
  *   SQLite's RESERVED lock up front, so read-then-write sequences (claims,
  *   idempotency checks, outbox leases) cannot interleave with another process
  *   and never fail with SQLITE_BUSY on lock upgrade. Pass `{ immediate: false }`
- *   for a read-only snapshot (BEGIN DEFERRED).
+ *   for a read-only snapshot (BEGIN DEFERRED), `{ exclusive: true }` to keep every other connection out, readers
+ *   included, until it commits (BEGIN EXCLUSIVE: offline maintenance such as `hivemind gc --compact`).
  * - Nested calls open a SAVEPOINT and ignore `immediate`: the outermost call
  *   decides the lock. A nested failure rolls back only its own savepoint (and
  *   discards the effects it scheduled); the caller may catch it and continue.
@@ -27,7 +28,7 @@ import type { DatabaseSync } from "node:sqlite";
  * - Never consults DatabaseSync.isTransaction (absent on Node 22.13.0); the
  *   depth counter is the source of truth.
  */
-export type TransactionOptions = { immediate?: boolean };
+export type TransactionOptions = { immediate?: boolean; exclusive?: boolean };
 
 export class Storage {
   private static readonly handles = new WeakMap<DatabaseSync, Storage>();
@@ -82,7 +83,8 @@ export class Storage {
     if (depth > 0 && this.aborted) throw new Error("The enclosing transaction was rolled back by SQLite");
     const effectCount = this.effects.length;
     // BEGIN stays outside the try: a rejected BEGIN must not roll back anyone else's transaction.
-    this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}` : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
+    this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}`
+      : options.exclusive ? "BEGIN EXCLUSIVE" : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
     this.depth = depth + 1;
     let result: T;
     try {

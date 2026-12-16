@@ -36,7 +36,7 @@ function help() {
   hivemind send --to NAME --body TEXT [--file PATH] [--request-id KEY]
   hivemind fetch --id ATT_ID [--out DIR]
   hivemind react --seq N --emoji 👍 [--remove]
-  hivemind gc
+  hivemind gc [--compact]
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
@@ -243,6 +243,18 @@ export async function runCli(argv: string[]): Promise<void> {
     const res = await fetch(`${hiveUrl()}/api/health`);
     if (!res.ok) throw new Error(`server not healthy (${res.status})`);
     console.log(`ok ${hiveUrl()}`);
+    return;
+  }
+
+  if (cmd === "gc" && argv.includes("--compact")) {
+    // Offline, so no agent token: it refuses while a server runs (docs/storage-and-backup.md, "Compacting the database").
+    const { compactHive } = await import("./server/compact.ts");
+    const result = compactHive();
+    const size = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+    console.log(`gc attachments=${result.gc.attachments} blobs=${result.gc.blobs}`);
+    console.log(`compact ${size(result.before.bytes)} -> ${size(result.after.bytes)}, page size ${result.before.pageSize} -> ` +
+      `${result.after.pageSize}, VACUUM ${(result.vacuumMs / 1000).toFixed(1)} s`);
+    console.log(`backup ${result.backup} (the database before compacting; delete it once Hivemind runs well)`);
     return;
   }
 

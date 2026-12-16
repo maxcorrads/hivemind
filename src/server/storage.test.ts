@@ -175,6 +175,26 @@ test('the outermost write transaction takes the write lock up front across handl
   assert.deepEqual(other.prepare('SELECT value FROM effects ORDER BY rowid').all().map(row => row.value), ['holder', 'after']);
 });
 
+test('an exclusive transaction keeps readers out too in rollback-journal mode, until it commits', t => {
+  const file = tempFile(t);
+  const handle = new DatabaseSync(file), other = new DatabaseSync(file);
+  t.after(() => { handle.close(); other.close(); });
+  for (const db of [handle, other]) db.exec('PRAGMA journal_mode = DELETE; PRAGMA busy_timeout = 0');
+  handle.exec("CREATE TABLE IF NOT EXISTS effects(value TEXT NOT NULL); INSERT INTO effects VALUES('kept')");
+  const otherCanRead = () => {
+    try { other.prepare('SELECT COUNT(*) AS n FROM effects').get(); return true; }
+    catch (error) { assert.match(String(error), /locked|busy/i); return false; }
+  };
+  const storage = Storage.for(handle);
+  storage.transaction(() => assert.equal(otherCanRead(), true), { immediate: true });
+  storage.transaction(() => {
+    assert.equal(otherCanRead(), false);
+    // Nested calls follow the outermost choice.
+    storage.transaction(() => assert.equal(otherCanRead(), false), { immediate: false });
+  }, { exclusive: true });
+  assert.equal(otherCanRead(), true);
+});
+
 test('a rejected BEGIN never rolls back a transaction opened outside Storage', t => {
   const { handle, storage, values } = fixture(t);
   handle.exec("BEGIN IMMEDIATE; INSERT INTO effects VALUES('caller-owned')");
