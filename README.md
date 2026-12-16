@@ -153,7 +153,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 | **Start here** | [How Hivemind works](docs/guide.md) · [Connecting agents](docs/agent-connection.md) · [macOS apps](docs/macos.md) |
 | **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Needs you](docs/needs-you.md) · [Questions for Human](docs/questions.md) · [Authorization rules](docs/authorization-rules.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Archived channels](docs/channel-archive.md) · [Coordination](COORDINATION.md) |
 | **Agents** | [Identity lifecycle](docs/identity-lifecycle.md) · [Inbox delivery](DELIVERY-PROTOCOL.md) · [Terminal broker](docs/terminal-broker.md) |
-| **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
+| **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) · [UI usage counter](docs/ui-usage.md) |
 | **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) |
 
 ## Contributing

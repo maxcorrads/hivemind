@@ -475,6 +475,18 @@
  },
  {
   "type": "table",
+  "name": "ui_usage",
+  "tbl": "ui_usage",
+  "sql": "CREATE TABLE ui_usage ( day TEXT NOT NULL, event TEXT NOT NULL, count INTEGER NOT NULL CHECK (count > 0), PRIMARY KEY (day, event) )"
+ },
+ {
+  "type": "table",
+  "name": "ui_usage_policy",
+  "tbl": "ui_usage_policy",
+  "sql": "CREATE TABLE ui_usage_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)), revision INTEGER NOT NULL CHECK (revision >= 0) )"
+ },
+ {
+  "type": "table",
   "name": "upload_reservations",
   "tbl": "upload_reservations",
   "sql": "CREATE TABLE upload_reservations ( id TEXT PRIMARY KEY, actor_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, bytes INTEGER NOT NULL, owner_pid INTEGER NOT NULL, expires_at INTEGER NOT NULL)"

@@ -10,6 +10,7 @@ import { Modal } from './Modal.tsx';
 import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip } from './TaskCard.tsx';
+import { trackUi, useSeenUsage } from './ui-usage.ts';
 import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
@@ -59,6 +60,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [olderBusy, setOlderBusy] = useState(false);
   const terminals = useTerminalState();
   const generation = useRef(0);
+  const lifecycleSeen = useSeenUsage('screen.agent.lifecycle');
 
   const load = useCallback(async (resetDraft = false) => {
     const ticket = ++generation.current;
@@ -161,6 +163,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   };
   const loadOlder = async () => {
     if (olderBefore === null || olderBusy) return;
+    trackUi('action.agent.lifecycle.load-older');
     setOlderBusy(true);
     try { const page = await api.agentLifecycle(agentId, olderBefore);
       setLifecycle(current => [...current, ...page.items.filter(item => !current.some(old => old.seq === item.seq))]);
@@ -169,7 +172,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     finally { setOlderBusy(false); }
   };
 
-  return <Modal onClose={() => { if (!busy) onClose(); }}>
+  return <Modal usage="screen.agent" onClose={() => { if (!busy) onClose(); }}>
     <section className="sheet sheet-wide agent-panel" role="dialog" aria-modal="true" aria-label={agent ? `Agent ${agent.name}` : 'Agent panel'}>
       <header className="sheet-head"><div><h2>{agent ? agentLabel(agent) : 'Agent'}</h2>
         <p>{agent?.project ?? 'No project'} · {agent?.role ?? 'Loading'}{agent?.seniority ? ` · ${agent.seniority}` : ''}</p></div>
@@ -236,7 +239,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>
           </form>}
-          <section className="agent-panel-section" aria-label="Lifecycle"><h3>Lifecycle</h3>
+          <section className="agent-panel-section" aria-label="Lifecycle" ref={lifecycleSeen}><h3>Lifecycle</h3>
             {lifecycle.length === 0 && <p>No events recorded yet.</p>}
             <ol className="agent-panel-log">{lifecycle.map(event => <li key={event.seq}><strong>{event.summary}</strong>
               {' '}<small>{event.source === 'human_ui' ? 'Human UI observation' : 'Server'}

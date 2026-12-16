@@ -21,6 +21,7 @@ import { TerminalPanel } from "./TerminalView.tsx";
 import type { ChannelPane } from "./use-channel-pane.ts";
 import { useChannelWork } from "./use-channel-work.ts";
 import { useTerminalState } from "./use-terminal.ts";
+import { trackUi } from "./ui-usage.ts";
 import type { useSend } from "./use-send.ts";
 import type { ThreadOpenAnchor } from "./use-thread-scroll-anchor.ts";
 
@@ -136,7 +137,10 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
         <div className="seg channel-tabs" role="tablist" aria-label="Channel views">
           {tabs.map((item) => (
             <button key={item.id} type="button" role="tab" id={`channel-tab-${item.id}`} aria-selected={tab === item.id}
-              aria-controls={tab === item.id ? `channel-panel-${item.id}` : undefined} onClick={() => setPicked({ channelId, tab: item.id, unreadTarget })}>
+              aria-controls={tab === item.id ? `channel-panel-${item.id}` : undefined} onClick={() => {
+                if (item.id !== "messages" && tab !== item.id) trackUi(`screen.channel.${item.id}`);
+                setPicked({ channelId, tab: item.id, unreadTarget });
+              }}>
               {item.label}
               {item.count ? <span className="tab-count">{item.count}</span> : null}
             </button>

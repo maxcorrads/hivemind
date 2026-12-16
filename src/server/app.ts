@@ -120,6 +120,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
       archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
+      uiUsage: hive.uiUsage.policy(),
       });
   });
   // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
@@ -241,6 +242,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await requestJson(c.req.raw)) }));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
+  // The local UI usage counter (docs/ui-usage.md): the page's batches of event counts, and Human's on/off.
+  ui.post('/usage', async c => c.json(hive.uiUsage.record(hive.identity.getAgent('human'), await requestJson(c.req.raw))));
+  ui.post('/settings/ui-usage', c => c.json(hive.uiUsage.setEnabled(hive.identity.getAgent('human'), true)));
+  ui.delete('/settings/ui-usage', c => c.json(hive.uiUsage.setEnabled(hive.identity.getAgent('human'), false)));
   // Per-project authorization rules (docs/authorization-rules.md): the whole list, fenced by its revision.
   ui.get('/projects/:id/authorization-rules', c => c.json({ rules: hive.authorization.get(projectRef(c.req.param('id')).id) }));
   ui.put('/projects/:id/authorization-rules', async c => c.json({ rules: hive.authorization.update(hive.identity.getAgent('human'),

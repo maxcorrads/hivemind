@@ -18,6 +18,8 @@ import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
+import type { UiUsagePolicy } from '../src/shared/ui-usage.ts';
+import { countCalls } from "./ui-usage.ts";
 
 export class ApiError extends Error {
   /** `body` is the parsed error response, for errors that carry more than a message (e.g. a thread's real channel). */
@@ -51,6 +53,8 @@ export type Snapshot = ReadSnapshot & {
   agentTraffic?: Record<string, AgentTrafficView>;
   /** How much waits for Human in Needs you; `needs-you` events keep it current. */
   needsYou?: NeedsYouSummary;
+  /** Human's setting for the local UI usage counter (docs/ui-usage.md); `ui-usage` events keep it current. */
+  uiUsage?: UiUsagePolicy;
 };
 
 /** Roster status lines. */
@@ -107,6 +111,9 @@ export const api = {
     req<{ task: TaskSnapshot }>(`/api/ui/tasks/${encodeURIComponent(id)}/control`, { method: 'POST', body: JSON.stringify(body) }),
   setAutoArchiveTaskChannels: (enabled: boolean) =>
     req<{ enabled: boolean; archived: number }>('/api/ui/settings/auto-archive-task-channels', { method: enabled ? 'POST' : 'DELETE' }),
+  /** Turns the local UI usage counter on or off (docs/ui-usage.md). */
+  setUiUsage: (enabled: boolean) =>
+    req<UiUsagePolicy>('/api/ui/settings/ui-usage', { method: enabled ? 'POST' : 'DELETE' }),
   setChannelArchived: (channel: string, archived: boolean) =>
     req<{ archived: boolean }>(`/api/ui/channels/${encodeURIComponent(channel)}/archive`, { method: archived ? 'POST' : 'DELETE' }),
   /** With `host`, the context of a launch on that remote host (docs/remote-hosts.md#launch): its MCP is the host's. */
@@ -294,6 +301,41 @@ export const api = {
       body: JSON.stringify({ names }),
     }),
 };
+
+/**
+ * The primary actions the local UI usage counter counts (docs/ui-usage.md), by the API call Human's action makes: one
+ * count per call. Calls the UI makes by itself (loads, read marks, refreshes, a launch's account) are not listed.
+ */
+countCalls(api, {
+  send: (_channel, _body, threadId) => threadId ? "action.thread.reply" : "action.message.send",
+  upload: () => "action.message.attach-file",
+  markUnread: () => "action.message.mark-unread",
+  setStatus: () => "action.thread.status",
+  answerQuestions: () => "action.question.answer",
+  markMentionsSeen: () => "action.for-you.mark-all-read",
+  openDm: () => "action.dm.open",
+  invite: () => "action.channel.invite",
+  setChannelArchived: (_channel, archived) => archived ? "action.channel.archive" : "action.channel.unarchive",
+  controlTask: (_id, { action }) => action.type === "pause" ? `action.task.pause.${action.mode}` : `action.task.${action.type}`,
+  exportTaskTimeline: () => "action.task-timeline.export",
+  reserveWorker: () => "action.agent.launch.template",
+  editAgentIdentity: () => "action.agent.edit-identity",
+  removeAgentWithImpact: () => "action.agent.remove",
+  createProject: () => "action.project.create",
+  updateProject: () => "action.project.update",
+  deleteProject: () => "action.project.delete",
+  createWorkerTemplate: () => "action.worker-template.create",
+  updateWorkerTemplate: () => "action.worker-template.update",
+  deleteWorkerTemplate: () => "action.worker-template.delete",
+  createAccount: () => "action.account.create",
+  updateAccount: () => "action.account.update",
+  deleteAccount: () => "action.account.remove",
+  reorderAccounts: () => "action.account.reorder",
+  setAccountPolicy: () => "action.account.policy",
+  updateAuthorizationRules: () => "action.authorization-rules.save",
+  setNeedsYouSettings: () => "action.needs-you.settings",
+  setAutoArchiveTaskChannels: enabled => enabled ? "action.settings.auto-archive.on" : "action.settings.auto-archive.off",
+});
 
 export function connectWs(
   onEvent: (ev: { type: string; payload: unknown }) => void,

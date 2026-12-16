@@ -3,6 +3,7 @@ import type { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem } from "../src/shared/read-state.ts";
 import type { AgentWork, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { NeedsYouSummary } from "../src/shared/needs-you.ts";
+import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
 import type { Agent, Channel, InboxStatus, Message, Thread } from "../src/shared/types.ts";
 import { connectWs, type Snapshot } from "./api.ts";
 import { applyChannelMessage, recordChannelMessage, recordChannelThread } from "./channel-state.ts";
@@ -45,7 +46,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
 }) {
   const { selRef, threadIdRef, viewingThread } = selection;
   const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
-    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou } = hive;
+    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou,
+    receiveUiUsage } = hive;
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
   const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
   const [live, setLive] = useState(false);
@@ -122,6 +124,10 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === "needs-you") {
         receiveNeedsYou(ev.payload as NeedsYouSummary);
+        return;
+      }
+      if (ev.type === "ui-usage") {
+        receiveUiUsage(ev.payload as UiUsagePolicy);
         return;
       }
       if (ev.type === "agent-work") {

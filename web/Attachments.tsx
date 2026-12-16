@@ -115,7 +115,7 @@ function AttachmentViewer({ a, onClose }: { a: AttachmentMeta; onClose: () => vo
   const url = api.fileUrl(a.id);
   const kind = kindOf(a.mime);
   return (
-    <Modal onClose={onClose}>
+    <Modal usage="screen.attachment" onClose={onClose}>
       <section className="att-viewer" role="dialog" aria-modal="true" aria-label={a.name}>
         <header className="att-viewer-head">
           <strong>{a.name}</strong>

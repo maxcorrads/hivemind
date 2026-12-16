@@ -128,6 +128,8 @@ All runtime state lives under `~/.hivemind/` (or `HIVEMIND_HOME`); none of it be
 
 `hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages or tasks. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
 
+The Human UI counts which screens it opens and which actions you take, by name only, so features can be judged by their use. The counts stay on your Mac for 90 days; `hivemind usage` lists them and **Settings → Count UI usage** turns the counter off. See [UI usage counter](ui-usage.md).
+
 ## Updating a local install
 
 To update the macOS apps you run from a checkout, use one command from the repo root (macOS only):

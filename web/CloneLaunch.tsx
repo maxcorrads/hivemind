@@ -177,7 +177,7 @@ function CloneSheet({ state, hostLabel, onCancel }: { state: CloneState; hostLab
   const size = offer.bytes === null ? "of unknown size" : approximateSize(offer.bytes);
   const close = () => { if (state.phase === "ask") state.answer(false); else onCancel(); };
   return (
-    <Modal onClose={close}>
+    <Modal usage="screen.launch.clone" onClose={close}>
       <div className="sheet clone-sheet" role="dialog" aria-modal="true" aria-label="Clone the project" onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
           <span className="sheet-icon" aria-hidden="true"><GitBranch size={18} /></span>

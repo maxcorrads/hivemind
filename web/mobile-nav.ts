@@ -42,6 +42,16 @@ export function channelBack(channel: Pick<Channel, "type" | "project"> | undefin
   return { kind: channel?.type === "dm" ? "dms" : "home", project: channel?.project ?? project };
 }
 
+/**
+ * Where the layout moves a selection, or null when it stays (`hash` is the location hash): a phone opened without a
+ * route starts on Home; the list screens have no desktop page and fall back to For you.
+ */
+export function layoutRedirect(mobile: boolean, sel: Sel, hash: string): Sel | null {
+  if (mobile && !hash.replace(/^#\/?/, "")) return { kind: "home", project: "" };
+  if (!mobile && (sel.kind === "home" || sel.kind === "dms")) return { kind: "inbox", project: sel.project };
+  return null;
+}
+
 /** Whether the phone layout is active; follows window resizes. */
 export function useMobile(): boolean {
   const [mobile, setMobile] = useState(() => Boolean(window.matchMedia?.(MOBILE_QUERY).matches));

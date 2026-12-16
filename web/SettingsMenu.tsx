@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, type KeyboardEvent } from "react";
 import { Settings } from "lucide-react";
 import type { DesktopNotifications } from "./desktop-notifications.ts";
 import type { Layout } from "./use-layout.ts";
+import { trackUi } from "./ui-usage.ts";
 
 export type SettingsMenuProps = {
   theme: "light" | "dark";
@@ -14,6 +15,8 @@ export type SettingsMenuProps = {
   onHelp: () => void;
   /** Server-side policy shared by every Human session; absent until the snapshot loads. */
   autoArchive?: { enabled: boolean; onToggle: () => void };
+  /** The local UI usage counter (docs/ui-usage.md), a server-side setting; absent until the snapshot loads. */
+  uiUsage?: { enabled: boolean; onToggle: () => void };
   /** Bumped by the macOS app's Settings… command to open this menu. */
   openRequest?: number;
 };
@@ -26,7 +29,7 @@ let reopenAfterSwitch = 0;
 
 /** The Settings and tools menu: theme, layout, notifications, accounts, launch and help. */
 export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notifications,
-  onAccounts, onLaunch, onHelp, autoArchive, openRequest, iconOnly }: SettingsMenuProps & { iconOnly?: boolean }) {
+  onAccounts, onLaunch, onHelp, autoArchive, uiUsage, openRequest, iconOnly }: SettingsMenuProps & { iconOnly?: boolean }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const layoutLabel = useId();
   useEffect(() => {
@@ -64,7 +67,7 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
     <details className="tools-menu" ref={menu} onClick={event => {
       const button = (event.target as HTMLElement).closest("button");
       if (button && button.getAttribute("role") !== "radio") event.currentTarget.open = false;
-    }}>
+    }} onToggle={event => { if (event.currentTarget.open) trackUi("screen.settings"); }}>
       <summary title="Settings and tools" className={iconOnly ? "icon-btn" : undefined} aria-label={iconOnly ? "Settings" : undefined}>
         {iconOnly ? <Settings size={16} aria-hidden="true" /> : "Settings"}
       </summary>
@@ -87,7 +90,7 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
         {notifications.supported && !notifications.native && (
           <button type="button" className="tool-action" aria-pressed={notifications.enabled}
             title="Notify mentions and direct messages while Hivemind is in the background"
-            onClick={() => void notifications.toggle()}>
+            onClick={() => { trackUi("action.settings.desktop-notifications"); void notifications.toggle(); }}>
             {notifications.blocked ? "Notifications blocked by the browser"
               : `Desktop notifications: ${notifications.enabled ? "on" : "off"}`}
           </button>
@@ -97,6 +100,13 @@ export function SettingsMenu({ theme, onToggleTheme, layout, onLayout, notificat
             title="Archive a task-bound worker's channel as soon as its task is accepted or cancelled"
             onClick={autoArchive.onToggle}>
             Auto-archive task channels: {autoArchive.enabled ? "on" : "off"}
+          </button>
+        )}
+        {uiUsage && (
+          <button type="button" className="tool-action" aria-pressed={uiUsage.enabled}
+            title="Count which screens and actions you use, by name only and on this Mac only; hivemind usage lists the counts"
+            onClick={uiUsage.onToggle}>
+            Count UI usage: {uiUsage.enabled ? "on" : "off"}
           </button>
         )}
         <button type="button" className="tool-action" title="Accounts" onClick={onAccounts}>

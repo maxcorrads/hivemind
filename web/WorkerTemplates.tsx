@@ -118,7 +118,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
   };
 
   return (
-    <Modal onClose={() => { if (!busy && !editing && !deleting) onClose(); }}>
+    <Modal usage="screen.worker-templates" onClose={() => { if (!busy && !editing && !deleting) onClose(); }}>
       <div className="sheet sheet-wide worker-templates" role="dialog" aria-modal="true" aria-label={`Worker templates for ${project.name}`}
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
@@ -186,7 +186,7 @@ export function WorkerTemplatesSheet({ project, onClose }: { project: Project; o
         )}
       </div>
       {deleting && (
-        <Modal onClose={() => { if (!busy) setDeleting(null); }}>
+        <Modal usage="screen.worker-templates.delete" onClose={() => { if (!busy) setDeleting(null); }}>
           <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Delete ${deleting.spec.label}`}
             onClick={event => event.stopPropagation()}>
             <h2>Delete {deleting.spec.label}?</h2>

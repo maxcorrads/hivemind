@@ -5,6 +5,7 @@ import {
   liveSession, terminalBlocker, terminalHub, touchKey, useTerminalState, withControl,
   type TerminalAttachment, type TerminalHub, type TerminalState,
 } from "./use-terminal.ts";
+import { useScreenUsage } from "./ui-usage.ts";
 
 /** What TerminalView draws on: xterm.js in the app (web/use-terminal-xterm.ts), a fake in tests. */
 export type TerminalScreen = {
@@ -77,6 +78,7 @@ export function TerminalView({
   /** How long a lost stream waits before each attempt to attach again, in ms; the last one repeats. */
   reconnectDelays?: readonly number[];
 }) {
+  useScreenUsage("screen.terminal");
   const host = useRef<HTMLDivElement>(null);
   const screen = useRef<TerminalScreen | null>(null);
   const attachment = useRef<TerminalAttachment | null>(null);

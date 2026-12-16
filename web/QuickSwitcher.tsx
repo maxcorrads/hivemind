@@ -49,7 +49,7 @@ export function QuickSwitcher({ snap, currentProject, onPick, onClose, scope = "
   }, [current]);
 
   return (
-    <Modal onClose={onClose}>
+    <Modal usage={projectsOnly ? "screen.project-picker" : "screen.quick-switcher"} onClose={onClose}>
       <div className="sheet switcher" role="dialog" aria-modal="true" aria-label={projectsOnly ? "Switch project" : "Jump to"}>
         <div className="switcher-field">
           <Search size={18} aria-hidden="true" />

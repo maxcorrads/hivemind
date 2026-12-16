@@ -1,7 +1,13 @@
 import { useEffect, useRef, type ReactNode } from "react";
+import type { UiScreen } from "../src/shared/ui-usage.ts";
+import { useScreenUsage } from "./ui-usage.ts";
 
-/** Dismiss only a complete, stationary backdrop click, never a drag out of the sheet. */
-export function Modal({ children, onClose }: { children: ReactNode; onClose?: () => void }) {
+/**
+ * Dismiss only a complete, stationary backdrop click, never a drag out of the sheet. `usage` names the sheet for the
+ * local UI usage counter (docs/ui-usage.md), which counts it each time it opens.
+ */
+export function Modal({ children, onClose, usage }: { children: ReactNode; onClose?: () => void; usage: UiScreen }) {
+  useScreenUsage(usage);
   const root = useRef<HTMLDivElement>(null);
   const close = useRef(onClose);
   close.current = onClose;

@@ -16,6 +16,7 @@ import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
+import { UI_USAGE_DEFAULT_DAYS, UI_USAGE_RETENTION_DAYS } from "./shared/ui-usage.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -25,6 +26,7 @@ function help() {
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind doctor
   hivemind gc
+  hivemind usage [--days ${UI_USAGE_DEFAULT_DAYS}] [--json]
   hivemind conversations < agents.json
   hivemind claude-settings read-only|development|full
   hivemind cursor-stop-hook
@@ -234,6 +236,27 @@ export async function runCli(argv: string[]): Promise<void> {
     const result = hive.files.gcFiles();
     hive.close();
     console.log(`gc attachments=${result.attachments} blobs=${result.blobs}`);
+    return;
+  }
+
+  if (cmd === "usage") {
+    // The local UI usage counter (docs/ui-usage.md), read from this Mac's hive.db: no server and no token needed.
+    const days = arg(argv, "--days") ?? (argv.includes("--days") ? "" : String(UI_USAGE_DEFAULT_DAYS));
+    let window: number;
+    try {
+      window = integerArgument(days, 1, UI_USAGE_RETENTION_DAYS);
+    } catch {
+      throw new Error(`usage --days N: a whole number of days from 1 to ${UI_USAGE_RETENTION_DAYS}`);
+    }
+    const { hiveHome } = await import("./server/paths.ts");
+    const { formatUiUsageReport, readUiUsageReport } = await import("./server/ui-usage.ts");
+    // Read only: it never upgrades the hive, so an older Hivemind still opens it, and it changes nothing in the home.
+    const dbPath = resolve(hiveHome(), "hive.db");
+    const report = readUiUsageReport(dbPath, window);
+    if (argv.includes("--json")) console.log(JSON.stringify(report, null, 2));
+    else if (report) console.log(formatUiUsageReport(report).join("\n"));
+    // No database, or one no server with the counter has opened yet: null in JSON.
+    else console.log(`Nothing counted: ${dbPath} has no UI usage counter yet. A Hivemind server with the counter adds it when it starts.`);
     return;
   }
 

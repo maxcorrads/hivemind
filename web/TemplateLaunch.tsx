@@ -223,7 +223,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
 
   return (
     <>
-    <Modal onClose={() => { if (!busy) onClose(); }}>
+    <Modal usage="screen.launch.template" onClose={() => { if (!busy) onClose(); }}>
       <div className="sheet sheet-wide launch-sheet" role="dialog" aria-modal="true" aria-label="Launch from a template"
         onClick={event => event.stopPropagation()}>
         <header className="sheet-head">
