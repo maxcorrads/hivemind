@@ -427,7 +427,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await next();
     const bytes = await jsonBytes(c.res);
     if (bytes !== null) hive.traffic.record(me.id, c.req.routePath, bytes);
-    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session", "/api/agent/turn-ended"].includes(c.req.path))
+    // A turn's end and a prompt report are the CLI's, not the agent's: they say it stopped or waits, so neither counts as
+    // its action.
+    if (c.res.ok && !["/api/agent/ping", "/api/agent/wait", "/api/agent/inbox/session", "/api/agent/turn-ended", "/api/agent/prompt"]
+      .includes(c.req.path))
       hive.activity.action(me.id);
   });
   agent.post('/join', async c => {
@@ -437,7 +440,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
       token, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
-    // The join is the agent at work; another session key starts its session's activity evidence afresh.
+    // The join is the agent at work. Another session key starts its session's activity evidence afresh: Needs you then
+    // reads that session for a prompt, and forgets one of before (docs/needs-you.md#waiting-at-its-terminal).
     hive.activity.joined(result.agent.id, result.token !== token);
     // A returning agent is not sent its orders again, only the revision of its project's authorization rules: when its
     // orders show another one, it rereads them (docs/authorization-rules.md).
@@ -548,6 +552,15 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/ping', c => c.json({ ok: true, name: c.get('me').name, online: true }));
   // The agent's CLI finished a turn (docs/agent-connection.md#keeping-agents-listening): evidence, never an action.
   agent.post('/turn-ended', c => { hive.activity.turnEnded(c.get('me').id); return c.json({ ok: true }); });
+  // Claude Code's Notification hook saw a permission prompt in this agent's session, and its MCP process says so
+  // (docs/needs-you.md#waiting-at-its-terminal): Needs you lists the agent as waiting at its terminal.
+  agent.post('/prompt', async c => {
+    // The words come plain and trimmed (promptReportSchema in api-input.ts).
+    const { text } = await requestJson(c.req.raw) as { text: string };
+    hive.activity.promptReported(c.get('me').id, text);
+    hive.needsYou.refresh();
+    return c.json({ ok: true });
+  });
   agent.post('/leave', c => { hive.identity.setOffline(c.get('me').id); return c.json({ ok: true }); });
 
   app.route('/api/ui', ui); app.route('/api/agent', agent);

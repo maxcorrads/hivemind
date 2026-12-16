@@ -1,0 +1,15 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.update",
+    "text": "✨ Update available! 0.80.0 -> 0.81.0\n› 1. Update now\n2. Skip"
+  },
+  "fixture": 1,
+  "note": "Codex offers an update.",
+  "patterns": 1,
+  "screen": [
+    "✨ Update available! 0.80.0 -> 0.81.0",
+    "› 1. Update now",
+    "  2. Skip"
+  ]
+}

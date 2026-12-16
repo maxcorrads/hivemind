@@ -1,0 +1,23 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.would-you-like",
+    "text": "Would you like to run the following command?\n$ rm -rf build\n› 1. Yes, proceed (y)\n2. Yes, and don't ask again for this command (a)\n3. No, and tell Codex what to do differently (esc)\nPress enter to confirm or esc to cancel"
+  },
+  "fixture": 1,
+  "note": "Codex asks to run a command.",
+  "patterns": 1,
+  "screen": [
+    "• I will clean the build folder.",
+    "",
+    "Would you like to run the following command?",
+    "",
+    "  $ rm -rf build",
+    "",
+    "› 1. Yes, proceed (y)",
+    "  2. Yes, and don't ask again for this command (a)",
+    "  3. No, and tell Codex what to do differently (esc)",
+    "",
+    "  Press enter to confirm or esc to cancel"
+  ]
+}

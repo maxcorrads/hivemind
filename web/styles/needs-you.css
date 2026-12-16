@@ -21,6 +21,9 @@
 .needs-you-needed { margin: 6px 0; font-size: 13px; }
 .needs-you-needed code { font-size: 12px; white-space: pre-wrap; }
 .needs-you-meta { margin: 6px 0; color: var(--mute); font-size: 12px; }
+/* A prompt's words, as its CLI drew them: one screen line per line, in the terminal's face. */
+.needs-you-prompt { max-height: 14em; margin: 8px 0; padding: 8px 10px; overflow: auto; border-left: 2px solid var(--line); border-radius: 0 6px 6px 0;
+  background: var(--sunk); color: var(--ink); font-family: var(--mono); font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
 .needs-you-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .needs-you-actions:empty { display: none; }
 .needs-you-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 7px; background: var(--sunk); }

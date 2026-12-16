@@ -1,0 +1,17 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "footer.mode"
+  },
+  "fixture": 1,
+  "note": "Claude Code's input box in a box, with its mode line below.",
+  "patterns": 1,
+  "screen": [
+    "⏺ Done.",
+    "",
+    "╭──────────────────────────────────────────────────────────╮",
+    "│ >                                                        │",
+    "╰──────────────────────────────────────────────────────────╯",
+    "  ⏵⏵ accept edits on (shift+tab to cycle)"
+  ]
+}

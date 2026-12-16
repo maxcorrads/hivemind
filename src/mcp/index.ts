@@ -14,6 +14,7 @@ import { isTransientWaitError, waitHasMail, waitUntilMail } from "./wait-loop.ts
 import { createWaitView } from "./wait-view.ts";
 import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSession, cursorIdleSocketPath, cursorStopHookConfigured,
   startCursorIdleServer } from "./cursor-idle.ts";
+import { promptSocketPath, startPromptListener } from "./prompt-hook.ts";
 import { taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
 import { askHumanSchema } from '../shared/questions.ts';
@@ -162,6 +163,20 @@ export async function startMcp() {
     }
   };
 
+  // Claude Code's prompt hook (./prompt-hook.ts): in a Hivemind session, the permission prompts its CLI shows are
+  // reported here and passed on with this process's session key, so Needs you lists the agent as waiting at its terminal.
+  let promptListener: { close(): void } | undefined;
+  const startPromptReports = () => {
+    if (closing || promptListener || !sessionToken || !idleSession) return;
+    try {
+      promptListener = startPromptListener(promptSocketPath(idleSession), async text => {
+        await agentRequest("POST", "/api/agent/prompt", { text }, token(), 10_000);
+      });
+    } catch (error) {
+      console.error(`hivemind: prompt reports are off: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+
   server.registerTool(
     "join",
     { ...declared("join"), inputSchema: {
@@ -213,6 +228,7 @@ export async function startMcp() {
       ensureHeartbeat();
       startIdleServer();
       startHookServer();
+      startPromptReports();
       return text({
         name: result.agent.name,
         describe: result.describe,
@@ -481,7 +497,7 @@ export async function startMcp() {
   // Disabled before connect: tools/list is stable for the life of this MCP process.
   // The HTTP server continues to enforce the real agent's permissions.
   if (toolRole === "worker") for (const tool of brainTools) tool.disable();
-  if (sessionToken) ensureHeartbeat();
+  if (sessionToken) { ensureHeartbeat(); startPromptReports(); }
   // Without a client nobody reads this agent's mail, so the process exits rather than keep it online (#439). Closing
   // the server aborts every tool call in flight: a pending wait ends on the server now, so the agent stops looking
   // ready, and with no more heartbeats the presence sweep marks it offline. The grace bounds whatever else is pending.
@@ -491,6 +507,7 @@ export async function startMcp() {
     if (heartbeat) clearInterval(heartbeat);
     idleServer?.close();
     hookServer?.close();
+    promptListener?.close();
     // Closing stdin is how a client normally ends its MCP server; the other reasons mean it died.
     if (reason && reason !== "stdin-end" && reason !== "stdin-close") console.error(`hivemind: the MCP client is gone (${reason}); exiting`);
     server.close().catch(() => undefined);

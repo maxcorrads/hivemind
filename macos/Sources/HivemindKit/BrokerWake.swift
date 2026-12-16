@@ -18,7 +18,7 @@ import Foundation
 // trip on a host): a prompt that appears exactly then takes the Return.
 
 /// What a stalled agent's terminal shows, as far as Wake up is concerned.
-public enum WakeReadiness: Equatable, Sendable {
+public enum WakeReadiness: String, Equatable, Sendable {
   /// Its CLI waits at its input composer, and nothing on screen asks anything.
   case ready
   /// A question, menu, approval or permission prompt, or another overlay that keys would answer, is on screen.
@@ -29,69 +29,36 @@ public enum WakeReadiness: Equatable, Sendable {
   case unknown
 }
 
-/// Reads a captured pane (`capture-pane -p`, the visible screen) of Codex or Claude Code. Conservative on purpose: what
-/// it does not recognize is `unknown`, and a word of a prompt anywhere near the composer is a prompt.
+/// What the screen patterns made of a screen, and the rule that decided: an id of src/shared/cli-screen-patterns.json,
+/// which the broker log names (docs/needs-you.md#screen-patterns).
+public struct WakeDecision: Equatable, Sendable {
+  public let readiness: WakeReadiness
+  public let rule: String
+
+  public init(_ readiness: WakeReadiness, rule: String) {
+    self.readiness = readiness
+    self.rule = rule
+  }
+}
+
+/// Reads a captured pane (`capture-pane -p`, the visible screen) of Codex or Claude Code with the screen patterns
+/// (CLIScreenPatterns). Conservative on purpose: what it does not recognize is `unknown`, and a word of a prompt
+/// anywhere near the composer is a prompt.
 public enum WakeScreen {
   /// How many lines from the bottom it reads: the composer, its footer and whatever took their place. The conversation
   /// above is the agent's own text, which may well ask questions of its own.
-  nonisolated public static let bottomLines = 24
+  public static var bottomLines: Int { CLIScreenPatterns.current.bottomLines }
 
-  /// Words of prompts and overlays of both CLIs (lowercased): approvals and permission dialogs, trust and update
-  /// questions, pickers and menus, and their key hints. None of them is in an idle composer's footer or in the line
-  /// Wake up types.
-  nonisolated static let promptWords = [
-    "do you want", "would you like", "do you trust", "allow command", "allow this", "don't ask again", "dont ask again",
-    "what to do differently", "press enter", "enter to confirm", "enter to select", "enter to submit", "enter to continue",
-    "esc to cancel", "esc to exit", "esc to go back", "esc to close", "esc to dismiss", "to navigate", "to select",
-    "(y/n)", "[y/n]", "y/n)", "(yes/no)", "update available", "update now", "select model", "select a model",
-  ]
-  /// A turn running: both CLIs say how to interrupt it.
-  nonisolated static let busyWords = ["esc to interrupt", "to interrupt)"]
-  /// An idle composer's footer: Codex's key hints or context left, Claude Code's shortcuts hint or mode line.
-  nonisolated static let footerWords = [
-    "context left", "for shortcuts", "⏎ send", "newline", "shift+tab to cycle", "accept edits on", "plan mode on",
-    "bypass permissions on", "auto-accept",
-  ]
-  /// The composer's prompt characters: Claude Code's ">", Codex's "›" (older Codex "▌").
-  nonisolated static let promptCharacters: Set<Character> = [">", "›", "▌", "❯"]
-  /// Box and rule characters around Claude Code's input box.
-  nonisolated static let boxCharacters: Set<Character> = ["│", "┃", "╭", "╮", "╰", "╯", "─", "━", "┄", "┈", "╌", "═", "|"]
-
-  /// The pane's lines, trailing spaces and trailing blank lines dropped, the last `bottomLines` of them.
-  static func bottom(_ screen: String) -> [String] {
-    var lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map { String($0).trimmingTrailingSpaces }
-    while lines.last?.isEmpty == true { lines.removeLast() }
-    return Array(lines.suffix(bottomLines))
+  /// The readiness of `screen`, with the rule that decided.
+  public static func decide(_ screen: String, patterns: CLIScreenPatterns = .current) -> WakeDecision {
+    ScreenReader.reader(for: patterns).decide(screen)
   }
 
-  public static func assess(_ screen: String) -> WakeReadiness {
-    let lines = bottom(screen)
-    let composer = composerLine(lines)
-    // Below the composer's box (or, without one, anywhere at the bottom): a prompt that took the composer's place shows
-    // there, and a menu over it shows next to it.
-    let from = composer.map { boxTop(lines, above: $0) } ?? 0
-    let region = Array(lines[from...])
-    if region.contains(where: isPromptLine) || lines.contains(where: isMenuOption) { return .prompt }
-    if lines.contains(where: { line in busyWords.contains { line.lowercased().contains($0) } }) { return .busy }
-    guard let composer, isComposer(lines, at: composer) else { return .unknown }
-    return .ready
-  }
+  public static func assess(_ screen: String) -> WakeReadiness { decide(screen).readiness }
 
   /// The composer's text (its first line after the prompt character, then its continuation lines), or nil when there
   /// is no composer.
-  public static func composerText(_ screen: String) -> String? {
-    let lines = bottom(screen)
-    guard let start = composerLine(lines) else { return nil }
-    var parts: [String] = []
-    for (offset, line) in lines[start...].enumerated() {
-      var text = Substring(line).drop { $0 == " " || boxCharacters.contains($0) }
-      if offset == 0 { text = text.dropFirst().drop { $0 == " " } }
-      while let last = text.last, last == " " || boxCharacters.contains(last) { text = text.dropLast() }
-      if offset > 0 && (text.isEmpty || isRule(line) || isFooter(line)) { break }
-      parts.append(String(text))
-    }
-    return parts.joined(separator: " ")
-  }
+  public static func composerText(_ screen: String) -> String? { ScreenReader.standard.composerText(screen) }
 
   /// Whether the composer holds exactly `line` (letters and digits compared, so a TUI's wrapping, borders and spacing
   /// do not matter), and nothing else: not a draft of Human's with the line after it.
@@ -101,10 +68,138 @@ public enum WakeScreen {
     return !key(line).isEmpty && key(text) == key(line)
   }
 
+  /// The words of the prompt on screen as plain text, one line of the screen per line, or nil when it shows none
+  /// (docs/needs-you.md#waiting-at-its-terminal): from the line where a prompt rule matched, with the lines above it
+  /// in the same box (or up to three lines of its paragraph), down to the bottom; box borders, blank lines and spaces
+  /// around each line dropped. At most PromptCheck.maxLines lines and PromptCheck.maxText characters.
+  public static func promptText(_ screen: String, patterns: CLIScreenPatterns = .current) -> String? {
+    ScreenReader.reader(for: patterns).promptText(screen)
+  }
+}
+
+/// The reading behind WakeScreen, with the patterns' characters and words at hand.
+struct ScreenReader: Sendable {
+  let patterns: CLIScreenPatterns
+  private let promptCharacters: Set<Character>
+  private let borderCharacters: Set<Character>
+  private let boxCharacters: Set<Character>
+  private let ruleCharacters: Set<Character>
+  private let menuPointers: Set<Character>
+  private let promptWords: [CLIScreenPatterns.Words]
+  private let busyWords: [CLIScreenPatterns.Words]
+  private let footerWords: [CLIScreenPatterns.Words]
+
+  nonisolated static let standard = ScreenReader(.current)
+
+  static func reader(for patterns: CLIScreenPatterns) -> ScreenReader {
+    patterns == standard.patterns ? standard : ScreenReader(patterns)
+  }
+
+  init(_ patterns: CLIScreenPatterns) {
+    let set = { (values: [String]) in Set(values.compactMap(\.first)) }
+    self.patterns = patterns
+    promptCharacters = set(patterns.characters.composerPrompts)
+    borderCharacters = set(patterns.characters.borders)
+    boxCharacters = set(patterns.characters.box)
+    ruleCharacters = set(patterns.characters.rule)
+    menuPointers = set(patterns.characters.menuPointers)
+    promptWords = patterns.words.filter { $0.kind == .prompt }
+    busyWords = patterns.words.filter { $0.kind == .busy }
+    footerWords = patterns.words.filter { $0.kind == .footer }
+  }
+
+  /// The pane's lines, trailing spaces and trailing blank lines dropped, the last `bottomLines` of them.
+  func bottom(_ screen: String) -> [String] {
+    var lines = screen.split(separator: "\n", omittingEmptySubsequences: false).map { String($0).trimmingTrailingSpaces }
+    while lines.last?.isEmpty == true { lines.removeLast() }
+    return Array(lines.suffix(max(0, patterns.bottomLines)))
+  }
+
+  func decide(_ screen: String) -> WakeDecision {
+    let lines = bottom(screen)
+    let composer = composerLine(lines)
+    // Below the composer's box (or, without one, anywhere at the bottom): a prompt that took the composer's place shows
+    // there, and a menu over it shows next to it.
+    let from = composer.map { boxTop(lines, above: $0) } ?? 0
+    for line in lines[from...] { if let rule = promptRule(line) { return WakeDecision(.prompt, rule: rule) } }
+    let ready = composer.flatMap { readyRule(lines, composer: $0) }
+    // A menu's pointer above the composer's box. Above an idle composer (its footer, or its box) it may as well be the
+    // conversation's own text, a numbered line of the transcript ("› 1. …", "> 1. …"): no prompt to report, but nothing
+    // Wake up may type over either, so it cannot tell.
+    if lines[..<from].contains(where: isMenuOption) {
+      return ready == nil ? WakeDecision(.prompt, rule: "menu.pointer-number") : WakeDecision(.unknown, rule: "menu.above-composer")
+    }
+    for line in lines {
+      let lower = line.lowercased()
+      if let busy = busyWords.first(where: { $0.matches(lower) }) { return WakeDecision(.busy, rule: busy.id) }
+    }
+    guard composer != nil else { return WakeDecision(.unknown, rule: "composer.none") }
+    return ready.map { WakeDecision(.ready, rule: $0) } ?? WakeDecision(.unknown, rule: "composer.unrecognized")
+  }
+
+  /// The rule that shows the composer at `composer` idle: a footer word within a few lines below it, or a rule right
+  /// above it and another below (Claude Code's input box). Nil when neither.
+  private func readyRule(_ lines: [String], composer: Int) -> String? {
+    let below = lines[(composer + 1)...].prefix(patterns.footerWithinLines)
+    if let footer = below.lazy.compactMap(footerRule).first { return footer }
+    return composer > 0 && isRule(lines[composer - 1]) && below.contains(where: isRule) ? "composer.box" : nil
+  }
+
+  func composerText(_ screen: String) -> String? {
+    let lines = bottom(screen)
+    guard let start = composerLine(lines) else { return nil }
+    var parts: [String] = []
+    for (offset, line) in lines[start...].enumerated() {
+      var text = Substring(line).drop { $0 == " " || boxCharacters.contains($0) }
+      if offset == 0 { text = text.dropFirst().drop { $0 == " " } }
+      while let last = text.last, last == " " || boxCharacters.contains(last) { text = text.dropLast() }
+      if offset > 0 && (text.isEmpty || isRule(line) || footerRule(line) != nil) { break }
+      parts.append(String(text))
+    }
+    return parts.joined(separator: " ")
+  }
+
+  func promptText(_ screen: String) -> String? {
+    let lines = bottom(screen)
+    let composer = composerLine(lines)
+    let from = composer.map { boxTop(lines, above: $0) } ?? 0
+    // A menu above the composer's box counts only above one that is not idle, as in `decide`.
+    let menu = composer.flatMap { readyRule(lines, composer: $0) } == nil ? lines.firstIndex(where: isMenuOption) : nil
+    guard let first = lines.indices.first(where: { $0 >= from && promptRule(lines[$0]) != nil }) ?? menu else { return nil }
+    var start = first
+    if isBoxed(lines[first]) {
+      // A dialog in a box: its whole content says what it asks (the command, the file).
+      while start > 0, isBoxed(lines[start - 1]) { start -= 1 }
+    } else {
+      // Otherwise the paragraph right above, a few lines at most; a menu's question may stand one blank line above it.
+      var taken = 0
+      var blank = promptRule(lines[first]).map { $0 == "menu.pointer-number" || $0 == "prompt.numbered-option" } ?? true ? 1 : 0
+      while start > 0, taken < 3, !isRule(lines[start - 1]) {
+        if plain(lines[start - 1]).isEmpty {
+          guard blank > 0, taken == 0 else { break }
+          blank -= 1
+        } else {
+          taken += 1
+        }
+        start -= 1
+      }
+    }
+    var kept: [String] = []
+    var length = 0
+    for line in lines[start...] {
+      let text = plain(line).split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+      if text.isEmpty { continue }
+      guard kept.count < PromptCheck.maxLines, length + text.count <= PromptCheck.maxText else { break }
+      kept.append(text)
+      length += text.count + 1
+    }
+    return kept.isEmpty ? nil : kept.joined(separator: "\n")
+  }
+
   /// The lowest line that starts with a prompt character (after a box border), not a numbered menu option.
-  static func composerLine(_ lines: [String]) -> Int? {
+  func composerLine(_ lines: [String]) -> Int? {
     lines.indices.last { index in
-      let text = lines[index].drop { $0 == " " || $0 == "│" || $0 == "┃" }
+      let text = lines[index].drop { $0 == " " || borderCharacters.contains($0) }
       guard let first = text.first, promptCharacters.contains(first) else { return false }
       let rest = text.dropFirst()
       return rest.isEmpty || rest.first == " " && !isMenuOption(lines[index])
@@ -112,53 +207,54 @@ public enum WakeScreen {
   }
 
   /// Where the composer's box starts: the rule or box top right above its line, else the line itself.
-  static func boxTop(_ lines: [String], above index: Int) -> Int {
+  func boxTop(_ lines: [String], above index: Int) -> Int {
     index > 0 && isRule(lines[index - 1]) ? index - 1 : index
   }
 
-  /// Codex's composer (a "›" or "▌" line with Codex's footer within a few lines below) or Claude Code's input box (a
-  /// ">" line between rules or box edges, with its footer below or not).
-  static func isComposer(_ lines: [String], at index: Int) -> Bool {
-    let below = lines[(index + 1)...].prefix(8)
-    if below.contains(where: isFooter) { return true }
-    let ruleAbove = index > 0 && isRule(lines[index - 1])
-    return ruleAbove && below.contains(where: isRule)
-  }
-
-  static func isRule(_ line: String) -> Bool {
+  func isRule(_ line: String) -> Bool {
     let text = line.trimmingCharacters(in: .whitespaces)
-    let dashes = text.filter { $0 == "─" || $0 == "━" || $0 == "═" }.count
-    return dashes >= 8 && text.allSatisfy { boxCharacters.contains($0) || $0 == " " }
+    let dashes = text.filter { ruleCharacters.contains($0) }.count
+    return dashes >= patterns.ruleMinLength && text.allSatisfy { boxCharacters.contains($0) || $0 == " " }
   }
 
-  static func isFooter(_ line: String) -> Bool {
+  func footerRule(_ line: String) -> String? {
     let lower = line.lowercased()
-    return footerWords.contains { lower.contains($0) }
+    return footerWords.first { $0.matches(lower) }?.id
   }
 
-  static func isPromptLine(_ line: String) -> Bool {
+  /// The prompt rule a line matches: a prompt word, a menu's pointer and number, or a numbered option.
+  func promptRule(_ line: String) -> String? {
     let lower = line.lowercased()
-    return promptWords.contains { lower.contains($0) } || isNumberedOption(line)
+    if let words = promptWords.first(where: { $0.matches(lower) }) { return words.id }
+    if isMenuOption(line) { return "menu.pointer-number" }
+    if startsWithNumber(line.drop { $0 == " " || borderCharacters.contains($0) }) { return "prompt.numbered-option" }
+    return nil
   }
 
   /// A menu's selected option: a pointer then a number ("❯ 1. Yes", "› 2. Skip", "▶ 1) Allow").
-  static func isMenuOption(_ line: String) -> Bool {
-    let text = line.drop { $0 == " " || $0 == "│" || $0 == "┃" }
-    guard let first = text.first, ["❯", "›", "▶", "»", "→", ">"].contains(first) else { return false }
+  func isMenuOption(_ line: String) -> Bool {
+    let text = line.drop { $0 == " " || borderCharacters.contains($0) }
+    guard let first = text.first, menuPointers.contains(first) else { return false }
     return startsWithNumber(text.dropFirst().drop { $0 == " " })
   }
 
-  /// Any option of a numbered list near the composer ("  2. Yes, and don't ask again").
-  static func isNumberedOption(_ line: String) -> Bool {
-    let text = line.drop { $0 == " " || $0 == "│" || $0 == "┃" }
-    return startsWithNumber(text) || isMenuOption(line)
+  /// A line inside a box: it starts with a border after its indentation.
+  private func isBoxed(_ line: String) -> Bool {
+    line.drop { $0 == " " }.first.map(borderCharacters.contains) ?? false
   }
 
-  private static func startsWithNumber(_ text: Substring) -> Bool {
+  /// A line without its indentation, its box borders and the spaces around them.
+  private func plain(_ line: String) -> String {
+    var text = Substring(line).drop { $0 == " " || boxCharacters.contains($0) }
+    while let last = text.last, last == " " || boxCharacters.contains(last) { text = text.dropLast() }
+    return String(text)
+  }
+
+  private func startsWithNumber(_ text: Substring) -> Bool {
     let digits = text.prefix { $0.isASCII && $0.isNumber }
-    guard !digits.isEmpty, digits.count <= 2 else { return false }
+    guard !digits.isEmpty, digits.count <= patterns.optionNumberMaxDigits else { return false }
     let rest = text.dropFirst(digits.count)
-    return rest.hasPrefix(". ") || rest.hasPrefix(") ")
+    return patterns.optionSeparators.contains { rest.hasPrefix($0) }
   }
 }
 
@@ -244,7 +340,7 @@ extension TmuxCommand {
 }
 
 /// Why a wake typed nothing, in the words the card shows.
-public enum WakeRefusal: Equatable, Sendable {
+public enum WakeRefusal: Error, Equatable, Sendable {
   /// The session or its pane is not the one the card names any more.
   case changed
   /// The host or tmux could not be asked.
@@ -309,68 +405,36 @@ struct WakeLedger {
   mutating func finish(key: String) { running.remove(key) }
 }
 
-/// One wake, step by step, against one tmux (this Mac's or a host's): `run` makes a tmux call there and gives its result,
-/// or nil when it could not be asked (a host that stopped answering: nothing is known of what the call did).
+/// The reads of one pane, against one tmux (this Mac's or a host's), that Wake up and the prompt check share: `run` makes
+/// a tmux call there and gives its result, or nil when it could not be asked (a host that stopped answering).
 @MainActor
-struct WakeProcedure {
-  enum Result: Equatable {
-    case woken(WakeOutcome)
-    case refused(WakeRefusal)
-  }
-
+struct PaneReader {
   /// The processes a pane shows when its CLI is gone and only the session's shell is left.
   nonisolated static let shells: Set<String> = ["zsh", "bash", "sh", "fish", "dash", "ksh", "tcsh", "csh", "nu", "login"]
 
   let session: SessionName
-  let wake: BrokerWake
+  /// When tmux created the session the caller means (Unix ms): another session made under the name is not it.
+  let createdAt: Int64
   let tmux: TmuxCommand
   /// Where the tmux runs, for a refusal's words ("this Mac's tmux", a host's label).
   let place: String
   let run: @MainActor ([String]) async -> TmuxResult?
-  /// The moment between the line and the second read, which lets the CLI take the line in.
-  let pause: @MainActor () async -> Void
-  let now: @MainActor () -> Date
-  /// The buffer the line goes through: unique to this wake.
-  let buffer: String
 
-  func perform() async -> Result {
-    // 1. The pane, by name once, then only by its id.
-    guard let found = await run(tmux.wakePane(session)) else { return .refused(.unreachable(place)) }
+  enum Inspection { case screen(String), refused(WakeRefusal) }
+
+  /// The session's active pane, by name once: every later step names only its id.
+  func target() async -> Result<WakeTarget, WakeRefusal> {
+    guard let found = await run(tmux.wakePane(session)) else { return .failure(.unreachable(place)) }
     guard found.succeeded, let header = Header(found.stdout), header.session == session.rawValue,
-          header.createdSeconds * 1000 == wake.expect.createdAt,
+          header.createdSeconds * 1000 == createdAt,
           let target = WakeTarget(pane: header.pane, session: session, createdSeconds: header.createdSeconds) else {
-      return .refused(.changed)
+      return .failure(.changed)
     }
-    // 2. Ready for the line?
-    switch await inspect(target) {
-    case .refused(let why): return .refused(why)
-    case .screen(let screen):
-      switch WakeScreen.assess(screen) {
-      case .ready: break
-      case .prompt: return .refused(.prompt)
-      case .busy: return .refused(.busy)
-      case .unknown: return .refused(.unknown)
-      }
-    }
-    // 3. Not after Human stopped waiting for it.
-    guard !wake.expired(at: now()) else { return .refused(.expired) }
-    guard let typed = await run(tmux.wakeType(target, text: wake.text, buffer: buffer)) else { return .woken(.unknown) }
-    guard typed.stdout.contains(WakeMarker.typed) else {
-      _ = await run(tmux.deleteBuffer(buffer))
-      return .refused(.changed)
-    }
-    // 4. The composer holds the line, and nothing asks anything: only then Return.
-    await pause()
-    guard case .screen(let screen) = await inspect(target), WakeScreen.assess(screen) == .ready,
-          WakeScreen.holds(wake.text, in: screen) else { return .woken(.notSent) }
-    guard let entered = await run(tmux.wakeEnter(target)) else { return .woken(.unknown) }
-    return .woken(entered.stdout.contains(WakeMarker.entered) ? .sent : .notSent)
+    return .success(target)
   }
 
-  private enum Inspection { case screen(String), refused(WakeRefusal) }
-
   /// The pane's state and screen, refused unless it is still the target's, runs a CLI and is not scrolled back.
-  private func inspect(_ target: WakeTarget) async -> Inspection {
+  func inspect(_ target: WakeTarget) async -> Inspection {
     guard let read = await run(tmux.wakeInspect(target)) else { return .refused(.unreachable(place)) }
     let lines = read.stdout.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
     guard read.succeeded, let first = lines.first, let header = Header(String(first)), header.pane == target.pane,
@@ -401,5 +465,71 @@ struct WakeProcedure {
       inMode = fields[4] != "0"
       command = fields[5].trimmingCharacters(in: .whitespaces)
     }
+  }
+}
+
+/// One wake, step by step, against one tmux (this Mac's or a host's).
+@MainActor
+struct WakeProcedure {
+  enum Result: Equatable {
+    case woken(WakeOutcome)
+    case refused(WakeRefusal)
+  }
+
+  let session: SessionName
+  let wake: BrokerWake
+  let tmux: TmuxCommand
+  /// Where the tmux runs, for a refusal's words ("this Mac's tmux", a host's label).
+  let place: String
+  let run: @MainActor ([String]) async -> TmuxResult?
+  /// The moment between the line and the second read, which lets the CLI take the line in.
+  let pause: @MainActor () async -> Void
+  let now: @MainActor () -> Date
+  /// The buffer the line goes through: unique to this wake.
+  let buffer: String
+  /// The broker log: what the screen patterns decided, by rule, never the line or the screen.
+  let log: @MainActor (String) -> Void
+
+  private var reader: PaneReader { PaneReader(session: session, createdAt: wake.expect.createdAt, tmux: tmux, place: place, run: run) }
+
+  func perform() async -> Result {
+    // 1. The pane, by name once, then only by its id.
+    let target: WakeTarget
+    switch await reader.target() {
+    case .failure(let why): return .refused(why)
+    case .success(let found): target = found
+    }
+    // 2. Ready for the line?
+    switch await reader.inspect(target) {
+    case .refused(let why): return .refused(why)
+    case .screen(let screen):
+      let decision = WakeScreen.decide(screen)
+      log("[broker] wake-up of \(session): the screen reads \(decision.readiness.rawValue) (rule \(decision.rule), " +
+          "patterns v\(CLIScreenPatterns.current.version))")
+      switch decision.readiness {
+      case .ready: break
+      case .prompt: return .refused(.prompt)
+      case .busy: return .refused(.busy)
+      case .unknown: return .refused(.unknown)
+      }
+    }
+    // 3. Not after Human stopped waiting for it.
+    guard !wake.expired(at: now()) else { return .refused(.expired) }
+    guard let typed = await run(tmux.wakeType(target, text: wake.text, buffer: buffer)) else { return .woken(.unknown) }
+    guard typed.stdout.contains(WakeMarker.typed) else {
+      _ = await run(tmux.deleteBuffer(buffer))
+      return .refused(.changed)
+    }
+    // 4. The composer holds the line, and nothing asks anything: only then Return.
+    await pause()
+    guard case .screen(let screen) = await reader.inspect(target) else { return .woken(.notSent) }
+    let decision = WakeScreen.decide(screen)
+    guard decision.readiness == .ready, WakeScreen.holds(wake.text, in: screen) else {
+      log("[broker] wake-up of \(session): Return held back, the screen reads \(decision.readiness.rawValue) (rule \(decision.rule))" +
+          (decision.readiness == .ready ? " but the composer does not hold exactly the line" : ""))
+      return .woken(.notSent)
+    }
+    guard let entered = await run(tmux.wakeEnter(target)) else { return .woken(.unknown) }
+    return .woken(entered.stdout.contains(WakeMarker.entered) ? .sent : .notSent)
   }
 }

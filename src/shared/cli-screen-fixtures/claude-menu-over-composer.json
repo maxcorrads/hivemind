@@ -1,0 +1,17 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.esc-to",
+    "text": "/model choose what model to use\nEsc to close"
+  },
+  "fixture": 1,
+  "note": "A slash-command menu over Claude Code's input box.",
+  "patterns": 1,
+  "screen": [
+    "────────────────────────────────────────────────────────────",
+    "> /mo",
+    "────────────────────────────────────────────────────────────",
+    "  /model   choose what model to use",
+    "  Esc to close"
+  ]
+}

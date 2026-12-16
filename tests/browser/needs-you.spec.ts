@@ -223,3 +223,23 @@ test("Statistics opens supervision statistics, over all projects or one, and the
   await page.getByRole("button", { name: "Needs you", exact: true }).first().click();
   await expect(page).toHaveURL(/#\/needs-you$/);
 });
+
+test("an agent waiting at a prompt in its terminal shows the prompt's words, its actions need Hivemind.app, and passes accessibility checks", async ({ page }) => {
+  const state = await install(page);
+  const base = view("r.1", false);
+  const words = "Bash command\nnpm publish\nDo you want to proceed?\n❯ 1. Yes\n2. Yes, and don't ask again for npm commands";
+  state.current = { ...base, count: base.count + 1, projects: base.projects.map(group => ({ ...group, items: [...group.items,
+    { kind: "prompt" as const, id: "prompt:forge:1", since: now - 4 * 60_000, agent: forge, text: words, source: "screen" as const,
+      queued: 1, session: { name: "hm-alpha-forge", host: null, createdAt: 1 } }] })) };
+  await page.goto("/#/needs-you");
+  const card = page.getByRole("article", { name: "Waiting at its terminal: Forge" });
+  await expect(card).toContainText("Forge is waiting at a prompt in its terminal");
+  await expect(card.locator(".needs-you-prompt")).toHaveText(words);
+  await expect(card).toContainText("1 message queued for Forge meanwhile.");
+  await expect(card).toContainText("Read on its screen · Session hm-alpha-forge");
+  // Nothing is typed into a prompt from Hivemind; in a browser there is no broker to open or stop the session.
+  await expect(card.getByRole("button", { name: "Wake up" })).toHaveCount(0);
+  for (const name of ["Open terminal", "Resume…"]) await expect(card.getByRole("button", { name })).toBeDisabled();
+  await expect(card.getByRole("button", { name: "Open terminal" })).toHaveAttribute("title", /Hivemind\.app/);
+  await expectNoAxeViolations(page, "needs you with a prompt");
+});

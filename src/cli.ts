@@ -34,6 +34,7 @@ function help() {
   hivemind cursor-stop-hook
   hivemind claude-stop-hook
   hivemind codex-notify JSON
+  hivemind prompt-hook
 
 Fallback for an agent without MCP (agents use the MCP tools; docs/agent-connection.md):
   hivemind join --as worker junior|mid|senior [--focus …] [--project slug] [--resume Name]
@@ -148,6 +149,19 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (cmd === "prompt-hook") {
+    // Claude Code's Notification hook (docs/needs-you.md#waiting-at-its-terminal): stdin is the notification; it prints
+    // nothing and always succeeds, so it is never in Claude's way.
+    const { promptHook, PROMPT_HOOK_INPUT_MAX } = await import("./mcp/prompt-hook.ts");
+    let input = "";
+    for await (const chunk of process.stdin) {
+      input += String(chunk);
+      if (input.length > PROMPT_HOOK_INPUT_MAX) return;
+    }
+    await promptHook(input).catch(() => undefined);
+    return;
+  }
+
   if (cmd === "conversations") {
     // Find last conversations on a remote host (docs/remote-hosts.md#conversations): Hivemind Server.app runs this with
     // the host's runtime, the agents on stdin, and reads the answer of the server's own scan from stdout.
@@ -159,9 +173,9 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "claude-settings") {
-    // Every Claude launch (docs/agent-connection.md#claude-code-the-stop-hook): its command runs this before Claude
-    // starts, with the launch's permission profile and its CLI flags' own `--settings` file if any, and passes the
-    // printed file to `--settings`.
+    // Every Claude launch (docs/agent-connection.md#claude-code-the-stop-hook, docs/needs-you.md#waiting-at-its-terminal):
+    // its command runs this before Claude starts, with the launch's permission profile and its CLI flags' own
+    // `--settings` file if any, and passes the printed file to `--settings`.
     const { claudeSettingsArgs, writeClaudeLaunchSettings } = await import("./client/claude-settings.ts");
     const { profile, merge } = claudeSettingsArgs(argv.slice(1));
     console.log(writeClaudeLaunchSettings(profile, process.env, undefined, undefined, merge));

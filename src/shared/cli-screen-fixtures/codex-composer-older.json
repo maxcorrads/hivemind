@@ -1,0 +1,16 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "footer.send"
+  },
+  "fixture": 1,
+  "note": "An older Codex: its composer with its key hints below.",
+  "patterns": 1,
+  "screen": [
+    "codex",
+    "Done.",
+    "",
+    "▌ Ask Codex to do anything",
+    " ⏎ send   ⌃J newline   ⌃T transcript   ⌃C quit"
+  ]
+}

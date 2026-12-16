@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type AuthorizationAction } from "../src/shared/authorization.ts";
 import {
   DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked, type NeedsYouDisconnected,
-  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouQuestion, type NeedsYouSettings, type NeedsYouStalled,
+  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouQuestion, type NeedsYouSettings,
+  type NeedsYouStalled,
   type NeedsYouView,
 } from "../src/shared/needs-you.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS } from "../src/shared/permission-profiles.ts";
@@ -21,7 +22,7 @@ import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.ts
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
-  disconnectedPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
+  disconnectedPresence, promptPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
   useTerminalFor,
 } from "./session-actions.tsx";
 import { SessionsSheet } from "./SessionsSheet.tsx";
@@ -109,10 +110,10 @@ function loadOrder(): NeedsYouOrder {
 }
 
 /** What a filter chip picks: one kind of item, authorization requests apart from other question sets. */
-export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "disconnected" | "host";
+export type NeedsYouKind = "authorization" | "question" | "blocked" | "stalled" | "prompt" | "disconnected" | "host";
 export type NeedsYouFilter = "all" | NeedsYouKind;
 const FILTERS: Array<[NeedsYouKind, string]> = [["authorization", "Authorizations"], ["question", "Questions"], ["blocked", "Blocked"],
-  ["stalled", "Not listening"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
+  ["stalled", "Not listening"], ["prompt", "At a prompt"], ["disconnected", "Disconnected"], ["host", "Hosts"]];
 
 export function itemKind(item: NeedsYouItem): NeedsYouKind {
   return item.kind === "question" ? questionKind(item.message) : item.kind;
@@ -226,8 +227,8 @@ export function needsYouHeadline(view: NeedsYouView | null, now: number): string
 
 /**
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
- * their worker needs, question sets answered on the card, agents that are not listening, sessions still open whose
- * agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
+ * their worker needs, question sets answered on the card, agents that are not listening or wait at a prompt in their
+ * terminal, sessions still open whose agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
  * this view only shows it, and a new revision announced by the stream reloads it. What a card holds (a draft answer, a
  * request in flight, a confirmation, a pause) is kept by the item's identity, so changing the order or a filter, which
  * mounts the cards again, loses none of it.
@@ -710,6 +711,7 @@ function ItemCard({ item, ...props }: { item: NeedsYouItem } & CardProps) {
   if (item.kind === "question") return <QuestionItem id={item.id} message={item.message} since={item.since} task={item.task} {...props} />;
   if (item.kind === "blocked") return <BlockedCard item={item} {...props} />;
   if (item.kind === "stalled") return <StalledCard item={item} {...props} />;
+  if (item.kind === "prompt") return <PromptCard item={item} {...props} />;
   return <DisconnectedCard item={item} {...props} />;
 }
 
@@ -933,6 +935,46 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
     <h3>{agent.name} is online but not waiting for mail</h3>
     <p className="needs-you-needed">{mail} queued for {agent.name}, and no wait in flight.</p>
     <p className="needs-you-meta">{item.session ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
+    <AgentActionBar actions={bar} className="needs-you-actions" />
+    <SessionActionConfirm actions={actions} agent={agent} />
+    {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
+    {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
+      onClose={() => setTerminal(null)} />}
+  </article>;
+}
+
+/**
+ * An agent waiting at a prompt in its terminal (docs/needs-you.md#waiting-at-its-terminal): a permission, trust or update
+ * question, or a menu, that its CLI shows and nobody answers. The card shows the prompt's words, as the agent's session
+ * reported them (Claude Code's hook, through its MCP process: the session's own word) or as the broker read them on
+ * screen. Open terminal, its one primary action, shows the session to answer it there; the agent's other actions are as
+ * everywhere, and a stop (Resume, Stop session) runs only while the server still lists this wait on this session.
+ * Nothing is ever typed from here: an answer to a prompt is Human's own.
+ */
+function PromptCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouPrompt } & CardProps) {
+  const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
+  // The prompt may have been answered at the terminal while Human was asked, and the agent works on in the same session:
+  // the server's current view must still list this very wait, bound to this very session, before it is stopped.
+  const stillWaiting = async () => {
+    const view = await api.needsYou();
+    const listed = view.projects.flatMap(group => group.items).find(entry => entry.id === item.id);
+    const same = listed?.kind === "prompt" && listed.session !== null && item.session !== null &&
+      listed.session.name === item.session.name && (listed.session.host?.id ?? null) === (item.session.host?.id ?? null) &&
+      listed.session.createdAt === item.session.createdAt;
+    return same ? null : `${agent.name} is no longer waiting at that prompt`;
+  };
+  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume, undefined, stillWaiting);
+  const [terminal, setTerminal] = useTerminalFor(actions);
+  const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
+    .map(action => action.id === "terminal" ? { ...action, primary: true, hint: "Answer the prompt there" } : action);
+  const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
+  return <article className="needs-you-card tone-warn" aria-label={`Waiting at its terminal: ${agent.name}`} {...queued(item.id)}>
+    <CardTop tone="warn" kind="Waiting at its terminal" project={project}>for <Elapsed at={item.since} /></CardTop>
+    <h3>{agent.name} is waiting at a prompt in its terminal</h3>
+    <blockquote className="needs-you-prompt">{item.text}</blockquote>
+    {item.queued > 0 && <p className="needs-you-needed">{mail} queued for {agent.name} meanwhile.</p>}
+    <p className="needs-you-meta">{item.source === "hook" ? "Reported by its session, not read on its screen yet" : "Read on its screen"} ·
+      {" "}{item.session ? `Session ${item.session.name}${actions.where}` : "No terminal session known"}</p>
     <AgentActionBar actions={bar} className="needs-you-actions" />
     <SessionActionConfirm actions={actions} agent={agent} />
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}

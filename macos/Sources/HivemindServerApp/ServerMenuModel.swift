@@ -51,6 +51,12 @@ final class ServerMenuModel: ObservableObject {
     backups.onChange = { [weak self] in self?.objectWillChange.send() }
     return backups
   }()
+  /// Needs you's "Waiting at its terminal": the panes of agents that look busy but went silent, read by the broker
+  /// once a minute at most (docs/needs-you.md#waiting-at-its-terminal).
+  lazy var promptWatch = PromptWatchService(
+    server: { [weak self] in self?.launcherServer },
+    check: { [weak self] session, expect in await self?.terminals.inProcessBroker?.checkPrompt(session, expect: expect) },
+    log: { [weak self] in self?.needsYouLogLine($0) })
   private let loginItem: any LoginItemControlling
   private let installer: CommandLineInstaller
 
@@ -74,6 +80,7 @@ final class ServerMenuModel: ObservableObject {
       self?.needsYou.serverChanged()
       self?.sessionReport.serverChanged()
       self?.backups.serverChanged()
+      self?.promptWatch.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
     terminals.onChange = { [weak self] in
@@ -255,6 +262,44 @@ final class ServerMenuModel: ObservableObject {
       fm.createFile(atPath: log.path, contents: nil, attributes: [.posixPermissions: 0o600])
     }
     NSWorkspace.shared.open(log)
+  }
+
+  // MARK: Debug
+
+  /// The live sessions the Debug menu offers, with where they run.
+  var fixtureSessions: [(session: BrokerSession, title: String)] {
+    let labels = Dictionary(hosts.hosts.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+    return (terminals.inProcessBroker?.sessions ?? []).filter(\.alive).map { session in
+      (session, session.host.map { "\(session.name) on \(labels[$0] ?? "a remote host")" } ?? session.name.rawValue)
+    }
+  }
+
+  /// Saves a session's screen as a redacted test fixture (docs/needs-you.md#screen-patterns), under
+  /// ~/Library/Application Support/Hivemind/screen-fixtures, and shows it in Finder.
+  func saveScreenFixture(_ session: BrokerSession) {
+    guard let broker = terminals.inProcessBroker else { return Dialogs.error("The terminal broker is not running", "") }
+    // The session's own project and agent are masked too, even when they are words a dialog uses.
+    let names = [NSUserName(), Host.current().localizedName ?? "", ProcessInfo.processInfo.hostName, session.project ?? "",
+                 session.agent ?? ""] + hosts.hosts.flatMap { [$0.label, $0.ssh] }
+    let redaction = ScreenRedaction(home: NSHomeDirectory(), names: names)
+    Task { @MainActor in
+      let now = Date()
+      switch await broker.screenFixture(session.name, expect: BrokerSessionExpectation(host: session.host, createdAt: session.createdAt),
+                                         redaction: redaction, at: now) {
+      case .failure(let error):
+        Dialogs.error("Could not read \(session.name)", error.message)
+      case .success(let fixture):
+        let folder = paths.appSupport.appendingPathComponent("screen-fixtures", isDirectory: true)
+        let file = folder.appendingPathComponent(ScreenFixture.fileName(at: now))
+        do {
+          try BrokerFiles.preparePrivateFolder(folder)
+          try BrokerFiles.writePrivately(try fixture.encoded(), to: file)
+          NSWorkspace.shared.activateFileViewerSelecting([file])
+        } catch {
+          Dialogs.error("Could not save the fixture", error.localizedDescription)
+        }
+      }
+    }
   }
 
   // MARK: Command-line tool
