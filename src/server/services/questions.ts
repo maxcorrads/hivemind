@@ -31,7 +31,7 @@ export type QuestionServiceDeps = Core & {
   readonly messages: Pick<MessageService, "insertCoordinationMessage" | "publishTaskMessage">;
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
-  readonly readState: Pick<ReadState, "markMessages">;
+  readonly readState: Pick<ReadState, "markMessages" | "stamp">;
   /** Files on questions, options and Human's answer (docs/questions.md#files). */
   readonly files: Pick<FileService, "checkQuestionFiles" | "validateAttachments" | "bindAttachments">;
   /**
@@ -460,6 +460,9 @@ export class QuestionService {
     this.deps.storage.afterCommit(() => {
       this.deps.messages.publishTaskMessage(answer);
       this.deps.bus.emit("question", { seq: message!.seq, message: message! });
+      // Human's answer read the set's message: like any read change of Human's, the stamp tells every window to catch
+      // up, since a message of Human's own asks none of them for the read state.
+      if (actor.role === "human") this.deps.bus.emit("read-state", this.deps.readState.stamp());
     });
     return { message: message!, answer };
   }

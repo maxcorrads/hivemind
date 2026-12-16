@@ -51,7 +51,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou,
     receiveUiUsage, receiveReadState } = hive;
   const { paneRef, setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
-  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
+  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate, showsLive: threadShowsLive } = thread;
   const [live, setLive] = useState(false);
   const [channelTick, setChannelTick] = useState(0);
   const [accountsTick, setAccountsTick] = useState(0);
@@ -103,12 +103,16 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === "message") {
         const msg = ev.payload as Message;
-        // A root the open channel shows live is acknowledged by that pane's receipt, which answers with the read
-        // state, and Human's own messages change no count: a read state from before either still holds. Any other
-        // message makes older read states stale and asks for the read state again.
+        // A root the open channel shows live, or a reply the open thread shows live, is acknowledged by that pane's
+        // receipt, which answers with the read state, and Human's own messages change no count: a read state from
+        // before either still holds. Any other message (one held back while reading history, a reply to a thread that
+        // is not open) makes older read states stale and asks for the read state again.
         const pane = paneRef.current;
-        const shownLive = msg.threadId === null && pane?.channel.id === msg.channelId && pane.historyThrough === undefined
-          && Boolean(channelReads.current?.watches({ channelId: msg.channelId, threadId: null })) && !isReadingHistory(channelStream.current);
+        const shownLive = msg.threadId === null
+          ? pane?.channel.id === msg.channelId && pane.historyThrough === undefined
+            && Boolean(channelReads.current?.watches({ channelId: msg.channelId, threadId: null })) && !isReadingHistory(channelStream.current)
+          : threadShowsLive(msg.channelId, msg.threadId)
+            && Boolean(threadReads.current?.watches({ channelId: msg.channelId, threadId: msg.threadId }));
         recordChannelMessage(channelJournal.current, msg);
         setPane((p) => applyChannelMessage(p && isReadingHistory(channelStream.current) ? holdLivePane(p) : p, msg));
         onThreadMessage(msg);
@@ -239,7 +243,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       inboxLoad.current.cancel();
       window.removeEventListener("hashchange", onHash);
     };
-  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, onThreadUpdate, viewingThread, loadThread, setThreadPane]);
+  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, onThreadUpdate,
+    threadShowsLive, viewingThread, loadThread, setThreadPane]);
 
   return { live, channelTick, accountsTick, settledTick };
 }

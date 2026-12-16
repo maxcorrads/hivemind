@@ -82,7 +82,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       const ticket = readFence.current.ticket();
       const next = await api.markMessagesSeen(scope.channelId, scope.threadId, seqs, signal);
       if (!signal.aborted && !acceptRead(next, ticket)) refresh.request();
-    })()), later, onError, { gapMs: RECEIPT_GAP_MS });
+    })()), later, onError, { gapMs: RECEIPT_GAP_MS, onFailure: () => refresh.request() });
     readRefresh.current = refresh;
     readCatchUp.current = catchUp;
     channelReads.current = makeQueue();
