@@ -80,10 +80,17 @@ public enum BridgeMessage: Equatable, Sendable {
   /// Mac, and `createdAt`), `project`, `agent`, `text`, `token` and `issuedAt`; the broker's `wake`, answered with
   /// terminal-woken.
   case terminalWake(id: String?, session: SessionName, wake: BrokerWake)
+  /// Text tmux copied in an in-app terminal (a mouse selection), which the
+  /// page's xterm got as OSC 52 (docs/terminal-broker.md#copying): the app
+  /// puts it on the clipboard. 1–`maxCopyBytes` bytes of UTF-8. Never relayed
+  /// to the broker, never answered.
+  case terminalCopy(text: String)
 
   static let maxText = 4096
   /// The most sessions one terminal-kill may name (web TERMINAL_BROKER_LIMITS.kills).
   public static let maxKillSessions = 24
+  /// The most UTF-8 bytes one terminal-copy may carry (web TERMINAL_COPY_MAX_BYTES).
+  public static let maxCopyBytes = 1 << 20
 
   public init?(body: Any) {
     guard let object = body as? [String: Any], let type = object["type"] as? String else { return nil }
@@ -245,6 +252,11 @@ public enum BridgeMessage: Equatable, Sendable {
             let wake = try? BrokerWake(expect: BrokerSessionExpectation(host: host, createdAt: createdAt), project: project,
                                        agent: agent, text: text, token: token, issuedAt: issuedAt) else { return nil }
       self = .terminalWake(id: id, session: session, wake: wake)
+    case "terminal-copy":
+      // A UTF-16 count over the limit is over it in UTF-8 too, and is cheap on a long string.
+      guard let text = object["text"] as? String, !text.isEmpty, text.utf16.count <= Self.maxCopyBytes,
+            text.utf8.count <= Self.maxCopyBytes else { return nil }
+      self = .terminalCopy(text: text)
     default:
       return nil
     }

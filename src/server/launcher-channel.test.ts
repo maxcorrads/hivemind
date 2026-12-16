@@ -645,6 +645,10 @@ test("with no host a template launch carries no host and this Mac's MCP, exactly
   assert.equal("host" in command, false, "no host, no field: the native journal's digest is unchanged");
   assert.ok(command.kind === "launch" && command.command.includes(process.execPath), "the MCP is this Mac's node");
   assert.ok(command.kind === "launch" && !command.command.includes("Hivemind/remote"));
+  const codex = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "codex-worker", spec: spec(8) });
+  queueLaunch(f, codex);
+  const local = takeLaunch(f);
+  assert.ok(local.kind === "launch" && !local.command.includes("mcp_servers.hivemind.command"), "Codex keeps this Mac's config.toml");
   assert.deepEqual(await (await f.app.request("/api/ui/hosts")).json(), { hosts: [] });
 });
 
@@ -699,9 +703,11 @@ test("a host's launch context is its remote runtime on the agent forward, and na
   assert.equal((await f.app.request(`/api/ui/launch-context?project=project&host=${catalogHost(1).id}`)).status, 404);
   const local = await (await f.app.request("/api/ui/launch-context?project=project")).json() as LaunchContext;
   assert.equal(local.hivemindMcp.command, process.execPath, "no host: this Mac's MCP, as before hosts");
+  assert.equal(local.codexMcpFlags, undefined, "no host: Codex keeps its config.toml");
   assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [catalogHost(1)] })).status, 200);
   const remote = await (await f.app.request(`/api/ui/launch-context?project=project&host=${catalogHost(1).id}`)).json() as LaunchContext;
   assert.equal(remote.hivemindMcp.command, "/bin/sh");
+  assert.equal(remote.codexMcpFlags, true, "a host: Codex gets the MCP on its command line");
   assert.deepEqual(remote.hivemindMcp.env, { HIVEMIND_URL: "http://127.0.0.1:7422", HIVEMIND_TOKEN: "" });
   assert.equal(remote.hivemindMcp.args[0], "-c");
   assert.ok(remote.hivemindMcp.args[1]!.endsWith(`"$support/remote/${packageVersion()}"/server/bin/hivemind.mjs mcp`));
@@ -721,6 +727,8 @@ test("a resume goes back to the host its worker ran on, even after the template 
       dependencies: [], evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(claim.host, first.id);
+  const remoteMcp = `-c 'mcp_servers.hivemind.command="/bin/sh"'`;
+  assert.ok(String(claim.command).includes(remoteMcp), "a Codex worker on a host gets the MCP on its command line");
   const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
   assert.ok(ticket);
   assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`, { status: "launched", session: claim.session })).status, 200);
@@ -738,6 +746,7 @@ test("a resume goes back to the host its worker ran on, even after the template 
   const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, unknown> }).command;
   assert.equal(resume.kind, "launch");
   assert.equal(resume.host, first.id, "its conversation is on the first host");
+  assert.ok(String(resume.command).includes(remoteMcp), "and so does its resume");
 });
 
 test("a kill of a worker on a host waits while the host is offline, without holding up this Mac's kills", async t => {

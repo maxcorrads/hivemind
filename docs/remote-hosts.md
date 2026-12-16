@@ -233,9 +233,20 @@ server does not know a host's home, so the MCP is `/bin/sh -c` with one line tha
 version under `$HOME` there and runs its `node` with `server/bin/hivemind.mjs mcp` (the bundle's entry, which runs
 `dist/node/cli.js`), with `HIVEMIND_HOME` set to `~/Library/Application Support/Hivemind/clients` on the host. Its
 environment is `HIVEMIND_URL=http://127.0.0.1:7422` (the remote agent port) and an empty `HIVEMIND_TOKEN`; nothing in
-it names a path of the control Mac. A host that is not in the catalog answers 404. As today only a Claude launch puts
-the MCP on its command line; a Codex home's `[mcp_servers.hivemind]` on a host comes with [Accounts](#accounts)
-(shipped: the same script, written by Server.app into the home's `config.toml`).
+it names a path of the control Mac. A host that is not in the catalog answers 404. A Claude launch puts the MCP on its
+command line (`--mcp-config`). So does a Codex launch on a host: the context says `codexMcpFlags`, and the command gets
+`-c mcp_servers.hivemind.<key>=<TOML>` overrides before any subcommand (`codexMcpOverrides` in
+src/shared/launch-prompt.ts): `command`, `args`, each `env` variable, `env_vars = ["HIVEMIND_TMUX_SESSION",
+"HIVEMIND_ROLE"]`, `startup_timeout_sec` and `tool_timeout_sec`, as `hivemind mcp-config --codex` writes them, plus
+`enabled = true` and, when the launch has a working folder, `cwd` set to it (Codex's default, so a `cwd` left in the
+home does not win). Codex takes `-c` over `config.toml` key by key and cannot remove a key: a `url` or
+`bearer_token_env_var` left in the home's table (Hivemind never writes either) still makes Codex refuse the server.
+Otherwise the launch does not depend on the home's block: that block names a runtime version,
+and an install keeps only the newest older one (above), so a block left from two versions
+ago names a folder that is gone, and nothing rewrites the block of a home Hivemind does not know (an alias such as
+`CODEX_HOME=~/.codex-work codex`). A launch on this Mac adds nothing: the home's `config.toml` names this Mac's
+installed CLI. A Codex home's `[mcp_servers.hivemind]` on a host still comes with [Accounts](#accounts) (the same
+script, written by Server.app into the home's `config.toml`), for a Codex session started there by hand.
 
 ## Launch
 
@@ -353,7 +364,8 @@ A launch on a host does what the broker does locally, over SSH:
 - **Attach in the app.** The broker runs `ssh -tt <master> tmux -u -L hivemind
   attach-session -t =<name>` under `forkpty` instead of local `tmux attach`.
   Output and input frames are unchanged, so Hivemind.app's terminal view works as
-  it does today.
+  it does today. A drag there copies to this Mac's clipboard too: tmux's OSC 52
+  comes back through ssh ([Copying](terminal-broker.md#copying)).
 - **Open in Terminal.** The `.command` file runs that `ssh -tt …` line.
 - **Stop and kill.** `kill-session` on the session's host.
 
@@ -424,7 +436,8 @@ details:
   a Codex account on a host puts this version's block back when the file differs (a failure is logged and the session
   starts with what the file has). Each write goes through a temporary file created exclusively, no link followed, at
   0600 (the file may hold an MCP server's token), which gets the file's mode once complete and replaces it. A Codex
-  launch without an account on a host uses the host's `~/.codex` as it is.
+  launch without an account on a host leaves the home's `config.toml` as it is; every Codex launch on a host gets the
+  MCP on its command line anyway ([Remote runtime](#remote-runtime), `codexMcpFlags`).
 - **Same account check.** Prepare, and every launch of an account on a host, reads where its login lives there
   (`AccountLogin`: the shadow, else the home, else the default; for a Claude primary with neither path,
   `~/.claude.json`): the layout's login check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the

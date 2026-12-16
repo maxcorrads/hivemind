@@ -12,6 +12,9 @@ import type { CliConversation } from "../shared/cli-conversations.ts";
 import type { PermissionProfile, TemplatePermissionProfile } from "../shared/permission-profiles.ts";
 import { BLOCK_REASON_LABELS, type TaskEnvelope } from "../shared/tasks.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
+import { codexMcpOverrides } from "../shared/launch-prompt.ts";
+import { remoteHivemindMcp } from "../shared/hosts.ts";
+import { packageVersion } from "../shared/package-root.ts";
 import { cliHome, type ConversationFinder } from "./services/worker-orchestration.ts";
 import { listRows } from "./test-fixtures.ts";
 
@@ -432,7 +435,9 @@ test("a worker on a remote host relaunches there in a new conversation: this ser
   f.hive.launcherQueue.result(kill.id, { status: "killed" });
   const again = f.take("launch");
   assert.equal(again.host, host.id);
-  assert.ok(again.command.startsWith(`HIVEMIND_ROLE='worker' codex ${CODEX_DEVELOPMENT} '`), again.command.slice(0, 200));
+  // No `resume`: a new conversation, with the host's MCP on Codex's command line (docs/remote-hosts.md#remote-runtime).
+  const overrides = codexMcpOverrides(remoteHivemindMcp(packageVersion()), again.cwd);
+  assert.ok(again.command.startsWith(`HIVEMIND_ROLE='worker' codex ${CODEX_DEVELOPMENT} ${overrides} '`), again.command.slice(0, 200));
 });
 
 test("a template moved to another host is not relaunched there automatically: its secrets and conversation stay where it ran", async t => {
