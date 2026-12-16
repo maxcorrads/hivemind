@@ -11,7 +11,7 @@ import { Hive } from "./hive.ts";
 import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
-import { countRows, deleteRows, failWrites, markLegacyStorage, updateRows } from "./test-fixtures.ts";
+import { countRows, deleteRows, failWrites, markLegacyStorage, queryPlan, updateRows } from "./test-fixtures.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-read-state-"));
@@ -692,8 +692,7 @@ test("the read snapshot walks each channel's unread rows by index and lists chan
   assert.equal(calls.filter((call) => /FROM channels c\s+LEFT JOIN projects p/.test(call.sql)).length, 1, "listChannels runs once");
   const walks = calls.filter((call) => /group_concat/.test(call.sql));
   assert.equal(walks.length, 1, "one walk counts every channel and finds the newest For you rows");
-  const plan = (call: { sql: string; args: SQLInputValue[] }) =>
-    (f.hive.db.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all(...call.args) as { detail: string }[]).map((row) => row.detail).join("\n");
+  const plan = (call: { sql: string; args: SQLInputValue[] }) => queryPlan(f.hive, call.sql, call.args);
   const walk = plan(walks[0]!);
   assert.match(walk, /SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\?\)/);
   assert.doesNotMatch(walk, /SCAN m\b/);
@@ -758,8 +757,7 @@ test("the every-entry window reads messages newest first by rowid and counts thr
   spy.mock.restore();
   assert.equal(page.rows.length, 10);
   assert.equal(page.hasMore, true);
-  const plan = (call: { sql: string; args: SQLInputValue[] }) =>
-    (f.hive.db.prepare(`EXPLAIN QUERY PLAN ${call.sql}`).all(...call.args) as { detail: string }[]).map((row) => row.detail).join("\n");
+  const plan = (call: { sql: string; args: SQLInputValue[] }) => queryPlan(f.hive, call.sql, call.args);
   const windowed = calls.filter((call) => /CROSS JOIN channels c/.test(call.sql));
   assert.equal(windowed.length, 1, "the window held the page: no second pass");
   const read = plan(windowed[0]!);

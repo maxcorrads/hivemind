@@ -47,8 +47,13 @@ class SocketFixture {
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
-  constructor(readonly url: string) { SocketFixture.instances.push(this); }
-  close() { this.onclose?.(); }
+  closed = false;
+  // Like serve.ts, the server greets every connection with `hello`, which loads the snapshot.
+  constructor(readonly url: string) {
+    SocketFixture.instances.push(this);
+    queueMicrotask(() => { if (!this.closed) { this.onopen?.(); this.emit("hello", null); } });
+  }
+  close() { this.closed = true; this.onclose?.(); }
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }
 
@@ -98,7 +103,7 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
     assert.ok(ready(), what);
   };
   const deliver = async () => {
-    await act(async () => { for (const [type, payload] of pending.splice(0)) SocketFixture.instances[0]!.emit(type, payload); });
+    await act(async () => { for (const [type, payload] of pending.splice(0)) SocketFixture.instances.at(-1)!.emit(type, payload); });
     await settle();
   };
   const fromApp = async (detail: object) => { await act(async () => window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail }))); };
@@ -110,9 +115,17 @@ async function mount(t: TestContext, hive: Hive, hash: string, dir: string,
     await act(async () => found.click());
     await settle();
   };
+  /** The connection drops: the page reconnects after its backoff, and the new socket's hello loads everything again. */
+  const reconnect = async () => {
+    const before = SocketFixture.instances.length;
+    await act(async () => SocketFixture.instances.at(-1)!.close());
+    for (let i = 0; i < 300 && SocketFixture.instances.length === before; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.ok(SocketFixture.instances.length > before, "the page reconnects");
+    await settle();
+  };
   await act(async () => root.render(createElement(App)));
   await settle();
-  return { host, posted, opened, requests, settle, until, deliver, fromApp, button, click };
+  return { host, posted, opened, requests, settle, until, deliver, fromApp, button, click, reconnect };
 }
 
 function seed() {
@@ -344,7 +357,7 @@ test("mounted app: a needs-you event that arrives while a snapshot is on its way
 
   // The same after a reconnect: the hello's snapshot is held, an answer brings the count down meanwhile.
   holding = true; release = null;
-  await act(async () => SocketFixture.instances[0]!.emit("hello", null));
+  await ui.reconnect();
   await ui.until(() => release !== null, "the reconnect snapshot is on its way");
   f.hive.questions.answer(f.human, f.asked.id, { answers: [{ selected: ["Hold"] }] });
   f.hive.needsYou.refresh();

@@ -26,7 +26,11 @@ class SocketFixture {
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   closed = false;
-  constructor(readonly url: string) { SocketFixture.instances.push(this); }
+  // Like serve.ts, the server greets every connection with `hello`, which loads the snapshot.
+  constructor(readonly url: string) {
+    SocketFixture.instances.push(this);
+    queueMicrotask(() => { if (!this.closed) { this.onopen?.(); this.emit("hello", null); } });
+  }
   close() { this.closed = true; this.onclose?.(); }
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }

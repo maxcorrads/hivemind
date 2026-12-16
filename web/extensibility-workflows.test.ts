@@ -29,7 +29,12 @@ class SocketFixture {
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   closed = false;
-  constructor(readonly url: string) { SocketFixture.instances.push(this); }
+  // Like serve.ts, the server greets every connection with `hello`, which loads the snapshot.
+  greeted = false;
+  constructor(readonly url: string) {
+    SocketFixture.instances.push(this);
+    queueMicrotask(() => { if (!this.closed) { this.onopen?.(); this.emit("hello", null); this.greeted = true; } });
+  }
   close() { this.closed = true; this.onclose?.(); }
   emit(type: string, payload: unknown) { this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
 }
@@ -115,7 +120,24 @@ async function fixture(t: TestContext) {
     return { project: { id: project.id, slug },
       hivemindMcp: { command: "node", args: ["/fixture/hive.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7421" } } };
   };
-  return { home: dir, hive, human, a, b, brainA, brainB, worker, channel, host, root,
+  /** Mounts the App and waits until its socket said hello and the snapshot that loads arrived. */
+  const renderApp = async () => {
+    await act(async () => root.render(createElement(App)));
+    for (let i = 0; i < 100 && !(SocketFixture.instances[0]?.greeted && requests.includes("/api/ui/snapshot")); i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+    }
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
+  };
+  /** The connection drops: the page reconnects after its backoff, and the new socket's hello loads everything again. */
+  const reconnect = async () => {
+    const before = SocketFixture.instances.length;
+    const greeted = () => SocketFixture.instances.length > before && SocketFixture.instances.at(-1)!.greeted;
+    await act(async () => SocketFixture.instances.at(-1)!.close());
+    for (let i = 0; i < 300 && !greeted(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+    assert.ok(greeted(), "the page reconnects");
+    return SocketFixture.instances.at(-1)!;
+  };
+  return { home: dir, hive, human, a, b, brainA, brainB, worker, channel, host, root, renderApp, reconnect,
     requests, copies, button, click, change, field, renderLaunch, context, closed: () => closed,
     inApp, brokerReady, launch, launches };
 }
@@ -123,7 +145,7 @@ async function fixture(t: TestContext) {
 test("App renders a live message once under duplicate delivery", async t => {
   const f = await fixture(t);
   f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
-  await act(async () => f.root.render(createElement(App)));
+  await f.renderApp();
   const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Unique update from the brain" });
   await act(async () => {
     SocketFixture.instances[0]!.emit("message", message);
@@ -203,7 +225,7 @@ test("launch discards obsolete project context responses and disables launching 
 
 test("private-channel UI grants access only by an explicit same-project invitation", async t => {
   const f = await fixture(t);
-  await act(async () => f.root.render(createElement(App)));
+  await f.renderApp();
   await f.click(f.host.querySelector<HTMLButtonElement>('[title="New channel"]')!);
   await f.change(f.field("Name"), "selected-private");
   await f.change(f.field("Topic"), "Selected updates");
@@ -232,7 +254,7 @@ test("private-channel UI grants access only by an explicit same-project invitati
 
 test("brain DMs have no routing selector and post only the Human message (#211)", async t => {
   const f = await fixture(t);
-  await act(async () => f.root.render(createElement(App)));
+  await f.renderApp();
   const brainButton = Array.from(f.host.querySelectorAll<HTMLButtonElement>(".person-main"))
     .find(button => button.querySelector(".pn")?.textContent === f.brainA.name);
   assert.ok(brainButton);
@@ -252,7 +274,7 @@ test("threads support Human replies, reactions, thread status and mentions", asy
   const f = await fixture(t);
   f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
   const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Review this update" });
-  await act(async () => f.root.render(createElement(App)));
+  await f.renderApp();
   await f.click(f.host.querySelector<HTMLButtonElement>(".react-pick button")!);
   assert.match(f.host.querySelector(".reacts")!.textContent!, /1/);
   await f.click(f.host.querySelector<HTMLButtonElement>('button[aria-label="Reply in thread"]')!);
@@ -333,7 +355,7 @@ for (const threaded of [false, true]) {
     t.mock.method(f.hive.reads, "markMessagesRead", (...args: Parameters<typeof mark>) => {
       receipts.push(args[2]); return mark(...args);
     });
-    await act(async () => f.root.render(createElement(App)));
+    await f.renderApp();
     const scope = threaded ? f.host.querySelector<HTMLElement>("aside.thread")! : f.host.querySelector<HTMLElement>("main.desk")!;
     assert.ok(scope);
     const label = threaded ? "Load earlier replies" : "Load older";
@@ -372,7 +394,8 @@ for (const threaded of [false, true]) {
     assert.ok(!stream.textContent!.includes(incoming.body));
     assert.ok(receipts.every((seqs) => !seqs.includes(incoming.seq)), "deferred mail is not rendered/read");
     // A reconnect refresh must not replace the user's held reading window either.
-    await act(async () => SocketFixture.instances[0]!.emit("hello", undefined));
+    await f.reconnect();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     assert.ok(anchor.isConnected);
     assert.equal(selection.toString(), selected);
     selection.removeAllRanges();
@@ -404,11 +427,11 @@ for (const reconnect of [false, true]) {
       return data;
     });
     t.after(() => release());
-    await act(async () => f.root.render(createElement(App)));
-    const socket = SocketFixture.instances[0]!;
+    await f.renderApp();
+    let socket = SocketFixture.instances[0]!;
     if (reconnect) {
       delay = true;
-      await act(async () => socket.emit("hello", undefined));
+      socket = await f.reconnect();
     }
     await ready;
     const newRoot = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Root delivered during pending snapshot" });
@@ -434,7 +457,7 @@ for (const alwaysOverflow of [false, true]) {
   test(`mounted channel refresh ${alwaysOverflow ? "fails visibly after three bounded attempts" : "retries a bounded live journal overflow"}`, async t => {
     const f = await fixture(t);
     const stable = f.hive.messages.postMessage(f.human, { channel: f.channel.id, body: "Stable reading anchor" });
-    await act(async () => f.root.render(createElement(App)));
+    await f.renderApp();
     const original = api.messages;
     let attempts = 0;
     t.mock.method(api, "messages", async (...args: Parameters<typeof api.messages>) => {
@@ -444,14 +467,15 @@ for (const alwaysOverflow of [false, true]) {
         if (alwaysOverflow || attempts === 1) {
           // Repeated status events avoid unrelated inbox-refresh work. Each
           // distinct root consumes one slot in this request's bounded journal.
-          for (let i = 0; i < 501; i++) SocketFixture.instances[0]!.emit("thread", {
+          for (let i = 0; i < 501; i++) SocketFixture.instances.at(-1)!.emit("thread", {
             id: `overflow-${i}`, channelId: f.channel.id, status: "blocked",
           });
         }
       }
       return data;
     });
-    await act(async () => SocketFixture.instances[0]!.emit("hello", undefined));
+    await f.reconnect();
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     assert.equal(attempts, alwaysOverflow ? 3 : 2);
     assert.ok(f.host.textContent?.includes(stable.body));
     assert.equal(f.host.textContent?.includes("Live traffic overtook the channel refresh"), alwaysOverflow);

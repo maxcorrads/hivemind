@@ -20,6 +20,8 @@ import type { ThreadPane } from "./use-thread-pane.ts";
 const SNAP_BATCH_MS = 50;
 /** Refetch ticks (channel tasks, accounts) run at most once per this window. */
 const TICK_MS = 250;
+/** Without a `hello` by then (a socket that cannot connect), the snapshot loads anyway while the socket retries. */
+const FIRST_SNAPSHOT_FALLBACK_MS = 5000;
 
 /**
  * Dispatches every WebSocket event into the snapshot, panes, read state and
@@ -72,6 +74,10 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
 
   useEffect(() => {
     // No snapshot here: the socket's first `hello` loads it (and every pane), once per connection.
+    let greeted = false;
+    const fallback = window.setTimeout(() => {
+      if (!greeted) refreshSnap().catch((e) => { if (e?.name !== "AbortError") setErr(String(e.message || e)); });
+    }, FIRST_SNAPSHOT_FALLBACK_MS);
     const snapUpdates = createUpdateBatch<Snapshot | null>(setSnap, SNAP_BATCH_MS);
     const channelTicks = createThrottle(() => setChannelTick(t => t + 1), TICK_MS);
     const settledTicks = createThrottle(() => setSettledTick(t => t + 1), TICK_MS);
@@ -79,6 +85,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     const off = connectWs((ev) => {
       tap.current?.(ev);
       if (ev.type === "hello") {
+        greeted = true;
         // The fresh snapshot supersedes queued roster updates from before the reconnect.
         snapUpdates.cancel();
         resetReadConnection();
@@ -224,6 +231,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     window.addEventListener("hashchange", onHash);
     return () => {
       off();
+      window.clearTimeout(fallback);
       snapUpdates.cancel();
       channelTicks.cancel();
       settledTicks.cancel();

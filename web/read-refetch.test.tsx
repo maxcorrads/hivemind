@@ -19,13 +19,15 @@ after(() => window.happyDOM.close());
 // Forwards real Hive bus events into the mounted App, like the server's WebSocket.
 class BrowserSocket {
   static current: BrowserSocket;
+  /** A socket that never connects (and so never says hello). */
+  static silent = false;
   onopen: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onclose: (() => void) | null = null;
   closed = false;
   constructor() {
     BrowserSocket.current = this;
-    queueMicrotask(() => { if (!this.closed) { this.onopen?.(); this.event('hello', {}); } });
+    queueMicrotask(() => { if (!this.closed && !BrowserSocket.silent) { this.onopen?.(); this.event('hello', {}); } });
   }
   event(type: string, payload: unknown) { if (!this.closed) this.onmessage?.({ data: JSON.stringify({ type, payload }) }); }
   close() { this.closed = true; this.onclose?.(); }
@@ -83,6 +85,16 @@ async function mount(t: TestContext, hash: string) {
 test('a load fetches the snapshot once: the socket hello loads it (#479)', async t => {
   const f = await mount(t, '#/c/{room}');
   assert.equal(f.all('GET /api/ui/snapshot'), 1);
+});
+
+test('without a hello (a socket that cannot connect) the snapshot still loads, once (#479)', async t => {
+  BrowserSocket.silent = true;
+  t.after(() => { BrowserSocket.silent = false; });
+  const f = await mount(t, '#/c/{room}');
+  assert.equal(f.all('GET /api/ui/snapshot'), 0, 'the snapshot waits for the hello');
+  for (let waited = 0; waited < 7_000 && !f.all('GET /api/ui/snapshot'); waited += 250) await wait(250);
+  assert.equal(f.all('GET /api/ui/snapshot'), 1);
+  assert.ok(f.host.textContent?.includes('side-room'), 'the hive shows while the socket retries');
 });
 
 test('messages into the open channel need no read-state refetch; their receipts wait out the gap and leaving sends them (#479)', async t => {

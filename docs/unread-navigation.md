@@ -56,6 +56,9 @@ every channel only when they do not hold the page: the result is the same.
 - **Other windows.** A `read-state` event for this window's own receipt waits
   for the receipt's answer, which carries that state, instead of fetching it
   a second time.
+- **The snapshot** loads when the socket says `hello` (on connect and after
+  each reconnect), once per load; without a `hello` within 5 seconds it loads
+  anyway while the socket retries.
 
 ## Mute
 
