@@ -943,7 +943,9 @@ function HostsCard({ hosts }: { hosts: NeedsYouHost[] }) {
   const terminals = useTerminalState();
   return <article className="needs-you-card needs-you-hosts tone-bad" aria-label="Hosts" {...queued("hosts")}>
     <CardTop tone="bad" kind={hosts.length === 1 ? "Host" : `${hosts.length} hosts`} />
-    <ul className="needs-you-host-list">{hosts.map(host => <HostRow key={host.id} item={host} terminals={terminals} />)}</ul>
+    {/* Retry is the card's one primary action while it holds one host; beside others, each host's Retry is plain. */}
+    <ul className="needs-you-host-list">{hosts.map(host => <HostRow key={host.id} item={host} terminals={terminals}
+      primary={hosts.length === 1} />)}</ul>
     <p className="needs-you-meta">Hosts are set up in the Hivemind Server menu, under Hosts; its log has the details.</p>
     {terminals.native && <div className="needs-you-actions">
       <button type="button" className="btn" onClick={() => showHostsLog()}>Show host log</button>
@@ -956,7 +958,7 @@ function HostsCard({ hosts }: { hosts: NeedsYouHost[] }) {
  * failed list is asked again over the connection it has, a host that cannot be reached reconnects. Its request and the
  * pause after it are kept by the host, so they hold however the view is ordered or filtered meanwhile.
  */
-function HostRow({ item, terminals }: { item: NeedsYouHost; terminals: TerminalState }) {
+function HostRow({ item, terminals, primary }: { item: NeedsYouHost; terminals: TerminalState; primary: boolean }) {
   const key = `host:${item.host.id}`;
   const [asking, setAsking] = useStickyState(`${key}:asking`, false);
   const [pausedUntil, setPausedUntil] = useStickyState(`${key}:retry-pause`, 0);
@@ -982,7 +984,7 @@ function HostRow({ item, terminals }: { item: NeedsYouHost; terminals: TerminalS
       <span className="needs-you-meta"> · <RelativeTime at={item.since} /></span>
       <p className="needs-you-needed">{item.problem.message}</p>
     </div>
-    {terminals.native && <button type="button" className="btn btn-primary" disabled={!canRetry || asking || paused}
+    {terminals.native && <button type="button" className={primary ? "btn btn-primary" : "btn"} disabled={!canRetry || asking || paused}
       title={canRetry ? undefined : "Retry needs Hivemind Server's terminal broker"} onClick={() => void retry()}>
       {asking ? "Asking…" : paused ? "Retrying…" : "Retry"}</button>}
     {error && <p className="err" role="alert">{error}</p>}
