@@ -107,6 +107,13 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 /* On the accent tint the caption takes the stronger ink, so it stays readable in both themes. */
 .question-option.chosen small { color: var(--ink2); }
 .question-error { margin: 10px 0 0; font-size: 12.5px; color: var(--bad-ink); }
+/* Files on a question set (docs/questions.md#files): a strip under the question, in an option, and Human's own on the
+   answered card; Attach files and the pending files beside Submit. */
+.question-files { display: grid; gap: 2px; margin: 12px 0 0; }
+.question-files > small { font-size: 12px; font-weight: 600; color: var(--mute); }
+.question-option .att-strip { margin-top: 4px; }
+.question-card .card-actions .answer-attach { gap: 6px; padding: 2px 8px; font-size: 12.5px; }
+.question-card .card-actions .pending-files { flex: 1 0 100%; order: 1; margin: 0; }
 .question-card .card-actions small { color: var(--mute); }
 /* The answer in the thread: header, then the chosen labels as chips and any written answer. */
 .question-answer dl { display: grid; gap: 6px; margin: 8px 0 0; }
@@ -207,6 +214,22 @@ span.question-other-text { font-size: 13px; color: var(--ink2); white-space: pre
 button.att-action, a.att-action { padding: 0; border: 0; background: none; font: inherit; font-size: 11.5px; font-weight: 600; color: var(--accent); cursor: pointer; }
 .att-caption .att-action, .att-chip a.att-action { margin-left: 2px; }
 
+/* A strip of files: a thumbnail per image, video, audio or text file (a button that opens the viewer), a chip for
+   any other file. Videos and audio show their length on the thumbnail. */
+.att-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 0; padding: 0; list-style: none; }
+.att-strip > li { display: flex; min-width: 0; max-width: 100%; }
+.att-tile { display: flex; flex-direction: column; width: 116px; overflow: hidden; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface); color: var(--ink); text-decoration: none; cursor: zoom-in; }
+.att-tile:hover { border-color: var(--accent); }
+.att-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.att-tile-preview { position: relative; display: grid; place-items: center; height: 76px; background: var(--sunk); color: var(--mute); }
+.att-tile-preview img, .att-tile-preview video { display: block; width: 100%; height: 100%; object-fit: cover; }
+.att-tile-preview video { background: #000; }
+.att-tile-length { position: absolute; right: 4px; bottom: 4px; display: inline-flex; align-items: center; gap: 3px; padding: 1px 5px;
+  border-radius: 4px; background: rgb(0 0 0 / 0.72); color: #fff; font-size: 10.5px; font-variant-numeric: tabular-nums; line-height: 1.4; }
+.att-tile-length:empty { display: none; }
+.att-tile-name { padding: 3px 6px 4px; overflow: hidden; font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
+
 /* The attachment viewer: one image, video, audio or text file, large, with Download and Open. */
 .modal:has(> .att-viewer) { padding: 12px; }
 .att-viewer { display: flex; flex-direction: column; width: min(1100px, 100%); max-height: calc(var(--visual-height, 100dvh) - 24px);
@@ -214,6 +237,9 @@ button.att-action, a.att-action { padding: 0; border: 0; background: none; font:
 .att-viewer-head { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px 8px 16px; border-bottom: 1px solid var(--line); }
 .att-viewer-head strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
 .att-viewer-head small { flex: none; color: var(--mute); font-size: 12px; }
+/* In a set of files (a question set's), arrows and the position move between them. */
+.att-viewer-steps { display: inline-flex; flex: none; align-items: center; gap: 2px; margin-left: -8px; }
+.att-viewer-steps small { min-width: 3.2em; text-align: center; font-variant-numeric: tabular-nums; }
 .att-viewer-actions { display: flex; flex: none; align-items: center; gap: 2px; margin-left: auto; }
 .att-viewer-body { display: grid; flex: 1 1 auto; min-height: 0; place-items: center; overflow: auto; padding: 12px; background: var(--sunk); }
 .att-viewer-body img, .att-viewer-body video { display: block; max-width: 100%; max-height: calc(var(--visual-height, 100dvh) - 110px); object-fit: contain; }

@@ -2,7 +2,7 @@
 
 An agent that needs Human to decide can ask with a **question set**: 1 to 4 multiple-choice questions in one message.
 Human answers on a card, with a click per question or in free text, and the answer goes back to the agent that asked
-as mail in the same thread.
+as mail in the same thread. Questions and options can show files, and Human can answer with files (see [Files](#files)).
 
 A question set is a message with structured content, not a queue of its own: it lives in a channel or a thread, it is
 read and searched like any message, and it is deleted with it.
@@ -19,6 +19,8 @@ FILE.json` with the same object).
 | `questions[].header` | A short label for the question, 1–12 characters on one line. It names the question in the answer. |
 | `questions[].options` | 2 to 4 options with distinct labels: `label` (1–80 characters on one line) and `description` (1–240 characters). |
 | `questions[].multiSelect` | `true` when several options may be chosen; omitted or `false` for one. |
+| `questions[].attachmentIds` | Optional: up to 10 files shown under the question, as context (a log, a screenshot of the error). See [Files](#files). |
+| `questions[].options[].attachmentIds` | Optional: up to 10 files shown in the option (two mockups to choose between, a short recording). |
 | `channel` | Where to post: a channel UUID, name or `#name`. A brain may omit it to ask in its DM with Human. |
 | `threadId` | The thread to post in, as in `send`. A reply's ID is taken as its thread. |
 | `requestId` | Optional retry key (1–100 letters, digits, `.`, `_`, `-`). |
@@ -87,6 +89,55 @@ draw no card. Its `eventType` is `question`. The structured form is on the messa
   "multiSelect": false } ] }
 ```
 
+## Files
+
+A question set can show files: up to 10 under each question and up to 10 in each option, of any type. Human can
+answer with up to 10 files. Files use the attachment storage, upload limits and access rules of messages
+([Storage, backup and restore](storage-and-backup.md#files-and-attachments)).
+
+**Which files an agent may show.** Each id in `attachmentIds` is one of:
+
+- a file already posted in the channel the set is asked in (any message of that channel or of a thread in it). It
+  stays on its message. This is the MCP path: `attach` the file in the thread (its result lists the file under
+  `attachments`, with its `id`; `hivemind send --file` prints `file <id>`), then pass the id to `ask_human`;
+- an upload of the asking agent that was never sent (`POST /api/agent/files`). The set's message takes it, as a send
+  does.
+
+Whoever reads the set reads its channel, so every file it shows is readable to them, through the same download route
+as any attachment. A set whose file is unknown (404), another agent's upload (403), or a file of another channel or
+project (403) is refused, as is a list of more than 10 or one that names a file twice (400). A refusal writes nothing:
+no set, and an upload named in it stays unsent. The same file may show in several places of one set. The files are
+part of the set for a retry: the same `requestId` with other files is refused (409).
+
+```json
+{ "questions": [ { "question": "Which layout should settings use?", "header": "Layout",
+    "attachmentIds": ["<id of error.png>"],
+    "options": [
+      { "label": "Cards", "description": "A grid of cards", "attachmentIds": ["<id of cards.png>"] },
+      { "label": "List", "description": "One row per setting", "attachmentIds": ["<id of list.webm>"] }] } ],
+  "channel": "work", "threadId": "7c0d7a5e-2f0f-4c62-9a55-0d8a3f6f4f11" }
+```
+
+On the set's message, each question and option carries its files as `attachments` in place of the ids, with what
+`fetch_file` needs: `[{ "id": "…", "name": "cards.png", "mime": "image/png", "bytes": 48213 }]`. A question or an
+option without files has no `attachments`.
+
+**Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
+composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question
+still needs an option or a written answer. The answer's reply carries them as its `attachments`, and the set's
+message lists them as `questionSet.answerAttachments`, in the order Human attached them. The asking agent receives
+them with the answer through `wait` (`attachments` and `attachmentCount` on the item) and downloads each with
+`fetch_file` by `id`.
+
+**On the card.** Thumbnails show under the question and inside each option: an image, a video's first frame with
+its length, an audio file with its length, a text file. A file without a preview (a PDF, an archive, any other type)
+is a chip with its name, its size and **Download**; a PDF's name opens it in its own window. A thumbnail is a button
+named after its file. It opens the large attachment viewer, whose arrows (and the Left and Right keys) move through
+every file of the set the viewer shows, round from the last to the first, so the files of two options can be compared.
+Opening a file never chooses its option: the option's control is a separate radio button or checkbox, named by its
+label alone. The answered card keeps its files usable and shows Human's under **Your files**; the answer in the thread
+shows them on its card. The same card shows in the conversation, in For you and in [Needs you](needs-you.md).
+
 ## Answering
 
 The set shows as a card wherever the message shows: in the channel or thread, in **For you** and in
@@ -100,12 +151,18 @@ the first question; clicking it opens Needs you. The page itself raises no notif
 - **Submit** sends every answer at once. It stays off until every question has an option or a written answer.
 - One question takes one answer when it is a single selection: an option, or the written answer. A multiple selection
   takes any options, with or without a written answer (up to 2 000 characters).
+- **Attach files**, beside Submit, adds up to 10 files to the answer, as the composer's paperclip does; each pending
+  file has a button that removes it. The files upload when Human submits; if the answer fails, they stay on the card
+  and are not uploaded again.
 
 Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one choice per question, in order:
 
 ```json
-{ "answers": [ { "selected": ["SQLite"] }, { "selected": ["Sign-in", "Export"], "other": "Search can wait" } ] }
+{ "answers": [ { "selected": ["SQLite"] }, { "selected": ["Sign-in", "Export"], "other": "Search can wait" } ],
+  "attachmentIds": ["<id from POST /api/ui/files>"] }
 ```
+
+`attachmentIds` is optional (see [Files](#files)).
 
 A set is **answered once**. A second answer is refused with `409 This question set was already answered`, and the
 first one stands. The refusal carries the set's message as it stands now (`{ "error": "…", "message": { … } }`), so a
@@ -146,6 +203,9 @@ Human answered question set #412
 "Database": "SQLite"
 "Scope": "Sign-in", "Export", Other: "Search can wait"
 ```
+
+Human's files are the answer's `attachments`, on the item as on any message: up to 10, each with `id`, `name`,
+`mime` and `bytes`, for `fetch_file`. The readable body does not list them.
 
 When the whole answer does not fit a `wait` (64 KiB), the item keeps `questionAnswer` and carries only the body's
 first line, with `recovery` to read the full body from history. Only an answer whose structured choices alone exceed
@@ -190,8 +250,9 @@ they were.
 
 A set is one row of `question_sets` (migration 54), keyed by its message: the validated questions, the agent that
 asked, the retry key and, once answered, the choices and the reply that carries them. Migration 56 adds its
-`authorization` column, the marker of an authorization request. The row is deleted with its
-message, for example when the project is deleted. Retention never deletes it. See
+`authorization` column, the marker of an authorization request. Files need no column: the ids of a question's and an
+option's files are part of the stored questions, and Human's files are attachments of the answer's reply. The row is
+deleted with its message, for example when the project is deleted. Retention never deletes it. See
 [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
@@ -199,13 +260,21 @@ message, for example when the project is deleted. Retention never deletes it. Se
 - `src/server/questions.test.ts`: validation (one-line headers and labels, distinct in case and spacing), where a set
   may be posted, who is addressed, answering once, retries, closed sets (an agent that left, a task thread moved to a
   replacement worker's channel), the bound per agent, the list for Human with its pages and HTTP routes, an answer
-  of the largest size in `wait`, and the indexes these queries use.
+  of the largest size in `wait`, and the indexes these queries use. Files: the agent's uploads and files of the
+  conversation on questions and options, 10 of each, who can read them, and every refusal (unknown, another agent's,
+  another channel's or project's, too many, twice) writing nothing; Human's 10 files in the answer, on the answered
+  set, in the asking agent's `wait` and readable to it only.
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
-  agent's `wait`.
+  agent's `wait`. A second one attaches two files with `attach`, shows them on options with `ask_human`, and downloads
+  Human's file from the answer with `fetch_file`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
   app with live events (and no page notification: Needs you notifies), and a set answered in another window while its
-  card is on an older page of For you.
+  card is on an older page of For you. Files: thumbnails and chips under the question and in options, a video's
+  length, the viewer's arrows across the set, a thumbnail that never chooses its option, on the open and the answered
+  card; Attach files with its limit, files uploaded once across a failed answer, and Human's files on the answered card
+  and in the thread.
 - `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
   inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the
-  open, answered and closed card.
+  open, answered and closed card; a set with files: thumbnails, the viewer and its arrows, by pointer and keyboard,
+  with accessibility checks.

@@ -3,8 +3,8 @@ import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.
 import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
+import { MESSAGE_FILES_MAX } from "../../shared/questions.ts";
 import {
-  FILES_PER_MESSAGE,
   WAIT_MAX_BYTES,
   HiveError,
   type Agent,
@@ -262,7 +262,7 @@ export class MessageQueries implements MessageReader {
       const row = this.db.prepare("SELECT *, CAST(body AS BLOB) AS body FROM messages WHERE id = ?").get(header.id) as MessageRow;
       const message = this.mapMessage(row);
       message.attachments = this.db.prepare("SELECT id, name, mime, bytes FROM attachments WHERE message_id = ? ORDER BY id LIMIT ?")
-        .all(header.id, FILES_PER_MESSAGE) as AttachmentMeta[];
+        .all(header.id, MESSAGE_FILES_MAX) as AttachmentMeta[];
       const candidate = result([...messages, message]);
       const pretty = JSON.stringify(candidate, null, 2);
       const bytes = Math.max(Buffer.byteLength(pretty),

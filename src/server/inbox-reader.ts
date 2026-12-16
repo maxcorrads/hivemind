@@ -1,9 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  BODY_MAX, FILES_PER_MESSAGE, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_URGENT_RESERVE,
+  BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_URGENT_RESERVE,
   HiveError, type Agent, type AttachmentMeta, type InboxDelivery,
   type InboxPage, type Message, type QueueEstimate, type WaitResult,
 } from "../shared/types.ts";
+import { MESSAGE_FILES_MAX } from "../shared/questions.ts";
 import { STORED_TASK_ENVELOPE_MAX } from "../shared/tasks.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
@@ -105,7 +106,7 @@ export class InboxReader {
     const bodyClipped = Number(row.body_bytes) > bodyBytes.byteLength;
     const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bodyBytes, { stream: bodyClipped });
     const attachments = this.db.prepare(`SELECT id, name, mime, bytes FROM attachments
-      WHERE message_id = ? ORDER BY id LIMIT ?`).all(row.id, FILES_PER_MESSAGE) as AttachmentMeta[];
+      WHERE message_id = ? ORDER BY id LIMIT ?`).all(row.id, MESSAGE_FILES_MAX) as AttachmentMeta[];
     // Every envelope a writer stores fits whole (STORED_TASK_ENVELOPE_MAX counts bytes, SQLite's length characters).
     const task = this.db.prepare(`SELECT substr(envelope, 1, ?) AS envelope,
       length(envelope) > ? AS oversized FROM task_events WHERE message_id = ?`).get(STORED_TASK_ENVELOPE_MAX, STORED_TASK_ENVELOPE_MAX, row.id);

@@ -262,14 +262,14 @@ export const api = {
     return req<OpenQuestionsPage>(`/api/ui/questions${search ? `?${search}` : ""}`, { signal });
   },
   /**
-   * Answers a question set, once: one choice per question, in order. Returns the set's message and the reply that
-   * carries the answer. A refusal because the set was answered or closed meanwhile (409) carries the set's message as
-   * it stands, in the error's `body.message`.
+   * Answers a question set, once: one choice per question, in order, and the ids of Human's uploaded files, which the
+   * answer's reply takes. Returns the set's message and the reply that carries the answer. A refusal because the set
+   * was answered or closed meanwhile (409) carries the set's message as it stands, in the error's `body.message`.
    */
-  answerQuestions: (id: string, answers: QuestionChoice[]) =>
+  answerQuestions: (id: string, answers: QuestionChoice[], attachmentIds?: string[]) =>
     req<{ message: Message; answer: Message }>(`/api/ui/questions/${encodeURIComponent(id)}/answer`, {
       method: "POST",
-      body: JSON.stringify({ answers }),
+      body: JSON.stringify({ answers, ...(attachmentIds?.length ? { attachmentIds } : {}) }),
     }),
   /** What waits for Human, per project, with what runs there (docs/needs-you.md). */
   needsYou: (signal?: AbortSignal) => req<NeedsYouView>("/api/ui/needs-you", { signal }),

@@ -5,7 +5,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { QUESTION_LIMITS, type AskHumanInput, type OpenQuestionsPage } from "../shared/questions.ts";
-import type { Message } from "../shared/types.ts";
+import type { Agent, AttachmentMeta, Message } from "../shared/types.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
@@ -184,6 +184,124 @@ test("a question set is validated before anything is written", t => {
   const full = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions: ["One", "Two", "Three", "x".repeat(QUESTION_LIMITS.header)]
     .map(header => ({ ...database, header, options: ["A", "B", "C", "D"].map(option) })) });
   assert.equal(f.hive.messageQueries.getMessageById(full.id).questionSet!.questions.length, 4);
+});
+
+/** An unsent upload of `agent`, as an upload over HTTP makes it. */
+const upload = (f: ReturnType<typeof fixture>, agent: Agent, name: string, mime = "image/png") =>
+  f.hive.files.createFileFromBytes(agent, { name, mime, bytes: new TextEncoder().encode(`bytes of ${name}`) });
+const meta = ({ id, name, mime, bytes }: AttachmentMeta): AttachmentMeta => ({ id, name, mime, bytes });
+
+test("a set shows files on its questions and options: the asking agent's uploads, or files already in its conversation", async t => {
+  const f = fixture(t);
+  const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.room.id, body: "Pick a layout for settings" });
+  const cards = await upload(f, f.brain.agent, "cards.png"), list = await upload(f, f.brain.agent, "list.webm", "video/webm");
+  // The worker posted a screenshot in the thread, as attach does: a file of the conversation.
+  const shot = await upload(f, f.worker.agent, "error.png");
+  const posted = f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, threadId: root.id, body: "", attachmentIds: [shot.id] });
+  markInboxRead(f.hive);
+  const layout = { question: "Which layout should settings use?", header: "Layout", attachmentIds: [shot.id], options: [
+    { label: "Cards", description: "A grid of cards", attachmentIds: [cards.id] },
+    { label: "List", description: "One row per setting", attachmentIds: [list.id, shot.id] }] };
+  const asked = f.hive.questions.ask(f.brain.agent, { questions: [layout, database], channel: f.room.id, threadId: root.id, requestId: "layout-1" });
+  const set = f.hive.messageQueries.getMessageById(asked.id);
+  assert.deepEqual(set.questionSet!.questions, [
+    { question: layout.question, header: "Layout", multiSelect: false, attachments: [meta(shot)], options: [
+      { label: "Cards", description: "A grid of cards", attachments: [meta(cards)] },
+      { label: "List", description: "One row per setting", attachments: [meta(list), meta(shot)] }] },
+    { ...database, multiSelect: false }], "metadata in place of ids; a question without files has none");
+  // The brain's uploads go with the set's message; the worker's screenshot stays on its own.
+  assert.deepEqual(set.attachments!.map(file => file.id).sort(), [cards.id, list.id].sort());
+  assert.deepEqual(f.hive.messageQueries.getMessageById(posted.id).attachments!.map(file => file.id), [shot.id]);
+  // Whoever reads the conversation reads the files, as for any message: the worker downloads the brain's upload.
+  assert.equal(f.hive.files.getAttachment(f.worker.agent, cards.id).channelId, f.room.id);
+  const outsider = f.hive.identity.join({ role: "worker", seniority: "junior" }).agent;
+  assert.throws(() => f.hive.files.getAttachment(outsider, cards.id), { status: 403 });
+  // The set's files are part of the retry: the same call answers with the set, other files are another set.
+  assert.equal(f.hive.questions.ask(f.brain.agent, { questions: [layout, database], channel: f.room.id, threadId: root.id,
+    requestId: "layout-1" }).duplicate, true);
+  assert.throws(() => f.hive.questions.ask(f.brain.agent, { questions: [{ ...layout, attachmentIds: [] }, database], channel: f.room.id,
+    threadId: root.id, requestId: "layout-1" }), { status: 409 });
+
+  // Ten files per question and per option; the same file may show in several places and is bound once.
+  const ten: AttachmentMeta[] = [];
+  for (let index = 0; index < QUESTION_LIMITS.files; index++) ten.push(await upload(f, f.brain.agent, `shot-${index}.png`));
+  const ids = ten.map(file => file.id);
+  const full = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions: [{ ...database, attachmentIds: ids,
+    options: [{ ...database.options[0]!, attachmentIds: ids }, { ...database.options[1]!, attachmentIds: [...ids].reverse() }] }] });
+  const fullSet = f.hive.messageQueries.getMessageById(full.id);
+  assert.deepEqual(fullSet.questionSet!.questions[0]!.attachments, ten.map(meta));
+  assert.deepEqual(fullSet.questionSet!.questions[0]!.options[1]!.attachments, [...ten].reverse().map(meta));
+  assert.equal(fullSet.attachments!.length, QUESTION_LIMITS.files);
+});
+
+test("a set's files are refused, and nothing written, unless they exist and the asking agent may show them there", async t => {
+  const f = fixture(t), tables = ["messages", "question_sets", "attachments"];
+  const theirs = await upload(f, f.worker.agent, "theirs.png");
+  const general = await upload(f, f.brain.agent, "general.png");
+  f.hive.messages.postMessage(f.brain.agent, { channel: "general", body: "", attachmentIds: [general.id] });
+  const other = f.hive.projects.createProject(f.human, { name: "Other", slug: "other", worktree: null });
+  const stranger = f.hive.identity.join({ role: "brain", project: other.slug }).agent;
+  const foreign = await upload(f, stranger, "foreign.png");
+  f.hive.messages.postMessage(stranger, { channel: "general", body: "", attachmentIds: [foreign.id] });
+  const strangers = await upload(f, stranger, "unsent.png");
+  const mine = await upload(f, f.brain.agent, "mine.png");
+  const before = countTables(f.hive, tables);
+  const option = (attachmentIds: string[]) => ({ questions: [{ ...database, options: [{ ...database.options[0]!, attachmentIds }, database.options[1]!] }],
+    channel: f.room.id });
+  const many = Array.from({ length: QUESTION_LIMITS.files + 1 }, () => crypto.randomUUID());
+  const refusals: Array<[string, unknown, number, RegExp]> = [
+    ["an unknown file", option([crypto.randomUUID()]), 404, /^File [0-9a-f-]{36} not found$/],
+    ["another agent's upload", option([theirs.id]), 403, /is not yours to show/],
+    ["another project's upload", option([strangers.id]), 403, /is not yours to show/],
+    ["a file posted in another channel", option([general.id]), 403, /is not in this conversation: attach it here first/],
+    ["a file of another project", option([foreign.id]), 403, /is not in this conversation/],
+    ["eleven files on an option", option(many), 400, /^Invalid request field: questions\.0\.options\.0\.attachmentIds/],
+    ["eleven files on a question", { questions: [{ ...database, attachmentIds: many }], channel: f.room.id }, 400, /^Invalid request field: questions\.0\.attachmentIds/],
+    ["a file listed twice", option([mine.id, mine.id]), 400, /^Invalid request field: /],
+    ["a name for an id", option(["mine.png"]), 400, /^Invalid request field: /],
+    // One file that may not show refuses the whole set, the agent's own uploads included.
+    ["a good file beside a bad one", option([mine.id, theirs.id]), 403, /is not yours to show/],
+  ];
+  for (const [name, input, status, message] of refusals) assert.throws(() => f.hive.questions.ask(f.brain.agent, input), { status, message }, name);
+  assert.deepEqual(countTables(f.hive, tables), before);
+  assert.equal(findRow(f.hive, "attachments", { id: mine.id }, "message_id")!.message_id, null, "an upload refused with its set stays unsent");
+});
+
+test("Human answers with files: the reply takes them, the answered card shows them, and the asking agent's wait carries them", async t => {
+  const f = fixture(t), events: Message[] = [];
+  f.hive.bus.on("question", ({ message }) => events.push(message));
+  const asked = f.hive.questions.ask(f.brain.agent, ask());
+  const files: AttachmentMeta[] = [];
+  for (let index = 0; index < QUESTION_LIMITS.files; index++) files.push(await upload(f, f.human, `answer-${index}.txt`, "text/plain"));
+  const answers = [{ selected: ["SQLite"] }, { selected: [], other: "See the attached notes" }];
+  const tables = ["messages", "attachments"], before = countTables(f.hive, tables);
+  const workers = await upload(f, f.worker.agent, "workers.png");
+  for (const [name, attachmentIds, status, message] of [
+    ["eleven files", [...files.map(file => file.id), crypto.randomUUID()], 400, /^Invalid request field: attachmentIds/],
+    ["an unknown file", [crypto.randomUUID()], 404, /^Attachment not found$/],
+    ["an agent's upload", [workers.id], 403, /^Attachment is not yours$/],
+  ] as const) assert.throws(() => f.hive.questions.answer(f.human, asked.id, { answers, attachmentIds: [...attachmentIds] }), { status, message }, name);
+  assert.deepEqual(countTables(f.hive, tables), { ...before, attachments: before.attachments! + 1 });
+
+  const done = f.hive.questions.answer(f.human, asked.id, { answers, attachmentIds: files.map(file => file.id) });
+  assert.deepEqual(done.answer.attachments!.map(file => file.id).sort(), files.map(file => file.id).sort());
+  assert.deepEqual(done.message.questionSet!.answerAttachments, files.map(meta), "the answered card shows them in Human's order");
+  assert.deepEqual(events.map(message => message.questionSet!.answerAttachments?.length), [QUESTION_LIMITS.files]);
+  assert.match(done.answer.body, /^Human answered question set #\d+\n/, "the files add nothing to the readable body");
+
+  // The answer's files reach the asking agent with the answer: every one, with what fetch_file needs.
+  const mail = await f.wait(f.brain.agent.id);
+  const item = mail.mail![0]!;
+  assert.equal(item.messageId, done.answer.id);
+  assert.equal(item.attachmentCount, QUESTION_LIMITS.files);
+  assert.deepEqual(item.attachments!.map(file => file.id).sort(), files.map(file => file.id).sort());
+  const brain = f.hive.identity.getAgent(f.brain.agent.id);
+  assert.equal(f.hive.files.openAttachment(brain, files[0]!.id).meta.name, "answer-0.txt");
+  assert.throws(() => f.hive.files.getAttachment(f.worker.agent, files[0]!.id), { status: 403 }, "only readers of the DM");
+  // A file is sent once: an upload already in an answer is not another answer's.
+  const second = f.hive.questions.ask(f.brain.agent, ask({ requestId: "second" }));
+  assert.throws(() => f.hive.questions.answer(f.human, second.id, { answers, attachmentIds: [files[0]!.id] }),
+    { status: 409, message: "Attachment already sent" });
 });
 
 test("Human's reply quotes every header, label and written answer, so no agent text passes for another choice or line", t => {

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { authorizationRequestSchema, type AuthorizationOutcome, type AuthorizationRequest } from "./authorization.ts";
 import { referenceSchema } from "./api-contract.ts";
 import { requestIdSchema } from "./mutation.ts";
-import type { Message } from "./types.ts";
+import { FILES_PER_MESSAGE, type AttachmentMeta, type Message } from "./types.ts";
 
 /**
  * Multiple-choice questions from an agent to Human (docs/questions.md). One call posts a question set: 1 to 4
@@ -10,8 +10,12 @@ import type { Message } from "./types.ts";
  */
 export const QUESTION_LIMITS = { questions: 4, minOptions: 2, options: 4, header: 12, question: 500, label: 80,
   description: 240, other: 2000,
+  /** Files on one question, on one option, and in Human's answer. */
+  files: 10,
   /** Unanswered question sets one agent may have at a time. */
   openPerAsker: 20 } as const;
+/** The most files one message delivers to an agent: a send's, or the files of Human's answer to a question set. */
+export const MESSAGE_FILES_MAX = Math.max(FILES_PER_MESSAGE, QUESTION_LIMITS.files);
 /** The card always offers free text under this label, so no option may take it. */
 export const OTHER_LABEL = "Other";
 
@@ -28,9 +32,17 @@ const distinct = (values: string[]) => values.every((value, index) => !values.sl
 const oneLine = (max: number) => z.string().trim().min(1).max(max)
   .refine(value => !HIDDEN.test(value), "Use one line of visible text: no line breaks, tabs or invisible characters");
 
+/**
+ * Files shown with a question, an option or Human's answer (docs/questions.md#files): attachment ids, each once. The
+ * server checks that each exists and that whoever passes it may show it there.
+ */
+const fileIdsSchema = z.array(z.string().uuid()).max(QUESTION_LIMITS.files)
+  .refine(ids => new Set(ids).size === ids.length, "List each file once");
+
 const optionSchema = z.object({
   label: oneLine(QUESTION_LIMITS.label),
   description: z.string().trim().min(1).max(QUESTION_LIMITS.description),
+  attachmentIds: fileIdsSchema.optional(),
 }).strict();
 
 export const questionSchema = z.object({
@@ -40,6 +52,7 @@ export const questionSchema = z.object({
     .refine(options => distinct(options.map(option => option.label)), "Option labels must differ")
     .refine(options => !options.some(option => same(option.label, OTHER_LABEL)), `Do not add an "${OTHER_LABEL}" option: Human always has one`),
   multiSelect: z.boolean().optional(),
+  attachmentIds: fileIdsSchema.optional(),
 }).strict();
 
 export const questionsSchema = z.array(questionSchema).min(1).max(QUESTION_LIMITS.questions)
@@ -67,11 +80,17 @@ export const questionChoiceSchema = z.object({
 /** What Human sends to answer (`POST /api/ui/questions/:id/answer`): one choice per question, in order. */
 export const answerQuestionsSchema = z.object({
   answers: z.array(questionChoiceSchema).min(1).max(QUESTION_LIMITS.questions),
+  /** Human's own uploads, which the answer's message takes, as a composer send does. */
+  attachmentIds: fileIdsSchema.optional(),
 }).strict();
 
 export type QuestionOption = z.infer<typeof optionSchema>;
-/** A stored question; `multiSelect` is always present. */
-export type Question = { question: string; header: string; options: QuestionOption[]; multiSelect: boolean };
+/** A stored question; `multiSelect` is always present, `attachmentIds` (here and on options) only when files were given. */
+export type Question = { question: string; header: string; options: QuestionOption[]; multiSelect: boolean; attachmentIds?: string[] };
+/** An option as a view carries it: its files' metadata in place of their ids. */
+export type QuestionOptionView = Omit<QuestionOption, "attachmentIds"> & { attachments?: AttachmentMeta[] };
+/** A question as a view carries it (`Message.questionSet`): its files and its options' files as metadata. */
+export type QuestionView = Omit<Question, "options" | "attachmentIds"> & { options: QuestionOptionView[]; attachments?: AttachmentMeta[] };
 export type AskHumanInput = z.infer<typeof askHumanSchema>;
 export type QuestionChoice = { selected: string[]; other?: string };
 export type AnswerQuestionsInput = z.infer<typeof answerQuestionsSchema>;
@@ -86,12 +105,14 @@ export type QuestionStatus = "open" | "answered" | "closed";
 export type QuestionSetView = {
   askerId: string;
   status: QuestionStatus;
-  questions: Question[];
+  questions: QuestionView[];
   /** One choice per question, in order; present once answered. */
   answers?: QuestionChoice[];
   answeredAt?: number;
   /** The Human reply that carries the answer, in the same thread. */
   answerMessageId?: string;
+  /** The files Human attached to the answer: the attachments of its reply. */
+  answerAttachments?: AttachmentMeta[];
   /** Present when the set asks Human to authorize one action (docs/authorization-rules.md). */
   authorization?: AuthorizationRequest;
 };
@@ -115,6 +136,12 @@ export type AskHumanResult = {
   ok: true; id: string; seq: number; channelId: string; rootId: string; requestId: string; status: QuestionStatus;
   duplicate?: true;
 };
+
+/** Every file a set's questions and options name, each once, in the order the card shows them. */
+export function questionFileIds(questions: readonly Question[]): string[] {
+  return [...new Set(questions.flatMap(question => [...question.attachmentIds ?? [],
+    ...question.options.flatMap(option => option.attachmentIds ?? [])]))];
+}
 
 /**
  * Agent text and Human's own words in a line of Human's reply: a JSON string, so that no label, header or written

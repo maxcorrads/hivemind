@@ -1,8 +1,9 @@
-import { useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { AUTHORIZATION_ACTION_LABELS, authorizationOutcome, type AuthorizationOutcome } from "../src/shared/authorization.ts";
-import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
-import type { Message } from "../src/shared/types.ts";
+import { OTHER_LABEL, QUESTION_LIMITS, type QuestionAnswerView, type QuestionChoice, type QuestionSetView, type QuestionView } from "../src/shared/questions.ts";
+import type { AttachmentMeta, Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
+import { AttachmentStrip, FileSet, PendingFiles } from "./AttachmentStrip.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
 
 /** What Human has picked for one question so far: option labels, and whether the free-text answer is on. */
@@ -47,6 +48,12 @@ function chip(set: QuestionSetView): { tone: string; label: string } {
   return set.status === "answered" && set.answers?.[0] ? DECISION[authorizationOutcome(set.answers[0])] : STATE[set.status];
 }
 
+/** Every file a set shows, in the card's order: each question's, then its options', then Human's answer's. */
+export function questionSetFiles(set: QuestionSetView): AttachmentMeta[] {
+  return [...set.questions.flatMap(question => [...question.attachments ?? [], ...question.options.flatMap(option => option.attachments ?? [])]),
+    ...set.answerAttachments ?? []];
+}
+
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
 function refusedState(failure: unknown): QuestionSetView | undefined {
   if (!(failure instanceof ApiError) || failure.status !== 409) return undefined;
@@ -61,10 +68,12 @@ function refusedState(failure: unknown): QuestionSetView | undefined {
  * submits. Submit sends every answer at once; from then on the card shows the choices, read-only. A set answered or
  * closed meanwhile shows the server's state with its reason.
  */
-export function QuestionCard({ m, submit = api.answerQuestions }: {
+export function QuestionCard({ m, submit = api.answerQuestions, upload = api.upload }: {
   m: Message;
-  /** Sends the answers; the default posts them to the hive. */
-  submit?: (id: string, answers: QuestionChoice[]) => Promise<{ message: Message }>;
+  /** Sends the answers, with the ids of Human's files; the default posts them to the hive. */
+  submit?: (id: string, answers: QuestionChoice[], attachmentIds?: string[]) => Promise<{ message: Message }>;
+  /** Uploads one of Human's files for the answer; the default is the composer's upload. */
+  upload?: (file: File) => Promise<{ id: string }>;
 }) {
   // The answer this card just sent, or the state a refusal carried, until the stream delivers the updated message.
   const [sent, setSent] = useState<QuestionSetView | null>(null);
@@ -72,6 +81,9 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
   const [drafts, setDrafts] = useState<QuestionDraft[]>(() => set.questions.map(() => EMPTY));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Human's files for the answer. A file uploaded once keeps its id, so a retried answer does not upload it again.
+  const [files, setFiles] = useState<File[]>([]);
+  const uploaded = useRef(new Map<File, string>());
   const open = set.status === "open";
   const shown = open ? drafts : set.questions.map((_, index) => storedDraft(set.answers?.[index]));
   const ready = shown.every(draftReady);
@@ -81,7 +93,14 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
     event.preventDefault();
     if (!open || !ready || busy) return;
     setBusy(true); setError(null);
-    submit(m.id, drafts.map(draftChoice))
+    (async () => {
+      const ids: string[] = [];
+      for (const file of files) {
+        if (!uploaded.current.has(file)) uploaded.current.set(file, (await upload(file)).id);
+        ids.push(uploaded.current.get(file)!);
+      }
+      return submit(m.id, drafts.map(draftChoice), ids.length ? ids : undefined);
+    })()
       .then(result => { if (result.message.questionSet) setSent(result.message.questionSet); },
         failure => {
           const current = refusedState(failure);
@@ -94,6 +113,7 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
   const name = authorization ? "Authorization request" : count === 1 ? "Question" : "Questions";
   return (
     <section className={`stream-card question-card ${set.status}`} aria-label={`${name} from ${m.authorName}`}>
+      <FileSet files={questionSetFiles(set)}>
       <form onSubmit={send}>
         <div className="card-body">
           <div className="card-top">
@@ -107,6 +127,12 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
             <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!} authorization={authorization}
               disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
           ))}
+          {(set.answerAttachments?.length ?? 0) > 0 && (
+            <div className="question-files">
+              <small>Your files</small>
+              <AttachmentStrip files={set.answerAttachments} label="Files in your answer" />
+            </div>
+          )}
           {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
           {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
@@ -115,17 +141,19 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
           <div className="card-actions">
             <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
               {busy ? "Sending…" : authorization ? "Submit decision" : count === 1 ? "Submit answer" : "Submit answers"}</button>
+            <PendingFiles files={files} onChange={setFiles} max={QUESTION_LIMITS.files} disabled={busy} />
             {!ready && <small>{authorization ? "Approve, deny, or write an answer." : count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
           </div>
         )}
       </form>
+      </FileSet>
     </section>
   );
 }
 
 function QuestionField({ id, question, draft, authorization, disabled, readOnly, onChange }: {
   id: string;
-  question: Question;
+  question: QuestionView;
   draft: QuestionDraft;
   /** An authorization request: the action's label, then the agent's words, isolated from it. */
   authorization?: QuestionSetView["authorization"];
@@ -140,6 +168,8 @@ function QuestionField({ id, question, draft, authorization, disabled, readOnly,
     : { ...current, selected: [label], other: false });
   const other = (on: boolean) => onChange(current => question.multiSelect ? { ...current, other: on } : { ...current, selected: [], other: on });
   const row = (chosen: boolean, extra = "") => `question-option${extra}${chosen ? " chosen" : ""}`;
+  // Unique on the page, where the same set may show twice (in its channel and in its open thread).
+  const uid = useId();
   return (
     <fieldset className="question" disabled={disabled}>
       <legend>
@@ -147,12 +177,19 @@ function QuestionField({ id, question, draft, authorization, disabled, readOnly,
         {authorization ? <>{AUTHORIZATION_ACTION_LABELS[authorization.action]}: <bdi>{authorization.request}</bdi></> : question.question}
         {!readOnly && <small>{question.multiSelect ? "Choose any" : "Choose one"}</small>}
       </legend>
-      {question.options.map(option => {
+      <AttachmentStrip files={question.attachments} label={`Files for ${question.header}`} />
+      {question.options.map((option, index) => {
         const chosen = draft.selected.includes(option.label);
+        // An option with files names its control by its label and description alone, not by the file buttons in it.
+        const named = option.attachments?.length ? `${uid}-${index}` : undefined;
         return (
           <label key={option.label} className={row(chosen)}>
-            <input type={type} name={id} checked={chosen} onChange={event => pick(option.label, event.target.checked)} />
-            <span><strong>{option.label}</strong><small>{option.description}</small></span>
+            <input type={type} name={id} checked={chosen} onChange={event => pick(option.label, event.target.checked)}
+              {...named ? { "aria-labelledby": `${named}-label`, "aria-describedby": `${named}-description` } : {}} />
+            <span>
+              <strong id={named && `${named}-label`}>{option.label}</strong><small id={named && `${named}-description`}>{option.description}</small>
+              <AttachmentStrip files={option.attachments} label={`Files for ${option.label}`} />
+            </span>
           </label>
         );
       })}
@@ -183,7 +220,11 @@ function QuestionField({ id, question, draft, authorization, disabled, readOnly,
  * Human's answer in the thread: each question's header with the chosen labels and any written answer. The answer to
  * an authorization request leads with the decision and the action.
  */
-export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
+export function QuestionAnswerCard({ answer, files }: {
+  answer: QuestionAnswerView;
+  /** Human's files: the attachments of the answer's message. */
+  files?: readonly AttachmentMeta[];
+}) {
   const decision = answer.authorization ? DECISION[answer.authorization.decision] : { tone: "ok", label: "Answer" };
   return (
     <section className="stream-card question-answer" aria-label={answer.authorization ? "Decision on an authorization request" : "Answer to a question set"}>
@@ -205,6 +246,7 @@ export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
             </div>
           ))}
         </dl>
+        <AttachmentStrip files={files} label="Files in the answer" />
       </div>
     </section>
   );

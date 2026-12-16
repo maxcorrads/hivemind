@@ -371,13 +371,16 @@ test("send uploads an attached file of any type before posting", async (t) => {
     const file = path.join(work, name);
     const attachment = "22222222-2222-4222-8222-222222222222";
     writeFileSync(file, `attached ${name}`);
-    const { calls, sentHeaders } = harness(t, { file: { id: attachment } }, sent);
+    const { calls, sentHeaders, out } = harness(t, { file: { id: attachment } },
+      { ...sent, attachments: [{ id: attachment, name, mime, bytes: 20 }] });
     await runCli(["send", "--channel", "general", "--file", file]);
     assert.deepEqual(calls.map(call => call.path), ["/api/agent/files", "/api/agent/channels/general/messages"]);
     assert.equal(sentHeaders[0]!.get("x-file-name"), name);
     assert.equal(sentHeaders[0]!.get("x-file-mime"), mime);
     assert.deepEqual((calls[1]!.body as { attachmentIds: string[]; body: string }).attachmentIds, [attachment]);
     assert.equal((calls[1]!.body as { body: string }).body, "");
+    // The file's id, for `ask --input` to show it on a question set (docs/questions.md#files).
+    assert.deepEqual(out, [`sent m1 seq 7 file ${attachment}`]);
     t.mock.restoreAll();
   }
 });

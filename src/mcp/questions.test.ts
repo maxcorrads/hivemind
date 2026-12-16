@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ import { Hive } from "../server/hive.ts";
 import { startServer } from "../server/serve.ts";
 import { countTables, markInboxRead } from "../server/test-fixtures.ts";
 import type { AskHumanResult, OpenQuestionsPage } from "../shared/questions.ts";
-import type { Message, WaitResult } from "../shared/types.ts";
+import type { AttachmentMeta, Message, WaitResult } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
 const database = { question: "Which database should the service use?", header: "Database", options: [
@@ -149,6 +149,82 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
     await call(helper, "ack_delivery", { deliveryId: decision.delivery!.id });
   } finally {
     for (const client of clients) await client.close();
+    server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("real MCP: an agent shows files it attached on a question set, and Human's files in the answer reach it for fetch_file", { timeout: 30_000 }, async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-question-files-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const server = startServer({ port: 0, hive }); const base = `http://127.0.0.1:${await server.ready}`;
+  const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
+  const room = hive.channels.createChannel(brain.agent, { name: "work", type: "private", memberNames: [worker.agent.name] });
+  const task = hive.messages.postMessage(brain.agent, { channel: room.id, body: "Redesign the settings page" });
+  markInboxRead(hive);
+  const client = new Client({ name: "question-files-fixture", version: "1" });
+  const call = async <T = any>(name: string, input: Record<string, unknown> = {}): Promise<T> => {
+    const result = await client.callTool({ name, arguments: input });
+    const text = (result.content as { type: string; text: string }[]).find(c => c.type === "text")!.text;
+    assert.equal(result.isError === true, false, text);
+    return JSON.parse(text) as T;
+  };
+  const refused = async (name: string, input: Record<string, unknown>) => {
+    const result = await client.callTool({ name, arguments: input });
+    assert.equal(result.isError, true);
+    return (result.content as { type: string; text: string }[]).find(c => c.type === "text")!.text;
+  };
+  const cookie = async () => {
+    const bootstrap = await fetch(`${base}/api/ui/session`, { method: "POST", headers: { origin: base, "content-type": "application/json" } });
+    await bootstrap.body?.cancel();
+    return bootstrap.headers.get("set-cookie")!.split(";")[0]!;
+  };
+  try {
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
+      env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_TOKEN: brain.token, HIVEMIND_ROLE: "brain",
+        HIVEMIND_HOME: path.join(dir, "identities"), HIVEMIND_URL: base }), stderr: "pipe" }));
+    // attach posts each file in the task thread and returns its id, which ask_human takes.
+    const mockups: AttachmentMeta[] = [];
+    for (const name of ["cards.png", "list.png"]) {
+      writeFileSync(path.join(dir, name), `pixels of ${name}`);
+      const sent = await call<{ attachments: AttachmentMeta[] }>("attach", { path: path.join(dir, name), channel: "work", threadId: task.id });
+      assert.deepEqual(sent.attachments.map(file => [file.name, file.mime]), [[name, "image/png"]]);
+      mockups.push(sent.attachments[0]!);
+    }
+    const layout = { question: "Which layout should settings use?", header: "Layout", options: [
+      { label: "Cards", description: "A grid of cards", attachmentIds: [mockups[0]!.id] },
+      { label: "List", description: "One row per setting", attachmentIds: [mockups[1]!.id] }] };
+    // The MCP process checks the bounds; the server checks that each file may show there.
+    assert.match(await refused("ask_human", { questions: [{ ...layout, attachmentIds: Array.from({ length: 11 }, () => crypto.randomUUID()) }],
+      channel: "work", threadId: task.id }), /Input validation error/);
+    assert.match(await refused("ask_human", { questions: [layout], channel: "general" }), /is not in this conversation: attach it here first/);
+    const asked = await call<AskHumanResult>("ask_human", { questions: [layout], channel: "work", threadId: task.id });
+
+    // Human's card has each option's files; Human uploads a file and answers with it.
+    const session = await cookie();
+    const listed = await (await fetch(`${base}/api/ui/questions`, { headers: { cookie: session, origin: base } })).json() as OpenQuestionsPage;
+    assert.deepEqual(listed.items[0]!.message.questionSet!.questions[0]!.options.map(option => option.attachments?.map(file => file.name)),
+      [["cards.png"], ["list.png"]]);
+    const uploaded = await fetch(`${base}/api/ui/files`, { method: "POST", body: "Use the list, with these spacing notes",
+      headers: { cookie: session, origin: base, "x-file-name": "notes.txt", "x-file-mime": "text/plain" } });
+    const note = (await uploaded.json() as { file: AttachmentMeta }).file;
+    const answered = await fetch(`${base}/api/ui/questions/${asked.id}/answer`, { method: "POST",
+      headers: { cookie: session, origin: base, "content-type": "application/json" },
+      body: JSON.stringify({ answers: [{ selected: ["List"] }], attachmentIds: [note.id] }) });
+    const done = await answered.json() as { message: Message; answer: Message };
+    assert.equal(answered.status, 200);
+    assert.deepEqual(done.message.questionSet!.answerAttachments, [note]);
+
+    // The answer arrives through wait with Human's file, and fetch_file downloads it by id.
+    const mail = await call<WaitResult>("wait");
+    const item = mail.mail!.find(entry => entry.questionAnswer)!;
+    assert.deepEqual([item.messageId, item.questionAnswer!.answers[0]!.selected, item.attachments], [done.answer.id, ["List"], [note]]);
+    const fetched = await call<{ path: string; mime: string; bytes: number }>("fetch_file", { id: note.id });
+    assert.deepEqual([fetched.mime, readFileSync(fetched.path, "utf8")], ["text/plain", "Use the list, with these spacing notes"]);
+    await call("ack_delivery", { deliveryId: mail.delivery!.id });
+  } finally {
+    await client.close();
     server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });
   }
 });

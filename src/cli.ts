@@ -346,7 +346,9 @@ export async function runCli(argv: string[]): Promise<void> {
     console.error(`Send requestId: ${requestId}`);
     const result = await sendOperation({ channel, body, threadId: thread, eventType, recipients,
       ...(file && attached ? { file: { path: attached, name: basename(file), mime: guessMime(file) } } : {}) }, token, requestId);
-    console.log(`sent ${result.id} seq ${result.seq}`);
+    // A file's id is what `ask --input` takes to show it on a question or an option (docs/questions.md#files).
+    const files = result.attachments ?? [];
+    console.log([`sent ${result.id} seq ${result.seq}`, ...files.map(file => `file ${file.id}`)].join(" "));
     return;
   }
 

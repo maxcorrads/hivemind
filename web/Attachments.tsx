@@ -1,5 +1,5 @@
-import { Download, ExternalLink, FileDown, FileText, Paperclip, X } from "lucide-react";
-import { useEffect, useState, type SyntheticEvent } from "react";
+import { ChevronLeft, ChevronRight, Download, ExternalLink, FileDown, FileText, Paperclip, X } from "lucide-react";
+import { useEffect, useRef, useState, type SyntheticEvent } from "react";
 import { createPortal } from "react-dom";
 import { isInlineAudioMime, isInlineImageMime, isInlineMime, isInlineVideoMime } from "../src/shared/mime.ts";
 import type { AttachmentMeta } from "../src/shared/types.ts";
@@ -15,9 +15,9 @@ export function fileSize(bytes: number): string {
 
 const stop = (event: SyntheticEvent) => event.stopPropagation();
 
-type Kind = "image" | "video" | "audio" | "text" | "document" | "file";
+export type Kind = "image" | "video" | "audio" | "text" | "document" | "file";
 
-function kindOf(mime: string): Kind {
+export function kindOf(mime: string): Kind {
   if (isInlineImageMime(mime)) return "image";
   if (isInlineVideoMime(mime)) return "video";
   if (isInlineAudioMime(mime)) return "audio";
@@ -88,20 +88,36 @@ function Attachment({ a, onView }: { a: AttachmentMeta; onView: () => void }) {
       </figure>
     );
   }
-  if (kind === "text" || kind === "document") {
+  if (kind === "text") {
     return (
       <span className="att-chip">
-        {kind === "text" ? <FileText size={14} aria-hidden="true" /> : <Paperclip size={14} aria-hidden="true" />}
-        {kind === "text"
-          ? <button type="button" className="att-open" onClick={onView}>{a.name}</button>
-          : <a className="att-open" href={url} target="_blank" rel="noreferrer">{a.name}</a>}
+        <FileText size={14} aria-hidden="true" />
+        <button type="button" className="att-open" onClick={onView}>{a.name}</button>
+        <small>{fileSize(a.bytes)}</small>
+        <DownloadLink a={a} />
+      </span>
+    );
+  }
+  return <FileChip a={a} />;
+}
+
+/**
+ * A file the viewer does not show, as a chip with its name, size and Download: a PDF opens in its own window, and
+ * any other type is saved, never shown inline (docs/remote-hosts.md).
+ */
+export function FileChip({ a }: { a: AttachmentMeta }) {
+  const url = api.fileUrl(a.id);
+  if (kindOf(a.mime) === "document") {
+    return (
+      <span className="att-chip">
+        <Paperclip size={14} aria-hidden="true" />
+        <a className="att-open" href={url} target="_blank" rel="noreferrer">{a.name}</a>
         <small>{fileSize(a.bytes)}</small>
         <DownloadLink a={a} />
       </span>
     );
   }
   return (
-    // No preview: the server sends it as a download, never inline (docs/remote-hosts.md).
     <a className="att-chip att-download" href={url} download={a.name}>
       <FileDown size={14} aria-hidden="true" />
       {a.name}
@@ -111,13 +127,48 @@ function Attachment({ a, onView }: { a: AttachmentMeta; onView: () => void }) {
   );
 }
 
-function AttachmentViewer({ a, onClose }: { a: AttachmentMeta; onClose: () => void }) {
+/** Where the viewer stands in a set of files it steps through: the files of a question set (AttachmentStrip.tsx). */
+export type ViewerSteps = { index: number; count: number; onStep: (by: 1 | -1) => void };
+
+/**
+ * One file, large, with Download and Open. With `steps`, arrows (and the Left and Right keys, outside a player) move
+ * to the previous or next file of the set, round from the last to the first.
+ */
+export function AttachmentViewer({ a, onClose, steps }: { a: AttachmentMeta; onClose: () => void; steps?: ViewerSteps }) {
   const url = api.fileUrl(a.id);
   const kind = kindOf(a.mime);
+  const box = useRef<HTMLElement>(null);
+  const step = useRef(steps?.onStep);
+  step.current = steps?.onStep;
+  const many = (steps?.count ?? 0) > 1;
+  useEffect(() => {
+    if (!many) return;
+    const key = (event: globalThis.KeyboardEvent) => {
+      if (event.defaultPrevented || (event.key !== "ArrowLeft" && event.key !== "ArrowRight")) return;
+      // A player or a field keeps its own arrows; only the viewer on top of every other dialog steps.
+      const target = event.target as { closest?: (selectors: string) => unknown } | null;
+      if (target?.closest?.("video, audio, input, textarea, select")) return;
+      if (!box.current || !Array.from(document.querySelectorAll("[data-modal-root]")).at(-1)?.contains(box.current)) return;
+      event.preventDefault();
+      step.current?.(event.key === "ArrowLeft" ? -1 : 1);
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [many]);
   return (
     <Modal onClose={onClose}>
-      <section className="att-viewer" role="dialog" aria-modal="true" aria-label={a.name}>
+      <section ref={box} className="att-viewer" role="dialog" aria-modal="true" aria-label={a.name}>
         <header className="att-viewer-head">
+          {many && steps && (
+            <span className="att-viewer-steps">
+              <button type="button" className="icon-btn" aria-label="Previous file" title="Previous file" onClick={() => steps.onStep(-1)}>
+                <ChevronLeft size={16} aria-hidden="true" /></button>
+              <small aria-hidden="true">{`${steps.index + 1} / ${steps.count}`}</small>
+              <button type="button" className="icon-btn" aria-label="Next file" title="Next file" onClick={() => steps.onStep(1)}>
+                <ChevronRight size={16} aria-hidden="true" /></button>
+              <span className="sr-only" aria-live="polite">{`${a.name}, file ${steps.index + 1} of ${steps.count}`}</span>
+            </span>
+          )}
           <strong>{a.name}</strong>
           <small>{fileSize(a.bytes)}</small>
           <span className="att-viewer-actions">
@@ -126,7 +177,7 @@ function AttachmentViewer({ a, onClose }: { a: AttachmentMeta; onClose: () => vo
             <button type="button" className="icon-btn" aria-label="Close viewer" onClick={onClose}><X size={16} /></button>
           </span>
         </header>
-        <div className="att-viewer-body">
+        <div className="att-viewer-body" key={a.id}>
           {kind === "image" && <img src={url} alt={a.name} />}
           {kind === "video" && <video src={url} controls playsInline aria-label={a.name} />}
           {kind === "audio" && <audio src={url} controls aria-label={a.name} />}
