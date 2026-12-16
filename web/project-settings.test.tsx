@@ -134,7 +134,7 @@ test("the sheet is headed with the project's name, and What agents may do sums u
     { action: "deploy_non_production", decision: "allow" }, { action: "custom", decision: "ask", text: "Touch the production database" },
     { action: "push_branch", decision: "allow" }] });
   const spec = { label: "Codex senior", description: "Backend work.", software: "codex", model: "", effort: "", extraFlags: "",
-    environment: {}, secretNames: [], seniority: "senior" as const, focus: "backend", maxConcurrent: 2, enabled: true };
+    seniority: "senior" as const, focus: "backend", maxConcurrent: 2, enabled: true };
   f.hive.workerTemplates.create(human, project.id, { slug: "codex-senior", spec: { ...spec, permissionProfile: "development" } });
   f.hive.workerTemplates.create(human, project.id, { slug: "codex-free", spec: { ...spec, label: "Codex free", permissionProfile: "unmanaged" } });
   f.hive.workerTemplates.create(human, project.id, { slug: "codex-read", spec: { ...spec, label: "Codex read", permissionProfile: "read-only" } });

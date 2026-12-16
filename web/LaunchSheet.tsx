@@ -553,7 +553,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         workspacePath: path, account: kept ? null : pinnedAccount(seatSoftware, pin), permissionProfile: profile,
         environmentFor: (seatKey) => seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey),
       });
-      return { ...seat, agent, hive, host: onHost, profile, profileKnown: known !== null, worker, text: seat.ok ? seat.text : "", plan, above };
+      // A recorded profile is its template launch's: the card offers no pick of its own, as for a task-bound worker.
+      return { ...seat, agent, hive, host: onHost, profile, profileKnown: known !== null, worker, recorded: recordedProfile !== null,
+        text: seat.ok ? seat.text : "", plan, above };
     });
   }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, hosts, hostId, hostPick, hostsKnown, terminals, agents, accounts, accountPins, profiles, permissionsView, recordedLaunches, useCurrent]);
 
@@ -1510,7 +1512,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         </select>
                       </label>
                     )}
-                    {!kept && block.worker === null && (
+                    {!kept && block.worker === null && !block.recorded && (
                       <label>
                         Permissions
                         <select value={tune?.profile ?? ""}
@@ -1526,7 +1528,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         </select>
                       </label>
                     )}
-                    {!kept && block.worker !== null && block.profileKnown && (
+                    {!kept && (block.worker !== null || block.recorded) && block.profileKnown && (
                       <p className="help-p">
                         Permissions: {PERMISSION_PROFILE_LABELS[block.profile]}, as its worker template's launch decided. Launch agent
                         never changes a task-bound worker's; its brain can relaunch it with others.

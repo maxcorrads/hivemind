@@ -147,22 +147,25 @@ test("once Human took part, a settled task keeps an agent's question For you, bu
   assert.ok(activity.filter((item) => item.message.id !== question.id).every((item) => item.read));
 });
 
-test("a rejected task settles; revised, it counts again, and each change moves the read revision", (t) => {
+test("a cancelled task settles; revised, it counts again, and each change moves the read revision", (t) => {
   const f = fixture(t);
   const task = f.assign();
   f.hive.messages.postMessage(f.worker, { channel: f.channel.id, body: "looking" , threadId: task.id });
   const open = f.hive.reads.readSnapshot(f.human);
   assert.equal(open.unread[f.channel.id], 2);
-  f.event(task.id, { type: "reject", reason: "Out of scope" });
-  const rejected = f.hive.reads.readSnapshot(f.human);
-  assert.equal(rejected.unread[f.channel.id], 0, "the rejection (a blocker) settles with its task");
+  // The reject action went in #474: Human cancels the task instead.
+  f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, task.id).revision,
+    action: { type: "cancel", reason: "Out of scope" } });
+  const cancelled = f.hive.reads.readSnapshot(f.human);
+  assert.equal(cancelled.unread[f.channel.id], 0, "the cancellation settles with its task");
   f.event(task.id, { type: "revise", reason: "Narrower scope", worker: f.worker.name,
     contract: { objective: "Report one value", scope: ["fixture only"], nonGoals: [], acceptanceCriteria: ["Reported"], dependencies: [], evidenceSeqs: [] } },
   f.brain);
   const reopened = f.hive.reads.readSnapshot(f.human);
   assert.equal(f.hive.tasks.get(f.human, task.id).state, "sent");
-  assert.equal(reopened.unread[f.channel.id], 4, "the reopened thread's messages count again");
-  assert.ok(rejected.readRevision > open.readRevision && reopened.readRevision > rejected.readRevision);
+  // The root, the worker's reply and the revision: Human's own cancellation is not unread.
+  assert.equal(reopened.unread[f.channel.id], 3, "the reopened thread's messages count again");
+  assert.ok(cancelled.readRevision > open.readRevision && reopened.readRevision > cancelled.readRevision);
   assert.deepEqual(f.hive.reads.settledThreads([task.id]), []);
 });
 
@@ -243,9 +246,14 @@ test("mark unread answers where the divider now starts, passing over settled roo
   f.finish(task.id);
   const root = f.hive.messages.postMessage(f.brain, { channel: f.channel.id, body: "an ordinary root" });
   const taskSeq = readValue(f.hive, "messages", "seq", { id: task.id }) as number;
-  // Read cursors went in #475: the receipts of every message up to the root.
-  f.hive.reads.markMessagesRead(f.human, f.channel.id, (listRows(f.hive, "messages", { where: { channel_id: f.channel.id }, columns: ["seq"] })
-    .map(row => Number(row.seq)).filter(seq => seq <= root.seq)));
+  // Read cursors went in #475: the receipts of every message up to the root, each under its own thread.
+  const byThread = new Map<string | null, number[]>();
+  for (const row of listRows(f.hive, "messages", { where: { channel_id: f.channel.id }, columns: ["seq", "thread_id"] })) {
+    if (Number(row.seq) > root.seq) continue;
+    const threadId = (row.thread_id as string | null) ?? null;
+    byThread.set(threadId, [...byThread.get(threadId) ?? [], Number(row.seq)]);
+  }
+  for (const [threadId, seqs] of byThread) f.hive.reads.markMessagesRead(f.human, f.channel.id, seqs, threadId);
   const post = (path: string, body: unknown) => app.request(`/api/ui/${path}`, { method: "POST",
     headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const unread = await (await post("unread", { channelId: f.channel.id, fromSeq: taskSeq })).json() as { firstUnreadSeq: number | null };

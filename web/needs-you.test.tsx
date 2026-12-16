@@ -291,7 +291,7 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   assert.equal(location.hash, `#/c/${encodeURIComponent(f.task.channelId)}/t/${encodeURIComponent(f.task.id)}`);
 });
 
-test("mounted app: a finished job is listed under Finished, not counted; Close job closes it; it is seen once its thread is shown, by any route", async t => {
+test("mounted app: a finished job is listed under Finished, not counted; it is seen once its thread is shown, by any route", async t => {
   const f = seed();
   const dm = f.hive.channels.openDm(f.human, f.brain.name);
   const request = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Please release 2.0" });
@@ -346,6 +346,12 @@ test("mounted app: a finished job is listed under Finished, not counted; Close j
   const result = ui.button("Write the changelog", card("Release 2.0")!)!;
   assert.equal(result.getAttribute("title"), "Result: Changelog merged", "the link goes to the task's thread, where its result is");
 
+  // Seen elsewhere (another window showed its thread), a finished job leaves the view.
+  const docsFinish = f.hive.needsYou.view(f.human).finished.find(item => item.job.id === docs.id)!.job.finishedRevision;
+  f.hive.jobs.seen(f.human, docs.id, docsFinish);
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card("Refresh the docs"), "the seen job leaves the view");
 
   // Open thread opens the thread of the Human request the job was opened for. Nothing is marked on the way: only once
   // the thread is shown is the finish seen.

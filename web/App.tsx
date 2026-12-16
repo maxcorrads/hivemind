@@ -153,7 +153,7 @@ export function App() {
     threadStream: threadState.threadStream, pane, threadPane, selectedChannelId, threadId });
   const { openUnread: jumpToUnread, target: unreadTarget } = useUnreadJump({ selection, channel: channelPane, thread: threadState, go,
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
-  const openUnread = (channelId: string) => { trackUi("action.channel.jump-to-unread"); return jumpToUnread(channelId); };
+  const openUnread = (channelId: string, forYou = false) => { trackUi("action.channel.jump-to-unread"); return jumpToUnread(channelId, forYou); };
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
   /** The id (never the slug, which a new project may take) of the project whose worker templates are open. */

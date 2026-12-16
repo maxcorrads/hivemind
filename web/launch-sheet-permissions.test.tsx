@@ -67,7 +67,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   const acme = projects.find(project => project.slug === "acme")!;
   if (options.templateWorker) {
     const template = hive.workerTemplates.create(human, acme.id, { slug: "codex-task", spec: { label: "Codex task", description: "A task",
-      software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "",
+      software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "",
       maxConcurrent: 2, enabled: true, permissionProfile: options.templateWorker } });
     hive.identity.join({ role: "worker", claim: hive.identity.reserve(human, template, "Tess").ticket });
   }

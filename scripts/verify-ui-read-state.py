@@ -22,10 +22,10 @@ import path from "node:path";
 import { Hive } from "./src/server/hive.ts";
 import { startServer } from "./src/server/serve.ts";
 const hive = new Hive(path.join(process.env.UI_TEST_HOME, "hive.db"));
-// A fresh hive has no project: the checks run in "chapter", with a second public channel for the navigation
+// A fresh hive has no project: the checks run in "beta", with a second public channel for the navigation
 // check (channels are no longer created over HTTP, #473).
 const human = hive.identity.getAgent("human");
-const project = hive.projects.createProject(human, { name: "chapter", slug: "chapter" });
+const project = hive.projects.createProject(human, { name: "beta", slug: "beta" });
 hive.channels.createChannel(human, { name: "second", type: "public", project: project.slug });
 const service = startServer({ hive, port: 0 });
 console.log(JSON.stringify({ port: await service.ready }));
@@ -125,15 +125,15 @@ async def transitions(pw, browser):
 
 async def project_pagination(pw, browser):
     async with fixture(pw, browser) as (page, base, call, post, reads, go, errors):
-        for i in range(65): await post('@Human CHAPTER %03d' % i)
+        for i in range(65): await post('@Human BETA %03d' % i)
         await call('POST', '/api/ui/projects', {'name': 'Other', 'slug': 'other'})
         brain = await call('POST', '/api/agent/join', {'role': 'brain', 'project': 'other'})
         snap = await call('GET', '/api/ui/snapshot')
         channel = next(c['id'] for c in snap['channels'] if c['project'] == 'other' and c['name'] == 'general')
         for i in range(60): await post('@Human OTHER %03d' % i, channel=channel, token=brain['token'])
-        await page.goto(base + '/#/inbox/chapter')
+        await page.goto(base + '/#/inbox/beta')
         await expect(page.locator('.inbox-item')).to_have_count(30)
-        assert all('CHAPTER' in text for text in await page.locator('.inbox-item .msg-b').all_text_contents())
+        assert all('BETA' in text for text in await page.locator('.inbox-item .msg-b').all_text_contents())
         assert '65' in await page.locator('.sec-badge').all_text_contents()
         await page.get_by_role('button', name='Older mentions', exact=True).click()
         await expect(page.locator('.inbox-item')).to_have_count(60)
@@ -170,7 +170,7 @@ async def forward_thread_history(pw, browser):
 async def delayed_navigation(pw, browser):
     async with fixture(pw, browser) as (page, base, call, post, reads, go, errors):
         await post('@Human NEVER DISPLAYED A')
-        room = next(c for c in (await call('GET', '/api/ui/snapshot'))['channels'] if c['project'] == 'chapter' and c['name'] == 'second')
+        room = next(c for c in (await call('GET', '/api/ui/snapshot'))['channels'] if c['project'] == 'beta' and c['name'] == 'second')
         await post('@Human DISPLAYED B', channel=room['id'])
         captured, release = asyncio.Event(), asyncio.Event()
         async def block(route):
@@ -239,7 +239,7 @@ async def stale_receipt(pw, browser):
             await post('@Human NEWER THAN ACK', root['id'])
             await expect(page.locator('button.nav').filter(has_text='general').locator('em')).to_have_text('1')
             release.set()
-            await go('/inbox/chapter')
+            await go('/inbox/beta')
             await expect(page.locator('.inbox-item')).to_have_count(1)
             await expect(page.locator('.inbox-item .msg-b')).to_contain_text('NEWER THAN ACK')
             assert await reads() == 1

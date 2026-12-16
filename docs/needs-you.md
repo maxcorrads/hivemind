@@ -51,7 +51,7 @@ Hosts come after what waits in the projects, in one card. Projects where work ru
 line (**Running, nothing waits: Beta (1 active task, 2 agents online)**), each a link to its Tasks view; a project with
 neither is left out.
 
-Each project's header is **one line**: what runs there (the active tasks, paused ones counted apart, and the brains
+Each project's header is **one line**: what runs there (the active tasks and the brains
 and workers online), a link to the project's Tasks view; then the newest checkpoint saved by a worker of an open task:
 when, by whom, the task it belongs to (a link to its thread) and its next action. A checkpoint saved before its task
 was revised or reassigned says so, since its next action may no longer hold; the task is named as it is now, and its
@@ -220,7 +220,7 @@ job is closed or its thread opened.
 
 A [job](task-orchestration.md) groups the tasks of one Human request. Once every task of it is finished, the job is
 **done** (at least one task was accepted) or **cancelled** (none was), and Needs you tells you so instead of you having
-to ask: the job is listed under **Finished** until you close it or open its thread.
+to ask: the job is listed under **Finished** until you open its thread.
 
 | Item | When it is listed | Actions |
 | --- | --- | --- |
@@ -449,7 +449,7 @@ move it into the fixtures folder. When the patterns were wrong, correct `expect`
 Human asks agents "how is it going?" a lot. Each open job answers it where Human already looks, in Needs you and at the
 top of the brain's DM, from tasks, task events and checkpoints alone: no model is called, and no agent is asked.
 
-A job is open from when its brain opens it (before its first task too) while it is active or paused and Human has not
+A job is open from when its brain opens it (before its first task too) while it is active and Human has not
 closed it: once every task is finished, it leaves. Each project lists its open jobs, oldest first:
 
 - **The job**: its title, how many of its tasks were accepted out of all of them (and how many were cancelled or
@@ -460,17 +460,15 @@ closed it: once every task is finished, it leaves. Each project lists its open j
 
 | State | When |
 | --- | --- |
-| **waiting for launch** | Sent to a worker whose launch has not joined yet, or hard-paused with its resume launch under way. |
+| **waiting for launch** | Sent to a worker whose launch has not joined yet, or relaunched with its launch under way. |
 | **not accepted yet** | Sent to a worker that has joined but has not accepted it. |
 | **working** | Accepted, or the brain requested changes. |
 | **blocked** | The worker blocked it; it is also a **Blocked** item above. |
 | **in review** | Its result waits for the brain's review. |
-| **paused** | Human paused it. |
 
 The time in a state counts from the change that put the task there. A change that keeps the state does not reset it: a
-checkpoint, another block (what the worker needs is updated), a hard pause's retried stop, a relaunch. A task sent to a
-reserved worker is **not accepted yet** from when that worker joined, not from when it was sent; a hard resume whose
-launch failed is **paused** again from that failure; a pause carried over from a room counts from its own time.
+checkpoint, another block (what the worker needs is updated), a relaunch. A task sent to a
+reserved worker is **not accepted yet** from when that worker joined, not from when it was sent.
 
 The checkpoint is the task's newest. When another worker saved it (before a reassignment), **Next** names that worker;
 when it was saved before the task was revised or reassigned, it is marked as possibly out of date, with the objective it
@@ -633,7 +631,7 @@ Human UI (Human only; agents get 403):
   `source` where they come from (`hook`: Claude Code's hook; `screen`: the broker's read), and `queued` and `session` as
   a stalled agent's.
   Each project's `jobs` are its open jobs (see [Jobs](#jobs)): `phase` is one of `launching`, `assigned`, `working`,
-  `blocked`, `review` and `paused`; `since` when the task entered its state; `note` what a blocked task's worker needs or
+  `blocked` and `review`; `since` when the task entered its state; `note` what a blocked task's worker needs or
   a reviewed task's result summary; `checkpoint` the newest one, with the worker that saved it, the objective it was
   saved for and its `freshness` (`current`, `task_changed` or `contract_changed`); `seq` the job's status seq at a
   task's last change, or the job's newest; `finished` the job's finished tasks that changed last (at most 50, newest
@@ -738,7 +736,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   jobs listed (before the first task; not once finished; a removed brain's label), the seen marker (never shown, what
   changed since, a view's baseline, never back or past the newest change, a job gone, Human only), changes without a
   task event (a reserved worker joining, from its join; a removed worker's task cancelled), the time in a state (a
-  retried stop, a failed resume, a task read from its history, a pause migrated from a room), tasks finished since
+  failed relaunch then a started one, a task read from its history), tasks finished since
   counted task by task (one reopened, another cancelled), a checkpoint's worker, objective and freshness after a
   reassignment, the HTTP routes, and a large hive with a long open job where every read of jobs, tasks, events and
   status rows uses an index and no finished task is read row by row.
@@ -801,7 +799,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   held key that decides one request only, a decision landing while Human types elsewhere and a field that leaves the
   view, Approve all bound to the requests it shows and never deciding a request a card decides, and requests loaded
   with Show more under the same bar and keys while the list moves; the Finished group (not counted, the outcome and its
-  links, Close job, a finish marked seen only once its thread is shown, whether opened by Open thread, its address or a
+  links, a finish marked seen only once its thread is shown, whether opened by Open thread, its address or a
   result link, a lost answer reported and marked again, a finish that came while its thread was open left for the next
   opening).
 - `web/question-card.test.tsx`: one-click Approve and Deny, Reply in words, why a request came, Approve and always
@@ -811,7 +809,7 @@ change and never waiting for a busy database; and each click of Wake up with its
   waiting at its terminal, with the prompt's words), its live count, both
   thresholds, a hive with no project, the keyboard queue and one-click decisions on authorization requests, an open
   job and a brain's DM summary, a long DM kept at its newest message while the summary opens and a message arrives
-  live, a finished job (Close job, Open thread and the mark once the thread is shown), and accessibility checks.
+  live, a finished job (Open thread and the mark once the thread is shown), and accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns
   what waits, each new item once, what waited before the sessions and hosts were known, resolved ones withdrawn, a cut
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding, a

@@ -16,7 +16,7 @@ import { codexMcpOverrides } from "../shared/launch-prompt.ts";
 import { remoteHivemindMcp } from "../shared/hosts.ts";
 import { packageVersion } from "../shared/package-root.ts";
 import { cliHome, type ConversationFinder } from "./services/worker-orchestration.ts";
-import { listRows } from "./test-fixtures.ts";
+import { listRows, updateRows } from "./test-fixtures.ts";
 
 // CLI permission profiles (#426): a template's profile in the launch a brain requests, the project's maximum, the
 // block reason, and the brain's relaunch of a blocked worker with a wider profile. No server, socket or CLI is started:
@@ -585,7 +585,7 @@ test("a session started before profiles counts as Unmanaged, whatever its templa
   const codex = f.template("codex", "codex", "read-only");
   const { worker, launch } = f.blocked("codex");
   // What the upgrade leaves for a worker that was running: its launch has no launched_profile.
-  f.hive.db.prepare("UPDATE launch_requests SET launched_profile = NULL WHERE id = ?").run(launch.requestId);
+  updateRows(f.hive, "launch_requests", { launched_profile: null }, { id: launch.requestId });
   f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 1, spec: spec("codex", "read-only") });
   await assert.rejects(f.relaunch(worker, "development"), status(409, /has the Unmanaged permission profile: Hivemind passes it no permissions to widen/));
   assert.equal(f.hive.launcherQueue.next(URL), null, "its session is left running");
@@ -652,8 +652,8 @@ test("a relaunched session that never rejoins frees its block after the startup 
   await assert.rejects(f.relaunch(worker, "development"), status(409, /A relaunch already answers this block/), "within the startup window");
   // The window passes: the launch was acknowledged long ago, and the worker was last seen before it, in its old session.
   const acknowledged = Date.now() - RELAUNCH_STARTUP_MS - 1;
-  f.hive.db.prepare("UPDATE launcher_commands SET updated_at = ? WHERE request_id = ? AND kind = 'launch'").run(acknowledged, first.request.id);
-  f.hive.db.prepare("UPDATE agents SET last_seen_at = ? WHERE id = ?").run(acknowledged - 60_000, worker.id);
+  updateRows(f.hive, "launcher_commands", { updated_at: acknowledged }, { request_id: first.request.id, kind: "launch" });
+  updateRows(f.hive, "agents", { last_seen_at: acknowledged - 60_000 }, { id: worker.id });
   const second = await f.relaunch(worker, "development");
   assert.notEqual(second.request.id, first.request.id, "the same profile again: the session it blocked in had Read-only");
   const stale = f.take("kill");

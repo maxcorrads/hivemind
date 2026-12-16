@@ -11,7 +11,7 @@ import { completeSettings } from "../src/shared/recorded-launch.ts";
 import type { WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { NativeMessage } from "./native-bridge.ts";
 
-// Resume same employees and an agent's Resume… for a worker started from a template (#482,
+// Resume same agents and an agent's Resume… for a worker started from a template (#482,
 // docs/worker-templates.md#resuming-a-template-worker): its card starts from the settings it was running with, says
 // when its template changed since, offers the template's current settings, never launches with the sheet's in their
 // place, and the server records what started. In-process only: no server, socket, transcript or CLI is reached.
@@ -196,7 +196,7 @@ test("an agent's Resume… fills the fields above with what it ran, looks for it
     id: "d82369bf-ae2a-4505-9cf8-a007d0ede585", cwd: "/Users/me/acme", at: 5, folder: "~/.claude", accounts: [] } });
   const top = () => (f.field(f.host, "Software") as HTMLInputElement | undefined)?.value;
   await f.until(() => top() === "claude", "Software is the template's at revision 1");
-  await f.until(() => /Found the last conversation of 1 of 1 employees/.test(f.host.textContent!), "then its conversation is looked for");
+  await f.until(() => /Found the last conversation of 1 of 1 agents/.test(f.host.textContent!), "then its conversation is looked for");
   assert.match(f.host.textContent!, /Software, model, effort and the extra flags above start from the settings it resumes with\./);
   assert.match(f.preview(), /--model sonnet/, "the recorded model, not wiped by the lookup");
   assert.match(f.preview(), /--resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
