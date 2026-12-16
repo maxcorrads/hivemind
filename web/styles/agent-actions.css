@@ -31,6 +31,7 @@
 
 .recovery-list li { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; }
 .recovery-list li > label.check { flex: 1 1 auto; min-width: 0; }
-.recovery-list .recovery-actions { display: flex; flex: none; gap: 6px; }
+/* Under the row's task and times, lined up with its name (past the checkbox). */
+.recovery-list .recovery-actions { display: flex; flex: 1 1 100%; gap: 6px; padding-left: 24px; }
 .recovery-list .recovery-actions .btn { padding: 3px 9px; font-size: 12.5px; }
 .recovery-list li > .err { flex: 1 1 100%; }
