@@ -14,7 +14,7 @@ import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
-import { deleteRows, insertRow, listRows, markInboxRead, queryPlan, seedMessages, updateRows } from "./test-fixtures.ts";
+import { deleteRows, insertRow, listRows, markInboxRead, queryPlan, rerunMigration, seedMessages, storedSnapshot, updateRows } from "./test-fixtures.ts";
 
 // Supervision statistics (#470): from question sets, task events, Human's messages and the episodes Needs you records of
 // what it keeps no other history of; per project and overall, for 7, 30 and 90 days.
@@ -180,6 +180,39 @@ test("each authorization decision counts for whoever made it: the brain the rule
     "the escalated one closed unanswered; the one the brain held never reached Needs you");
 });
 
+test("an escalated request is timed in the windows it escalated in, and asked in those it was asked in", t => {
+  const f = fixture(t), now = Date.now();
+  f.hive.authorization.update(f.human, f.alpha.id, { expectedRevision: 0, rules: [{ action: "push_branch", decision: "brain" }] });
+  const task = f.assign(f.brainA, f.workerA, "Ship the importer");
+  f.event(f.workerA, task, { type: "accept" });
+  const ask = (request: string) => {
+    const id = f.hive.questions.ask(f.workerA, { authorization: { action: "push_branch", request }, channel: task.channelId,
+      threadId: task.id }).id;
+    assert.equal(f.hive.questions.escalate(Date.now() + BRAIN_APPROVAL_TIMEOUT_MS, id), 1);
+    return id;
+  };
+  // At each window's edge, a request asked 5 minutes before it escalates 5 minutes after it, and Human approves it 2
+  // minutes later: it reached Needs you inside the window.
+  for (const days of [7, 30, 90]) {
+    const id = ask(`Push branch ${days}`);
+    f.hive.questions.answer(f.human, id, { answers: [{ selected: ["Approve"] }] });
+    updateRows(f.hive, "question_sets", { created_at: now - days * DAY - 5 * MINUTE, escalated_at: now - days * DAY + 5 * MINUTE,
+      answered_at: now - days * DAY + 7 * MINUTE }, { message_id: id });
+  }
+  // One that escalated across the 7-day edge still waits for Human.
+  updateRows(f.hive, "question_sets", { created_at: now - 7 * DAY - 5 * MINUTE, escalated_at: now - 7 * DAY + 5 * MINUTE },
+    { message_id: ask("Push the docs branch") });
+
+  const alpha = f.scope(f.view(now), "alpha");
+  assert.deepEqual(windows(alpha, m => m.resolution.authorization), {
+    "7d": { appeared: 2, waiting: 1, byYou: timed(1, 2 * MINUTE), otherwise: none, untimed: 0 },
+    "30d": { appeared: 3, waiting: 1, byYou: timed(2, 2 * MINUTE), otherwise: none, untimed: 0 },
+    "90d": { appeared: 4, waiting: 1, byYou: timed(3, 2 * MINUTE), otherwise: none, untimed: 0 } },
+  "each wait counts where it reached Needs you, the one asked before the 90 days included");
+  assert.deepEqual(windows(alpha, m => [m.authorizations.asked, m.authorizations.brain.escalated, m.authorizations.waiting]),
+    { "7d": [0, 0, 0], "30d": [2, 2, 1], "90d": [3, 3, 1] }, "each request counts where it was asked");
+});
+
 test("blocks by reason, and how long a blocked task waited: a block while blocked starts nothing", t => {
   const f = fixture(t), now = Date.now();
   const task = f.assign(f.brainA, f.workerA, "Ship the settings page");
@@ -282,36 +315,36 @@ test("a blocked task whose worker is relaunched waits on under its block, whethe
   assert.deepEqual(blocked(), { appeared: 2, waiting: 0, byYou: timed(1, 15 * MINUTE), otherwise: timed(1, 2 * HOUR), untimed: 0 });
 });
 
-test("history from before #474: a pause took a blocked task out, a resume back to blocked continued its wait, one that stayed was Human's", t => {
+/** Writes one of Human's task events as a thread from before #474 holds it: nothing writes these any more. */
+function legacyEvent(hive: Hive, task: TaskSnapshot, action: Record<string, unknown>, at: number, requestId: string = randomUUID()) {
+  const id = randomUUID();
+  insertRow(hive, "messages", { id, channel_id: task.channelId, thread_id: task.id, author_id: "human", kind: "chat", event_type: "progress",
+    body: `Task ${String(action.type)} · ${task.id}`, mentions: "[]", recipients: "[]", created_at: at });
+  insertRow(hive, "task_events", { message_id: id, task_id: task.id, actor_id: "human", request_id: requestId, request_hash: "h",
+    envelope: JSON.stringify({ taskId: task.id, channelId: task.channelId, revision: task.revision, contractVersion: 1, actorId: "human",
+      actorRole: "human", assignerId: task.assignerId, workerId: task.workerId, action }) });
+}
+
+test("history from before #474: a pause took a blocked task out, a resume back to blocked continued its wait", t => {
   const f = fixture(t), now = Date.now();
   const blocked = () => f.scope(f.view(now), "alpha")["7d"].resolution.blocked;
   const task = f.assign(f.brainA, f.workerA, "Ship the importer");
   f.event(f.workerA, task, { type: "accept" });
   const block = f.event(f.workerA, task, { type: "block", needed: "Access to the staging database", reason: "permission" });
   f.at(block.message.id, now - 3 * HOUR);
-  /** Writes one of Human's task events as a thread from before #474 holds it: nothing writes these any more. */
-  const legacy = (action: Record<string, unknown>, at: number, requestId: string = randomUUID()) => {
-    const id = randomUUID();
-    insertRow(f.hive, "messages", { id, channel_id: task.channelId, thread_id: task.id, author_id: "human", kind: "chat", event_type: "progress",
-      body: `Task ${String(action.type)} · ${task.id}`, mentions: "[]", recipients: "[]", created_at: at });
-    insertRow(f.hive, "task_events", { message_id: id, task_id: task.id, actor_id: "human", request_id: requestId, request_hash: "h",
-      envelope: JSON.stringify({ taskId: task.id, channelId: task.channelId, revision: task.revision, contractVersion: 1, actorId: "human",
-        actorRole: "human", assignerId: f.brainA.id, workerId: f.workerA.id, action }) });
-  };
-  // A soft pause that stayed: Human's own resolution.
+  const legacy = (action: Record<string, unknown>, at: number, requestId?: string) => legacyEvent(f.hive, task, action, at, requestId);
+  // A soft pause, resumed to blocked: the same wait goes on.
   legacy({ type: "pause", mode: "soft" }, now - 160 * MINUTE);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, 20 * MINUTE), otherwise: none, untimed: 0 });
-  // Resumed to blocked: the same wait goes on.
   legacy({ type: "resume" }, now - 150 * MINUTE);
   assert.deepEqual(blocked(), { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 });
-  // A hard pause, its stop, and a resume whose relaunch failed: still paused, Human's at the pause.
+  // A hard pause, its stop, a resume whose relaunch failed, then one whose relaunch started: blocked again under the
+  // same block.
   legacy({ type: "pause", mode: "hard" }, now - 2 * HOUR);
   legacy({ type: "hard_stop_requested" }, now - 119 * MINUTE);
+  legacy({ type: "hard_stopped" }, now - 118 * MINUTE);
   const resume = randomUUID();
   legacy({ type: "resume" }, now - 100 * MINUTE, resume);
   legacy({ type: "launch", state: "failed", requestId: resume }, now - 99 * MINUTE);
-  assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: timed(1, HOUR), otherwise: none, untimed: 0 });
-  // Resumed again, and this relaunch started: blocked again under the same block.
   const again = randomUUID();
   legacy({ type: "resume" }, now - 90 * MINUTE, again);
   legacy({ type: "launch", state: "launched", requestId: again }, now - 89 * MINUTE);
@@ -319,6 +352,42 @@ test("history from before #474: a pause took a blocked task out, a resume back t
   // The worker takes it up: one wait, from the block through both pauses.
   f.at(f.event(f.workerA, task, { type: "accept" }).message.id, now - HOUR);
   assert.deepEqual(blocked(), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
+});
+
+test("a pause the removal of task pause ended: blocked again, the same wait to the worker's accept; cancelled, Human's", t => {
+  const f = fixture(t), now = Date.now();
+  const blocked = (slug: string) => f.scope(f.view(now), slug)["7d"].resolution.blocked;
+  /** A task blocked 3 hours ago that Human paused before #474 (`pause`, with its events), still paused at the upgrade. */
+  const held = (brain: Agent, worker: Agent, pause: Record<string, unknown>, events: Array<[Record<string, unknown>, number]>) => {
+    const task = f.assign(brain, worker, "Ship the importer");
+    f.event(worker, task, { type: "accept" });
+    f.at(f.event(worker, task, { type: "block", needed: "Access to the staging database", reason: "permission" }).message.id, now - 3 * HOUR);
+    for (const [action, at] of events) legacyEvent(f.hive, task, action, at);
+    const snapshot = storedSnapshot(f.hive, "task_records", task.id);
+    updateRows(f.hive, "task_records", { snapshot: JSON.stringify({ ...snapshot, state: "paused",
+      pause: { requestId: randomUUID(), previousState: "blocked", requestedAt: events[0]![1], graceUntil: null, ...pause } }) }, { id: task.id });
+    return task;
+  };
+  const soft = held(f.brainA, f.workerA, { mode: "soft" }, [[{ type: "pause", mode: "soft" }, now - 160 * MINUTE]]);
+  // A hard pause whose stop was asked: the upgrade cancels the task.
+  const hard = held(f.brainB, f.workerB, { mode: "hard", stopRequestedAt: now - 119 * MINUTE },
+    [[{ type: "pause", mode: "hard" }, now - 2 * HOUR], [{ type: "hard_stop_requested" }, now - 119 * MINUTE]]);
+  rerunMigration(f.hive, "drop_task_pause_and_dependencies");
+  assert.deepEqual([soft, hard].map(task => f.hive.tasks.get(f.human, task.id).state), ["blocked", "cancelled"]);
+  assert.ok(f.hive.needsYou.view(f.human).projects.flatMap(group => group.items).some(item => item.kind === "blocked"
+    && item.id.startsWith(`blocked:${soft.id}:`)), "Needs you lists the soft-paused task again");
+  assert.deepEqual(blocked("alpha"), { appeared: 1, waiting: 1, byYou: none, otherwise: none, untimed: 0 },
+    "the pause the upgrade put back to blocked continues the wait, as Needs you lists it");
+  const human = { appeared: 1, waiting: 0, byYou: timed(1, HOUR), otherwise: none, untimed: 0 };
+  assert.deepEqual(blocked("beta"), human, "the hard pause that stopped the worker ended it as Human's, at the pause");
+  // The worker takes it up: one wait from the block, the worker's. Blocked again later: a new wait.
+  f.at(f.event(f.workerA, soft, { type: "accept" }).message.id, now - HOUR);
+  assert.deepEqual(blocked("alpha"), { appeared: 1, waiting: 0, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
+  f.at(f.event(f.workerA, soft, { type: "block", needed: "Which region?", reason: "decision" }).message.id, now - 30 * MINUTE);
+  assert.deepEqual(blocked("alpha"), { appeared: 2, waiting: 1, byYou: none, otherwise: timed(1, 2 * HOUR), untimed: 0 });
+  // Its brain revises the cancelled task: still Human's pause.
+  f.event(f.brainB, hard, { type: "revise", reason: "Start again", worker: f.workerB.name, contract: contract("Write the release notes") });
+  assert.deepEqual(blocked("beta"), human);
 });
 
 test("tasks assigned in the window and the share reworked after a review", t => {
@@ -698,6 +767,9 @@ test("the statistics are Human's, over HTTP too, and read through their indexes"
     return queryPlan(f.hive, found.sql, found.args);
   };
   assert.match(plan("FROM question_sets q CROSS JOIN"), /SEARCH q USING INDEX idx_question_sets_created/);
+  assert.match(plan("FROM question_sets q CROSS JOIN"), /SEARCH q USING INDEX idx_question_sets_escalated/,
+    "a request asked before the window that escalated in it is found through its escalation");
+  assert.doesNotMatch(plan("FROM question_sets q CROSS JOIN"), /SCAN q\b/);
   assert.match(plan("AS needed\n      FROM task_events e"), /SCAN e USING INDEX idx_task_events_block/);
   assert.match(plan("rowid > ?"), /SEARCH task_events USING INDEX task_event_task \(task_id=\? AND rowid>\?\)/);
   assert.match(plan("idx_task_updated_page"), /SEARCH t USING (?:COVERING )?INDEX idx_task_updated_page/);

@@ -129,6 +129,9 @@ test("the view shows each window side by side, over all projects or one, and ope
   assert.ok(f.cells("Left Needs you otherwise", "Host problems"), "hosts count over all projects");
   assert.match(f.host.querySelector(".supervision-foot")!.textContent!, /No not-listening, disconnected or host episode recorded yet/);
   assert.match(f.host.textContent!, /Choose a project to open its statistics per worker template/);
+  assert.match(f.host.querySelector('section[aria-label="Resolved by you"]')!.textContent!,
+    /reaches you when it escalates, and is timed from then; one you decided before it escalated, from when it was asked;/,
+    "Human's decision before the escalation is timed too");
 
   // One project: hosts belong to none, and its worker template statistics are one click away.
   const select = f.host.querySelector(".supervision-tools select") as unknown as HTMLSelectElement;

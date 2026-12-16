@@ -452,6 +452,8 @@ test("each one resumes with the permission profile its lost session started with
 
 test("a maximum lowered while recovery runs changes no profile Human chose, nor the one a template worker's launch recorded", async t => {
   const r = recoveryHive(t, Array.from({ length: 25 }, (_, index) => `Worker${index + 1}`));
+  // Full until the first batch starts, which lowers it.
+  r.maximum("full");
   // A task-bound worker launched from its template (From a template…): it resumes with what its launch recorded (#482).
   const template = r.hive.workerTemplates.create(r.human, r.project.id, { slug: "codex-task", spec: { label: "Codex task",
     description: "A task", software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid",
@@ -465,7 +467,7 @@ test("a maximum lowered while recovery runs changes no profile Human chose, nor 
       batches.push(launches);
       // Another window lowers the maximum, and its template is widened, while the first batch starts.
       if (batches.length === 1) {
-        r.maximum("read-only");
+        assert.equal(r.maximum("read-only").maxPermissionProfile, "read-only");
         r.hive.workerTemplates.update(r.human, template.id, { expectedRevision: template.revision,
           spec: { ...template.spec, permissionProfile: "full" } });
       }

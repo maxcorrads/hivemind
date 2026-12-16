@@ -9,6 +9,7 @@ import { Hive } from '../src/server/hive.ts';
 import { createApp } from '../src/server/app.ts';
 import type { Agent, Channel, Message } from '../src/shared/types.ts';
 import { App } from './App.tsx';
+import { hasRow } from '../src/server/test-fixtures.ts';
 
 const window = new Window({ url: 'http://localhost/' });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement,
@@ -228,7 +229,7 @@ test("a thread opened on a row marked unread leaves it unread, until new activit
     hive.messages.postMessage(brain, { channel: room.id, threadId: root.id, body: 'a reply in its thread' });
     return { root: root.id, seq: String(root.seq) };
   });
-  const read = () => Boolean(f.hive.db.prepare("SELECT 1 FROM message_reads WHERE agent_id = 'human' AND message_id = ?").get(f.names.root));
+  const read = () => hasRow(f.hive, "message_reads", { agent_id: "human", message_id: f.names.root });
   for (let waited = 0; waited < 1_000 && !read(); waited += 50) await wait(50);
   assert.equal(read(), true, 'the channel on screen is read');
   const tool = (label: string) =>
