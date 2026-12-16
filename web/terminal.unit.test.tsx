@@ -141,9 +141,17 @@ test("the session list is subscribed while anyone watches it, and follows the ap
   assert.equal(state().sessions?.[0]?.name, "hm-acme-atlas");
   await fromApp({ type: "sessions", items: [{ name: "not-ours" }] });
   assert.equal(state().sessions?.length, 1, "a malformed event is dropped");
+  // A session without a creation time is left out, not the whole list: what changed in the rest still counts.
+  const { createdAt: _, ...untimed } = session("hm-acme-bea");
+  await fromApp({ type: "sessions", items: [untimed, session("hm-acme-cleo")] });
+  assert.deepEqual(state().sessions?.map(item => item.name), ["hm-acme-cleo"]);
+  const provisional = session("hm-acme-dan", { host: "20000000-0000-4000-8000-000000000001", provisional: true });
+  await fromApp({ type: "sessions", items: [provisional, { ...session("hm-acme-eve"), provisional: "yes" }] });
+  assert.deepEqual(state().sessions?.map(item => [item.name, item.provisional]), [["hm-acme-dan", true], ["hm-acme-eve", undefined]],
+    "only a provisional: true is one");
   await fromApp({ type: "terminal-status", tmux: "unknown", broker: "unavailable" });
   assert.equal(state().sessions, null, "no broker, no known sessions");
-  assert.equal(state().lastKnownSessions?.[0]?.name, "hm-acme-atlas", "the last list is only a reconnect hint");
+  assert.equal(state().lastKnownSessions?.[0]?.name, "hm-acme-dan", "the last list is only a reconnect hint");
 });
 
 test("a launch is answered by its own id; refusals, errors and silence reject it", async () => {
@@ -312,17 +320,43 @@ test("a viewer that leaves before the answer detaches the stream it gets; refusa
   assert.deepEqual(events, ["lost", "lost", "lost", "exit 1"]);
 });
 
-test("kill is answered with killed and drops the session from the list", async () => {
+/** A listed session as an exact kill names it. */
+const exact = (item: TerminalSessionInfo) => ({ name: item.name, host: item.host ?? null, createdAt: item.createdAt });
+
+test("a kill names exactly the session as listed, and its answer drops only that session from the list", async () => {
   const h = hub();
   await fromApp(connected);
-  await fromApp({ type: "sessions", items: [session("hm-acme-atlas"), session("hm-acme-bea")] });
-  const killed = h.kill("hm-acme-atlas");
-  const [message] = sent("terminal-kill");
-  assert.deepEqual(message, { type: "terminal-kill", id: message!.id, session: "hm-acme-atlas" });
-  await fromApp({ type: "terminal-killed", id: message!.id, session: "hm-acme-atlas" });
+  const atlas = session("hm-acme-atlas"), bea = session("hm-acme-bea", { host: "20000000-0000-4000-8000-000000000001" });
+  await fromApp({ type: "sessions", items: [atlas, bea] });
+  const killed = h.kill(exact(atlas));
+  const [message] = sent("terminal-kill-exact");
+  assert.deepEqual(message, { type: "terminal-kill-exact", id: message!.id, sessions: [exact(atlas)] }, "never a kill by name");
+  await fromApp({ type: "terminal-killed", id: message!.id, sessions: ["hm-acme-atlas"], errors: [] });
   await killed;
   assert.deepEqual(h.state.sessions?.map(item => item.name), ["hm-acme-bea"]);
-  await assert.rejects(h.kill("../etc"), /Not a Hivemind session/);
+
+  // Its answer comes after the broker already listed a session that took the name since: that one stays listed.
+  const again = h.kill(exact(bea));
+  const replacement = { ...bea, createdAt: bea.createdAt + 5_000 };
+  await fromApp({ type: "sessions", items: [replacement] });
+  await fromApp({ type: "terminal-killed", id: sent("terminal-kill-exact")[1]!.id, sessions: ["hm-acme-bea"], errors: [] });
+  await again;
+  assert.deepEqual(h.state.sessions, [replacement], "a late answer takes off only the session it named");
+
+  // Refused (it ended, or another took its name): the broker's words, and the list as it was.
+  const refused = assert.rejects(h.kill(exact(bea)),
+    (error: InstanceType<typeof TerminalRequestError>) => error.code === "no-such-session" && /no longer the session/.test(error.message));
+  await fromApp({ type: "terminal-killed", id: sent("terminal-kill-exact")[2]!.id, sessions: [],
+    errors: [{ session: "hm-acme-bea", code: "no-such-session", message: "hm-acme-bea is no longer the session you confirmed; nothing was stopped" }] });
+  await refused;
+  assert.deepEqual(h.state.sessions, [replacement]);
+  // An answer to no request of this page takes nothing off.
+  await fromApp({ type: "terminal-killed", id: "someone-else", sessions: ["hm-acme-bea"], errors: [] });
+  assert.deepEqual(h.state.sessions, [replacement]);
+
+  await assert.rejects(h.kill({ name: "../etc", host: null, createdAt: 1 }), /Not a Hivemind session/);
+  await assert.rejects(h.kill({ name: "hm-acme-atlas", host: "mini.local", createdAt: 1 }), /Not a Hivemind session/);
+  await assert.rejects(h.kill({ name: "hm-acme-atlas", host: null, createdAt: -1 }), /Not a Hivemind session/);
   assert.equal(h.open("hm-acme-bea"), true);
   assert.equal(h.open("bea"), false);
   assert.deepEqual(sent("terminal-open"), [{ type: "terminal-open", session: "hm-acme-bea" }]);
@@ -663,8 +697,7 @@ const rowsOf = (host: ParentNode) => Array.from(host.querySelectorAll(".term-row
 const byLabel = (host: ParentNode, label: string) => host.querySelector(`[aria-label="${label}"]`) as unknown as HTMLButtonElement;
 const byText = (host: ParentNode, text: string | RegExp) => Array.from(host.querySelectorAll("button"))
   .find(b => typeof text === "string" ? b.textContent?.trim() === text : text.test(b.textContent ?? "")) as unknown as HTMLButtonElement;
-const killSessions = (m: NativeMessage) => (m as { sessions?: string[] }).sessions;
-const killSession = (m: NativeMessage | undefined) => (m as { session?: string } | undefined)?.session;
+const killSessions = (m: NativeMessage) => (m as { sessions?: { name: string }[] }).sessions?.map(item => item.name);
 const beta: Project = { id: "p2", slug: "beta", name: "Beta", worktree: "/Users/me/beta", createdAt: 0 };
 
 test("the sessions sheet maps sessions to agents, opens them here or in Terminal, and terminates after confirming", async () => {
@@ -674,7 +707,8 @@ test("the sessions sheet maps sessions to agents, opens them here or in Terminal
   const view = await mount(() => <SessionsSheet agents={[atlas]} projects={[project]} project="acme" onClose={() => {}} loadScreen={fake.load} />);
   assert.deepEqual(sent("sessions-subscribe").length, 1);
   await fromApp(connected);
-  await fromApp({ type: "sessions", items: [session("hm-acme-atlas", { attached: 2 }), session("hm-acme-new-1", { agent: null })] });
+  const listedAtlas = session("hm-acme-atlas", { attached: 2 });
+  await fromApp({ type: "sessions", items: [listedAtlas, session("hm-acme-new-1", { agent: null })] });
   const rows = () => rowsOf(view.host);
   assert.equal(rows().length, 2);
   assert.equal(view.host.querySelector(".sheet-head h2")?.textContent, "Terminals");
@@ -707,11 +741,11 @@ test("the sessions sheet maps sessions to agents, opens them here or in Terminal
   assert.equal(view.host.querySelector("[role=menu]"), null, "the menu closes");
   const confirm = document.querySelector("[role=alertdialog]")!;
   assert.match(confirm.textContent ?? "", /Terminate Atlas\?.*hm-acme-atlas.*Atlas’s CLI/);
-  assert.equal(sent("terminal-kill").length, 0, "nothing is killed before the confirmation");
+  assert.equal(sent("terminal-kill-exact").length, 0, "nothing is killed before the confirmation");
   await act(async () => { byText(confirm, "Terminate").click(); });
-  const [kill] = sent("terminal-kill");
-  assert.equal(killSession(kill), "hm-acme-atlas");
-  await fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-atlas" });
+  const [kill] = sent("terminal-kill-exact");
+  assert.deepEqual(kill?.sessions, [exact(listedAtlas)], "exactly the session as it was listed when Terminate was chosen");
+  await fromApp({ type: "terminal-killed", id: kill!.id, sessions: ["hm-acme-atlas"], errors: [] });
   await flush();
   assert.equal(document.querySelector("[role=alertdialog]"), null);
   assert.equal(rows().length, 1);
@@ -774,16 +808,17 @@ test("Terminate all confirms, then ends only this project's sessions in one batc
   assert.match(dialog()?.textContent ?? "", /Every agent in these sessions stops at once and unsaved work in their terminals is lost\. Other projects' sessions\s+are not touched\./);
   assert.deepEqual(Array.from(dialog()!.querySelectorAll("li")).map(li => li.textContent),
     ["hm-acme-atlas", "hm-acme-bea", "hm-acme-cleo", "+ 1 more"]);
-  assert.equal(sent("terminal-kill").length, 0, "nothing before the confirmation");
+  assert.equal(sent("terminal-kill-exact").length, 0, "nothing before the confirmation");
 
   await act(async () => { byText(dialog()!, "Cancel").click(); });
   assert.equal(dialog(), null);
-  assert.equal(sent("terminal-kill").length, 0);
+  assert.equal(sent("terminal-kill-exact").length, 0);
 
   await act(async () => { byText(view.host, "Terminate all").click(); });
   await act(async () => { byText(dialog()!, "Terminate 4 sessions").click(); });
-  const [kill] = sent("terminal-kill");
-  assert.deepEqual(kill, { type: "terminal-kill", id: kill!.id, sessions: acme }, "one message, this project's only");
+  const [kill] = sent("terminal-kill-exact");
+  assert.deepEqual(killSessions(kill!), acme, "one message, this project's only");
+  assert.ok(kill!.sessions.every(item => item.host === null && Number.isInteger(item.createdAt)), "each exactly as listed");
   assert.equal(byText(dialog()!, "Terminating…").disabled, true);
   await fromApp({ type: "terminal-killed", id: kill!.id, sessions: acme.slice(0, 3),
     errors: [{ session: "hm-acme-dan", code: "no-such-session", message: "hm-acme-dan is not running" }] });
@@ -796,11 +831,25 @@ test("Terminate all confirms, then ends only this project's sessions in one batc
   await act(async () => { byText(view.host, "Terminate all").click(); });
   assert.equal(dialog()?.querySelector("h2")?.textContent, "Terminate the 1 session in Acme?");
   await act(async () => { byText(dialog()!, "Terminate 1 session").click(); });
-  const again = sent("terminal-kill")[1]!;
+  const again = sent("terminal-kill-exact")[1]!;
   await fromApp({ type: "terminal-killed", id: again.id, sessions: [],
     errors: [{ session: "hm-acme-dan", code: "tmux-failed", message: "server exited" }] });
   await flush();
   assert.equal(view.host.querySelector("[role=alert]")?.textContent, "Could not terminate hm-acme-dan: server exited");
+});
+
+test("a session just started on a host is not terminated until its host's list gives its creation time", async () => {
+  installBridge();
+  const view = await mount(() => <SessionsSheet agents={[]} projects={[project]} project="acme" onClose={() => {}} />);
+  await fromApp(connected);
+  const host = "20000000-0000-4000-8000-000000000001";
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas"), session("hm-acme-bea", { host, provisional: true })] });
+  assert.equal(byText(view.host, "Terminate all").disabled, true, "not while one of them has only an estimate");
+  assert.match(byText(view.host, "Terminate all").title, /just started on its host/);
+  await act(async () => { byLabel(view.host, "More actions for hm-acme-bea").click(); });
+  assert.equal(byText(view.host.querySelector("[role=menu]")!, "Terminate").disabled, true);
+  await fromApp({ type: "sessions", items: [session("hm-acme-atlas"), session("hm-acme-bea", { host })] });
+  assert.equal(byText(view.host, "Terminate all").disabled, false);
 });
 
 test("a Terminate all of more sessions than one batch takes goes in batches past the app's throttle", async () => {
@@ -809,28 +858,26 @@ test("a Terminate all of more sessions than one batch takes goes in batches past
   unmounts.push(() => h.dispose());
   await fromApp(connected);
   const names = Array.from({ length: 26 }, (_, i) => `hm-acme-a${i}`);
-  const done = h.killAll([...names, names[0]!]);
-  const [first] = sent("terminal-kill");
+  const target = (name: string) => ({ name, host: null, createdAt: 1_700_000_000_000 });
+  const done = h.killAll([...names.map(target), target(names[0]!)]);
+  const [first] = sent("terminal-kill-exact");
   assert.deepEqual(killSessions(first!), names.slice(0, 24), "at most 24 at once, repeats dropped");
   await fromApp({ type: "terminal-killed", id: first!.id, sessions: names.slice(0, 24), errors: [] });
   await flush();
-  const second = sent("terminal-kill")[1]!;
+  const second = sent("terminal-kill-exact")[1]!;
   assert.deepEqual(killSessions(second), names.slice(24));
   await fromApp({ type: "terminal-killed", id: second.id, sessions: names.slice(24), errors: [] });
   assert.deepEqual((await done).sessions, names);
 
   const before = posted.length;
-  await assert.rejects(h.killAll(["hm-acme-a0", "../etc"]), /Not a Hivemind session/);
+  await assert.rejects(h.killAll([target("hm-acme-a0"), target("../etc")]), /Not a Hivemind session/);
   await assert.rejects(h.killAll([]), /Not a Hivemind session/);
   assert.equal(posted.length, before, "nothing the app would refuse is sent");
-  // A single kill's answer does not settle a batch, nor a batch's a single kill.
-  const single = h.kill("hm-acme-a0");
-  const batch = h.killAll(["hm-acme-a1"]);
-  const [kill, many] = sent("terminal-kill").slice(-2);
-  await fromApp({ type: "terminal-killed", id: kill!.id, sessions: ["hm-acme-a0"], errors: [] });
-  await fromApp({ type: "terminal-killed", id: many!.id, session: "hm-acme-a1" });
+  // An answer by name alone (an older app's) settles no exact kill: nothing is known of it.
+  const single = h.kill(target("hm-acme-a0"));
+  const [kill] = sent("terminal-kill-exact").slice(-1);
+  await fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-a0" });
   await assert.rejects(single, /did not answer/);
-  await assert.rejects(batch, /did not answer/);
 });
 
 test("with no sessions in the project the sheet says so and offers Launch agent", async () => {
@@ -1044,7 +1091,7 @@ test("a dropped broker ends the page's requests with its hint; an attach on its 
   const h = hub();
   await fromApp(connected);
   await fromApp({ type: "sessions", items: [session("hm-acme-atlas")] });
-  const killed = h.kill("hm-acme-atlas").then(() => "killed", (error: Error) => error.message);
+  const killed = h.kill(exact(session("hm-acme-atlas"))).then(() => "killed", (error: Error) => error.message);
   const attached = new Promise<string>(resolve => {
     h.attach("hm-acme-atlas", 80, 24, { output() {}, exit() {}, lost: () => resolve("lost"), error: error => resolve(error.message) });
   });

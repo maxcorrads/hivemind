@@ -92,8 +92,9 @@ export function stopTarget(agent: Agent, agents: readonly Agent[], terminals: Te
   expected: ExpectedSession): { session: TerminalSessionInfo; authority: "owned" | "unnamed" } | null {
   if (!terminals.native || terminals.broker !== "connected" || !terminals.sessions || !agent.project ||
       agent.removedAt !== undefined || agent.archivedAt !== undefined) return null;
+  // A session just started on a host has only the broker's estimate of its creation time: it is exactly no one's yet.
   const session = terminals.sessions.find(entry => entry.name === expected.name && (entry.host ?? null) === expected.host &&
-    entry.createdAt === expected.createdAt && entry.alive);
+    entry.createdAt === expected.createdAt && entry.alive && !entry.provisional);
   if (!session || session.project !== agent.project) return null;
   if (verifiedStopSession(agent, agents, terminals) === session.name && !terminals.sessions.some(entry =>
     entry !== session && entry.name === session.name && entry.alive)) return { session, authority: "owned" };

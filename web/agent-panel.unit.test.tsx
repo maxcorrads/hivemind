@@ -15,17 +15,20 @@ const { AgentPanel } = await import('./AgentPanel.tsx');
 const { verifiedStopSession } = await import('./agent-runtime.ts');
 const { LaunchSheet } = await import('./LaunchSheet.tsx');
 const { api } = await import('./api.ts');
-const { TERMINAL_EVENT } = await import('./native-bridge.ts');
-const { resetTerminalHub } = await import('./use-terminal.ts');
+const { TERMINAL_EVENT, BROKER_UNAVAILABLE_HINT } = await import('./native-bridge.ts');
+const { resetTerminalHub, terminalHub } = await import('./use-terminal.ts');
 const { CONVERSATION_DEADLINE_MS } = await import('./agent-conversation.ts');
 after(() => window.happyDOM.close());
-beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; accounts = []; });
+beforeEach(() => { document.body.innerHTML = ''; resetTerminalHub(); catalog = [{ id: buildMac, label: 'Build Mac', online: true }]; accounts = [];
+  lifecycleGate = null; });
 
 const agent: Agent = { id: 'a1', name: 'Atlas', role: 'brain', seniority: 'senior', focus: 'coord', online: true,
   lastSeenAt: 0, createdAt: 0, projectId: 'p1', project: 'acme', identityRevision: 2 };
 const buildMac = '20000000-0000-4000-8000-000000000001';
 /** What the server's host catalog answers. */
 let catalog = [{ id: buildMac, label: 'Build Mac', online: true }];
+/** Holds each lifecycle request (stop_requested, stop_observed) until it settles, when a test sets it. */
+let lifecycleGate: ((kind: string) => Promise<void>) | null = null;
 /** What the server's account catalog answers (the fields a conversation scan takes). */
 let accounts: Array<{ driver: 'claude' | 'codex'; homePath: string; shadowPath: string }> = [];
 const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, profile: { type: 'fixed' },
@@ -52,7 +55,10 @@ async function mount(response: () => AgentOverview = overview, native = false, p
       terminalSession: null, launch: null, pendingLaunch: false, pendingNativeCleanup: false,
       impactToken: 'a'.repeat(64) });
     if (path.endsWith('/remove')) return Response.json({ agent: response().agent });
-    if (path.endsWith('/runtime-event')) return Response.json({ event: { kind: (body as { kind: string }).kind } });
+    if (path.endsWith('/runtime-event')) {
+      await lifecycleGate?.((body as { kind: string }).kind);
+      return Response.json({ event: { kind: (body as { kind: string }).kind } });
+    }
     if (path === '/api/ui/hosts') return Response.json({ hosts: catalog });
     if (path === '/api/ui/accounts') return Response.json({ accounts, policies: { codex: 'sequential', claude: 'sequential' }, usage: [] });
     return Response.json({ error: 'unexpected ' + path }, { status: 404 });
@@ -163,12 +169,12 @@ test('fixed Stop waits for native kill acknowledgement before logging the observ
     await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
       alive: true, attached: 0, createdAt: 0 }] });
     await f.click('Stop session…'); await f.click('Confirm Stop');
-    const kill = f.posted.find(message => message.type === 'terminal-kill');
-    assert.ok(kill && 'id' in kill);
-    assert.deepEqual('expect' in kill && kill.expect, { host: null, createdAt: 0 }, 'only the session confirmed, on this Mac');
+    const [kill] = kills(f.posted);
+    assert.ok(kill?.id);
+    assert.deepEqual(kill.sessions, [{ name: 'hm-acme-atlas', host: null, createdAt: 0 }], 'only the session confirmed, on this Mac');
     assert.equal(f.calls.filter(call => call.path.endsWith('/runtime-event')).length, 1,
       'only stop_requested is logged before the broker ACK');
-    await f.fromApp({ type: 'terminal-killed', id: kill.id, session: 'hm-acme-atlas' });
+    await f.fromApp(killed(kill));
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
     assert.deepEqual(f.calls.filter(call => call.path.endsWith('/runtime-event')).map(call => call.body),
       [{ kind: 'stop_requested', session: 'hm-acme-atlas' }, { kind: 'stop_observed', session: 'hm-acme-atlas' }]);
@@ -192,101 +198,217 @@ test('a session on a remote host shows its host, and Stop ends it through the sa
     await f.click('Stop session…');
     assert.match(f.host.textContent!, /Stop hm-acme-atlas on Build Mac\? The native broker will end this session/);
     await f.click('Confirm Stop');
-    const kill = f.posted.find(message => message.type === 'terminal-kill');
-    assert.ok(kill && 'session' in kill && kill.session === 'hm-acme-atlas', 'the broker kills it on its host');
-    assert.deepEqual('expect' in kill && kill.expect, { host: buildMac, createdAt: 0 });
+    const [kill] = kills(f.posted);
+    assert.deepEqual(kill?.sessions, [{ name: 'hm-acme-atlas', host: buildMac, createdAt: 0 }], 'the broker kills it on its host');
   } finally { await f.cleanup(); }
 });
 
-/** The terminal-kill messages of one session the page posted, in order. */
-const kills = (posted: NativeMessage[]) => posted.filter((message): message is Extract<NativeMessage,
-  { type: 'terminal-kill'; session: string }> => message.type === 'terminal-kill' && 'session' in message);
+/** The exact kills the page asked of the app, in order; never a kill by name. */
+const kills = (posted: NativeMessage[]) => {
+  assert.ok(!posted.some(message => (message.type as string) === 'terminal-kill'), 'nothing is killed by name');
+  return posted.filter((message): message is Extract<NativeMessage, { type: 'terminal-kill-exact' }> => message.type === 'terminal-kill-exact');
+};
+/** The app's answer that every session of `kill` ended. */
+const killed = (kill: Extract<NativeMessage, { type: 'terminal-kill-exact' }>) =>
+  ({ type: 'terminal-killed', id: kill.id, sessions: kill.sessions.map(item => item.name), errors: [] });
+/** The broker's list: Atlas's session, created at each of `createdAt`. */
+const atlasListed = (...createdAt: number[]) => ({ type: 'sessions', items: createdAt.map(created => ({ name: 'hm-acme-atlas', project: 'acme',
+  agent: 'Atlas', alive: true, attached: 0, createdAt: created })) });
+/** The lifecycle requests the panel made, by kind. */
+const logged = (calls: Array<{ path: string; body: unknown }>) =>
+  calls.filter(call => call.path.endsWith('/runtime-event')).map(call => (call.body as { kind: string }).kind);
+const WITHDRAWN = /The session changed while you were asked, so the Stop is withdrawn/;
 
 test('a Stop confirmation is withdrawn when another session takes the name, and stops only the session confirmed', async () => {
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
-  const listed = (createdAt: number) => f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme',
-    agent: 'Atlas', alive: true, attached: 0, createdAt }] });
   const confirmation = () => f.host.querySelector('[aria-label="Confirm session stop"]');
   try {
     await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
-    await listed(1_000);
+    await f.fromApp(atlasListed(1_000));
     await f.click('Stop session…');
     assert.ok(confirmation());
     // The session was relaunched under the same name while Human was asked: the question no longer stands.
-    await listed(5_000); await f.settle();
+    await f.fromApp(atlasListed(5_000)); await f.settle();
     assert.equal(confirmation(), null);
-    assert.match(f.host.textContent!, /The session changed while you were asked: nothing was stopped/);
+    assert.match(f.host.textContent!, WITHDRAWN);
+    assert.equal(f.host.querySelector('.err'), null, 'a withdrawal is not an outcome');
     assert.deepEqual(kills(f.posted), [], 'nothing was sent');
-    assert.ok(!f.calls.some(call => call.path.endsWith('/runtime-event')), 'nothing was logged');
+    assert.deepEqual(logged(f.calls), [], 'nothing was logged');
 
     // Asked again, the confirmation names the session running now.
-    await f.click('Stop session…'); await f.click('Confirm Stop');
-    assert.deepEqual(kills(f.posted).map(kill => kill.expect), [{ host: null, createdAt: 5_000 }]);
+    await f.click('Stop session…');
+    assert.doesNotMatch(f.host.textContent!, WITHDRAWN, 'a new question clears the old notice');
+    await f.click('Confirm Stop');
+    assert.deepEqual(kills(f.posted).map(kill => kill.sessions), [[{ name: 'hm-acme-atlas', host: null, createdAt: 5_000 }]]);
   } finally { await f.cleanup(); }
 });
 
-test('a Stop the broker refuses for a replaced session is reported, and nothing is recorded as stopped', async () => {
+test('a session just started on its host cannot be stopped until the broker lists its creation time', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  const stopButton = () => Array.from(f.host.querySelectorAll('button')).find(item => item.textContent?.trim() === 'Stop session…')!;
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas', alive: true, attached: 0,
+      createdAt: 1_700_000_000_123, host: buildMac, provisional: true }] });
+    assert.match(f.host.textContent!, /Session: running · hm-acme-atlas/);
+    assert.equal(stopButton().disabled, true);
+    assert.match(stopButton().title, /just started on its host/);
+    await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas', alive: true, attached: 0,
+      createdAt: 1_700_000_000_000, host: buildMac }] });
+    assert.equal(stopButton().disabled, false, 'listed with tmux\'s time');
+  } finally { await f.cleanup(); }
+});
+
+test('a Stop the broker refuses for a replaced session is reported, with what was sent and nothing logged as stopped', async () => {
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
   try {
     await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
-    await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
-      alive: true, attached: 0, createdAt: 1_000 }] });
+    await f.fromApp(atlasListed(1_000));
     await f.click('Stop session…'); await f.click('Confirm Stop');
     const [kill] = kills(f.posted);
-    assert.ok(kill?.id);
-    await f.fromApp({ type: 'terminal-error', id: kill.id, code: 'no-such-session', stream: null,
-      message: 'hm-acme-atlas is no longer the session you confirmed; nothing was stopped' });
+    assert.deepEqual(kill?.sessions, [{ name: 'hm-acme-atlas', host: null, createdAt: 1_000 }], 'the identity the broker checks');
+    assert.deepEqual(logged(f.calls), ['stop_requested'], 'nothing more before the broker answers');
+    await f.fromApp({ type: 'terminal-killed', id: kill!.id, sessions: [], errors: [{ session: 'hm-acme-atlas', code: 'no-such-session',
+      message: 'hm-acme-atlas is no longer the session you confirmed; nothing was stopped' }] });
     await f.settle();
     assert.match(f.host.textContent!, /Session stop failed: hm-acme-atlas is no longer the session you confirmed/);
-    assert.deepEqual(f.calls.filter(call => call.path.endsWith('/runtime-event')).map(call => call.body),
-      [{ kind: 'stop_requested', session: 'hm-acme-atlas' }], 'no stop observed');
+    assert.deepEqual(logged(f.calls), ['stop_requested'], 'no stop observed');
+    assert.doesNotMatch(f.host.textContent!, /closed by the native broker/);
   } finally { await f.cleanup(); }
 });
 
-test('Stop before removal stops only the session checked, and a replacement withdraws it before anything happens', async () => {
+test('a replacement that appears while the stop request is logged is never killed: the panel checks again right before the kill', async () => {
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
-  const listed = (createdAt: number) => f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme',
-    agent: 'Atlas', alive: true, attached: 0, createdAt }] });
-  const checkbox = () => f.host.querySelector<HTMLInputElement>('label.check input')!;
-  const removed = () => f.calls.some(call => call.path.endsWith('/remove'));
+  let release!: () => void;
   try {
     await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
-    await listed(1_000);
+    await f.fromApp(atlasListed(1_000));
+    await f.click('Stop session…');
+    lifecycleGate = kind => kind === 'stop_requested' ? new Promise(resolve => { release = resolve; }) : Promise.resolve();
+    await f.click('Confirm Stop');
+    assert.deepEqual(logged(f.calls), ['stop_requested']);
+    // The session ends and a relaunch takes its name while that request is on its way.
+    await f.fromApp(atlasListed(5_000));
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 5)); });
+    await f.settle();
+    assert.deepEqual(kills(f.posted), [], 'the relaunch is not killed');
+    assert.match(f.host.textContent!, /Session stop failed: hm-acme-atlas is no longer the session you confirmed.*Nothing was stopped/);
+    assert.deepEqual(logged(f.calls), ['stop_requested']);
+  } finally { await f.cleanup(); }
+});
+
+test('a late acknowledgement takes off only the stopped session, and an outcome the broker cannot give is not called a withdrawal', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await f.fromApp(atlasListed(1_000));
+    await f.click('Stop session…'); await f.click('Confirm Stop');
+    const [kill] = kills(f.posted);
+    // The broker lists the relaunch before its answer to the kill arrives.
+    await f.fromApp(atlasListed(5_000));
+    await f.fromApp(killed(kill!)); await f.settle();
+    assert.match(f.host.textContent!, /Session hm-acme-atlas closed by the native broker/);
+    assert.deepEqual(terminalHub()!.state.sessions?.map(item => item.createdAt), [5_000], 'the relaunch stays listed');
+    assert.match(f.host.textContent!, /Session: running · hm-acme-atlas/);
+    assert.doesNotMatch(f.host.textContent!, WITHDRAWN);
+
+    // A broker lost while the kill is on its way: the outcome is unknown, and that is what the panel says.
+    await f.click('Stop session…'); await f.click('Confirm Stop');
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'unavailable' }); await f.settle();
+    assert.equal(f.host.querySelector('.err')?.textContent, `Session stop failed: ${BROKER_UNAVAILABLE_HINT}`);
+    assert.doesNotMatch(f.host.textContent!, /nothing was stopped/i);
+  } finally { await f.cleanup(); }
+});
+
+test('Stop before removal stops only the session checked; a replacement withdraws the whole removal, never removing without its Stop', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  const checkbox = () => f.host.querySelector<HTMLInputElement>('label.check input');
+  const removed = () => f.calls.some(call => call.path.endsWith('/remove'));
+  const confirmRemoval = () => Array.from(f.host.querySelectorAll('button')).find(item => item.textContent?.trim() === 'Confirm removal');
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await f.fromApp(atlasListed(1_000));
     await f.click('Review removal impact…');
-    await act(async () => checkbox().click()); await f.settle();
-    assert.equal(checkbox().checked, true);
-    await listed(5_000); await f.settle();
-    assert.equal(checkbox().checked, false, 'the choice to stop was about the session that ended');
-    assert.match(f.host.textContent!, /The session changed while you were asked: nothing was stopped/);
+    await act(async () => checkbox()!.click()); await f.settle();
+    assert.equal(checkbox()!.checked, true);
+    await f.fromApp(atlasListed(5_000)); await f.settle();
+    assert.equal(confirmRemoval(), undefined, 'the removal confirmed with that Stop no longer stands');
+    assert.match(f.host.textContent!, /the removal is withdrawn and nothing was removed/);
     assert.deepEqual(kills(f.posted), []);
+    assert.equal(removed(), false);
 
     // The click lands before the panel caught up with the broker's latest list: the panel checks that list itself.
-    await act(async () => checkbox().click()); await f.settle();
-    const confirm = Array.from(f.host.querySelectorAll('button')).find(item => item.textContent?.trim() === 'Confirm removal')!;
+    await f.click('Review removal impact…');
+    await act(async () => checkbox()!.click()); await f.settle();
+    const confirm = confirmRemoval()!;
     await act(async () => {
-      window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: 'sessions', items: [{ name: 'hm-acme-atlas',
-        project: 'acme', agent: 'Atlas', alive: true, attached: 0, createdAt: 9_000 }] } }));
+      window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: atlasListed(9_000) }));
       confirm.click();
     });
     await f.settle();
-    assert.equal(f.calls.filter(call => call.path.endsWith('/remove-impact')).length, 2, 'the removal ran, and failed');
     assert.deepEqual(kills(f.posted), [], 'nothing was sent');
     assert.equal(removed(), false, 'nothing was removed');
-    assert.equal(checkbox().checked, false);
-    assert.match(f.host.textContent!, /The session changed while you were asked: nothing was stopped/);
+    assert.equal(confirmRemoval(), undefined, 'and it is not offered without its Stop');
+    assert.match(f.host.querySelector('.err')?.textContent ?? '', /Removal did not complete: hm-acme-atlas is no longer the session you confirmed/);
+    assert.deepEqual(logged(f.calls), []);
 
     // Checked against the session running now, the broker is asked to stop exactly that one before the removal.
-    await act(async () => checkbox().click()); await f.settle();
+    await f.click('Review removal impact…');
+    await act(async () => checkbox()!.click()); await f.settle();
     await f.click('Confirm removal');
     const [kill] = kills(f.posted);
-    assert.deepEqual(kill?.expect, { host: null, createdAt: 9_000 });
+    assert.deepEqual(kill?.sessions, [{ name: 'hm-acme-atlas', host: null, createdAt: 9_000 }]);
     assert.equal(removed(), false, 'removal waits for the stop');
-    await f.fromApp({ type: 'terminal-killed', id: kill!.id, session: 'hm-acme-atlas' });
+    await f.fromApp(killed(kill!));
     await f.settle();
     assert.equal(removed(), true);
+  } finally { await f.cleanup(); }
+});
+
+test('a session that starts while the stop before removal is logged keeps the agent: nothing is removed', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  let release!: () => void;
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await f.fromApp(atlasListed(1_000));
+    await f.click('Review removal impact…');
+    await act(async () => f.host.querySelector<HTMLInputElement>('label.check input')!.click()); await f.settle();
+    lifecycleGate = kind => kind === 'stop_observed' ? new Promise(resolve => { release = resolve; }) : Promise.resolve();
+    await f.click('Confirm removal');
+    const [kill] = kills(f.posted);
+    await f.fromApp(killed(kill!));
+    // The session ended; a relaunch of the agent starts while the observation is logged.
+    await f.fromApp(atlasListed(5_000));
+    await act(async () => { release(); await new Promise(resolve => setTimeout(resolve, 5)); });
+    await f.settle();
+    assert.equal(f.calls.some(call => call.path.endsWith('/remove')), false, 'nothing was removed');
+    assert.match(f.host.querySelector('.err')?.textContent ?? '',
+      /Removal did not complete: hm-acme-atlas was stopped, but another session of the agent started meanwhile/);
+    assert.deepEqual(kills(f.posted).length, 1, 'the relaunch is not killed');
+  } finally { await f.cleanup(); }
+});
+
+test('a Stop of the session already checked for removal fulfils that choice without calling it withdrawn', async () => {
+  const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
+  const f = await mount(() => overview({ agent: withSession }), true);
+  try {
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
+    await f.fromApp(atlasListed(1_000));
+    await f.click('Review removal impact…');
+    await act(async () => f.host.querySelector<HTMLInputElement>('label.check input')!.click()); await f.settle();
+    await f.click('Stop session…'); await f.click('Confirm Stop');
+    await f.fromApp(killed(kills(f.posted)[0]!)); await f.settle();
+    assert.match(f.host.textContent!, /Session hm-acme-atlas closed by the native broker/);
+    assert.doesNotMatch(f.host.textContent!, /withdrawn/);
+    assert.ok(Array.from(f.host.querySelectorAll('button')).some(item => item.textContent?.trim() === 'Confirm removal'),
+      'the removal stands, its Stop done');
   } finally { await f.cleanup(); }
 });
 

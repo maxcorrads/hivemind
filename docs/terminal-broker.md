@@ -247,6 +247,7 @@ The other calls:
 | Is it running? | `has-session -t =<name>` |
 | List | `list-sessions -F '#{session_name}\|#{session_created}\|#{session_attached}\|#{pane_dead}\|#{@hivemind_project}\|#{@hivemind_agent}'` |
 | Kill | `kill-session -t =<name>` |
+| Exact kill (`kill.exact`) | `display-message -p -t =<name>: '#{pane_id}\|#{session_name}\|#{session_created}\|…'` once, then `if-shell -F -t %<pane> '#{&&:#{==:#{pane_id},%<pane>},#{&&:#{==:#{session_name},<name>},#{==:#{session_created},<seconds>}}}' 'kill-session -t %<pane> ; display-message -p hivemind-kill-killed' 'display-message -p hivemind-kill-changed'` |
 | Attach (in a PTY, one per stream) | `attach-session -t =<name>`, with `TERM=xterm-256color` |
 | Terminal.app | a self-deleting `.command` file containing `exec '<tmux>' '-u' '-L' 'hivemind' '-f' '<conf>' 'attach-session' '-t' '=<name>'` (`TmuxCommand.attachShellLine`) |
 | On a [remote host](remote-hosts.md#sessions-and-terminals) | the stream's PTY and the Terminal.app line run `ssh … -tt <host> /bin/sh -c 'exec <host's tmux> … attach-session -t =<name>'` over the host's master; kill and the check before an attach run there too |
@@ -320,7 +321,8 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
-| `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop, and the agent panel's Stop session): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone; a host whose list fails now is refused (`internal`), its last list notwithstanding. |
+| `kill` | `session` name | `killed`: whichever session holds the name now. A `kill` with `createdAt` or `host` is refused (`bad-message`): those name one exact session, which only `kill.exact` ends. |
+| `kill.exact` | `session` name, `createdAt` (Unix ms), `host`? (a host id) | `killed`. Only that exact session: the agent panel's **Stop session…**, [Needs you](needs-you.md)'s Stop and Resume, Terminals' **Terminate** and **Terminate all**, and the launcher queue's close of a worker it launched. The broker lists its host (or this Mac) afresh and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone; a host whose list fails now is refused (`internal`), its last list notwithstanding. It then finds the session's active pane by name once and kills the session in one tmux call guarded by `if-shell -F` on that pane's id, its session's name and its creation time (the table above), as [Wake up](needs-you.md#wake-up) binds its steps: a session made again under the name since is never killed (`no-such-session`). A host lost during that call is `internal`, its outcome unknown. tmux gives creation times to the second, so a session ended and made again under the same name within the same second before the pane's lookup would pass as the expected one. A broker older than this request answers `unknown-type` and kills nothing. |
 | `attach.command` | `session` name | `attach.command`: the line a Terminal.app window runs to attach to the session wherever it runs. Hivemind.app asks only for a [remote host](remote-hosts.md#sessions-and-terminals)'s session. Refused as `attach` is, with the same codes. |
 | `secrets.list` | `template` id | `secrets` |
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
@@ -353,7 +355,7 @@ A launch is:
 | type | fields |
 | --- | --- |
 | `welcome` | `version` int, `tmuxPath` string or null |
-| `sessions` | `items`: `[{name, project?, agent?, alive, attached, createdAt, host?}]`, sorted by name. `project` and `agent` are what the launch recorded, or absent. `alive` is false when the pane is dead. `attached` counts clients (Terminal.app windows and streams). `createdAt` is Unix milliseconds. `host` is present only on a [remote host](remote-hosts.md#sessions-and-terminals)'s session: its host id. |
+| `sessions` | `items`: `[{name, project?, agent?, alive, attached, createdAt, host?, provisional?}]`, sorted by name. `project` and `agent` are what the launch recorded, or absent. `alive` is false when the pane is dead. `attached` counts clients (Terminal.app windows and streams). `createdAt` is Unix milliseconds. `host` is present only on a [remote host](remote-hosts.md#sessions-and-terminals)'s session: its host id. `provisional: true` marks a session the broker just started on a host and has not listed there yet: its `createdAt` is the broker's estimate, which no exact action (`kill.exact`, `wake`) ever matches, so the pages offer none until a list has it; absent otherwise. |
 | `launched` | `names`: one per launch, the session name or null when that launch failed. `created`: the sessions this launch started; the others were reused. `errors`: `[{index, code, message, clone?}]`; a `clone-required` failure carries `clone`: `{host, cwd, bytes}` (`bytes` an estimate, or null). |
 | `attached` | `stream` int, `session` |
 | `output` | `stream`, `data` base64 (1 B–64 KiB decoded) |
@@ -403,7 +405,7 @@ Error codes (`BrokerErrorCode`):
 | Connections at once | 32 |
 | `hello` deadline | 5 s |
 | Session list poll | every 2 s (`tmux list-sessions`) while any connection subscribes, every 15 s otherwise (for the menu's count), and at once after a launch, kill or stream change; `sessions` is pushed only when the list changed |
-| Waiting requests | `sessions.list`, `sessions.subscribe`, `sessions.unsubscribe`, `launch`, `attach`, `attach.command` and `kill` run one at a time per connection, in order, at most 64 waiting; more get `error internal`. `launch`es also run one at a time across all connections. `input`, `resize` and `detach` never wait behind them. |
+| Waiting requests | `sessions.list`, `sessions.subscribe`, `sessions.unsubscribe`, `launch`, `attach`, `attach.command`, `kill`, `kill.exact` and `wake` run one at a time per connection, in order, at most 64 waiting; more get `error internal`. `launch`es also run one at a time across all connections. `input`, `resize` and `detach` never wait behind them. |
 | Output batching | PTY output is gathered for about 16 ms, then sent in `output` messages of at most 64 KiB |
 | Backpressure | When a connection's unsent bytes exceed 1 MiB, the broker stops reading that connection's PTYs, and resumes below 256 KiB. tmux keeps the session's scrollback meanwhile, so nothing the agent prints is lost. A client with more than about 9 MiB unsent (1 MiB plus two maximal lines) is closed. |
 | Input | A PTY queues at most 1 MiB of input it has not read yet; `input` beyond that gets `error internal` with its `stream`. |
@@ -868,8 +870,8 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `terminal-resize` | `stream`, `cols`, `rows` | |
 | `terminal-detach` | `stream` | |
 | `terminal-ack` | `stream`, `bytes` int ≥1 | The page drew `bytes` (decoded) of the stream's `terminal-output`; see [Flow control to the page](#flow-control-to-the-page) |
-| `terminal-kill` | `id`?, `session`, `expect`?: `{host, createdAt}` (`host` null for this Mac) | The page confirms with a modal first. At most 1 per second per window. With `expect`, the broker's `kill` with `createdAt` and `host`: only that exact session. |
-| `terminal-kill` (batch) | `id`?, `sessions`: 1–24 names | **Terminate all**, after its confirm modal. Instead of `session`, never with it; every name must be a Hivemind session name or the message is dropped, and repeats are dropped. The app sends the broker one `kill` after another (a failure does not stop the rest) and answers once. The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). |
+| `terminal-kill` | `id`?, `session`; or `id`?, `sessions`: 1–24 names | A kill by name, kept for pages of earlier releases; this page no longer sends it. One with an `expect` is dropped, never taken as a kill by name. The app sends the broker `kill` for each and answers as below. |
+| `terminal-kill-exact` | `id`?, `sessions`: 1–24 `{name, host, createdAt}` (`host` null for this Mac) | Stop (the agent panel, Needs you) and **Terminate** / **Terminate all**, after the page's confirmation: each session exactly as the page saw it listed. Every item must have exactly those three keys and valid values or the message is dropped; repeats are dropped. The app sends the broker one `kill.exact` after another (a failure does not stop the rest) and answers once with `terminal-killed` carrying `sessions` and `errors`; an older Hivemind Server.app's `unknown-type` becomes "Hivemind Server.app is too old to stop exactly this session: update it. Nothing was stopped". The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). An app that does not know this message drops it, so the page hears nothing and kills nothing by name. |
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
 | `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
@@ -893,7 +895,7 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | `terminal-attached` | `id`, `stream`, `session` |
 | `terminal-output` | `stream`, `data` base64 |
 | `terminal-exit` | `stream`, `status` |
-| `terminal-killed` | `id`, `session`; or, answering a batch `terminal-kill`, `id`, `sessions` (the names that ended, in order) and `errors`: `[{session, code, message}]` (`no-such-session` for one that had already ended) |
+| `terminal-killed` | `id`, `session`; or, answering a batch `terminal-kill` or a `terminal-kill-exact`, `id`, `sessions` (the names that ended, in order) and `errors`: `[{session, code, message}]` (`no-such-session` for one that had already ended or, for an exact kill, that another session replaced under its name). The page takes off its list only the sessions its own request named, as it named them: a later session of the same name, already listed when the answer comes, stays. |
 | `template-secrets` | `id`, `template`, `names` |
 | `account-prepared` | `id`, `ok`, `loggedIn`, and `error` when `ok` is false |
 | `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only, `size` (bytes) when the scan gave one, and `folder`?, `accounts`? |
@@ -1026,13 +1028,13 @@ makes:
 
 | code | when | message |
 | --- | --- | --- |
-| `internal` | a `terminal-launch`, `terminal-open` or `terminal-kill` over its throttle (with the request's `id`, if any) | "Hivemind is still handling the last request. Try again in a moment." |
+| `internal` | a `terminal-launch`, `terminal-open`, `terminal-kill` or `terminal-kill-exact` over its throttle (with the request's `id`, if any) | "Hivemind is still handling the last request. Try again in a moment." |
 | `internal` | the broker is unreachable | "Hivemind Server is not running. Start Hivemind Server to use terminals." |
 | `internal` | the connection dropped before the answer | "Lost the connection to Hivemind Server." |
 | `no-such-session` | `terminal-open` on a session that is not running | "<name> is not running" |
 | `tmux-missing` | Terminal.app would attach, but tmux is missing | "Install tmux: brew install tmux" |
 | `bad-message` | a folder too long once `~` is expanded | names the launch |
-| `unauthorized` | any `terminal-launch`, `terminal-open`, `terminal-attach` or `terminal-kill` in a window opened on a server the app could not verify | "Terminals are off in this window: Hivemind couldn't verify that Hivemind Server started this server." |
+| `unauthorized` | any `terminal-launch`, `terminal-open`, `terminal-attach`, `terminal-kill` or `terminal-kill-exact` in a window opened on a server the app could not verify | "Terminals are off in this window: Hivemind couldn't verify that Hivemind Server started this server." |
 
 With the broker `unavailable`, the page shows **Start Hivemind Server to use
 terminals** with a **Start Hivemind Server** button. The button opens
@@ -1069,8 +1071,8 @@ that terminals are off in this window and offers no button.
     dropped whole if any part is off, with the sizes of
     [Limits](#limits-and-flow-control-brokerlimits); the broker checks
     everything again. `terminal-launch`, `terminal-open` and `terminal-kill`
-    are each throttled to one per second per window (a batch `terminal-kill`
-    of at most 24 sessions counts once). Streams belong to the
+    (with `terminal-kill-exact`) are each throttled to one per second per
+    window (a batch of at most 24 sessions counts once). Streams belong to the
     page that attached them.
   - **The broker token and the socket's mode** keep out other local users and
     anything that cannot read the user's files; the page never sees the token.

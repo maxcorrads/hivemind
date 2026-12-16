@@ -1,7 +1,7 @@
 import { ArrowLeft, ChevronDown, Ellipsis, Monitor, Plus, SquareTerminal, Trash2, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
-import { agentRuntime } from "./agent-runtime.ts";
+import { agentRuntime, expectedSession, sameSession, type ExpectedSession } from "./agent-runtime.ts";
 import { Avatar } from "./Avatar.tsx";
 import { focusFirstMenuItem, menuKeyDown } from "./menu-keys.ts";
 import { Modal } from "./Modal.tsx";
@@ -82,8 +82,10 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
   const [open, setOpen] = useState<string | null>(initialSession);
   // The session last shown here, highlighted in the list once back from its terminal.
   const [current, setCurrent] = useState<string | null>(initialSession);
-  const [confirm, setConfirm] = useState<string | null>(null);
-  const [confirmAll, setConfirmAll] = useState<string[] | null>(null);
+  // What Terminate and Terminate all were confirmed for: each session exactly as it was listed (host, name, creation
+  // time), so a session started since under one of these names is never ended in its place.
+  const [confirm, setConfirm] = useState<ExpectedSession | null>(null);
+  const [confirmAll, setConfirmAll] = useState<ExpectedSession[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -118,6 +120,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
   const currentProject = project === undefined ? derived.current : project;
   const scoped = currentProject !== null;
   const mine = scoped ? sessions.filter(item => projectOf(item) === currentProject) : sessions;
+  const starting = mine.some(item => item.provisional);
   const groups: Group[] = [];
   for (const session of scoped ? sessions.filter(item => projectOf(item) !== currentProject) : []) {
     const slug = projectOf(session);
@@ -153,10 +156,10 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
     setError(null);
     try {
       await hub.kill(confirm);
-      if (open === confirm) setOpen(null);
+      if (open === confirm.name) setOpen(null);
       setConfirm(null);
     } catch (e) {
-      setError(`Could not terminate ${confirm}: ${(e as Error).message}`);
+      setError(`Could not terminate ${confirm.name}: ${(e as Error).message}`);
       setConfirm(null);
     } finally {
       setBusy(false);
@@ -168,7 +171,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
     setError(null);
     try {
       const result = await hub.killAll(confirmAll);
-      // A session that had already ended is as good as terminated.
+      // A session that had already ended is as good as terminated; one that replaced it under its name was not confirmed.
       const failed = result.errors.filter(item => item.code !== "no-such-session");
       if (failed.length > 0) {
         setError(`Could not terminate ${failed.map(item => item.session).join(", ")}: ${failed[0]!.message}`);
@@ -188,7 +191,7 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
       <SessionRow key={session.name} session={session} agent={owner.agent} label={owner.label} host={hostLabel(hosts, session.host)}
         status={sessionStatus(session, runtime?.sessionName === session.name, reconnecting)} current={session.name === current}
         terminalApp={terminalApp} onOpen={() => openHere(session.name)} onTerminal={() => openInTerminal(session.name)}
-        onCopy={() => copyAttach(session.name)} onTerminate={() => { setError(null); setConfirm(session.name); }} />
+        onCopy={() => copyAttach(session.name)} onTerminate={() => { setError(null); setConfirm(expectedSession(session)); }} />
     );
   };
 
@@ -217,8 +220,9 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
           )}
           {!open && (
             <div className="term-head-actions">
-              <button type="button" className="btn btn-danger" disabled={!hub || mine.length === 0 || reconnecting || busy}
-                onClick={() => { setError(null); setConfirmAll(mine.map(item => item.name)); }}>
+              <button type="button" className="btn btn-danger" disabled={!hub || mine.length === 0 || reconnecting || busy || starting}
+                title={starting ? "A session just started on its host: wait until it is listed there" : undefined}
+                onClick={() => { setError(null); setConfirmAll(mine.map(item => expectedSession(item)!)); }}>
                 <Trash2 size={14} aria-hidden="true" /> Terminate all
               </button>
               {onLaunch && (
@@ -281,11 +285,11 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
         )}
       </div>
       {confirm && (
-        <TerminateConfirm session={confirm} owner={sessions.find(item => item.name === confirm)} agents={agents} projects={projects}
-          busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => void terminate()} />
+        <TerminateConfirm session={confirm.name} owner={sessions.find(item => sameSession(expectedSession(item), confirm))} agents={agents}
+          projects={projects} busy={busy} onCancel={() => setConfirm(null)} onConfirm={() => void terminate()} />
       )}
       {confirmAll && (
-        <TerminateAllConfirm sessions={confirmAll} project={title} busy={busy} onCancel={() => setConfirmAll(null)}
+        <TerminateAllConfirm sessions={confirmAll.map(item => item.name)} project={title} busy={busy} onCancel={() => setConfirmAll(null)}
           onConfirm={() => void terminateAll()} />
       )}
     </Modal>
@@ -338,7 +342,9 @@ function SessionRow({ session, agent, label, host, status, current, terminalApp,
             <Monitor size={14} aria-hidden="true" /> Terminal.app
           </button>
         )}
-        <RowMenu session={session.name} canTerminate={status !== "reconnecting"} onCopy={onCopy} onTerminate={onTerminate} />
+        {/* Just started on a host, its creation time is only the broker's estimate: Terminate waits for its list. */}
+        <RowMenu session={session.name} canTerminate={status !== "reconnecting" && !session.provisional} onCopy={onCopy}
+          onTerminate={onTerminate} />
       </div>
     </li>
   );

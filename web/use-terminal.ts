@@ -4,7 +4,7 @@ import type { LaunchAccount } from "../src/shared/accounts.ts";
 import type { CliConversation, ConversationAccount, ConversationHome } from "../src/shared/cli-conversations.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
-import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
+import { agentSessionLabel, expectedSession, recordedAgentSession, sameSession, type ExpectedSession } from "./agent-runtime.ts";
 import {
   BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, WAKE_TEXT, WAKE_TEXT_MAX, decodeTerminalData,
   encodeTerminalInput, inNativeApp, type WakeOutcome,
@@ -21,7 +21,7 @@ import {
 
 type Status = Extract<TerminalEvent, { type: "terminal-status" }>;
 export type TerminalLaunched = Extract<TerminalEvent, { type: "terminal-launched" }>;
-/** What a batch kill (Terminate all) ended, and why the rest did not. */
+/** What an exact kill (Stop, Terminate, Terminate all) ended, by name, and why the rest did not. */
 export type TerminalKilledMany = { sessions: string[]; errors: TerminalKillFailure[] };
 /** What the app's Prepare found: whether the account is logged in, and, when not `ok`, what is wrong and its fix. */
 export type AccountPreparation = { ok: boolean; loggedIn: boolean; error?: string };
@@ -89,8 +89,9 @@ export type TerminalAttachment = {
 type Win = Window & typeof globalThis;
 type Pending =
   | { kind: "launch"; resolve: (event: TerminalLaunched) => void; reject: (error: TerminalRequestError) => void; timer: number }
-  | { kind: "kill"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
-  | { kind: "kill-many"; resolve: (result: TerminalKilledMany) => void; reject: (error: TerminalRequestError) => void; timer: number }
+  /** `targets`: the exact sessions it names, so its answer takes only those off the list, never a later one of a name. */
+  | { kind: "kill"; resolve: (result: TerminalKilledMany) => void; reject: (error: TerminalRequestError) => void; timer: number;
+      targets: readonly ExpectedSession[] }
   | { kind: "secrets"; resolve: (names: string[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "account"; resolve: (result: AccountPreparation) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "conversations"; resolve: (found: Record<string, CliConversation>) => void; reject: (error: TerminalRequestError) => void;
@@ -257,17 +258,19 @@ export function createTerminalHub(win: Win,
         return;
       }
       case "terminal-killed": {
-        const ended = "sessions" in detail ? detail.sessions : [detail.session];
-        if (state.sessions?.some(item => ended.includes(item.name))) {
-          const remaining = state.sessions.filter(item => !ended.includes(item.name));
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "kill" || !("sessions" in detail)) return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        // Only the sessions this request named, as it named them: a later session of the same name that the broker
+        // already listed (an answer can come after the next list) stays listed.
+        const ended = request.targets.filter(target => detail.sessions.includes(target.name));
+        const gone = (item: TerminalSessionInfo) => ended.some(target => sameSession(target, expectedSession(item)));
+        if (state.sessions?.some(gone)) {
+          const remaining = state.sessions.filter(item => !gone(item));
           setState({ sessions: remaining, lastKnownSessions: remaining });
         }
-        const request = detail.id ? pending.get(detail.id) : undefined;
-        if (!request || request.kind !== ("sessions" in detail ? "kill-many" : "kill")) return;
-        pending.delete(detail.id!);
-        win.clearTimeout((request as { timer: number }).timer);
-        if (request.kind === "kill-many" && "sessions" in detail) request.resolve({ sessions: detail.sessions, errors: detail.errors });
-        else if (request.kind === "kill") request.resolve();
+        request.resolve({ sessions: detail.sessions, errors: detail.errors });
         return;
       }
       case "template-secrets": {
@@ -406,7 +409,7 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
+  function request<T>(kind: "launch" | "kill" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
     "wake",
     message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
@@ -418,6 +421,27 @@ export function createTerminalHub(win: Win,
       }, timeout);
       pending.set(id, { kind, resolve, reject, timer, ...extra } as Pending);
     });
+  }
+
+  /** The exact kills of `targets`, repeats dropped, in batches the app takes (see kill and killAll). */
+  async function killExact(targets: readonly ExpectedSession[]): Promise<TerminalKilledMany> {
+    const unique = targets.filter((target, index) => targets.findIndex(other => sameSession(other, target)) === index);
+    if (unique.length === 0 || unique.some(target => !terminalSessionName(target.name) ||
+        (target.host !== null && !HOST_ID_PATTERN.test(target.host)) || !Number.isSafeInteger(target.createdAt) || target.createdAt < 0)) {
+      throw new TerminalRequestError("bad-message", "Not a Hivemind session");
+    }
+    const result: TerminalKilledMany = { sessions: [], errors: [] };
+    for (let start = 0; start < unique.length; start += TERMINAL_BROKER_LIMITS.kills) {
+      if (start > 0) await new Promise(resolve => win.setTimeout(resolve, batchGap));
+      const batch = unique.slice(start, start + TERMINAL_BROKER_LIMITS.kills);
+      // One kill after another in the app: give each its share of time on top of the usual wait.
+      const answer = await request<TerminalKilledMany>("kill", { type: "terminal-kill-exact", id: newId(),
+        sessions: batch.map(({ name, host, createdAt }) => ({ name, host, createdAt })) },
+      requestTimeout + batch.length * 1_000, { targets: batch });
+      result.sessions.push(...answer.sessions);
+      result.errors.push(...answer.errors);
+    }
+    return result;
   }
 
   return {
@@ -449,12 +473,16 @@ export function createTerminalHub(win: Win,
       return terminalSessionName(session) !== null && post({ type: "terminal-open", session });
     },
     /**
-     * Ends `session`. With `expect` (its host, null for this Mac, and tmux creation time), only that exact session: the
-     * broker lists it again first and refuses with no-such-session when it ended or another took its name.
+     * Stop and Terminate: ends exactly `target`, its host (null for this Mac), name and tmux creation time as the page saw
+     * it listed. The broker lists it afresh and kills it in one tmux call only while it is still that session; it refuses
+     * with no-such-session, killing nothing, when it ended or another session took its name. An app too old to know
+     * terminal-kill-exact drops it (no-answer), and an older Hivemind Server.app refuses it: nothing is killed by name.
      */
-    kill(session: string, expect?: { host: string | null; createdAt: number }): Promise<void> {
-      if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
-      return request<void>("kill", { type: "terminal-kill", id: newId(), session, ...(expect ? { expect } : {}) });
+    async kill(target: ExpectedSession): Promise<void> {
+      const result = await killExact([target]);
+      if (result.sessions.includes(target.name)) return;
+      const failure = result.errors.find(item => item.session === target.name) ?? result.errors[0];
+      throw new TerminalRequestError(failure?.code ?? "no-answer", failure?.message ?? NO_ANSWER);
     },
     /** Needs you's Retry of one remote host (docs/needs-you.md); resolves once Hivemind Server took it. */
     retryHost(host: string): Promise<void> {
@@ -479,26 +507,13 @@ export function createTerminalHub(win: Win,
         token: crypto.randomUUID(), issuedAt: Date.now() }, wakeTimeout);
     },
     /**
-     * Terminate all: ends every one of `sessions` with batch terminal-kills of at most TERMINAL_BROKER_LIMITS.kills,
-     * which the app runs one kill after another and counts as one throttled request, so none is refused or dropped.
-     * More than one batch waits out the throttle between them. Resolves with what ended and what did not.
+     * Terminate all: ends exactly each of `targets` (as kill does) with batch terminal-kill-exacts of at most
+     * TERMINAL_BROKER_LIMITS.kills, which the app runs one after another and counts as one throttled request, so none
+     * is refused or dropped. More than one batch waits out the throttle between them. Resolves with what ended and
+     * what did not.
      */
-    async killAll(sessions: readonly string[]): Promise<TerminalKilledMany> {
-      const names = [...new Set(sessions)];
-      if (names.length === 0 || names.some(name => !terminalSessionName(name))) {
-        throw new TerminalRequestError("bad-message", "Not a Hivemind session");
-      }
-      const result: TerminalKilledMany = { sessions: [], errors: [] };
-      for (let start = 0; start < names.length; start += TERMINAL_BROKER_LIMITS.kills) {
-        if (start > 0) await new Promise(resolve => win.setTimeout(resolve, batchGap));
-        const batch = names.slice(start, start + TERMINAL_BROKER_LIMITS.kills);
-        // One kill after another in the app: give each its share of time on top of the usual wait.
-        const answer = await request<TerminalKilledMany>("kill-many", { type: "terminal-kill", id: newId(), sessions: batch },
-          requestTimeout + batch.length * 1_000);
-        result.sessions.push(...answer.sessions);
-        result.errors.push(...answer.errors);
-      }
-      return result;
+    killAll(targets: readonly ExpectedSession[]): Promise<TerminalKilledMany> {
+      return killExact(targets);
     },
     /** A worker template's secret names kept by Hivemind Server.app. An older app answers unknown-type. */
     templateSecrets(template: string): Promise<string[]> {

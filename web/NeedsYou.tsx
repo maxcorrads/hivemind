@@ -256,7 +256,7 @@ function useSessionActions(agent: Agent, agents: Agent[], session: NeedsYouDisco
     if (!hub || !session || !expected) throw new Error("The native terminal broker is unavailable.");
     try { await api.agentRuntimeEvent(agent.id, "stop_requested", session.name); } catch { /* the stop still runs */ }
     recheck(hub, confirmed, "stopped");
-    await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
+    await hub.kill(expected);
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
   };
   /** Runs the confirmed action. */

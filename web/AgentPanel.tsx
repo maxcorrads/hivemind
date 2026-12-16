@@ -11,7 +11,7 @@ import { RelativeTime } from './RelativeTime.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip } from './TaskCard.tsx';
 import { workerTrafficLabel } from './task-views-model.ts';
-import { terminalHub, useTerminalState } from './use-terminal.ts';
+import { terminalHub, useTerminalState, type TerminalHub } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
 
 type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
@@ -20,8 +20,17 @@ function identityDraft(agent: Agent): IdentityDraft {
   return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
 }
 
-/** A Stop withdrawn because its session ended, or another took its name, while Human was asked. */
-const SESSION_CHANGED = 'The session changed while you were asked: nothing was stopped. Check it again before stopping it.';
+/**
+ * A confirmation withdrawn because its session ended, another took its name, or the broker can no longer list it while
+ * Human was asked. Shown apart from what an action came to (actionError, stopResult), which says what really happened.
+ */
+const SESSION_CHANGED = 'The session changed while you were asked, so the Stop is withdrawn. Check it again before stopping it.';
+const REMOVAL_WITHDRAWN = 'The session this removal would stop changed, so the removal is withdrawn and nothing was removed. ' +
+  'Review it again.';
+
+/** `expected` is not the session confirmed any more (checked by the panel, before anything is logged or killed). */
+const replaced = (expected: ExpectedSession) =>
+  new Error(`${expected.name} is no longer the session you confirmed: it ended, or another session took its name. Nothing was stopped.`);
 
 /**
  * The agent's CLI conversation and the size of its transcript file (docs/terminal-broker.md#conversation-size).
@@ -58,6 +67,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [stopOnRemove, setStopOnRemove] = useState<ExpectedSession | null>(null);
   const [stopConfirm, setStopConfirm] = useState<ExpectedSession | null>(null);
   const [stopResult, setStopResult] = useState<string | null>(null);
+  const [withdrawn, setWithdrawn] = useState<string | null>(null);
   const [terminalSession, setTerminalSession] = useState<string | null>(null);
   const [lifecycle, setLifecycle] = useState<AgentLifecycleEvent[]>([]);
   const [olderBefore, setOlderBefore] = useState<number | null>(null);
@@ -94,16 +104,26 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const runtime = agent ? agentRuntime(agent, { agents }, terminals, overview?.work ?? undefined) : null;
   const stopEntry = agent ? verifiedStopEntry(agent, agents, terminals) : null;
   const stopSession = stopEntry?.name ?? null;
-  const stopTarget = expectedSession(stopEntry);
-  // The session ended, or another took its name, while a Stop was asked: the question no longer stands. An action under
-  // way checks the session itself.
+  // Only a creation time tmux listed names the session exactly: one just started on a host waits for its list.
+  const stopTarget = stopEntry?.provisional ? null : expectedSession(stopEntry);
+  // The agent and roster of the latest render, for the checks right before a kill (as Needs you's).
+  const latest = useRef({ agent, agents });
+  latest.current = { agent, agents };
+  /** The agent's verified session on the broker's latest list, as the latest render knows the agent; null when none. */
+  const currentTarget = (hub: TerminalHub) => {
+    const now = latest.current;
+    const entry = now.agent ? verifiedStopEntry(now.agent, now.agents, hub.state) : null;
+    return entry?.provisional ? null : expectedSession(entry);
+  };
+  // The session ended, or another took its name, while a Stop was asked: the question no longer stands, and neither
+  // does a removal confirmed with a Stop, which never goes on without it. An action under way settles its own.
   useEffect(() => {
     if (busy) return;
     const changed = (asked: ExpectedSession | null) => asked !== null && !sameSession(asked, stopTarget);
     if (!changed(stopConfirm) && !changed(stopOnRemove)) return;
     if (changed(stopConfirm)) setStopConfirm(null);
-    if (changed(stopOnRemove)) setStopOnRemove(null);
-    setActionError(SESSION_CHANGED);
+    if (changed(stopOnRemove)) { setStopOnRemove(null); setImpact(null); }
+    setWithdrawn(changed(stopOnRemove) ? REMOVAL_WITHDRAWN : SESSION_CHANGED);
   }, [busy, stopConfirm, stopOnRemove, stopTarget]);
   // The session's host when it runs on one (docs/remote-hosts.md#sessions-and-terminals); Stop ends it there.
   const sessionName = stopSession ?? runtime?.sessionName ?? null;
@@ -137,22 +157,24 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     } finally { setBusy(null); }
   };
   const requestImpact = async () => {
-    setImpactLoading(true); setActionError(null);
+    setImpactLoading(true); setActionError(null); setWithdrawn(null);
     try { setImpact(await api.agentRemoveImpact(agentId)); }
     catch (failure) { setActionError(String((failure as Error).message || failure)); }
     finally { setImpactLoading(false); }
   };
-  /** Stops exactly `expected`, still the agent's verified session on the broker's latest list; the broker checks it again. */
-  const observeStop = async (expected: ExpectedSession) => {
+  /**
+   * Stops exactly `expected` while it is still the agent's verified session on the broker's latest list: checked before
+   * anything is logged, and again right before the kill, after that wait. The broker checks it once more itself, and
+   * kills it only while it is still that session.
+   */
+  const observeStop = async (hub: TerminalHub, expected: ExpectedSession) => {
     const logErrors: string[] = [];
     const session = expected.name;
-    const hub = terminalHub();
-    if (!hub) throw new Error('Native terminal broker is unavailable.');
-    if (!agent || !sameSession(expected, expectedSession(verifiedStopEntry(agent, agents, hub.state))))
-      throw new Error(`${session} is no longer the session you confirmed: it ended, or another session took its name. Nothing was stopped.`);
+    if (!sameSession(expected, currentTarget(hub))) throw replaced(expected);
     try { await api.agentRuntimeEvent(agentId, 'stop_requested', session); }
     catch { logErrors.push('Could not record the stop request in the lifecycle log.'); }
-    await hub.kill(session, { host: expected.host, createdAt: expected.createdAt });
+    if (!sameSession(expected, currentTarget(hub))) throw replaced(expected);
+    await hub.kill(expected);
     try { await api.agentRuntimeEvent(agentId, 'stop_observed', session); }
     catch { logErrors.push('Session closed, but the lifecycle log could not record the observation.'); }
     setStopResult(`Session ${session} closed by the native broker.${logErrors.length ? ` ${logErrors.join(' ')}` : ''}`);
@@ -160,25 +182,49 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const stop = async () => {
     const confirmed = stopConfirm;
     if (!confirmed || busy) return;
-    setBusy('stop'); setActionError(null); setStopConfirm(null);
-    try { await observeStop(confirmed); await load(); }
-    catch (failure) { setActionError(`Session stop failed: ${String((failure as Error).message || failure)}`); }
+    setBusy('stop'); setActionError(null); setWithdrawn(null); setStopResult(null); setStopConfirm(null);
+    try {
+      const hub = terminalHub();
+      if (!hub) throw new Error('Native terminal broker is unavailable.');
+      await observeStop(hub, confirmed);
+      // A Stop chosen before removal of this very session is done.
+      setStopOnRemove(current => sameSession(current, confirmed) ? null : current);
+      await load();
+    } catch (failure) { setActionError(`Session stop failed: ${String((failure as Error).message || failure)}`); }
     finally { setBusy(null); }
   };
   const remove = async () => {
     if (!impact || busy) return;
-    setBusy('remove'); setActionError(null);
+    const stopFirst = stopOnRemove;
+    setBusy('remove'); setActionError(null); setWithdrawn(null); setStopResult(null);
+    // The removal's Stop supersedes a Stop question still open.
+    if (stopFirst) setStopConfirm(null);
+    let stopped = false;
     try {
-      if (stopOnRemove) {
-        await observeStop(stopOnRemove);
+      if (stopFirst) {
+        const hub = terminalHub();
+        if (!hub) throw new Error('Native terminal broker is unavailable.');
+        await observeStop(hub, stopFirst);
+        stopped = true;
         setStopOnRemove(null);
+        // A session of the agent that started while the old one was stopped would outlive a removal confirmed with a Stop.
+        const now = latest.current;
+        if ((now.agent && verifiedStopEntry(now.agent, now.agents, hub.state)) ||
+            hub.state.sessions?.some(item => item.alive && item.name === stopFirst.name && (item.host ?? null) === stopFirst.host))
+          throw new Error(`${stopFirst.name} was stopped, but another session of the agent started meanwhile. Nothing was removed: review the removal again.`);
       }
       await api.removeAgentWithImpact(agentId, impact.impactToken);
       await onChanged(); onClose();
     } catch (failure) {
       setActionError(`Removal did not complete: ${String((failure as Error).message || failure)}`);
-      // Impact can change while Stop runs; obtain a fresh token before another confirmation.
-      try { setImpact(await api.agentRemoveImpact(agentId)); } catch { setImpact(null); }
+      const hub = terminalHub();
+      if (stopFirst && !stopped && !(hub && sameSession(stopFirst, currentTarget(hub)))) {
+        // Its Stop did not happen, and the session is not the one confirmed any more: the removal no longer stands.
+        setStopOnRemove(null); setImpact(null);
+      } else {
+        // Impact can change while Stop runs; obtain a fresh token before another confirmation.
+        try { setImpact(await api.agentRemoveImpact(agentId)); } catch { setImpact(null); }
+      }
     } finally { setBusy(null); }
   };
   const loadOlder = async () => {
@@ -201,6 +247,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
         {error && <p className="err" role="alert">{error} <button type="button" onClick={() => void load()}>Retry</button></p>}
         {actionError && <p className="err" role="alert">{actionError}</p>}
         {stopResult && <p role="status">{stopResult}</p>}
+        {withdrawn && <p role="status">{withdrawn}</p>}
         {overview && agent && <>
           <section aria-label="Agent status" className="agent-panel-section">
             <h3>Overview</h3>
@@ -239,14 +286,15 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             <button type="button" className="btn" disabled={!active || Boolean(stopSession) || runtime?.sessionState === 'running'}
               title={stopSession || runtime?.sessionState === 'running' ? 'A session is already running' : undefined}
               onClick={() => onResume(agent)}>Resume…</button>
-            {fixed && <button type="button" className="btn btn-danger" disabled={!active || !stopSession || Boolean(busy)}
-              title={!stopSession ? 'A uniquely owned live session is required' : undefined}
-              onClick={() => setStopConfirm(stopTarget)}>Stop session…</button>}
+            {fixed && <button type="button" className="btn btn-danger" disabled={!active || !stopTarget || Boolean(busy)}
+              title={stopEntry?.provisional ? 'The session just started on its host: Stop waits until the broker lists it'
+                : !stopTarget ? 'A uniquely owned live session is required' : undefined}
+              onClick={() => { setWithdrawn(null); setStopConfirm(stopTarget); }}>Stop session…</button>}
           </div>
           {stopConfirm && <div className="agent-panel-confirm" role="group" aria-label="Confirm session stop">
-            <p>Stop {stopSession}{sessionHost ? ` on ${sessionHost}` : ''}? The native broker will end this session.</p>
+            <p>Stop {stopConfirm.name}{sessionHost ? ` on ${sessionHost}` : ''}? The native broker will end this session.</p>
             <button type="button" className="btn" onClick={() => setStopConfirm(null)}>Keep running</button>
-            <button type="button" className="btn btn-danger" disabled={!stopSession || Boolean(busy)} onClick={() => void stop()}>Confirm Stop</button>
+            <button type="button" className="btn btn-danger" disabled={!stopTarget || Boolean(busy)} onClick={() => void stop()}>Confirm Stop</button>
           </div>}
           {active && identity && <form className="agent-panel-section" onSubmit={event => void saveIdentity(event)}>
             <h3>Identity</h3>
@@ -279,8 +327,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
               {impact.cancelled.taskIds.length > 0 && <p>Cancelled tasks: {impact.cancelled.taskIds.join(', ')}</p>}
               {impact.unreviewed.taskIds.length > 0 && <p>Tasks needing another reviewer: {impact.unreviewed.taskIds.join(', ')}</p>}
               <p>Messages and task history remain. The server will validate this impact again at removal.</p>
-              {stopSession && <label className="check"><input type="checkbox" checked={stopOnRemove !== null}
-                onChange={event => setStopOnRemove(event.target.checked ? stopTarget : null)} />
+              {stopTarget && <label className="check"><input type="checkbox" checked={stopOnRemove !== null}
+                onChange={event => { setWithdrawn(null); setStopOnRemove(event.target.checked ? stopTarget : null); }} />
                 Stop verified session {stopSession} before removal</label>}
               {impact.terminalSession && !stopSession && <p>Recorded session {impact.terminalSession} is not verified as running. It cannot be stopped from this panel.</p>}
               <div className="agent-panel-actions"><button type="button" className="btn" onClick={() => { setImpact(null); setStopOnRemove(null); }}>Cancel</button>

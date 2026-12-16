@@ -627,7 +627,7 @@ public final class BrokerConnection {
       } else {
         send(.error(BrokerProtocolError(.badMessage, "no such host")), id: id)
       }
-    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand, .wake:
+    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .killExact, .attachCommand, .wake:
       enqueue(frame)
     }
   }
@@ -726,10 +726,10 @@ public final class BrokerConnection {
       await launch(launches, id: id)
     case .attach(let session, let size):
       await attach(session, size: size, id: id)
-    case .kill(let session, nil):
+    case .kill(let session):
       await kill(session, id: id)
-    case .kill(let session, let expect?):
-      await kill(session, expect: expect, id: id)
+    case .killExact(let session, let expect):
+      await killExact(session, expect: expect, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
     case .wake(let session, let wake):
@@ -1129,32 +1129,62 @@ public final class BrokerConnection {
     answerKill(session, local, id: id)
   }
 
-  /// A kill of exactly the session the client saw (Needs you's Stop): listed again on its host now, it must still have
-  /// the expected creation time. A session that ended, or was replaced under the same name, is refused, never killed.
-  private func kill(_ session: SessionName, expect: BrokerSessionExpectation, id: String?) async {
+  /// A kill of exactly the session the client saw (Stop and Terminate; ExactKillProcedure): listed afresh on its host (or
+  /// this Mac), it must still have the expected creation time; then its pane is found by name once, and the kill runs in
+  /// one tmux call only while that pane is still that session's. A session that ended, or was replaced under the same
+  /// name, is refused, never killed.
+  private func killExact(_ session: SessionName, expect: BrokerSessionExpectation, id: String?) async {
     guard let broker else { return }
     let changed = BrokerProtocolError(.noSuchSession, "\(session) is no longer the session you confirmed; nothing was stopped")
+    let tmux: TmuxCommand
+    let place: String
+    let run: @MainActor ([String]) async -> TmuxResult?
+    var host: BrokerRemoteHost?
     if let hostID = expect.host {
-      guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
-        return send(.error(code: .internal, message: "cannot reach the host of \(session) to end it", stream: nil), id: id)
+      guard let found = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), found.ready else {
+        return send(.error(code: .internal, message: "cannot reach the host of \(session) to end it; nothing was stopped", stream: nil), id: id)
       }
       // Only a list made now proves which session holds the name; a failed one leaves the last list, which does not.
-      let listed = await broker.freshSessions(on: host)
+      let listed = await broker.freshSessions(on: found)
       guard isOpen else { return }
       guard let listed else {
-        return send(.error(code: .internal, message: "the sessions of \(host.label) could not be listed just now, so \(session) was not stopped",
+        return send(.error(code: .internal, message: "the sessions of \(found.label) could not be listed just now, so \(session) was not stopped",
                            stream: nil), id: id)
       }
       guard listed.contains(where: { $0.name == session && expect.matches($0) }) else { return send(.error(changed), id: id) }
-      return await kill(session, on: host, id: id)
+      guard let command = await broker.tmuxOnHost(found) else {
+        return send(.error(code: .internal, message: "cannot reach \(found.label) to end \(session); nothing was stopped", stream: nil), id: id)
+      }
+      (tmux, place, host) = (command, found.label, found)
+      run = { [weak broker] arguments in await broker?.runOnHost(found, arguments, tmux: command) }
+    } else {
+      guard let local = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
+      let listed = await broker.listLocalSessions()
+      guard isOpen else { return }
+      guard case .success(let sessions) = listed, sessions.contains(where: { $0.name == session && expect.matches($0) }) else {
+        return send(.error(changed), id: id)
+      }
+      (tmux, place) = (local, "this Mac's tmux")
+      run = { [weak broker] arguments in await broker?.run(local, arguments) }
     }
-    guard let tmux = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
-    let listed = await broker.listLocalSessions()
-    guard isOpen else { return }
-    guard case .success(let sessions) = listed, sessions.contains(where: { $0.name == session && expect.matches($0) }) else {
-      return send(.error(changed), id: id)
+    let outcome = await ExactKillProcedure(session: session, expect: expect, tmux: tmux, run: run).perform()
+    if let host { broker.remoteListings[host.id]?.listedAt = .distantPast }
+    switch outcome {
+    case .killed:
+      broker.deps.log("[broker] killed \(session)\(host.map { " on \($0.label)" } ?? "")")
+      if let host { broker.remoteListings[host.id]?.sessions.removeAll { $0.name == session && expect.matches($0) } }
+      broker.recordEnded(session)
+      send(.killed(session: session), id: id)
+      broker.refreshSoon()
+    case .changed:
+      send(.error(changed), id: id)
+    case .unreachable(let killing):
+      // Lost on the kill itself, nothing is known of what it did.
+      send(.error(code: .internal, message: killing ? "lost \(place) while ending \(session): it may or may not have ended"
+                    : "cannot reach \(place) to end \(session); nothing was stopped", stream: nil), id: id)
+    case .failed(let result):
+      send(.error(code: .tmuxFailed, message: result.firstErrorLine, stream: nil), id: id)
     }
-    answerKill(session, await broker.run(tmux, tmux.killSession(session)), id: id)
   }
 
   /// Needs you's Wake up (BrokerWake.swift): admitted once per request and one at a time per session; the session

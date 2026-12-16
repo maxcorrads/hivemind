@@ -197,24 +197,28 @@ test("mounted app: a disconnected agent's session is stopped through the broker,
   await ui.click("Stop…", card());
   assert.match(card().querySelector('[aria-label="Confirm session stop"]')!.textContent!, /Stop hm-acme-idle\?/);
   await ui.click("Keep running", card());
-  assert.equal(ui.posted.filter(message => message.type === "terminal-kill").length, 0, "keeping it sends nothing");
+  assert.equal(killOf(ui.posted).length, 0, "keeping it sends nothing");
 
   // Resume: confirmed, the stale session ends first, then Launch agent opens to resume the agent.
   await ui.click("Resume…", card());
   await ui.click("Stop and resume", card());
-  await ui.until(() => ui.posted.some(message => message.type === "terminal-kill"), "the kill is sent");
-  const kill = ui.posted.find(message => message.type === "terminal-kill") as Extract<NativeMessage, { type: "terminal-kill" }> | undefined;
-  assert.ok(kill && "session" in kill);
-  assert.equal(kill.session, "hm-acme-idle");
-  assert.deepEqual(kill.expect, { host: null, createdAt: 0 }, "only the exact session the card named");
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  assert.deepEqual(kill!.sessions, [{ name: "hm-acme-idle", host: null, createdAt: 0 }], "only the exact session the card named");
   assert.equal(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]'), null, "Launch agent waits for the stop");
-  await ui.fromApp({ type: "terminal-killed", id: kill.id, session: "hm-acme-idle" });
+  await ui.fromApp(killed(kill!));
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume");
   assert.ok(ui.requests.some(request => request.endsWith(`/api/ui/agents/${f.idle.id}/runtime-event`)), "the stop is in the lifecycle log");
 });
 
-const killOf = (posted: NativeMessage[]) =>
-  posted.filter(message => message.type === "terminal-kill") as Array<Extract<NativeMessage, { type: "terminal-kill"; session: string }>>;
+/** The exact kills the page asked of the app (never a kill by name). */
+const killOf = (posted: NativeMessage[]) => {
+  assert.ok(!posted.some(message => (message.type as string) === "terminal-kill"), "nothing is killed by name");
+  return posted.filter((message): message is Extract<NativeMessage, { type: "terminal-kill-exact" }> => message.type === "terminal-kill-exact");
+};
+/** The app's answer that every session of `kill` ended. */
+const killed = (kill: Extract<NativeMessage, { type: "terminal-kill-exact" }>) =>
+  ({ type: "terminal-killed", id: kill.id, sessions: kill.sessions.map(item => item.name), errors: [] });
 
 test("mounted app: a confirmation goes stale when the session changes, and the broker's refusal stops nothing", async t => {
   const f = seed();
@@ -241,8 +245,9 @@ test("mounted app: a confirmation goes stale when the session changes, and the b
   await ui.click("Confirm Stop", card());
   await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
   const [kill] = killOf(ui.posted);
-  await ui.fromApp({ type: "terminal-error", id: kill!.id, code: "no-such-session", stream: null,
-    message: "hm-acme-idle is no longer the session you confirmed; nothing was stopped" });
+  assert.deepEqual(kill!.sessions, [{ name: "hm-acme-idle", host: null, createdAt: 0 }]);
+  await ui.fromApp({ type: "terminal-killed", id: kill!.id, sessions: [], errors: [{ session: "hm-acme-idle", code: "no-such-session",
+    message: "hm-acme-idle is no longer the session you confirmed; nothing was stopped" }] });
   await ui.until(() => /Could not stop the session: hm-acme-idle is no longer/.test(card().textContent!), "the refusal is shown");
 });
 
@@ -263,8 +268,8 @@ test("mounted app: a session launched as a new agent can be stopped and resumed 
   await ui.click("Stop and resume", card());
   await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
   const [kill] = killOf(ui.posted);
-  assert.deepEqual([kill!.session, kill!.expect], ["hm-acme-new-1", { host: null, createdAt: 0 }]);
-  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-new-1" });
+  assert.deepEqual(kill!.sessions, [{ name: "hm-acme-new-1", host: null, createdAt: 0 }]);
+  await ui.fromApp(killed(kill!));
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume");
   assert.doesNotMatch(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!, /already has a running session/,
     "the stopped session no longer holds the resume back");
@@ -293,8 +298,8 @@ test("mounted app: a remote agent resumes on its host, and nothing is stopped wh
   await ui.click("Stop and resume", card());
   await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
   const [kill] = killOf(ui.posted);
-  assert.deepEqual(kill!.expect, { host: HOST, createdAt: 0 });
-  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-idle" });
+  assert.deepEqual(kill!.sessions, [{ name: "hm-acme-idle", host: HOST, createdAt: 0 }]);
+  await ui.fromApp(killed(kill!));
   const hostField = () => Array.from(ui.host.querySelectorAll('[role="dialog"][aria-label="Launch agent"] label'))
     .find(label => label.textContent?.trim().startsWith("Host"))?.querySelector("select") as unknown as HTMLSelectElement | undefined;
   await ui.until(() => Boolean(hostField()), "Launch agent opens with its Host field");
@@ -499,9 +504,9 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
   await ui.click("Stop and resume", card());
   await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
   const [kill] = killOf(ui.posted);
-  assert.deepEqual([kill!.session, kill!.expect], ["hm-acme-atlas", { host: null, createdAt: 0 }], "only the exact session");
+  assert.deepEqual(kill!.sessions, [{ name: "hm-acme-atlas", host: null, createdAt: 0 }], "only the exact session");
   assert.equal(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]'), null, "Launch agent waits for the stop");
-  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-atlas" });
+  await ui.fromApp(killed(kill!));
   await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume it");
   // It looks up the agent's last conversation and the account that holds it at once, as Find last conversations does.
   await ui.until(() => ui.requests.some(request => request === "GET /api/ui/agents/conversations"), "the conversation is looked up");

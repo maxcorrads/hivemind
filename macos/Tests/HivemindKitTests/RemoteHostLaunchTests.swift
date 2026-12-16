@@ -14,7 +14,8 @@ private let runtimeFolder = "Library/Application Support/Hivemind/remote/9.9.9"
 /// new session would run in `~/.fake-tmux/script-<name>`, and every call in `~/.fake-tmux/calls`. Its attach-session
 /// prints the session and TERM, then echoes one line typed into it. For Wake up, every session's pane is "%1" (the
 /// first one listed); its screen is `~/.fake-tmux/screen` when there is one, else Codex's composer holding what was
-/// pasted into it (`~/.fake-tmux/typed-<name>`); each Return is a line of `~/.fake-tmux/returns-<name>`.
+/// pasted into it (`~/.fake-tmux/typed-<name>`); each Return is a line of `~/.fake-tmux/returns-<name>`. An exact kill's
+/// if-shell removes the session its condition names, with that creation time.
 private let fakeTmuxScript = #"""
   #!/bin/sh
   state="$HOME/.fake-tmux"
@@ -57,8 +58,8 @@ private let fakeTmuxScript = #"""
       esac
       exit 0 ;;
     set-buffer|if-shell)
-      text= cond=
-      [ "$command" = if-shell ] && cond=$4
+      text= cond= then=
+      [ "$command" = if-shell ] && cond=$4 && then=$5
       while [ "$command" = set-buffer ] && [ $# -gt 0 ]; do
         case $1 in
           --) text=$2; shift 2 ;;
@@ -68,6 +69,11 @@ private let fakeTmuxScript = #"""
       done
       name=$(printf '%s' "$cond" | sed -n 's/.*session_name},\([^}]*\)}.*/\1/p')
       created=$(printf '%s' "$cond" | sed -n 's/.*session_created},\([0-9]*\)}.*/\1/p')
+      case $then in
+        kill-session*)
+          grep -q "^$name|$created|" "$state/sessions" 2>/dev/null || { echo hivemind-kill-changed; exit 0; }
+          grep -v "^$name|" "$state/sessions" > "$state/next"; mv "$state/next" "$state/sessions"; echo hivemind-kill-killed; exit 0 ;;
+      esac
       grep -q "^$name|$created|" "$state/sessions" 2>/dev/null || { echo hivemind-wake-changed; exit 0; }
       if [ "$command" = set-buffer ]; then printf '%s' "$text" >> "$state/typed-$name"; echo hivemind-wake-typed
       else echo enter >> "$state/returns-$name"; echo hivemind-wake-entered; fi
@@ -696,6 +702,27 @@ struct RemoteHostLaunchTests {
     #expect(r.read(r.state + "/typed-hm-acme-atlas") == "Hivemind: wake up; read your mail")
   }
 
+  @Test func anExactKillOfAHostSessionListsItThereAgainThenKillsItOnlyWhileItsPaneIsStillThatSessions() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    try r.seed(["hm-acme-atlas|1700000000|0|0|acme|Atlas"])
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    // Another session took the name on the host since the page saw it: listed again first, nothing is killed.
+    await r.h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_699_999_999_000)),
+                   id: "old")
+    #expect(transport.take().first.map { errorCode($0.event) } == .noSuchSession)
+    #expect(r.read(r.state + "/sessions")?.contains("hm-acme-atlas") == true)
+    await r.h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000)),
+                   id: "k")
+    #expect(transport.take().first == BrokerEventFrame(id: "k", .killed(session: atlas)))
+    #expect(r.read(r.state + "/sessions") == "", "killed on the host")
+    let calls = r.read(r.state + "/calls") ?? ""
+    #expect(calls.contains("display-message -p -t =hm-acme-atlas:") && calls.contains("if-shell -F -t %1"), "by its pane, guarded")
+    #expect(!calls.contains("kill-session -t =hm-acme-atlas"), "never by name")
+    #expect(r.h.tmux.calls("if-shell").isEmpty && r.h.tmux.calls("kill-session").isEmpty, "never on this Mac")
+  }
+
   @Test func whenAHostCannotBeListedNowItsLastListNeverVouchesForAWakeOrAnExactStop() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
@@ -712,7 +739,7 @@ struct RemoteHostLaunchTests {
     await r.h.send(connection, .wake(session: atlas, wake), id: "w")
     #expect(transport.events().first == .error(code: .internal,
       message: "the sessions of Build Mac could not be listed just now, so nothing was typed into hm-acme-atlas", stream: nil))
-    await r.h.send(connection, .kill(session: atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000)),
+    await r.h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000)),
                    id: "k")
     #expect(transport.events().first == .error(code: .internal,
       message: "the sessions of Build Mac could not be listed just now, so hm-acme-atlas was not stopped", stream: nil))
