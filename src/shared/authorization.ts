@@ -266,5 +266,5 @@ export type RereadResult = { messages: Array<{ id: string }>; agents: RuleHolder
 /** The one message that asks running agents to reread their orders after Human changed the rules. */
 export function rereadBody(project: string, revision: number): string {
   return `Human changed the authorization rules of ${project}: they are now at revision ${revision}. Reread your standing orders `
-    + `now (whoami with orders=true, or hivemind standing-orders) and follow revision ${revision} from here on.`;
+    + `now (whoami with orders=true, or GET /api/agent/me?orders=1) and follow revision ${revision} from here on.`;
 }

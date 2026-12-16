@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -181,7 +181,7 @@ test("join --resume sends no stored credential and names the authorization rules
   assert.equal(calls[0]!.auth, null);
   assert.deepEqual(calls[0]!.body, { role: "brain", seniority: null, focus: null, resume: "Ada", project: null, cwd: process.cwd() });
   assert.deepEqual(out, ["Back as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token",
-    "orders not resent (authorization rules revision 3) — hivemind standing-orders"]);
+    "orders not resent (authorization rules revision 3) — GET /api/agent/me?orders=1"]);
 });
 
 test("join inside a Hivemind tmux session reports it; any other value is not sent", async (t) => {
@@ -224,13 +224,25 @@ test("doctor checks server health", async (t) => {
 });
 
 test("authenticated commands require a token and prefer --token over the environment", async (t) => {
-  const { calls } = harness(t, { standingOrders: "orders" });
+  const { calls } = harness(t, { ok: true });
   delete process.env.HIVEMIND_TOKEN;
-  await assert.rejects(runCli(["whoami"]), /No token\. Join first/);
+  await assert.rejects(runCli(["ack", "d1", "--session", "s"]), /No token\. Join first/);
   assert.equal(calls.length, 0);
   process.env.HIVEMIND_TOKEN = "env-token";
-  await runCli(["standing-orders", "--token", "flag-token"]);
+  await runCli(["ack", "d1", "--session", "s", "--token", "flag-token"]);
   assert.equal(calls[0]!.auth, "Bearer flag-token");
+});
+
+test("the removed agent commands are unknown, with or without a token, and contact nothing (#476)", async (t) => {
+  const { calls, out } = harness(t);
+  const removed = ["ask", "expand", "fetch", "react", "search", "history", "agents", "channels", "whoami", "standing-orders",
+    "clear-context", "invite", "leave", "task"];
+  for (const cmd of removed) await assert.rejects(runCli([cmd, "--id", "t1"]), new RegExp(`unknown command ${cmd}$`));
+  delete process.env.HIVEMIND_TOKEN;
+  await assert.rejects(runCli(["whoami"]), /unknown command whoami/);
+  assert.equal(calls.length, 0);
+  assert.equal(out.length, removed.length + 1);
+  assert.ok(out.every(text => !new RegExp(`hivemind (${removed.join("|")})\\b`).test(text)));
 });
 
 test("wait opens the session, waits with the requested timeout and prints the session", async (t) => {
@@ -259,72 +271,6 @@ test("ack requires a delivery and session", async (t) => {
   await runCli(["ack", "d1", "--session", "s"]);
   assert.deepEqual(calls, [{ method: "POST", path: "/api/agent/inbox/ack", body: { sessionId: "s", deliveryId: "d1" }, auth: "Bearer env-token" }]);
   assert.deepEqual(out, ['{"ok":true}']);
-});
-
-function inputFile(name: string, value: unknown) {
-  const file = path.join(home, name);
-  writeFileSync(file, JSON.stringify(value));
-  return file;
-}
-
-test("task reads route to handoffs, handoff and get", async (t) => {
-  const { calls, out } = harness(t, { ok: true });
-  await runCli(["task", "handoffs"]);
-  await runCli(["task", "handoffs", "--before", "t/1"]);
-  await runCli(["task", "handoff", "--id", "t1"]);
-  await runCli(["task", "get", "--id", "t1"]);
-  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
-    "GET /api/agent/handoffs",
-    "GET /api/agent/handoffs?beforeTask=t%2F1",
-    "GET /api/agent/tasks/t1/handoff",
-    "GET /api/agent/tasks/t1",
-  ]);
-  assert.equal(out.length, 4);
-});
-
-test("task event posts its input to the task's events", async (t) => {
-  const file = inputFile("task.json", { title: "x" });
-  const { calls } = harness(t, { ok: true });
-  await runCli(["task", "event", "--id", "t1", "--input", file]);
-  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/tasks/t1/events"]);
-  assert.ok(calls.every(call => JSON.stringify(call.body) === '{"title":"x"}'));
-});
-
-test("task rejects missing input, unknown operations and missing ids", async (t) => {
-  const file = inputFile("task.json", {});
-  const { calls } = harness(t);
-  // The operations of the removed claims, worker matching and direct assignment (#473) are unknown ones now.
-  for (const argv of [["task", "assign", "--input", file], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"],
-    ...["claim-preview", "suggest", "routing-outcome", "routing-override"].map(operation => ["task", operation, "--id", "t1", "--input", file])]) {
-    await assert.rejects(runCli(argv), /task handoffs \| task handoff --id ID \| task get --id ID \| task event --id ID --input FILE\.json/);
-  }
-  assert.equal(calls.length, 0);
-});
-
-test("ask posts a validated question set with a retry key, and refuses a bad one before contacting the hive", async (t) => {
-  const question = { question: "Ship today?", header: "Release", options: [
-    { label: "Ship", description: "Tag and publish" }, { label: "Hold", description: "Wait for the fix" }] };
-  const { calls, out, err } = harness(t, { ok: true, status: "open" });
-  await runCli(["ask", "--input", inputFile("ask.json", { questions: [question], channel: "work", requestId: "ask-1" })]);
-  await runCli(["ask", "--input", inputFile("ask-default.json", { questions: [question] })]);
-  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/questions", "POST /api/agent/questions"]);
-  assert.deepEqual(calls[0]!.body, { questions: [question], channel: "work", requestId: "ask-1" });
-  const generated = (calls[1]!.body as { requestId: string }).requestId;
-  assert.match(generated, /^[0-9a-f-]{36}$/);
-  assert.deepEqual(err, ["Ask requestId: ask-1", `Ask requestId: ${generated}`]);
-  assert.equal(JSON.parse(out[0]!).status, "open");
-  await assert.rejects(runCli(["ask"]), /ask --input FILE\.json/);
-  await assert.rejects(runCli(["ask", "--input", inputFile("ask-bad.json", { questions: [{ ...question, header: "A header too long" }] })]),
-    /Invalid request field: questions\.0\.header/);
-  assert.equal(calls.length, 2);
-  // An authorization request takes the place of the questions, never both (docs/authorization-rules.md).
-  const authorization = { action: "merge_pull_request", request: "Merge pull request 12 into main" };
-  await runCli(["ask", "--input", inputFile("ask-authorization.json", { authorization, channel: "work", requestId: "ask-2" })]);
-  assert.deepEqual(calls[2]!.body, { authorization, channel: "work", requestId: "ask-2" });
-  await assert.rejects(runCli(["ask", "--input", inputFile("ask-both.json", { questions: [question], authorization })]),
-    /Invalid request field: questions/);
-  await assert.rejects(runCli(["ask", "--input", inputFile("ask-none.json", { channel: "work" })]), /Invalid request field: questions/);
-  assert.equal(calls.length, 3);
 });
 
 const sent = { ok: true, id: "m1", seq: 7 };
@@ -413,40 +359,9 @@ test("send reports a failed post with its retry key", async (t) => {
     /Send req-2 failed: nope\. Retry the same input with requestId\/--request-id req-2/);
 });
 
-test("the removed expand and clear-context commands are unknown (#473)", async (t) => {
-  const { calls } = harness(t);
-  await assert.rejects(runCli(["expand", "--channel", "c1", "--ids", "a,b"]), /unknown command expand/);
-  await assert.rejects(runCli(["clear-context", "--agent", "Ada"]), /unknown command clear-context/);
-  assert.equal(calls.length, 0);
-});
-
-test("fetch downloads an attachment into the output directory", async (t) => {
-  const outDir = path.join(home, "inbox");
-  const { calls, out } = harness(t, new Response("payload", {
-    headers: { "content-type": "text/plain", "content-disposition": 'attachment; filename="note.txt"' },
-  }));
-  await runCli(["fetch", "--id", "abcdefgh1234", "--out", outDir]);
-  assert.equal(calls[0]!.path, "/api/agent/files/abcdefgh1234");
-  assert.equal(out[0], path.join(outDir, "abcdefgh-note.txt"));
-  assert.equal(readFileSync(out[0]!, "utf8"), "payload");
-  await assert.rejects(runCli(["fetch"]), /fetch --id ATT_ID/);
-});
-
-test("react adds or removes a reaction", async (t) => {
-  const { calls, out } = harness(t, { ok: true });
-  await runCli(["react", "--seq", "5", "--emoji", "👍"]);
-  await runCli(["react", "--seq", "5", "--emoji", "👍", "--remove"]);
-  assert.deepEqual(calls.map(call => [call.path, call.body]), [
-    ["/api/agent/messages/5/reactions", { emoji: "👍", present: true }],
-    ["/api/agent/messages/5/reactions", { emoji: "👍", present: false }],
-  ]);
-  assert.deepEqual(out, ["reacted 👍 on 5", "reacted 👍 on 5"]);
-  await assert.rejects(runCli(["react", "--seq", "5"]), /react --seq N --emoji/);
-  await assert.rejects(runCli(["react", "--emoji", "👍"]), /unsigned decimal integer/);
-});
-
-test("gc collects unreferenced files in the local hive", async (t) => {
+test("gc collects unreferenced files in the local hive, with no session key", async (t) => {
   const { out } = harness(t);
+  delete process.env.HIVEMIND_TOKEN;
   await runCli(["gc"]);
   assert.deepEqual(out, ["gc attachments=0 blobs=0"]);
 });
@@ -484,90 +399,6 @@ test("gc does not upgrade the schema under a running older server", async (t) =>
   });
   await assert.rejects(runCli(["gc"]), InstanceLockError);
   assert.deepEqual(out, []);
-});
-
-test("search prints hits, DM names and the next page hint", async (t) => {
-  const { calls, out } = harness(t, { hits: [], hasMore: false }, {
-    hits: [
-      { seq: 9, channelName: "general", channelType: "channel", authorName: "Ada", body: "found" },
-      { seq: 4, channelName: "Ada·Bob", channelType: "dm", authorName: "Bob", body: "also" },
-    ],
-    hasMore: true,
-  });
-  await runCli(["search", "--q", "nothing"]);
-  await runCli(["search", "--query", "found", "--channel", "general", "--before", "10", "--limit", "2"]);
-  assert.deepEqual(calls.map(call => call.path), [
-    "/api/agent/search?q=nothing",
-    "/api/agent/search?q=found&channel=general&beforeSeq=10&limit=2",
-  ]);
-  assert.deepEqual(out, ["no hits", "9 #general Ada: found", "4 Ada·Bob Bob: also", "more: search --q … --before 4"]);
-  await assert.rejects(runCli(["search"]), /search --q TEXT/);
-});
-
-test("history prints messages and both cursors, keeping the thread", async (t) => {
-  const createdAt = Date.UTC(2026, 0, 1, 12, 34, 56);
-  const { calls, out } = harness(t,
-    { messages: [{ createdAt, authorName: "Ada", body: "hi" }], cursors: { before: 3, after: 8 } },
-    { messages: [] });
-  await runCli(["history", "--channel", "ops", "--thread", "root", "--since", "2", "--limit", "5", "--meta", "1"]);
-  await runCli(["history", "--channel", "ops", "--before", "3"]);
-  assert.deepEqual(calls.map(call => call.path), [
-    "/api/agent/channels/ops/messages?limit=5&meta=1&threadId=root&afterSeq=2",
-    "/api/agent/channels/ops/messages?limit=20&meta=0&beforeSeq=3",
-  ]);
-  assert.deepEqual(out, [
-    "[12:34:56] Ada: hi",
-    "older: history --channel ops --before 3 --thread root",
-    "newer: history --channel ops --since 8 --thread root",
-  ]);
-  await assert.rejects(runCli(["history"]), /history --channel NAME/);
-  await assert.rejects(runCli(["history", "--channel", "ops", "--since", "1", "--before", "2"]), /not both/);
-});
-
-test("history cursors omit the thread when none was requested", async (t) => {
-  const { out } = harness(t, { messages: [], cursors: { before: 1, after: 2 } });
-  await runCli(["history", "--channel", "ops"]);
-  assert.deepEqual(out, ["older: history --channel ops --before 1", "newer: history --channel ops --since 2"]);
-});
-
-test("agents and channels print one line each", async (t) => {
-  const { out } = harness(t,
-    { agents: [{ name: "Ada", online: true, role: "worker", seniority: "senior", focus: "tests" },
-      { name: "Bob", online: false, role: "brain", seniority: null, focus: null }] },
-    { channels: [{ type: "channel", name: "general" }, { type: "dm", name: "Ada·Bob" }] });
-  await runCli(["agents"]);
-  await runCli(["channels"]);
-  assert.deepEqual(out, [
-    "online   Ada          worker senior tests",
-    "offline  Bob          brain",
-    "channel  #general",
-    "dm       Ada·Bob",
-  ]);
-});
-
-test("whoami, standing-orders and leave", async (t) => {
-  const { calls, out } = harness(t, { you: { name: "Ada" } }, { standingOrders: "ORDERS" }, { ok: true });
-  await runCli(["whoami"]);
-  await runCli(["standing-orders"]);
-  await runCli(["leave"]);
-  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
-    "GET /api/agent/me", "GET /api/agent/me?orders=1", "POST /api/agent/leave",
-  ]);
-  assert.deepEqual(JSON.parse(out[0]!), { you: { name: "Ada" } });
-  assert.deepEqual(out.slice(1), ["ORDERS", "offline"]);
-});
-
-test("invite accepts --member or --name and names DMs without a hash", async (t) => {
-  const { calls, out } = harness(t, { channel: { type: "channel", name: "ops" } }, { channel: { type: "dm", name: "Ada·Bob" } });
-  await runCli(["invite", "--channel", "ops", "--member", "Ada"]);
-  await runCli(["invite", "--channel", "dm 1", "--name", "Bob"]);
-  assert.deepEqual(calls.map(call => [call.path, call.body]), [
-    ["/api/agent/channels/ops/invite", { names: ["Ada"] }],
-    ["/api/agent/channels/dm%201/invite", { names: ["Bob"] }],
-  ]);
-  assert.deepEqual(out, ["invited Ada to #ops", "invited Bob to Ada·Bob"]);
-  await assert.rejects(runCli(["invite", "--channel", "ops"]), /invite --channel NAME --member NAME/);
-  await assert.rejects(runCli(["invite", "--member", "Ada"]), /invite --channel NAME --member NAME/);
 });
 
 test("serve drains on SIGTERM or SIGINT and exits by the drain's outcome", async (t) => {

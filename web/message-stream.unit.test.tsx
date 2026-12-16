@@ -142,7 +142,7 @@ test("the viewer shows an image or a video large, with Download and Open, and cl
 
 test("the viewer sits outside the message row, and a long press in it does not open the row's toolbar", async () => {
   const host = await mount(<Msg m={message({ attachments: [file("mp4", "G1.mp4", "video/mp4")] })} replies={0}
-    onReact={() => undefined} />);
+    actions />);
   const row = host.querySelector("article.msg")!;
   const longPress = async (target: Element) => {
     await act(async () => {
@@ -174,7 +174,7 @@ test("a text file opens in the viewer with its first megabyte", async (t) => {
 
 test("system messages render as a centered line without the Human's name or avatar", () => {
   const html = renderToStaticMarkup(<Msg m={message({ kind: "system", authorId: "human", authorName: "Human", authorRole: "human",
-    body: "Cipher created #design-review" })} replies={0} onReact={() => undefined} />);
+    body: "Cipher created #design-review" })} replies={0} actions />);
   assert.match(html, /class="msg sys kind-system"/);
   assert.match(html, /Cipher created #design-review/);
   assert.doesNotMatch(html, /Human|avatar|msg-tools/);
@@ -182,7 +182,7 @@ test("system messages render as a centered line without the Human's name or avat
 
 test("a grouped follow-up has no header; the Thread line appears only when there are replies", () => {
   const m = message();
-  const grouped = renderToStaticMarkup(<Msg m={m} grouped replies={0} onThread={() => undefined} onReact={() => undefined} />);
+  const grouped = renderToStaticMarkup(<Msg m={m} grouped replies={0} onThread={() => undefined} actions />);
   assert.doesNotMatch(grouped, /msg-h|class="avatar/);
   assert.match(grouped, /class="gutter-time"/);
   assert.doesNotMatch(grouped, /class="replies"/);
@@ -238,27 +238,48 @@ test("a claim event of the removed advisory claims still renders as a task card,
   assert.match(other, /class="card-title">Task event</);
 });
 
-test("the hover toolbar replies in thread, copies a thread link, marks unread and reacts from the bigger picker", async () => {
+test("the hover toolbar replies in thread, copies a thread link and marks unread, with no reaction picker", async () => {
   const copies: string[] = [];
   Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copies.push(text); } } });
   const m = message();
   const events: string[] = [];
   const host = await mount(<Msg m={m} replies={0} onThread={(anchor) => events.push(`thread:${anchor.tagName}`)}
-    onReact={(emoji) => events.push(`react:${emoji}`)} onMarkUnread={(target) => events.push(`unread:${target.seq}`)} />);
+    actions onMarkUnread={(target) => events.push(`unread:${target.seq}`)} />);
   const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   await act(async () => button("Reply in thread").click());
   await act(async () => button("Copy link").click());
   await act(async () => button("Mark unread").click());
-  assert.equal(host.querySelector(".emoji-picker"), null);
-  await act(async () => button("More reactions").click());
-  await act(async () => host.querySelector<HTMLButtonElement>('.emoji-picker button[title="🎉"]')!.click());
-  assert.deepEqual(events, ["thread:ARTICLE", `unread:${m.seq}`, "react:🎉"]);
+  assert.deepEqual(events, ["thread:ARTICLE", `unread:${m.seq}`]);
   assert.deepEqual(copies, [`http://localhost/#/c/c1/t/${m.id}`]);
-  assert.equal(host.querySelector(".emoji-picker"), null, "reacting closes the picker");
+  assert.deepEqual([...host.querySelectorAll(".msg-tools button")].map(b => b.getAttribute("aria-label")),
+    ["Reply in thread", "Copy link", "Mark unread"]);
+  assert.equal(host.querySelector('.react-pick, .emoji-picker, [aria-label="More reactions"], [aria-label^="React "]'), null);
+});
+
+test("reactions show read-only, with their counts; a message without actions has no toolbar (#476)", () => {
+  const m = message({ reactions: [{ emoji: "👍", count: 2 }, { emoji: "🎉", count: 1, mine: true }, { emoji: "👀", count: 0 }] });
+  const html = renderToStaticMarkup(<Msg m={m} replies={0} actions />);
+  assert.match(html, /<div class="reacts"><span class="react">👍<em>2<\/em><\/span><span class="react">🎉<em>1<\/em><\/span><\/div>/);
+  assert.doesNotMatch(html, /aria-pressed|class="react mine"/);
+  assert.doesNotMatch(renderToStaticMarkup(<Msg m={m} replies={0} />), /msg-tools/);
+});
+
+test("a chat row with actions is a tab stop, so the keyboard reaches its toolbar without links or replies (#476)", async () => {
+  const m = message({ reactions: [{ emoji: "👍", count: 1 }] });
+  const host = await mount(<><Msg m={m} replies={0} actions onThread={() => undefined} onMarkUnread={() => undefined} />
+    <Msg m={message()} replies={0} />
+    <Msg m={message({ kind: "system", body: "Cipher joined" })} replies={0} actions /></>);
+  const [actionable, plain, system] = [...host.querySelectorAll<HTMLElement>("article")];
+  assert.equal(actionable!.tabIndex, 0);
+  // Its reactions are not focusable: the next tab stops are the toolbar's, which :focus-within shows.
+  assert.deepEqual([...actionable!.querySelectorAll("a, button, [tabindex]")].map(el => el.getAttribute("aria-label")),
+    ["Reply in thread", "Copy link", "Mark unread"]);
+  assert.equal(plain!.tabIndex, -1, "a row without actions (For you) is not a tab stop");
+  assert.equal(system!.tabIndex, -1, "a system line has no actions");
 });
 
 test("a long press opens the toolbar on touch and a touch elsewhere closes it", async () => {
-  const host = await mount(<Msg m={message()} replies={0} onReact={() => undefined} />);
+  const host = await mount(<Msg m={message()} replies={0} actions />);
   const article = host.querySelector("article")!;
   await act(async () => {
     article.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }) as unknown as Event);

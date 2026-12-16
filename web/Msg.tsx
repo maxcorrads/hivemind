@@ -1,10 +1,8 @@
-import { Check, CircleDot, Link, MessageSquareText, MessagesSquare, SmilePlus } from "lucide-react";
+import { Check, CircleDot, Link, MessageSquareText, MessagesSquare } from "lucide-react";
 import { memo, useEffect, useRef, useState } from "react";
 import type { Message } from "../src/shared/types.ts";
-import { EXTRA_REACTION_EMOJIS, REACTION_EMOJIS } from "../src/shared/types.ts";
 import { Attachments } from "./Attachments.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { EmojiPicker } from "./EmojiPicker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { formatTime } from "./message-stream.ts";
 import { QuestionAnswerCard, QuestionCard } from "./QuestionCard.tsx";
@@ -22,7 +20,7 @@ export function messageLink(m: Pick<Message, "id" | "channelId" | "threadId">): 
  * One message row. `grouped` hides the header of a follow-up from the same author (time on hover);
  * system messages render as a centered line, task events as compact cards, a question set as the card Human answers
  * and its answer as a summary of the choices. `threadOpen` highlights the reply
- * summary while that thread is open beside the stream.
+ * summary while that thread is open beside the stream. Reactions (added by agents) show read-only.
  * Memoized: a row re-renders only when its message, counts or (stable) handlers change, so keep props
  * primitive or stable (see MessageRow).
  */
@@ -34,7 +32,7 @@ export const Msg = memo(function Msg({
   taskRoute,
   settled = false,
   onThread,
-  onReact,
+  actions = false,
   onMarkUnread,
 }: {
   m: Message;
@@ -46,12 +44,12 @@ export const Msg = memo(function Msg({
   /** The root of a settled task thread (its task and job ended): drawn muted, it no longer counts as unread. */
   settled?: boolean;
   onThread?: (anchor: HTMLElement) => void;
-  onReact?: (emoji: string) => void;
+  /** Shows the toolbar of a chat message (reply in thread, copy link, mark unread) on hover, focus or long press. */
+  actions?: boolean;
   onMarkUnread?: (m: Message) => void;
 }) {
   const row = useRef<HTMLElement>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [picker, setPicker] = useState(false);
   const [copied, setCopied] = useState(false);
   const press = useRef<number | null>(null);
   const time = formatTime(m.createdAt);
@@ -61,7 +59,7 @@ export const Msg = memo(function Msg({
   useEffect(() => {
     if (!toolsOpen) return;
     const close = (event: PointerEvent) => {
-      if (!row.current?.contains(event.target as Node)) { setToolsOpen(false); setPicker(false); }
+      if (!row.current?.contains(event.target as Node)) setToolsOpen(false);
     };
     document.addEventListener("pointerdown", close);
     return () => document.removeEventListener("pointerdown", close);
@@ -86,19 +84,18 @@ export const Msg = memo(function Msg({
 
   const placed = (m.reactions ?? []).filter((r) => r.count > 0);
   const open = onThread ? () => row.current && onThread(row.current) : undefined;
-  const done = () => { setToolsOpen(false); setPicker(false); };
+  const done = () => setToolsOpen(false);
   const cancelPress = () => { if (press.current !== null) { window.clearTimeout(press.current); press.current = null; } };
-  const tools = m.kind === "chat" && onReact;
+  const tools = m.kind === "chat" && actions;
   const showHeader = !grouped;
-  const mine = (emoji: string) => Boolean(m.reactions?.find((r) => r.emoji === emoji)?.mine);
-  const react = (emoji: string) => { done(); onReact?.(emoji); };
   return (
     <article
       ref={row}
       data-message-seq={m.seq}
       className={`msg role-${m.authorRole} kind-${m.kind} ${grouped ? "grouped" : ""} ${toolsOpen ? "tools-open" : ""} ${settled ? "settled" : ""}`}
-      // Focusable so a tap on touch screens reveals the toolbar (:focus-within), as hover does with a mouse.
-      tabIndex={-1}
+      // Focusable so a tap on touch screens reveals the toolbar (:focus-within), as hover does with a mouse. A row with
+      // actions is also a tab stop: Tab reaches it, which shows its toolbar, and the next Tab enters the toolbar.
+      tabIndex={tools ? 0 : -1}
       onPointerDown={tools ? (event) => {
         if (event.pointerType !== "touch") return;
         cancelPress();
@@ -128,17 +125,10 @@ export const Msg = memo(function Msg({
         {m.kind === "chat" && placed.length > 0 && (
           <div className="reacts">
             {placed.map((hit) => (
-              <button
-                key={hit.emoji}
-                type="button"
-                className={`react ${hit.mine ? "mine" : ""}`}
-                aria-pressed={Boolean(hit.mine)}
-                disabled={!onReact}
-                onClick={() => onReact?.(hit.emoji)}
-              >
+              <span key={hit.emoji} className="react">
                 {hit.emoji}
                 <em>{hit.count}</em>
-              </button>
+              </span>
             ))}
           </div>
         )}
@@ -150,10 +140,6 @@ export const Msg = memo(function Msg({
         )}
         {tools && (
           <div className="msg-tools" role="toolbar" aria-label="Message actions">
-            <EmojiPicker emojis={REACTION_EMOJIS} label="Add reaction" className="react-pick" buttonLabel={(emoji) => `React ${emoji}`}
-              pressed={mine} onPick={react} />
-            <button type="button" className="tool-btn" aria-label="More reactions" title="More reactions" aria-expanded={picker}
-              onClick={() => setPicker((value) => !value)}><SmilePlus size={16} aria-hidden="true" /></button>
             {onThread && (
               <button type="button" className="tool-btn" aria-label="Reply in thread" title="Reply in thread"
                 onClick={() => { done(); open?.(); }}><MessageSquareText size={16} aria-hidden="true" /></button>
@@ -166,10 +152,6 @@ export const Msg = memo(function Msg({
             {onMarkUnread && (
               <button type="button" className="tool-btn" aria-label="Mark unread" title="Mark unread from here"
                 onClick={() => { done(); onMarkUnread(m); }}><CircleDot size={16} aria-hidden="true" /></button>
-            )}
-            {picker && (
-              <EmojiPicker emojis={EXTRA_REACTION_EMOJIS} label="More reactions" className="emoji-picker"
-                buttonLabel={(emoji) => `React ${emoji}`} pressed={mine} onPick={react} />
             )}
           </div>
         )}

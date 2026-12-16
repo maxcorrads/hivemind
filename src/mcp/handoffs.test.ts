@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +12,7 @@ import { startServer } from '../server/serve.ts';
 import type { HandoffList } from '../shared/handoffs.ts';
 import { childEnv } from '../test-support/child-process.ts';
 
-test('fresh real stdio and CLI sessions recover bounded handoffs without token disclosure or state transitions', { timeout: 20_000 }, async t => {
+test('fresh real stdio sessions and HTTP recover bounded handoffs without token disclosure or state transitions', { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-handoff-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
@@ -64,10 +62,11 @@ test('fresh real stdio and CLI sessions recover bounded handoffs without token d
   assert.equal(both.isError, true);
   assert.match(JSON.stringify(both.content), /not both/);
   assert.equal((await call<{ duplicate: boolean }>(resumed, 'task_event', checkpoint)).duplicate, true);
-  const cli = await promisify(execFile)(process.execPath, [...args, 'task', 'handoff', '--id', task.id], { cwd: dir, env, timeout: 8000 });
-  assert.equal(JSON.parse(cli.stdout).checkpoint.messageId, recovered.checkpoint?.messageId);
-  const list = await promisify(execFile)(process.execPath, [...args, 'task', 'handoffs'], { cwd: dir, env, timeout: 8000 });
-  assert.equal(JSON.parse(list.stdout).items[0].taskId, task.id);
+  const http = async <T>(url: string) => (await (await fetch(`http://127.0.0.1:${port}${url}`,
+    { headers: { authorization: `Bearer ${worker.token}` } })).json()) as T;
+  assert.equal((await http<ReturnType<Hive['tasks']['handoff']>>(`/api/agent/tasks/${task.id}/handoff`)).checkpoint?.messageId,
+    recovered.checkpoint?.messageId);
+  assert.equal((await http<HandoffList>('/api/agent/handoffs')).items[0]?.taskId, task.id);
   assert.equal(hive.tasks.get(worker.agent, task.id).revision, 3);
   assert.equal(hive.tasks.get(worker.agent, task.id).state, 'accepted');
 });

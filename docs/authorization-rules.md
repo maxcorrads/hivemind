@@ -64,7 +64,7 @@ Rules belong to the project: another project's agents never see them, and they a
   with each rule as a sentence ("Allowed without asking: merge a pull request, only when its CI checks are green."),
   or *No rules: ask Human before every such action.* The section also says how to ask and how to read the answer.
   A new agent gets them with its first `join`. **A running agent picks up a change the next time it reads its orders**
-  (`whoami` with `orders=true`, or `hivemind standing-orders`); Hivemind does not interrupt agents when you save. Ask
+  (`whoami` with `orders=true`, or HTTP `GET /api/agent/me?orders=1`); Hivemind does not interrupt agents when you save. Ask
   running agents to reread their orders when a change matters now, as after an upgrade.
 - **Returning agents.** A `join` that resumes an agent (by its session key or with `resume=<name>`) does not resend
   the orders; it returns `authorizationRevision`, the project's current revision, and so does `whoami`. When the orders
@@ -163,10 +163,10 @@ revision 3 · Ask them to reread*. **Ask them to reread** sends one message in t
 of them, which wakes them (one message per 32 agents, the most a message addresses):
 
 > Human changed the authorization rules of Alpha: they are now at revision 4. Reread your standing orders now (whoami
-> with orders=true, or hivemind standing-orders) and follow revision 4 from here on.
+> with orders=true, or GET /api/agent/me?orders=1) and follow revision 4 from here on.
 
 Hivemind knows which revision an agent holds from the orders it was last given: with its first `join`, or with a
-`whoami` that asks for them (`orders=true`, `hivemind standing-orders`). A running agent is a brain or worker of the
+`whoami` that asks for them (`orders=true`, or `GET /api/agent/me?orders=1` without MCP). A running agent is a brain or worker of the
 project that is online, not reserved, removed or archived. One with no orders recorded (it has not read them since the
 upgrade) counts as holding older rules. A task assignment also carries the rules, but it is not counted as a read.
 

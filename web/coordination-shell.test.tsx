@@ -130,8 +130,8 @@ test('mounted Human App follows task review without offering generic task status
   await act(async () => BrowserSocket.current.event('hello', {}));
   assert.match(thread()!.querySelector('.thread-tools .task-chip')!.textContent!, /accepted complete/);
 
-  // Completing a structured task must not break normal Human replies/reactions,
-  // nor may those operations silently create another task transition.
+  // Completing a structured task must not break normal Human replies,
+  // nor may they silently create another task transition.
   const type = async (selector: string, value: string) => {
     const element = host.querySelector(selector);
     assert.ok(element);
@@ -146,10 +146,6 @@ test('mounted Human App follows task review without offering generic task status
   assert.ok(hive.messageQueries.listMessages(human, channel.id, { threadId: initial.id }).messages.some(message =>
     message.body === 'A plain reply after review.' && message.authorId === 'human'));
   assert.equal(hive.tasks.get(brain, initial.id).revision, 4);
-  const reaction = thread()!.querySelector<HTMLButtonElement>('.react-pick button[title="👍"]');
-  assert.ok(reaction);
-  await act(async () => reaction.click());
-  assert.ok(hive.messageQueries.getMessageById(initial.id).reactions!.some(value => value.emoji === '👍' && value.count === 1));
   const close = thread()!.querySelector<HTMLButtonElement>('.thread-tools button');
   assert.ok(close);
   await act(async () => close.click());

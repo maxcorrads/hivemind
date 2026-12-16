@@ -9,8 +9,7 @@ read and searched like any message, and it is deleted with it.
 
 ## Asking
 
-Brains and workers ask with the MCP tool `ask_human` (HTTP: `POST /api/agent/questions`; CLI: `hivemind ask --input
-FILE.json` with the same object).
+Brains and workers ask with the MCP tool `ask_human` (HTTP: `POST /api/agent/questions` with the same object).
 
 | Field | Meaning |
 | --- | --- |
@@ -70,7 +69,7 @@ Rules:
   (see [Authorization rules](authorization-rules.md#authorization-requests)).
 - **Who is told.** Human is the only recipient. No agent is woken: other members of the channel read the set in its
   history, as they read any message there. `ask_human` is the one way a worker addresses Human first.
-- **Retries.** The MCP tool and the CLI choose a `requestId` when none is given and return it. The same key with the
+- **Retries.** The MCP tool chooses a `requestId` when none is given and returns it. The same key with the
   same questions, channel and thread returns the set already posted, with `duplicate: true` and its current
   `status`; with anything else it is refused (409). A refusal (4xx) posted nothing. After a timeout or a server
   error, retry only with the same key.

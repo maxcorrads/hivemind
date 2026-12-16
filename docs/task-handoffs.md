@@ -42,16 +42,16 @@ new owner's handoff. Checks remain explicitly unverified reports.
 
 ## Discover and recover
 
-MCP `get_handoffs` and `hivemind task handoffs` return up to five unfinished tasks
+MCP `get_handoffs` returns up to five unfinished tasks
 assigned **to** the authenticated worker or **by** the authenticated brain. Continue
-with `beforeTask=nextCursor` / `--before TASK_UUID`. Membership and project filters
+with `beforeTask=nextCursor`. Membership and project filters
 apply in SQL before LIMIT. The cursor orders stable task UUIDs, not recency; no claim
 is made that the first row is the most urgent or latest task. Completed tasks remain
 available through explicit `get_task`/history, but are omitted from resume discovery.
 The join response includes the same bounded summary page and pagination instruction.
 There is no global last-join task fallback or automatic task execution.
 
-Read MCP `get_handoffs` with `taskId` / `hivemind task handoff --id TASK_UUID` for one full handoff.
+Read MCP `get_handoffs` with `taskId` for one full handoff.
 HTTP equivalents are `GET /api/agent/handoffs?beforeTask=TASK_UUID` and
 `GET /api/agent/tasks/TASK_UUID/handoff`. Output includes current task state,
 checkpoint age, contract/task freshness, whether later persisted thread messages
@@ -67,7 +67,7 @@ and evidence before acting, especially after reassignment or a later decision.
 
 Storage tests cover revisions, retry conflicts, transaction rollback, older-history
 retention, stale contracts, access/evidence boundaries, capped discovery and restart.
-Real HTTP/stdio/CLI tests recover the same report after a fresh session and verify
+Real HTTP/stdio tests recover the same report after a fresh session and verify
 that session keys are not exposed to the model. UI tests preserve the highest
 revision and label outdated reports and unverified checks explicitly.
 

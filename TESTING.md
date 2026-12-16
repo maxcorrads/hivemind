@@ -65,7 +65,7 @@ and is still assigned to exactly one shard. Sharding therefore cannot silently
 drop an unlisted test.
 
 The current fault matrix includes message atomicity (#1), real HTTP error status
-and stdio invalid authentication (#2), stdio/HTTP cancellation (#4), storage/CLI/
+and stdio invalid authentication (#2), stdio/HTTP cancellation (#4), storage/HTTP/
 stdio pagination with gaps (#5), channel pages that count thread replies without
 thread records (#472, which removed the HTTP/WS thread status contracts of #9), and
 nine Chromium transport/reading regressions (#11/#21). Regression fixes and

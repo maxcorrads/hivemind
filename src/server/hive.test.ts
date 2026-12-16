@@ -630,7 +630,7 @@ test("Human can delete an idle project but not one with online or waiting agents
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("the picker's extra reactions are accepted; anything else is still rejected (#221)", () => {
+test("the extra reactions are accepted; anything else is still rejected (#221)", () => {
   const { hive, dir } = tempHive();
   const human = hive.identity.getAgent("human");
   const msg = hive.messages.postMessage(human, { channel: "general", body: "ship it" });

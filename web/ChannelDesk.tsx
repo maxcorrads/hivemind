@@ -7,7 +7,6 @@ import { agentRuntime } from "./agent-runtime.ts";
 import { dmPeerStatus } from "./nav-model.ts";
 import { api, type UnreadTarget } from "./api.ts";
 import { Avatar } from "./Avatar.tsx";
-import { applyChannelMessage, recordChannelMessage } from "./channel-state.ts";
 import { Composer } from "./Composer.tsx";
 import { channelTitle, memberNames } from "./labels.ts";
 import { BackButton } from "./MobileNav.tsx";
@@ -69,7 +68,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   /** Phones only: leaves the full-screen channel for the list it was opened from. */
   onBack: () => void;
 }) {
-  const { pane, setPane, channelStream, channelJournal, loadChannel } = channel;
+  const { pane, setPane, channelStream, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
   const settled = useMemo(() => new Set(pane?.settledThreadIds ?? []), [pane?.settledThreadIds]);
   // A task or job changed (here or in a sibling channel): ask again which of the shown roots are settled.
@@ -113,12 +112,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     go({ kind: "channel", id: channelId, thread: m.id });
     if (threadPaneId === m.id) reopenThreadRef.current?.(channelId, m.id);
   }, [channelStream, threadOpenAnchor, threadPaneId, channelId, go]);
-  const onReact = useCallback((m: Message, emoji: string) => {
-    api.react(m.seq, emoji, !m.reactions?.some(reaction => reaction.emoji === emoji && reaction.mine)).then((r) => {
-      recordChannelMessage(channelJournal.current, r.message, false);
-      setPane((p) => applyChannelMessage(p, r.message, false));
-    }).catch((error) => setErr(String(error)));
-  }, [channelJournal, setPane, setErr]);
   const sendChannel = compose.sendChannel;
   // A tab belongs to the channel it was picked in: another channel opens on Messages.
   const [picked, setPicked] = useState<{ channelId: string; tab: ChannelTab; unreadTarget?: UnreadTarget | null }>({ channelId, tab: "messages" });
@@ -246,7 +239,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
               `${agentNames[row.message.taskEvent.assignerId] ?? "Brain"} → ${agentNames[row.message.taskEvent.workerId] ?? "worker"}`}
             settled={settled.has(row.message.id)}
             onThread={onThread}
-            onReact={onReact}
+            actions
             onMarkUnread={markUnread}
           />
         ))}
