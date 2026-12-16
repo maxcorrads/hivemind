@@ -353,7 +353,8 @@ A launch on a host does what the broker does locally, over SSH:
 - **Attach in the app.** The broker runs `ssh -tt <master> tmux -u -L hivemind
   attach-session -t =<name>` under `forkpty` instead of local `tmux attach`.
   Output and input frames are unchanged, so Hivemind.app's terminal view works as
-  it does today.
+  it does today. A drag there copies to this Mac's clipboard too: tmux's OSC 52
+  comes back through ssh ([Copying](terminal-broker.md#copying)).
 - **Open in Terminal.** The `.command` file runs that `ssh -tt …` line.
 - **Stop and kill.** `kill-session` on the session's host.
 
