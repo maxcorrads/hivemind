@@ -260,7 +260,7 @@ export class NeedsYouService {
 
   /**
    * Agents that are not listening: online, with mail queued and no wait in flight (their activity `stalled`), for at
-   * least the threshold. Each stall is an item of its own (`stalled:<agent>:<since>`): an agent that listens again and
+   * least the threshold, or at once when their last activity was a finished turn (`turnEnded`). Each stall is an item of its own (`stalled:<agent>:<since>`): an agent that listens again and
    * stops again is a new one. The stall is what this server observed, so a restart starts it again.
    *
    * The card names the session the stalled CLI runs in, which Wake up types into and Resume stops: the agent's session,
@@ -276,7 +276,8 @@ export class NeedsYouService {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
       const group = groups.get(agent.projectId);
       const stall = group ? this.deps.activity.stall(agent, at) : null;
-      if (!group || !stall || at - stall.since < settings.stalledAfterMs) continue;
+      // A stall after a finished turn is no agent busy without calling a tool: it is listed at once.
+      if (!group || !stall || (!stall.turnEnded && at - stall.since < settings.stalledAfterMs)) continue;
       const id = `stalled:${agent.id}:${stall.since}`;
       listed.add(id);
       const found = match ? agentSession(agent, match) : undefined;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentAccount } from "../src/shared/accounts.ts";
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import { withoutListeningHooks } from "../src/test-support/listening-hooks.ts";
 
 // A Resume card that follows its conversation (docs/accounts.md#resuming-a-conversation): its host, its account and the
 // command that reaches its CLI home, why it cannot resume where it would launch, and what the sheet keeps of it.
@@ -166,7 +167,8 @@ test("a card resumes with the profile chosen on it, else its last launch's, else
   const readOnly = seat("read-only");
   assert.ok(readOnly.ok && readOnly.launch.command.startsWith("HIVEMIND_ROLE='worker' codex -s read-only -a never "), readOnly.ok ? readOnly.launch.command : "");
   const before = seat();
-  assert.ok(before.ok && before.launch.command.startsWith("HIVEMIND_ROLE='worker' codex 'You are already a Hivemind worker."));
+  // Its notify (#463) is every Codex launch's, profile or not: src/shared/launch-prompt.test.ts checks it.
+  assert.ok(before.ok && withoutListeningHooks(before.launch.command).startsWith("HIVEMIND_ROLE='worker' codex 'You are already a Hivemind worker."));
   const unmanaged = seat("unmanaged");
   assert.ok(unmanaged.ok && before.ok);
   assert.deepEqual(unmanaged.launch, before.launch, "Unmanaged builds the command as before profiles");

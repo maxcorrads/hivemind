@@ -57,8 +57,10 @@ function help() {
   hivemind mcp
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind cursor-stop-hook
+  hivemind claude-stop-hook
+  hivemind codex-notify JSON
   hivemind conversations < agents.json
-  hivemind claude-settings read-only|development|full
+  hivemind claude-settings [read-only|development|full] [--merge FILE]
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -144,6 +146,22 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
+  if (cmd === "claude-stop-hook") {
+    // Claude Code's Stop hook (docs/agent-connection.md#claude-code-the-stop-hook): stdin is the event, stdout its answer.
+    const { claudeStopHookOutput } = await import("./mcp/session-hooks.ts");
+    let input = "";
+    for await (const chunk of process.stdin) input += String(chunk);
+    console.log(JSON.stringify(await claudeStopHookOutput(input)));
+    return;
+  }
+
+  if (cmd === "codex-notify") {
+    // Codex's notify in a Hivemind launch (docs/agent-connection.md#codex-turn-ends): Codex's JSON is the last argument.
+    const { codexNotify } = await import("./mcp/session-hooks.ts");
+    await codexNotify(argv.slice(1));
+    return;
+  }
+
   if (cmd === "conversations") {
     // Find last conversations on a remote host (docs/remote-hosts.md#conversations): Hivemind Server.app runs this with
     // the host's runtime, the agents on stdin, and reads the answer of the server's own scan from stdout.
@@ -155,10 +173,12 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "claude-settings") {
-    // A Claude launch with a permission profile (docs/worker-templates.md#permissions): its command runs this before
-    // Claude starts and passes the printed file to `--settings`.
-    const { writeClaudeProfileSettings } = await import("./client/claude-settings.ts");
-    console.log(writeClaudeProfileSettings(argv[1]));
+    // Every Claude launch (docs/agent-connection.md#claude-code-the-stop-hook): its command runs this before Claude
+    // starts, with the launch's permission profile and its CLI flags' own `--settings` file if any, and passes the
+    // printed file to `--settings`.
+    const { claudeSettingsArgs, writeClaudeLaunchSettings } = await import("./client/claude-settings.ts");
+    const { profile, merge } = claudeSettingsArgs(argv.slice(1));
+    console.log(writeClaudeLaunchSettings(profile, process.env, undefined, undefined, merge));
     return;
   }
 

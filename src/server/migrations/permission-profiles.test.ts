@@ -92,7 +92,9 @@ test("a launch queued before the upgrade starts exactly as it would have, and re
   const hive = home.open();
   const launch = hive.launcherQueue.next(SERVER);
   assert.ok(launch && launch.kind === "launch");
-  assert.ok(launch.command.startsWith("HIVEMIND_ROLE='worker' codex --dangerously-bypass-approvals-and-sandbox '"), launch.command.slice(0, 120));
+  // As every Codex launch now does, it reports its finished turns through notify (#463); nothing about permissions changes.
+  assert.match(launch.command, /^HIVEMIND_ROLE='worker' codex -c 'notify=\[.*?, "hivemind"\]' --dangerously-bypass-approvals-and-sandbox '/,
+    launch.command.slice(0, 120));
   assert.doesNotMatch(launch.command, / -s | -a never |claude-settings/);
   assert.deepEqual([hive.launcherQueue.get(id).launchedProfile, hive.launcherQueue.get(id).permissionProfile], ["unmanaged", null]);
   assert.equal(listRows(hive.db, "launch_requests", { where: { id } })[0]!.block_event_id, null, "only a relaunch answers a block");

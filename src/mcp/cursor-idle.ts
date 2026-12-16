@@ -70,7 +70,7 @@ export function cursorStopHookConfigured(cwd = process.cwd(), home = os.homedir(
 }
 
 /** Makes the socket directory, or refuses one that is not this user's private directory. */
-function privateDirectory(dir: string): void {
+export function privateDirectory(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const info = lstatSync(dir);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${dir} is not a directory`);

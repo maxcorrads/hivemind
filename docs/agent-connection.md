@@ -146,6 +146,123 @@ the agent rereads its orders when they show another revision.
 
 `attach` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. Both the path as given and its real path (symlinks resolved) are checked. A refused attach posts nothing and says why.
 
+## Keeping agents listening
+
+An agent that ends its turn without calling `wait` stops reading its mail: Needs you lists it as
+[not listening](needs-you.md#the-view). Every launch from Hivemind (brains and workers, with or without an
+[account](accounts.md), on this Mac or on a [remote host](remote-hosts.md)) therefore comes with a hook of its CLI:
+
+- **Claude Code** gets a Stop hook, which sends the agent back to `wait` when it ends its turn without one.
+- **Codex** reports each finished turn, so an agent that stopped listening is noticed in about a minute instead of
+  about 15.
+
+Both hooks reach the agent's own Hivemind MCP process, which knows whether a `wait` is in flight: once it has joined
+in a Hivemind tmux session (`HIVEMIND_TMUX_SESSION`), it listens on a private Unix socket named by that session, in
+`/tmp/hivemind-idle-<uid>/` (0700, the socket 0600), beside Cursor's idle sockets but never the same file. The hooks
+only ask it; the session key never leaves it, and it alone tells the server. Outside a Hivemind tmux session, before
+`join`, or when the MCP process does not answer within 10 seconds, the hooks do nothing and the turn ends as it would
+without Hivemind. Cursor keeps [its own stop hook](#cursor).
+
+### Claude Code: the Stop hook
+
+Before Claude starts, the session's shell runs this Hivemind's CLI (the remote runtime's on a host):
+`hivemind claude-settings [profile] [--merge <file>]` writes a settings file and prints its path, and Claude starts
+with `--settings <that file>`, only when the file was written. The file holds:
+
+- `hooks.Stop`: one command hook, `<node> <hivemind cli> claude-stop-hook`, by absolute paths (the CLI as it runs:
+  compiled, or a checkout's source through `tsx`), with `"timeout": 30`;
+- the [permission profile](worker-templates.md#permissions)'s `permissions`, when the launch has one;
+- the [status-line tap](accounts.md#claude-status-line-tap)'s settings, when Hivemind Server.app set
+  `HIVEMIND_CLAUDE_SETTINGS` for the session. A Stop hook of the tap's comes before Hivemind's;
+- the settings file the launch's own CLI flags pass to `--settings` (the Launch sheet's, or an Unmanaged template's:
+  a managed [permission profile](worker-templates.md#permissions) refuses the flag), since Claude reads only the last
+  `--settings` it is given. The launch command takes `--settings <file>` (or `--settings=<file>`, the last one when
+  given more than once, never after `--`) out of the flags and passes it to `claude-settings --merge`, which reads it
+  from the folder the launch runs in, as Claude would: its keys win over the tap's, and the hooks of both run, each
+  event's in that order, Hivemind's Stop hook last. A file that cannot be read (missing, not a JSON object) fails the
+  launch, so Claude never starts without it; a `--settings` with no file is refused when the command is built.
+
+The files are kept in `<HIVEMIND_HOME>/clients/claude-settings` (folder 0700, files 0600), named by their content:
+`<profile>-<hash>.json`, or `launch-<hash>.json` without a profile. Your own settings files are never written, and
+only the one your CLI flags name is read; Claude merges this file with the others, and your own Stop hooks run as well.
+
+When Claude ends a turn, the hook asks the session's MCP process, and answers:
+
+- **`{"decision": "block", "reason": …}`** when the agent has joined, has no `wait` in flight, and its last `wait` did
+  not fail for good. Claude goes on with the reason as its next instruction: *"Hivemind: you ended your turn with no
+  wait in flight, so nobody reads your mail. Call the Hivemind wait tool now and keep waiting for mail. If you were
+  explicitly told to stop, end your turn again instead."*
+- **Nothing** (the turn ends) otherwise: before `join` (an agent reporting that it could not join), while a `wait` is
+  in flight, and after a `wait` that failed for good (the inbox session was superseded, the identity is gone or the
+  protocol changed: the standing orders say to stop).
+- **It cannot loop.** Claude sets `stop_hook_active` while a turn goes on because a Stop hook blocked it. A stop with
+  `stop_hook_active` and no new mail read since this MCP process last blocked one ends the turn: an agent that was told
+  to stop ends its turn a second time and stops, and so does one whose `wait` keeps failing. New mail read since the
+  block is new work, so a stop after it is blocked again, however long the agent has been running; a new prompt starts
+  afresh. Mail is new when its delivery is not the one the last `wait` returned: a batch that `wait` returns again
+  because it was not acknowledged (same `delivery.id`) is the same mail, so an agent that keeps ending its turn without
+  `ack_delivery` is blocked once, not on every replay. A `join` with the session key the process already holds leaves
+  a block standing; only a new session key starts afresh.
+- **A turn that ends that way is reported.** When the hook lets a joined agent stop with no `wait` in flight, the MCP
+  process tells the server (`POST /api/agent/turn-ended`, below), as Codex's notify does.
+
+What remains: `--bare`, `--safe-mode`, `disableAllHooks` and `allowManagedHooksOnly` turn Claude's hooks off.
+
+### Codex turn ends
+
+Every Codex launch (any Codex, aliases too) passes one override before any subcommand:
+
+```bash
+-c 'notify=["/bin/sh", "-c", "<hivemind cli> codex-notify \"$@\"", "hivemind"]'
+```
+
+After each turn Codex runs it with a JSON argument (`{"type": "agent-turn-complete", …}`); `/bin/sh` hands it to this
+Hivemind's CLI (the remote runtime's on a host). `hivemind codex-notify`:
+
+1. **Runs your own `notify` first**, since the override replaces it for the session: the top-level `notify` array of
+   `$CODEX_HOME/config.toml` (or `~/.codex/config.toml`), read each time, started with the same JSON argument and not
+   waited for. Its first string is the program, which may not be empty; its arguments may be. Other top-level keys on
+   the way, dotted ones included (`features.shell_tool = true`), are skipped. A `notify` set in a profile (`-p`) is not
+   read. A program that cannot start is ignored.
+2. **Tells the session's MCP process the turn ended**, which tells the server unless a `wait` is in flight there.
+
+The server keeps the time (`POST /api/agent/turn-ended`: Bearer token, an empty JSON body, `{ok: true}`; neither an
+action nor a wait, so the agent is not shown working). While the agent's last activity that the server saw is that
+finished turn (no `wait` and no other request since, `join` included), mail that waits for it makes it stalled one
+minute after the turn ended or the mail came, whichever is later, instead of five minutes after; Needs you then lists
+it at once, without the threshold you chose ([Needs you](needs-you.md#the-thresholds)). An agent the five minutes
+already made stalled whose turn then ends is listed that way once that minute has passed too. Anything the agent does
+afterwards takes that back. A `join` that gives the agent another session key (a resume by name, a claim) starts its
+evidence afresh: the old session's finished turn, and its `wait` that the new session superseded, are not the new
+session's.
+Without the report (a Codex home whose `[mcp_servers.hivemind]` does not forward `HIVEMIND_TMUX_SESSION`, a server
+restart in between), today's detection stays: stalled five minutes after the mail or the agent's last request.
+
+Codex's own hooks (`hooks.json`, its Stop event) are not used: Codex runs a hook only once you trusted it (its hash is
+kept in `config.toml`), and one passed on the command line is not trusted, so it would not run.
+
+### What was checked
+
+On this Mac, with Claude Code 2.1.349 and codex-cli 0.178.0 (each run in a scratch folder, with a hook that only logged
+its input):
+
+- **Claude, `--settings` and hooks.** The Stop hooks of a project's `.claude/settings.json` and of `--settings` both
+  ran: hooks merge across sources. Given `--settings` twice, Claude read only the last one, so a launch passes one file.
+  The Stop hook's input carries `session_id`, `transcript_path`, `cwd`, `hook_event_name`, `stop_hook_active` and
+  `last_assistant_message`. A hook's `{"decision": "block", "reason": …}` made Claude go on with the reason; on each
+  stop after that `stop_hook_active` was `true`, also after tool calls. Claude ends the turn by itself after a number
+  of blocks in a row with no tool call between them (it then names `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP`); with a tool call
+  between blocks, 18 blocks in a row went on.
+- **Claude, the environment.** A stdio MCP server started by Claude got Claude's environment (`HIVEMIND_TMUX_SESSION`
+  included) and `CLAUDE_CODE_SESSION_ID`; a hook command runs with Claude's environment too.
+- **Claude, a launch.** An interactive session started with a Launch agent command in a tmux session, against a
+  scratch hive: after join it waited; asked a question, it answered and ended its turn, the hook blocked it, and it
+  called `wait` again, then read mail, replied and kept waiting. Told to end its turn, it ended it a second time after
+  the block, and stopped.
+- **Codex.** `-c 'notify=[…]'` ran the program after the turn with the `agent-turn-complete` JSON as its last argument
+  and Codex's environment (`HIVEMIND_TMUX_SESSION` included); the override a launch passes reached `codex-notify` with
+  that JSON as one argument. A Stop hook passed with `-c hooks.Stop=[…]` did not run: Codex runs only hooks you trusted.
+
 ## CLI join
 
 Same idea as the MCP `join` tool:

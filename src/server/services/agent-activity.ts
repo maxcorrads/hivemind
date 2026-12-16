@@ -3,6 +3,7 @@ import {
   ACTIVITY_STALL_HINT,
   ACTIVITY_STALL_MS,
   ACTIVITY_SUPERSEDED_HINT,
+  ACTIVITY_TURN_END_STALL_MS,
   ACTIVITY_UNCLAIMED_HINT,
   ACTIVITY_WAIT_GRACE_MS,
   type AgentActivity,
@@ -27,9 +28,16 @@ type Observation = {
   lastIdleWaitAt: number | null;
   lastWorkAt: number | null;
   lastProgressAt: number | null;
+  /** When its CLI last reported a finished turn (`/api/agent/turn-ended`); evidence only while nothing came after it. */
+  turnEndedAt: number | null;
   queueSince: number | null;
   queued: number;
   current: AgentActivity | null;
+  /**
+   * When a read of the queued-mail stall (`stall`) first saw it, before the projection recorded it. The projection takes
+   * that start when it does, so every read and sweep names the stall the same; anything else clears it.
+   */
+  stallSeenAt: number | null;
   lastLoggedState: AgentActivity['state'] | null;
 };
 
@@ -48,8 +56,8 @@ export class AgentActivityService {
     let value = this.observations.get(id);
     if (!value) {
       value = { nextWaitToken: 0, activeWaitToken: null, superseded: false,
-        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null,
-        queueSince: null, queued: 0, current: null, lastLoggedState: null };
+        lastIdleWaitAt: null, lastWorkAt: null, lastProgressAt: null, turnEndedAt: null,
+        queueSince: null, queued: 0, current: null, stallSeenAt: null, lastLoggedState: null };
       this.observations.set(id, value);
     }
     return value;
@@ -96,6 +104,39 @@ export class AgentActivityService {
   }
 
   /**
+   * A successful join. The agent is at work, so it is progress (not an action: it is not shown working), and a turn its
+   * CLI reported ending before is no evidence any more. A join that gave another session key (`replaced`: a resume by
+   * name, a claim) starts the session's evidence afresh: the old session's superseded or idle wait is not the new
+   * one's, and the old wait's late end is fenced out (its token is no longer the active one).
+   */
+  joined(id: string, replaced: boolean, at = Date.now()): void {
+    const entry = this.observation(id);
+    entry.turnEndedAt = null;
+    entry.lastProgressAt = at;
+    if (replaced) { entry.superseded = false; entry.activeWaitToken = null; entry.lastIdleWaitAt = null; }
+    this.refresh(id, at);
+  }
+
+  /**
+   * The agent's CLI finished a turn (docs/agent-connection.md#keeping-agents-listening): Codex's `notify`, or Claude
+   * Code's Stop hook letting the turn end with no wait in flight. Not an action: until the agent waits or acts again,
+   * queued mail makes it stalled after ACTIVITY_TURN_END_STALL_MS instead of ACTIVITY_STALL_MS.
+   */
+  turnEnded(id: string, at = Date.now()): void {
+    this.observation(id).turnEndedAt = at;
+    this.refresh(id, at);
+  }
+
+  /**
+   * Whether the agent's last activity this server saw was a finished turn (nothing since, no wait and no action), and
+   * its mail has waited ACTIVITY_TURN_END_STALL_MS since that turn or since the mail came, whichever is later.
+   */
+  private quietTurn(entry: Observation, at: number): boolean {
+    if (entry.turnEndedAt === null || entry.turnEndedAt < (entry.lastProgressAt ?? -Infinity)) return false;
+    return at - Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity, entry.turnEndedAt) >= ACTIVITY_TURN_END_STALL_MS;
+  }
+
+  /**
    * Called with the already-computed inbox estimate after a committed queue change. An estimate that did not reach the
    * end of the inbox (`exact` false: it read one window) is a lower bound: it never lowers the count the projection
    * holds, so mail behind others' chatter does not vanish until the sweep counts past that window again.
@@ -117,7 +158,8 @@ export class AgentActivityService {
     if (entry.superseded) return { state: "superseded", hint: ACTIVITY_SUPERSEDED_HINT };
     if (entry.activeWaitToken !== null) return { state: "ready" };
     const lastProgress = Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity);
-    if (entry.queued > 0 && at - lastProgress >= ACTIVITY_STALL_MS) return { state: "stalled", hint: ACTIVITY_STALL_HINT };
+    // Today's detection stays the fallback; a finished turn with nothing since only makes it sooner.
+    if (entry.queued > 0 && (at - lastProgress >= ACTIVITY_STALL_MS || this.quietTurn(entry, at))) return { state: "stalled", hint: ACTIVITY_STALL_HINT };
     if (entry.lastIdleWaitAt !== null && at - entry.lastIdleWaitAt <= ACTIVITY_WAIT_GRACE_MS &&
       (entry.lastWorkAt === null || entry.lastIdleWaitAt >= entry.lastWorkAt)) return { state: "ready" };
     if (entry.lastWorkAt !== null && at - entry.lastWorkAt <= ACTIVITY_ACTION_GRACE_MS) return { state: "working" };
@@ -128,17 +170,20 @@ export class AgentActivityService {
    * Whether `agent` is not listening (Needs you, docs/needs-you.md): online, its mail queued and no wait in flight, so
    * its activity is `stalled` with the queued-mail hint (a launched worker that never joined is not this). Gives since
    * when this server has seen it so, the queued count, and `quietSince`: the last time this server saw it do anything,
-   * or its mail start waiting, whichever came later (a session made after that never answered for it). Null otherwise.
-   * It reads the projection as of `at` without moving it, so the next refresh still publishes the change.
+   * or its mail start waiting, whichever came later (a session made after that never answered for it). `turnEnded`:
+   * its last activity was a finished turn, a minute ago or more after its mail, so it is not working and Needs you lists
+   * it without its threshold. Null otherwise. It reads the projection as of `at` without moving it, so the next refresh
+   * still publishes the change; the first read of a stall fixes its start, which that refresh then takes.
    */
-  stall(agent: Agent, at = Date.now()): { since: number; queued: number; quietSince: number } | null {
+  stall(agent: Agent, at = Date.now()): { since: number; queued: number; quietSince: number; turnEnded: boolean } | null {
     const entry = this.observations.get(agent.id);
-    if (!entry || agent.pending || entry.queued <= 0) return null;
-    const next = this.classify(agent, entry, at);
-    if (next.state !== "stalled" || next.hint !== ACTIVITY_STALL_HINT) return null;
+    if (!entry) return null;
+    const next = agent.pending || entry.queued <= 0 ? null : this.classify(agent, entry, at);
+    if (next?.state !== "stalled" || next.hint !== ACTIVITY_STALL_HINT) { entry.stallSeenAt = null; return null; }
     const current = entry.current;
-    return { since: current?.state === next.state && current.hint === next.hint ? current.since : at, queued: entry.queued,
-      quietSince: Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity) };
+    const since = current?.state === next.state && current.hint === next.hint ? current.since : (entry.stallSeenAt ??= at);
+    return { since, queued: entry.queued, quietSince: Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity),
+      turnEnded: this.quietTurn(entry, at) };
   }
 
   /** Current projection. `queued` may come from a snapshot to avoid rescanning the inbox. */
@@ -150,8 +195,11 @@ export class AgentActivityService {
     entry.queued = count;
     const next = this.classify(agent, entry, at);
     if (entry.current?.state !== next.state || entry.current?.hint !== next.hint) {
-      entry.current = { ...next, since: at };
+      // A stall a read already saw (`stall`) starts when that read saw it.
+      const seen = next.state === "stalled" && next.hint === ACTIVITY_STALL_HINT ? entry.stallSeenAt : null;
+      entry.current = { ...next, since: seen !== null && seen <= at ? seen : at };
     }
+    entry.stallSeenAt = null;
     return entry.current!;
   }
 

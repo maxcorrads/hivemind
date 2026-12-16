@@ -248,6 +248,10 @@ ago names a folder that is gone, and nothing rewrites the block of a home Hivemi
 installed CLI. A Codex home's `[mcp_servers.hivemind]` on a host still comes with [Accounts](#accounts) (the same
 script, written by Server.app into the home's `config.toml`), for a Codex session started there by hand.
 
+What keeps an agent listening runs with the host's runtime too
+([Keeping agents listening](agent-connection.md#keeping-agents-listening)): a Claude launch's `claude-settings` and its
+Stop hook, and a Codex launch's `notify` (`codex-notify`), each through the runtime's CLI under the host's home.
+
 ## Launch
 
 The Launch sheet, Resume… and worker templates get a **Host** field: this Mac
