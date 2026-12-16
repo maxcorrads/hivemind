@@ -206,8 +206,10 @@ export function streamLog(stream: Writable = process.stdout): (line: string) => 
   const written = (error?: Error | null) => {
     if (!error || gone) return;
     gone = true;
-    // The stream emits the error after this callback; with no listener it would end the process (console.log guards the same way).
-    if (stream.listenerCount("error") === 0) stream.once("error", () => {});
+    // The stream emits the error after this callback, and an error nobody handles ends the process. The listener is
+    // added even when the stream has others, and stays: a pipe() into the stream listens too, but it removes itself
+    // and emits the error again when no other listener is left. Like the MCP's stdout watch, errors stay handled.
+    stream.on("error", () => {});
   };
   return line => {
     if (gone || stream.destroyed || !stream.writable || stream.writableNeedDrain) return false;
