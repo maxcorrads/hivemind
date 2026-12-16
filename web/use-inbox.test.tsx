@@ -45,13 +45,10 @@ async function mount(t: TestContext, box: 'unread' | 'all' = 'unread') {
   const host = document.createElement('div'); document.body.append(host);
   const root = createRoot(host);
   t.after(async () => { await act(async () => root.unmount()); host.remove(); });
-  let readTick = 0;
-  await act(async () => root.render(<Harness readTick={readTick} />));
+  await act(async () => root.render(<Harness />));
   await wait(30);
   return {
     get inbox() { return current; }, requests, fence, errors,
-    /** Another window changed the read state: this one caught up, so its views load again. */
-    readChange: async () => { readTick++; await act(async () => root.render(<Harness readTick={readTick} />)); await wait(30); },
     answer: (index: number, page: ActivityPage) => act(async () => { requests[index]!.resolve(page); }),
     fail: (index: number) => act(async () => { requests[index]!.reject(new Error('offline')); }),
     /** A read change this window accepted: Activity refreshes its loaded pages, Unread loads again. */
@@ -108,37 +105,6 @@ test('a short Unread list grows live up to one page before anything falls off (#
   assert.equal(f.inbox.inboxItems.at(-1)!.message.seq, 8);
   assert.equal(f.inbox.inboxPage?.hasMore, true, 'Load older brings the oldest back');
 });
-
-const as = (item: ActivityItem, reason: ActivityItem['reason']): ActivityItem => ({ ...item, reason });
-
-test('Activity takes a reload that classifies entries again whole: an older entry comes in retyped, Load older shows', async t => {
-  const f = await mount(t, 'all');
-  // An agents' DM holds an ordinary message (1) and a mention of Human (2); another channel a mention (4).
-  await f.answer(0, { items: [entry(4), entry(2)], hasMore: false, ...stamp(10) });
-  assert.deepEqual(seqs(f.inbox.inboxItems), [4, 2]);
-  // Human joins the DM in another window: both of its messages are direct now. One more entry came live meanwhile.
-  await f.readChange();
-  assert.equal(f.requests.length, 2);
-  await f.arrive(entry(12));
-  await f.answer(1, { items: [entry(4), as(entry(2), 'direct'), as(entry(1), 'direct')], hasMore: true, ...stamp(11) });
-  assert.deepEqual(f.inbox.inboxItems.map(item => [item.message.seq, item.reason]), [[12, 'mention'], [4, 'mention'], [2, 'direct'], [1, 'direct']],
-    'the entry older than the oldest one loaded comes in, and the one loaded is retyped');
-  assert.equal(f.inbox.inboxPage?.hasMore, true, 'the server has more: Load older shows');
-  assert.deepEqual(f.errors, []);
-});
-
-test('Activity under a type filter drops what a reload no longer lists there', async t => {
-  const f = await mount(t, 'all');
-  await act(async () => f.inbox.setFilter('mention'));
-  await wait(30);
-  await f.answer(1, { items: [entry(4), entry(2)], hasMore: false, ...stamp(10) });
-  assert.deepEqual(seqs(f.inbox.inboxItems), [4, 2]);
-  // Human joined the DM of 2 in another window: a direct message now, not a mention.
-  await f.readChange();
-  await f.answer(2, { items: [entry(4)], hasMore: false, ...stamp(11) });
-  assert.deepEqual(seqs(f.inbox.inboxItems), [4]);
-  assert.equal(f.inbox.inboxPage?.hasMore, false);
-  assert.deepEqual(f.errors, []);
 
 test('an entry arriving in the same render as the click on Load older is not skipped by its page', async t => {
   const f = await mount(t);
@@ -211,4 +177,36 @@ test('a stalled or failed Load older keeps the list bounded', async t => {
   assert.equal(f.inbox.inboxItems.at(-1)!.message.seq, 571);
   assert.equal(f.inbox.inboxPage?.hasMore, true);
   assert.deepEqual(f.errors, ['Error: offline']);
+});
+
+const as = (item: ActivityItem, reason: ActivityItem['reason']): ActivityItem => ({ ...item, reason });
+
+test('Activity takes a reload that classifies entries again whole: an older entry comes in retyped, Load older shows', async t => {
+  const f = await mount(t, 'all');
+  // An agents' DM holds an ordinary message (1) and a mention of Human (2); another channel a mention (4).
+  await f.answer(0, { items: [entry(4), entry(2)], hasMore: false, ...stamp(10) });
+  assert.deepEqual(seqs(f.inbox.inboxItems), [4, 2]);
+  // Human joins the DM in another window: both of its messages are direct now. One more entry came live meanwhile.
+  await f.readChange(1);
+  assert.equal(f.requests.length, 2);
+  await f.arrive(entry(12));
+  await f.answer(1, { items: [entry(4), as(entry(2), 'direct'), as(entry(1), 'direct')], hasMore: true, ...stamp(11) });
+  assert.deepEqual(f.inbox.inboxItems.map(item => [item.message.seq, item.reason]), [[12, 'mention'], [4, 'mention'], [2, 'direct'], [1, 'direct']],
+    'the entry older than the oldest one loaded comes in, and the one loaded is retyped');
+  assert.equal(f.inbox.inboxPage?.hasMore, true, 'the server has more: Load older shows');
+  assert.deepEqual(f.errors, []);
+});
+
+test('Activity under a type filter drops what a reload no longer lists there', async t => {
+  const f = await mount(t, 'all');
+  await act(async () => f.inbox.setFilter('mention'));
+  await wait(30);
+  await f.answer(1, { items: [entry(4), entry(2)], hasMore: false, ...stamp(10) });
+  assert.deepEqual(seqs(f.inbox.inboxItems), [4, 2]);
+  // Human joined the DM of 2 in another window: a direct message now, not a mention.
+  await f.readChange(1);
+  await f.answer(2, { items: [entry(4)], hasMore: false, ...stamp(11) });
+  assert.deepEqual(seqs(f.inbox.inboxItems), [4]);
+  assert.equal(f.inbox.inboxPage?.hasMore, false);
+  assert.deepEqual(f.errors, []);
 });
