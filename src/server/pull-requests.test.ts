@@ -271,8 +271,8 @@ test("watching ends with the task, and a revised task's notices go to its new wo
   // A read that was under way when the task ended posts nothing; the next list leaves the watch out.
   assert.deepEqual((await f.report(first.id, { snapshot: snapshot({ state: "MERGED" }) })).data, { ok: true, watching: false, posted: 0 });
   assert.equal(findRow(f.hive, "pull_request_watches", { id: first.id }, "end_reason")!.end_reason, "task_ended");
-  f.hive.tasks.event(f.worker.agent, second.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, second.id).revision,
-    action: { type: "reject", reason: "Not mine" } });
+  f.hive.tasks.control(f.human, second.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, second.id).revision,
+    action: { type: "cancel", reason: "Not needed either" } });
   assert.deepEqual(await f.listed(), [], "the list ends the watch of a task that ended meanwhile");
   assert.equal(findRow(f.hive, "pull_request_watches", { id: watched.id }, "end_reason")!.end_reason, "task_ended");
   assert.equal(f.notices(second).length, 0);
