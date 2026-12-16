@@ -213,8 +213,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     beforeSeq: c.req.query('beforeSeq') ? Number(c.req.query('beforeSeq')) : undefined,
     limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined,
   })));
+  // `forYou=1`: the newest unread For you message, what the number beside a channel counts (docs/unread-navigation.md).
   ui.get("/channels/:id/last-unread", c => c.json({
-    target: hive.reads.latestUnread(hive.identity.getAgent('human'), c.req.param('id')),
+    target: hive.reads.latestUnread(hive.identity.getAgent('human'), c.req.param('id'), c.req.query('forYou') === '1'),
   }));
   ui.get("/channels/:id/messages", c => {
     const human = hive.identity.getAgent('human'), id = c.req.param('id'), threadId = c.req.query('threadId') || null;
@@ -235,6 +236,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       cursors: listed.cursors, threads: hive.messageQueries.threadsInChannel(ch.id, roots).map(thread => threadResponseSchema.parse(thread)),
       replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
       firstUnreadSeq: threadId ? undefined : hive.reads.firstUnreadSeq(human, ch.id),
+      settledThreadIds: threadId ? undefined : hive.reads.settledThreads(roots),
       task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });
   });
   ui.get('/channels/:id/tasks', c => c.json(hive.tasks.listForChannel(hive.identity.getAgent('human'), c.req.param('id'))));
@@ -245,6 +247,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   });
   ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
   ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
+  // Mute (docs/unread-navigation.md#mute): no bold and no dot for the channel, only its For you number.
+  ui.post('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), true)));
+  ui.delete('/channels/:id/mute', c => c.json(hive.reads.setMuted(hive.identity.getAgent('human'), c.req.param('id'), false)));
   // Needs you (docs/needs-you.md): what waits for Human, per project, and the threshold for disconnected sessions.
   ui.get('/needs-you', c => c.json(hive.needsYou.view(hive.identity.getAgent('human'))));
   ui.put('/needs-you/settings', async c => c.json({ settings: hive.needsYou.setSettings(hive.identity.getAgent('human'),
@@ -367,7 +372,14 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.post('/unread', async c => {
     const human = hive.identity.getAgent('human'), body = await requestJson(c.req.raw);
     hive.reads.markUnreadFrom(human, String(body.channelId), body.fromSeq);
-    return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
+    // Where "New messages" now starts: a root that does not count (a settled task's) is passed over.
+    return c.json({ ok: true, ...hive.reads.readSnapshot(human), firstUnreadSeq: hive.reads.firstUnreadSeq(human, String(body.channelId)) });
+  });
+  // Which of the roots a channel shows are settled task threads, again after a task or job changed (drawn muted).
+  ui.post('/settled-threads', async c => {
+    hive.identity.getAgent('human');
+    const body = await requestJson(c.req.raw);
+    return c.json({ settledThreadIds: hive.reads.settledThreads(body.rootIds as string[]) });
   });
   ui.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(hive.identity.getAgent('human'), c.req.param('id')) }));

@@ -63,6 +63,15 @@ export class MessageService implements MessagePoster {
     if (!this.deps.channels.canSeeChannel(actor, ch) || !this.deps.channels.canPost(actor, ch)) {
       throw new HiveError(403, `You cannot post to ${channelLabel(ch)}`);
     }
+    if (input.threadId) {
+      const parent = this.db.prepare("SELECT id, channel_id, thread_id FROM messages WHERE id = ?").get(input.threadId) as
+        | { id: string; channel_id: string; thread_id: string | null }
+        | undefined;
+      if (!parent || parent.channel_id !== ch.id) throw new HiveError(400, "Thread not in this channel");
+      // Threads are one level deep: a reply's id stands for its root, so the reply joins the root's thread (its
+      // task, its read receipts, its settlement) instead of starting a thread under a reply.
+      if (parent.thread_id) input = { ...input, threadId: parent.thread_id };
+    }
     if (actor.role !== 'human' && this.deps.archives.archived(ch.id) &&
       (!input.threadId || !this.deps.tasks.has(input.threadId)))
       throw new HiveError(409, 'Archived channel: no new work or root messages; use an existing task thread for closure');
@@ -88,12 +97,6 @@ export class MessageService implements MessagePoster {
     const mentions = parseMentions(body, this.deps.identity.listAgents(actor));
     if (actor.role === "worker" && mentions.some((id) => id === HUMAN_ID)) {
       throw new HiveError(403, "Workers cannot mention @Human. Ask a brain.");
-    }
-    if (input.threadId) {
-      const root = this.db.prepare("SELECT id, channel_id FROM messages WHERE id = ?").get(input.threadId) as
-        | { id: string; channel_id: string }
-        | undefined;
-      if (!root || root.channel_id !== ch.id) throw new HiveError(400, "Thread not in this channel");
     }
     const trace = this.deps.timeline.prepare(actor, ch, { traceId: input.traceId, causeMessageId: input.causeMessageId }, input.threadId ?? null);
     const id = crypto.randomUUID();

@@ -139,7 +139,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // needs_you_stalled's column) and authorization_rules (#425) a fourth.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules"];
+    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules", "channel_mutes"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -164,6 +164,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
   assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
   assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
+  assert.deepEqual(after.rows.channel_mutes, [], "no channel is muted");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");

@@ -48,13 +48,13 @@ export function MobileDms({ snap, project, onOpen, onUnread }: {
   snap: Snapshot;
   project: string;
   onOpen: (channelId: string) => void;
-  onUnread: (channelId: string) => void;
+  onUnread: (channelId: string, forYou: boolean) => void;
 }) {
   const { withYou, between } = projectDms(snap, project);
   const row = (ch: Channel) => (
-    <ChannelItem key={ch.id} ch={ch} unread={snap.unread[ch.id] ?? 0} active={false}
+    <ChannelItem key={ch.id} ch={ch} unread={snap.unread[ch.id] ?? 0} forYou={snap.forYou?.[ch.id] ?? 0} active={false}
       peer={ch.memberIds.includes("human") ? snap.agents.find(a => a.id !== "human" && ch.memberIds.includes(a.id)) : undefined}
-      onClick={() => onOpen(ch.id)} onUnread={() => onUnread(ch.id)} />
+      onClick={() => onOpen(ch.id)} onUnread={forYou => onUnread(ch.id, forYou)} />
   );
   return (
     <>

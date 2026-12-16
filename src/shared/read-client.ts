@@ -1,8 +1,8 @@
 import type { ReadSnapshot, ReadStamp } from "./read-state.ts";
 
 export function readFields(snapshot: ReadSnapshot): ReadSnapshot {
-  const { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts } = snapshot;
-  return { readInstance, readRevision, readSeq, unread, mentions, mentionsHasMore, mentionCounts };
+  const { readInstance, readRevision, readSeq, unread, forYou, mutedChannelIds, mentions, mentionsHasMore, mentionCounts } = snapshot;
+  return { readInstance, readRevision, readSeq, unread, forYou, mutedChannelIds, mentions, mentionsHasMore, mentionCounts };
 }
 
 /** Order only read-state responses, not general conversation/roster snapshots. */
@@ -16,6 +16,9 @@ export function createReadFence() {
   return {
     ticket: () => epoch,
     current: (ticket: number) => ticket === epoch,
+    /** A `read-state` event says the server moved past what this window accepted: fetch the read state again. */
+    behind: (stamp: Pick<ReadStamp, "readInstance" | "readRevision">) =>
+      !instance || instance !== stamp.readInstance || stamp.readRevision > revision,
     observe: (value: number) => { seq = Math.max(seq, value); },
     matches,
     accept: (stamp: ReadStamp, ticket: number) => {

@@ -8,7 +8,7 @@ import { Msg } from "./Msg.tsx";
 import type { InboxBox } from "./selection.ts";
 
 const REASON_ICON: Record<ActivityReason, typeof AtSign> = {
-  direct: MessageSquare, mention: AtSign, thread: MessagesSquare, task: ListChecks,
+  direct: MessageSquare, mention: AtSign, thread: MessagesSquare, task: ListChecks, update: MessagesSquare,
 };
 
 /** Today's entries show the time, older ones the day ("Yesterday", a date). */

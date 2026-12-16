@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Agent, Channel } from "../src/shared/types.ts";
 import type { Snapshot } from "./api.ts";
 import { AgentList } from "./AgentList.tsx";
-import { ChannelItem } from "./ChannelNav.tsx";
+import { ChannelItem, ChannelRow } from "./ChannelNav.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { SettingsMenu, type SettingsMenuProps } from "./SettingsMenu.tsx";
 
@@ -22,6 +22,48 @@ test("a channel row draws its icon but still reads as \"# name\"; a DM shows its
     peer={agent({})} onClick={noop} onUnread={noop} />);
   assert.match(dm, /<span class="nav-avatar" aria-hidden="true"><span class="avatar xs role-brain"[^>]*data-on="1"/);
   assert.match(dm, /<span>Atlas<\/span><\/button>/);
+});
+
+test("sidebar rows: bold with a dot for unread, a number only for For you, a muted channel only its number (#461)", () => {
+  const row = (props: { unread: number; forYou?: number; muted?: boolean }) =>
+    renderToStaticMarkup(<ChannelItem ch={channel({})} active={false} onClick={noop} onUnread={noop} {...props} />);
+  const plain = row({ unread: 4 });
+  assert.match(plain, /^<div class="nav  unread ">/);
+  assert.match(plain, /aria-label="Jump to last unread message in general \(4 unread\)"><i class="unread-dot" aria-hidden="true"><\/i><\/button>/);
+  assert.doesNotMatch(plain, /<em>/, "no number without For you messages");
+  const mentioned = row({ unread: 4, forYou: 2 });
+  assert.match(mentioned, /^<div class="nav  unread ">/);
+  assert.match(mentioned, /aria-label="Jump to the latest message for you in general \(2 for you\)"><em>2<\/em><\/button>/);
+  assert.doesNotMatch(mentioned, /unread-dot/);
+  assert.match(row({ unread: 1, forYou: 120 }), /<em>99\+<\/em>/);
+  const muted = row({ unread: 4, muted: true });
+  assert.match(muted, /^<div class="nav   muted">/, "muted: not bold");
+  assert.doesNotMatch(muted, /unread-jump|unread-dot/, "muted: no dot");
+  assert.match(muted, /general<span class="sr-only">, muted<\/span><\/span><\/button><svg[^>]*lucide-bell-off/);
+  const mutedMention = row({ unread: 4, forYou: 1, muted: true });
+  assert.match(mutedMention, /^<div class="nav   muted">/);
+  assert.match(mutedMention, /<em>1<\/em>/, "a muted channel still numbers what is For you");
+  assert.doesNotMatch(row({ unread: 0 }), /unread-jump/);
+});
+
+test("a channel row's ··· menu mutes or unmutes it", () => {
+  const menu = (muted: boolean) => renderToStaticMarkup(<ChannelRow ch={channel({})} unread={0} muted={muted} active={false} menuOpen
+    onClick={noop} onMenu={noop} onMute={noop} onUnread={noop} />);
+  assert.match(menu(false), /aria-label="Channel actions for general"[^>]*>.*role="menu" aria-label="Channel actions for general"/);
+  assert.match(menu(false), /role="menuitem">Mute channel<\/button>/);
+  assert.match(menu(true), /role="menuitem">Unmute channel<\/button>/);
+});
+
+test("the project rail numbers For you and dots other unread messages, muted channels left out", () => {
+  const projects = [{ id: "p", slug: "example", name: "Example Place", worktree: null, createdAt: 0 },
+    { id: "q", slug: "other", name: "Other", worktree: null, createdAt: 0 }];
+  const channels = [channel({ id: "c" }), channel({ id: "d", projectId: "q", project: "other" })];
+  const rail = (reads: Partial<Snapshot>) => renderToStaticMarkup(<ProjectRail snap={{ projects, channels, unread: {}, mentionCounts: {},
+    archivedChannelIds: [], ...reads } as unknown as Snapshot} selectedProject="example" onSelect={noop} onNewProject={noop} />);
+  const marks = rail({ unread: { c: 5, d: 2 }, mentionCounts: { example: 3 } });
+  assert.match(marks, /Example Place, 3 unread for you<\/span>.*<em class="rail-badge" aria-hidden="true">3<\/em>/);
+  assert.match(marks, /Other, unread messages<\/span>.*<i class="rail-dot" aria-hidden="true"><\/i>/);
+  assert.doesNotMatch(rail({ unread: { d: 2 }, mutedChannelIds: ["d"] }), /rail-dot|rail-badge/);
 });
 
 test("roster rows put role and status on the name line", () => {

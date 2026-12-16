@@ -134,8 +134,9 @@
 .switcher-tile.avatar { width: 26px; height: 26px; border-radius: 6px; font-size: 10px; background: oklch(var(--avl) 0.06 var(--h, 262)); color: var(--avink); }
 .switcher-label { font-size: 14px; font-weight: 500; }
 .switcher-hint { margin-right: 0; font-size: 12.5px; }
-.switcher-options li[role="option"] > .count, .switcher-options li[role="option"] > .switcher-enter { margin-left: auto; }
-.switcher-options li[role="option"] > .count + .switcher-enter { margin-left: 0; }
+.switcher-options li[role="option"] > :is(.count, .switcher-dot), .switcher-options li[role="option"] > .switcher-enter { margin-left: auto; }
+.switcher-options li[role="option"] > :is(.count, .switcher-dot) + .switcher-enter { margin-left: 0; }
+.switcher-dot { flex: none; display: grid; place-items: center; min-width: 18px; }
 .switcher-options .count { padding: 0 5px; border-radius: 9px; font-size: 11px; font-weight: 600; }
 .switcher-enter { color: var(--mute); }
 .switcher > .empty-mini { padding: 10px 16px 14px; }

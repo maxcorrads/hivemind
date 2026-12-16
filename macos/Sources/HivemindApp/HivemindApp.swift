@@ -131,14 +131,14 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   // MARK: Bridge fan-in
 
-  func setBadge(_ count: Int, for windowID: String) {
-    badge.set(count, for: windowID)
-    NSApp.dockTile.badgeLabel = dockBadgeLabel(count: badge.count)
+  func setBadge(_ count: Int, unread: Bool, for windowID: String) {
+    badge.set(count, unread: unread, for: windowID)
+    NSApp.dockTile.badgeLabel = badge.label
   }
 
   func clearBadge(for windowID: String) {
     badge.remove(windowID)
-    NSApp.dockTile.badgeLabel = dockBadgeLabel(count: badge.count)
+    NSApp.dockTile.badgeLabel = badge.label
   }
 
   /// A notification was clicked: back to the window that raised it, else any

@@ -29,7 +29,8 @@ export type NativeMessage =
   | { type: "ready" }
   /** `target` is the hash route the notice opens; the app hands it back as a "navigate" command on click. */
   | { type: "notify"; title: string; body: string; tag: string; target: string }
-  | { type: "badge"; count: number }
+  /** The Dock badge: `count` For you messages; `unread` asks for a dot when there are none but other unread messages. */
+  | { type: "badge"; count: number; unread: boolean }
   | TerminalMessage;
 
 /** Posts to the app; false in a browser or when WebKit refuses the message. */
@@ -49,12 +50,15 @@ export function notifyNative(notice: { title: string; body: string; tag: string;
     target: `#${hashFor(notice.target)}` }, win);
 }
 
-/** A badge sender that crosses the bridge only when the count changes, not on every snapshot. */
+export type DockBadge = { count: number; unread: boolean };
+
+/** A badge sender that crosses the bridge only when the badge changes, not on every snapshot. */
 export function badgeSync(post: (message: NativeMessage) => boolean = message => postNative(message)) {
-  let last: number | null = null;
-  return (count: number) => {
-    if (count === last) return;
-    if (post({ type: "badge", count })) last = count;
+  let last: string | null = null;
+  return ({ count, unread }: DockBadge) => {
+    const key = `${count}:${unread}`;
+    if (key === last) return;
+    if (post({ type: "badge", count, unread })) last = key;
   };
 }
 
@@ -89,12 +93,12 @@ export function runNativeCommand(detail: unknown, handlers: NativeCommandHandler
 
 /**
  * Wires the page to the app: native commands to `handlers`, the attention
- * total to the Dock badge, and "ready" once the page can act on commands.
- * `badge` is null until there is a snapshot, so a reload does not clear the
- * Dock badge on the way.
+ * total (and whether to show a dot without one) to the Dock badge, and "ready"
+ * once the page can act on commands. `badge` is null until there is a
+ * snapshot, so a reload does not clear the Dock badge on the way.
  */
 export function useNativeBridge({ ready, badge, handlers }: {
-  ready: boolean; badge: number | null; handlers: NativeCommandHandlers;
+  ready: boolean; badge: DockBadge | null; handlers: NativeCommandHandlers;
 }) {
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
@@ -106,7 +110,8 @@ export function useNativeBridge({ ready, badge, handlers }: {
     window.addEventListener(NATIVE_EVENT, onCommand);
     return () => window.removeEventListener(NATIVE_EVENT, onCommand);
   }, []);
-  useEffect(() => { if (badge !== null) sendBadge(badge); }, [badge, sendBadge]);
+  const count = badge?.count ?? null, unread = badge?.unread ?? false;
+  useEffect(() => { if (count !== null) sendBadge({ count, unread }); }, [count, unread, sendBadge]);
   useEffect(() => { if (ready) postNative({ type: "ready" }); }, [ready]);
 }
 

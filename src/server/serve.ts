@@ -23,7 +23,7 @@ import { takeInstanceSecret } from "./instance-proof.ts";
 /** Hive events forwarded verbatim to every web UI socket. */
 const FORWARDED_EVENTS = [
   "message", "activity", "agent", "channel", "thread", "reaction", "question", "queued", "project",
-  "task", "job", "agent-work", "channel-archive", "worker-templates", "accounts", "launch-requests", "needs-you",
+  "task", "job", "agent-work", "channel-archive", "channel-mute", "read-state", "worker-templates", "accounts", "launch-requests", "needs-you",
 ] as const satisfies ReadonlyArray<keyof HiveEvents>;
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 /** Events after which Needs you is computed again (coalesced): what it lists comes from tasks, agents and question sets. */

@@ -3,8 +3,8 @@ import { test } from "node:test";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Message, Project } from "../src/shared/types.ts";
 import { noticeFor } from "./desktop-notifications.ts";
-import { agentStatusLine, attentionTotal, documentTitle, projectAttention, projectInitials, projectLanding, projectTasks, saveProjectView, saveTaskChannel,
-  switcherItems } from "./nav-model.ts";
+import { agentStatusLine, attentionTotal, attentionUnread, channelMarks, documentTitle, projectAttention, projectInitials, projectLanding, projectTasks,
+  saveProjectView, saveTaskChannel, switcherItems } from "./nav-model.ts";
 
 const project = (slug: string, name = slug): Project => ({ id: `p-${slug}`, slug, name, worktree: null, createdAt: 0 });
 const channel = (id: string, name: string, slug: string, type: Channel["type"] = "public", memberIds: string[] = []): Channel =>
@@ -20,17 +20,34 @@ const channels = [
 ];
 const snap = { projects, channels, archivedChannelIds: ["old"], agents: [agent("human", "human", null), agent("ada", "brain", "alpha"),
   agent("bo", "worker", "alpha"), agent("cy", "worker", "beta")],
-  unread: { gen: 2, old: 9, "dm-ada": 3, "dm-agents": 5, release: 1 }, mentionCounts: { alpha: 1, beta: 0 } };
+  unread: { gen: 2, old: 9, "dm-ada": 3, "dm-agents": 5, release: 1 }, mentionCounts: { alpha: 4, beta: 0 } };
 
-test("project attention counts mentions and Human DMs, ignores archived rooms and agent-only DMs", () => {
+test("project attention: a number for For you (Human DMs included, once), a dot for other unread messages", () => {
+  // For you already counts the Human's DMs: the dm-ada messages are in alpha's 4, not added again.
   assert.deepEqual(projectAttention(snap, "alpha"), { alerts: 4, unread: true });
   assert.deepEqual(projectAttention(snap, "beta"), { alerts: 0, unread: true });
   const quiet = { ...snap, unread: { old: 9, "dm-agents": 5 }, mentionCounts: {} };
-  assert.deepEqual(projectAttention(quiet, "alpha"), { alerts: 0, unread: false });
+  assert.deepEqual(projectAttention(quiet, "alpha"), { alerts: 0, unread: false }, "archived rooms and agent-only DMs make no dot");
   assert.equal(attentionTotal(snap), 4);
+  assert.equal(attentionUnread(snap), true);
+  // A muted channel makes no dot; a Human DM always does.
+  const muted = { ...snap, mutedChannelIds: ["gen", "release"], unread: { gen: 2, release: 1 }, mentionCounts: { alpha: 1 } };
+  assert.deepEqual(projectAttention(muted, "alpha"), { alerts: 1, unread: false });
+  assert.deepEqual(projectAttention(muted, "beta"), { alerts: 0, unread: false });
+  assert.equal(attentionUnread(muted), false);
+  assert.equal(projectAttention({ ...muted, unread: { "dm-ada": 1 } }, "alpha").unread, true);
   assert.equal(documentTitle(0), "hivemind");
   assert.equal(documentTitle(4), "(4) hivemind");
   assert.equal(documentTitle(120), "(99+) hivemind");
+});
+
+test("a channel row is bold with a dot for unread messages, numbered for For you, and muted shows only the number", () => {
+  const reads = { unread: { gen: 3, quiet: 2, empty: 0 }, forYou: { gen: 1, quiet: 1 }, mutedChannelIds: ["quiet"] };
+  assert.deepEqual(channelMarks(reads, "gen"), { unread: 3, forYou: 1, muted: false, bold: true });
+  assert.deepEqual(channelMarks(reads, "quiet"), { unread: 2, forYou: 1, muted: true, bold: false });
+  assert.deepEqual(channelMarks(reads, "empty"), { unread: 0, forYou: 0, muted: false, bold: false });
+  assert.deepEqual(channelMarks({ unread: { gen: 3 } }, "gen"), { unread: 3, forYou: 0, muted: false, bold: true },
+    "a server without per-channel For you counts shows only dots");
 });
 
 test("project initials", () => {
@@ -63,6 +80,20 @@ test("switcher lists the current project's live conversations when empty and ran
   assert.ok(!switcherItems(snap, "ada", "alpha").some(item => item.kind === "agent"), "the Human DM stands for Ada");
   assert.deepEqual(switcherItems(snap, "beta", "alpha").map(item => item.kind), ["project"]);
   assert.deepEqual(switcherItems(snap, "(", "alpha"), [], "regex characters are literal");
+});
+
+test("the switcher marks and ranks conversations as the sidebar does: For you numbered, muted channels not first (#461)", () => {
+  const reads = { ...snap, unread: { gen: 2, "dm-ada": 1 }, forYou: { "dm-ada": 1 }, mutedChannelIds: ["gen"] };
+  const empty = switcherItems(reads, "", "alpha");
+  assert.deepEqual(empty.map(item => item.label), ["Ada", "# general", "Beta"], "a muted channel with nothing For you ranks after marked ones");
+  const marks = (label: string) => {
+    const item = empty.find(entry => entry.label === label)!;
+    return item.kind === "channel" || item.kind === "dm" ? [item.forYou, item.bold] : null;
+  };
+  assert.deepEqual(marks("Ada"), [1, true]);
+  assert.deepEqual(marks("# general"), [0, false]);
+  const plain = switcherItems({ ...reads, mutedChannelIds: [] }, "", "alpha");
+  assert.deepEqual(plain.map(item => item.label), ["# general", "Ada", "Beta"], "a dotted channel ranks with the numbered ones");
 });
 
 test("desktop notices cover mentions and Human DMs only, and leave question sets to Needs you", () => {
