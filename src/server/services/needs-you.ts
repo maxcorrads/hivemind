@@ -281,7 +281,8 @@ function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string
 
 function questionNotice(set: QuestionDigest, project: string): NeedsYouNotice {
   const first = set.questions[0] ?? set.body;
-  return { id: `question:${set.id}`, title: noticeText(`${set.authorName} asks · ${project}`, 120),
+  // An authorization request's one question is the action and what the agent wants to do with it.
+  return { id: `question:${set.id}`, title: noticeText(`${set.authorName} ${set.authorization ? "asks for authorization" : "asks"} · ${project}`, 120),
     body: noticeText(`${first}${set.questions.length > 1 ? ` (+${set.questions.length - 1} more)` : ""}`, 240) };
 }
 

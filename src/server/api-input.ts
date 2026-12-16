@@ -34,6 +34,8 @@ const workerTemplateEnvelope = z.object({ slug: z.unknown().optional(), expected
   spec: z.record(z.string(), z.unknown()) }).strict();
 // Only the envelopes here: AccountStore validates each field and reports its reason. On an edit `driver` is accepted
 // only so that changing it is refused.
+// Only the envelope: AuthorizationRuleService validates each rule and reports its reason.
+const authorizationRulesEnvelope = z.object({ expectedRevision: z.unknown(), rules: z.unknown() }).strict();
 const accountEnvelope = z.object({ driver: z.unknown().optional(), label: z.unknown().optional(),
   homePath: z.unknown().optional(), shadowPath: z.unknown().optional(), command: z.unknown().optional() }).strict();
 const accountEditEnvelope = accountEnvelope.extend({ expectedRevision: z.unknown().optional() });
@@ -58,6 +60,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
   if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
+  if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;

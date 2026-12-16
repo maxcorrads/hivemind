@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { authorizationOutcome, type AuthorizationRequest } from '../shared/authorization.ts';
+import type { QuestionChoice } from '../shared/questions.ts';
 import type { InboxDelivery, Agent, Channel } from '../shared/types.ts';
 import {
   TIMELINE_EVENT_LIMIT, TIMELINE_MAX_DELIVERY_ROWS, TIMELINE_MAX_PROVENANCE_ROWS, TIMELINE_RETENTION_MS,
@@ -89,6 +91,18 @@ export class TimelineStore {
     return action.type === 'review' ? 'review:' + String(action.decision) : String(action.type);
   }
 
+  /** The authorization request a message asked, or the decision its answer gave (docs/authorization-rules.md). */
+  private authorization(row: Record<string, any>): TimelineMessageEvent['authorization'] {
+    if (row.asked_authorization) {
+      const asked = JSON.parse(String(row.asked_authorization)) as AuthorizationRequest;
+      return { action: asked.action, request: asked.request };
+    }
+    if (!row.answered_authorization || !row.answered_choices) return undefined;
+    const asked = JSON.parse(String(row.answered_authorization)) as AuthorizationRequest;
+    const [choice] = JSON.parse(String(row.answered_choices)) as QuestionChoice[];
+    return { action: asked.action, request: asked.request, decision: authorizationOutcome(choice!) };
+  }
+
   traceForTask(actor: Agent, taskId: string): TimelineView {
     const task = this.deps.tasks.get(actor, taskId);
     return this.trace(actor, task.id, task.id);
@@ -118,6 +132,8 @@ export class TimelineStore {
         relation:cause ? { kind:'explicit', messageId:cause } : parent ? { kind:'inferred', messageId:parent } : null,
         bodyBytes:Buffer.byteLength(body), bodySha256:createHash('sha256').update(body).digest('hex'), references:this.references(envelope),
       };
+      const authorization = this.authorization(row);
+      if (authorization) messageEvent.authorization = authorization;
       events.push(messageEvent);
       // Deliveries to agents removed since are dropped, as before.
       const deliveries = (this.deps.storage.db.prepare(`SELECT d.* FROM timeline_deliveries d
@@ -144,7 +160,9 @@ export class TimelineStore {
       const n=(counts.get(role)??0)+1; counts.set(role,n); const value=role+'-'+n; aliases.set(id,value); return value;
     };
     const events: RedactedTimelineEvent[] = view.events.map(event => event.kind==='message'
-      ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined } as unknown as RedactedTimelineEvent
+      ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined,
+        ...(event.authorization ? { authorization:{ action:event.authorization.action,
+          ...(event.authorization.decision ? { decision:event.authorization.decision } : {}) } } : {}) } as unknown as RedactedTimelineEvent
       : { ...event, actor:alias(event.agentRole,event.agentId), agentId:undefined, agentName:undefined, agentRole:undefined } as unknown as RedactedTimelineEvent);
     return { schemaVersion:1, mode:'fake-only', traceId:view.traceId, taskId:view.taskId, exportedAt:Date.now(), events,
       truncated:view.truncated, redaction:{ messageBodies:'sha256+byte-length-only', actorNames:'stable-role-aliases',

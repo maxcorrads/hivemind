@@ -258,3 +258,32 @@ test("the answer in the thread lists each header with its choices, and agent tex
   assert.ok(!/<img|<i>|<u>|<a /.test(card));
   assert.match(card, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
+
+test("an authorization request reads as one on its card: Approve, Deny or words, and then the decision", async t => {
+  const f = await fixture(t, { authorization: { action: "deploy_non_production", request: "Deploy the importer to staging" } });
+  const card = f.host.querySelector("section.question-card")!;
+  assert.equal(card.getAttribute("aria-label"), `Authorization request from ${f.brain.agent.name}`);
+  assert.match(card.querySelector(".tone-chip")!.textContent!, /Needs your decision/);
+  assert.match(card.querySelector(".card-note")!.textContent!, /Authorization request/);
+  assert.equal(f.group("Authorize").querySelector("legend")!.textContent,
+    "AuthorizeDeploy to a non-production environment: Deploy the importer to stagingChoose one");
+  assert.equal(f.submitButton()!.textContent, "Submit decision");
+  assert.match(f.host.textContent!, /Approve, deny, or write an answer\./);
+  await f.tick("Authorize", "Deny");
+  await f.submit();
+  assert.equal(f.requests.at(-1), `POST /api/ui/questions/${f.asked.id}/answer`);
+  assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
+  await f.render(f.read());
+  assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
+  const answer = f.hive.messageQueries.getMessageById(f.read().questionSet!.answerMessageId!);
+  assert.deepEqual(answer.questionAnswer!.authorization, { action: "deploy_non_production", request: "Deploy the importer to staging", decision: "denied" });
+
+  const html = renderToStaticMarkup(<QuestionAnswerCard answer={answer.questionAnswer!} />);
+  assert.match(html, /aria-label="Decision on an authorization request"/);
+  assert.match(html, /tone-chip bad">Denied</);
+  assert.match(html, /Deploy to a non-production environment: Deploy the importer to staging/);
+  const approved = renderToStaticMarkup(<QuestionAnswerCard answer={{ ...answer.questionAnswer!, answers: [{ header: "Authorize", selected: ["Approve"] }],
+    authorization: { action: "merge_pull_request", request: "<b>Merge</b> 12", decision: "approved" } }} />);
+  assert.match(approved, /tone-chip ok">Approved</);
+  assert.ok(!approved.includes("<b>Merge</b>"), "the agent's words are never markup");
+});

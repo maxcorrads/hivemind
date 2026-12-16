@@ -83,6 +83,11 @@ Unknown types/fields, forged authors, forbidden transitions and
 unauthorized participants fail without creating a message or changing a task.
 No pre-commit notifications escape a failed assignment, including a new DM.
 
+Assignments and revisions also carry the project's [authorization rules](docs/authorization-rules.md) in force when
+they were sent: `authorization: {revision, rules}` on the envelope, and the same rules as sentences at the end of the
+readable message. The server copies them from the project settings; they do not count toward the envelope bound
+below, and other events carry none.
+
 Each envelope is bounded to 16,000 UTF-8 bytes and its readable message to 20,000
 UTF-16 units (the shared message `BODY_MAX`); in practice the byte-bounded envelope
 and per-field caps are the binding limits. Contracts/results have bounded strings/lists;

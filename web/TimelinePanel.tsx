@@ -7,7 +7,9 @@ import { Disclosure } from './Disclosure.tsx';
 function label(event: TimelineView['events'][number]) {
   if (event.kind === 'delivery') return `${event.stage} → ${event.agentName} · ${event.wakeReason}`;
   const action = event.taskAction ? ` · ${event.taskAction}` : '';
-  return `${event.authorName} · ${event.eventType ?? 'message'}${action}`;
+  // An authorization request and Human's decision on it (docs/authorization-rules.md): who, when (the time) and what.
+  const authorization = event.authorization ? ` · authorization ${event.authorization.decision ?? 'requested'}: ${event.authorization.action}` : '';
+  return `${event.authorName} · ${event.eventType ?? 'message'}${action}${authorization}`;
 }
 
 export function TimelinePanel({ taskId }: { taskId: string }) {
@@ -47,6 +49,7 @@ export function TimelinePanel({ taskId }: { taskId: string }) {
           {event.kind === 'message' && event.relation && <small>
             Cause: {event.relation.kind === 'explicit' ? 'explicit reference' : 'inferred thread parent'} · {event.relation.messageId}
           </small>}
+          {event.kind === 'message' && event.authorization && <small>{event.authorization.request}</small>}
           {event.kind === 'delivery' && <small>delivery {event.deliveryId.slice(0, 8)} · attempt {event.attempt}</small>}
         </li>)}
       </ol>

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { validated } from "../../shared/api-contract.ts";
+import { authorizationOutcome, authorizationQuestion, type AuthorizationRequest } from "../../shared/authorization.ts";
 import {
   QUESTION_LIMITS, answerBody, answerQuestionsSchema, askHumanSchema, questionBody, resolveAnswers,
   type AskHumanResult, type OpenQuestionsPage, type Question, type QuestionAnswerView, type QuestionChoice,
@@ -30,6 +31,8 @@ export type QuestionServiceDeps = Core & {
 type SetRow = {
   message_id: string; asker_id: string; request_hash: string; questions: string;
   answered_at: number | null; answer: string | null; answer_message_id: string | null;
+  /** The action an authorization request names (`{action, request}`); null for any other set. */
+  authorization: string | null;
 };
 type ViewRow = SetRow & { seq: number; gone: number };
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
@@ -52,7 +55,7 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   const views = new Map<string, QuestionViews>();
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
-  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, m.seq,
+  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq,
       CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
       LEFT JOIN agents a ON a.id = q.asker_id
@@ -62,14 +65,17 @@ export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<str
   for (const row of rows) {
     const questions = JSON.parse(row.questions) as Question[];
     const answers = row.answer === null ? undefined : JSON.parse(row.answer) as QuestionChoice[];
+    const authorization = row.authorization === null ? undefined : JSON.parse(row.authorization) as AuthorizationRequest;
     if (wanted.has(row.message_id)) {
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
       views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status, questions,
-        ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}) } });
+        ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}),
+        ...(authorization ? { authorization } : {}) } });
     }
     if (answers && row.answer_message_id && wanted.has(row.answer_message_id)) {
       views.set(row.answer_message_id, { ...views.get(row.answer_message_id), questionAnswer: { questionId: row.message_id,
-        questionSeq: row.seq, answers: answers.map((choice, index) => ({ header: questions[index]!.header, ...choice })) } });
+        questionSeq: row.seq, answers: answers.map((choice, index) => ({ header: questions[index]!.header, ...choice })),
+        ...(authorization ? { authorization: { ...authorization, decision: authorizationOutcome(answers[0]!) } } : {}) } });
     }
   }
   return views;
@@ -85,7 +91,7 @@ export class QuestionService {
   private get db() { return this.deps.storage.db; }
 
   private row(messageId: string): SetRow | undefined {
-    return this.db.prepare(`SELECT message_id, asker_id, request_hash, questions, answered_at, answer, answer_message_id
+    return this.db.prepare(`SELECT message_id, asker_id, request_hash, questions, answered_at, answer, answer_message_id, authorization
       FROM question_sets WHERE message_id = ?`).get(messageId) as SetRow | undefined;
   }
 
@@ -97,12 +103,15 @@ export class QuestionService {
 
   /**
    * Posts a question set for Human. It wakes no agent: Human is its only recipient. A brain that names no channel
-   * asks in its DM with Human; a worker names the channel it works in, since it never opens a DM with Human.
+   * asks in its DM with Human; a worker names the channel it works in, since it never opens a DM with Human. An
+   * authorization request (docs/authorization-rules.md) is a set of one question the server builds: Approve or Deny.
    */
   ask(actor: Agent, raw: unknown): AskHumanResult {
     if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only brains and workers ask Human questions");
     const input = validated(askHumanSchema, raw);
-    const questions: Question[] = input.questions.map(question => ({ ...question, multiSelect: question.multiSelect ?? false }));
+    const authorization = input.authorization ? { action: input.authorization.action, request: input.authorization.request } : null;
+    const questions: Question[] = authorization ? [authorizationQuestion(authorization)]
+      : input.questions!.map(question => ({ ...question, multiSelect: question.multiSelect ?? false }));
     const requestId = input.requestId ?? randomUUID();
     return this.deps.storage.transaction(() => {
       if (!input.channel && actor.role !== "brain")
@@ -114,7 +123,7 @@ export class QuestionService {
       const thread = input.threadId ? this.deps.messageQueries.messageRef(input.threadId) : undefined;
       if (input.threadId && thread?.channelId !== channel.id) throw new HiveError(400, "Thread not in this channel");
       const rootId = thread ? thread.threadId ?? thread.id : null;
-      const hash = createHash("sha256").update(JSON.stringify([channel.id, rootId, questions])).digest("hex");
+      const hash = createHash("sha256").update(JSON.stringify([channel.id, rootId, questions, ...(authorization ? [authorization] : [])])).digest("hex");
       const earlier = this.db.prepare("SELECT message_id, request_hash FROM question_sets WHERE asker_id = ? AND request_id = ?")
         .get(actor.id, requestId) as Pick<SetRow, "message_id" | "request_hash"> | undefined;
       if (earlier) {
@@ -131,10 +140,11 @@ export class QuestionService {
         throw new HiveError(409, `You already have ${open} unanswered question sets; wait for Human before asking more`);
       const id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
-        body: questionBody(questions), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
+        body: questionBody(questions, Boolean(authorization)), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
       if (rootId) this.deps.messages.ensureThread(rootId, channel.id);
-      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at)
-        VALUES (?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at);
+      this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at,
+        authorization ? JSON.stringify(authorization) : null);
       const message = this.deps.messageQueries.getMessageById(id);
       this.deps.storage.afterCommit(() => this.deps.messages.publishTaskMessage(message));
       return this.result(id, requestId, false);
@@ -164,7 +174,8 @@ export class QuestionService {
       if (!resolved.ok) throw new HiveError(400, resolved.reason);
       const rootId = question.threadId ?? question.id, id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: question.channelId, threadId: rootId, authorId: actor.id,
-        body: answerBody(question.seq, questions, resolved.answers), eventType: "decision", mentions: "[]",
+        body: answerBody(question.seq, questions, resolved.answers, row.authorization === null ? undefined : authorizationOutcome(resolved.answers[0]!)),
+        eventType: "decision", mentions: "[]",
         recipients: JSON.stringify([asker.id]), createdAt: at });
       this.deps.messages.ensureThread(rootId, question.channelId);
       this.db.prepare("UPDATE question_sets SET answered_at = ?, answer = ?, answer_message_id = ? WHERE message_id = ?")
@@ -185,14 +196,17 @@ export class QuestionService {
    * questions' text. What Needs you notifies of and watches for changes, however many there are; `open` pages the
    * full messages for display.
    */
-  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string }[] {
+  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string;
+    authorization: boolean }[] {
     const rows = this.db.prepare(`SELECT q.message_id AS id, m.seq, m.created_at AS createdAt, c.project_id AS projectId,
-        a.name AS authorName, q.questions, m.body FROM question_sets q
+        a.name AS authorName, q.questions, m.body, q.authorization FROM question_sets q
       CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
       WHERE q.answered_at IS NULL AND ${REACHABLE} ORDER BY m.seq`).all() as
-      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string }[];
+      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string;
+        authorization: string | null }[];
     return rows.map(row => ({ id: row.id, seq: Number(row.seq), createdAt: Number(row.createdAt), projectId: row.projectId,
-      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question) }));
+      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question),
+      authorization: row.authorization !== null }));
   }
 
   /**

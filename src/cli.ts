@@ -308,10 +308,11 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  // A question set for Human (docs/questions.md): the file holds what the MCP tool ask_human takes.
+  // A question set for Human (docs/questions.md), or an authorization request (docs/authorization-rules.md): the file
+  // holds what the MCP tool ask_human takes.
   if (cmd === "ask") {
     const file = arg(argv, "--input");
-    if (!file) throw new Error("ask --input FILE.json  ({questions, channel?, threadId?, requestId?})");
+    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request}, channel?, threadId?, requestId?})");
     const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
     // The key is printed before the call, so an uncertain outcome can be retried without a second card.
     const requestId = input.requestId ?? randomUUID();

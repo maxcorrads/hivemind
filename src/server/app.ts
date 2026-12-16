@@ -245,6 +245,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     await requestJson(c.req.raw)) }));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
+  // Per-project authorization rules (docs/authorization-rules.md): the whole list, fenced by its revision.
+  ui.get('/projects/:id/authorization-rules', c => c.json({ rules: hive.authorization.get(projectRef(c.req.param('id')).id) }));
+  ui.put('/projects/:id/authorization-rules', async c => c.json({ rules: hive.authorization.update(hive.identity.getAgent('human'),
+    projectRef(c.req.param('id')).id, await requestJson(c.req.raw)) }));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));
   // Statistics per template over a window (docs/worker-templates.md#statistics), from task history and launch records.
   ui.get('/projects/:id/worker-templates/stats', c => c.json(hive.templateStats.forProject(hive.identity.getAgent('human'),
@@ -398,7 +402,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
     const readOnly = hive.workerOrchestration.sessionProfile(result.agent) === 'read-only';
     return c.json({ ...result, describe: describeAgent(result.agent),
-      standingOrders: result.created ? standingOrders(result.agent, { readOnly }) : undefined,
+      standingOrders: result.created
+        ? standingOrders(result.agent, { readOnly, authorization: hive.authorization.snapshot(result.agent.projectId) }) : undefined,
       ordersRef: result.created ? undefined : 'unchanged', handoffs: hive.tasks.handoffs(result.agent) });
   });
   agent.get('/me', c => {
@@ -407,7 +412,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const permissionProfile = hive.workerOrchestration.sessionProfile(me);
     const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
       ...(permissionProfile ? { permissionProfile } : {}) };
-    if (c.req.query('orders') === '1') return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only' }) });
+    if (c.req.query('orders') === '1') {
+      return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only',
+        authorization: hive.authorization.snapshot(me.projectId) }) });
+    }
     return c.json({ you, ordersRef: 'unchanged' });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.

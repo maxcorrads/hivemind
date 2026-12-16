@@ -351,3 +351,30 @@ test("mounted app: a needs-you event that arrives while a snapshot is on its way
   await ui.settle();
   assert.equal(count(), "4");
 });
+
+test("mounted app: an authorization request waits in Needs you as one, and Human approves it inline", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-ui-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
+  const brain = hive.identity.join({ role: "brain" }).agent, worker = hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  const task = hive.tasks.assign(brain, { requestId: randomUUID(), worker: worker.name, contract: { objective: "Ship the importer",
+    scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+  const asked = hive.questions.ask(worker, { authorization: { action: "push_branch", request: "Push the importer branch" },
+    channel: task.channelId, threadId: task.id });
+  markInboxRead(hive);
+  const ui = await mount(t, hive, "#/needs-you", dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-card")), "the view loads");
+  const card = desk().querySelector(`article[aria-label="Authorization from ${worker.name}"]`)!;
+  assert.ok(card, "the request is listed as an authorization");
+  assert.equal(card.querySelector(".needs-you-card-top .tone-chip")!.textContent, "Authorization");
+  assert.match(card.querySelector("section.question-card .tone-chip")!.textContent!, /Needs your decision/);
+  assert.match(card.textContent!, /Push to a branch other than the default branch: Push the importer branch/);
+  const approve = Array.from(card.querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Approve")!
+    .querySelector("input") as unknown as HTMLInputElement;
+  await act(async () => approve.click());
+  await act(async () => card.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event));
+  await ui.settle();
+  const answered = hive.messageQueries.getMessageById(asked.id).questionSet!;
+  assert.deepEqual([answered.status, answered.answers], ["answered", [{ selected: ["Approve"] }]]);
+  assert.equal(hive.messageQueries.getMessageById(answered.answerMessageId!).questionAnswer!.authorization!.decision, "approved");
+});

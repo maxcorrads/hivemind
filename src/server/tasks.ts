@@ -170,7 +170,8 @@ export class TaskStore {
   private transaction<T>(f: () => T): T { return this.deps.storage.transaction(f); }
   private write(actor: Agent, task: TaskSnapshot, envelope: TaskEnvelope, requestId: string, hash: string, initial: boolean) {
     const body = taskBody(envelope);
-    if (body.length > BODY_MAX || Buffer.byteLength(JSON.stringify(envelope)) > 16000)
+    // The rules copied from the project settings do not count against the brain's contract budget.
+    if (body.length > BODY_MAX || Buffer.byteLength(JSON.stringify({ ...envelope, authorization: undefined })) > 16000)
       throw new HiveError(400, 'Task envelope is too large; use a compact contract and evidence references');
     const id = initial ? task.id : randomUUID();
     const target = ['assign', 'revise', 'review'].includes(envelope.action.type) ? task.workerId : task.assignerId;
@@ -233,7 +234,8 @@ export class TaskStore {
         workerId: worker.id, workerName: worker.name, revision: 1, contractVersion: 1, state: 'sent', contract: input.contract,
         dispatchSeq: 0, receivedAt: null, lastEventSeq: 0, updatedAt: 0, result: null, review: null };
       this.write(actor, task, { taskId, channelId: channel.id, revision: 1, contractVersion: 1, actorId: actor.id,
-        actorRole: 'brain', assignerId: actor.id, workerId: worker.id, action: { type: 'assign', contract: input.contract } }, input.requestId, hash, true);
+        actorRole: 'brain', assignerId: actor.id, workerId: worker.id, action: { type: 'assign', contract: input.contract },
+        authorization: this.deps.authorization.snapshot(channel.projectId) }, input.requestId, hash, true);
     });
     if (duplicate!) return duplicate;
     this.deps.bus.emit('channel', this.deps.channels.getChannel(this.row(taskId).channel_id));
@@ -303,7 +305,9 @@ export class TaskStore {
         contractVersion: task.contractVersion, actorId: actor.id, actorRole: actor.role as 'brain' | 'worker',
         assignerId: task.assignerId, workerId: task.workerId,
         ...(previousWorkerId !== task.workerId ? { previousWorkerId } : {}),
-        ...(action.type === 'checkpoint' ? { checkpointVersion: task.checkpoint!.version } : {}), action }, input.requestId, hash, false);
+        ...(action.type === 'checkpoint' ? { checkpointVersion: task.checkpoint!.version } : {}),
+        ...(action.type === 'revise' ? { authorization: this.deps.authorization.snapshot(this.deps.channels.getChannel(task.channelId).projectId) } : {}),
+        action }, input.requestId, hash, false);
       if (task.state === 'accepted_complete') this.deps.workerOrchestration.archiveFinishedTask(task.id, task.workerId);
     });
     return duplicate! ?? this.published(actor, taskId, messageId);

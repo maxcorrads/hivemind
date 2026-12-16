@@ -9,6 +9,7 @@ import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
 import type { LauncherQueue } from "../launcher-queue.ts";
 import type { WorkerOrchestration } from "./worker-orchestration.ts";
+import type { AuthorizationRuleService } from "./authorization.ts";
 
 /**
  * Narrow interfaces the domain services (and the sub-stores) depend on instead of
@@ -109,6 +110,8 @@ export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Mess
     readonly channels: { openDm(actor: Agent, otherName: string): Channel };
     readonly messageQueries: Pick<MessageQueries, "hasNewerInThread">;
     readonly archives: Pick<ChannelArchiveStore, "archived">;
+    /** The project's authorization rules, copied into each contract sent (assign, revise). */
+    readonly authorization: Pick<AuthorizationRuleService, "snapshot">;
   };
 export type ChannelArchiveDeps = Core & Channels<"getChannel" | "canSeeChannel"> & {
   readonly tasks: Pick<TaskStore, "control">;

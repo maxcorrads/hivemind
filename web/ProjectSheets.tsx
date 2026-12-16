@@ -11,12 +11,14 @@ const PERMISSION_MAXIMUM_HELP: Record<PermissionProfile, string> = {
   full: "When a worker blocks on a permission, its brain may relaunch it with any wider profile, Full included, without asking you.",
 };
 
-export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates, refreshSnap, setErr }: {
+export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates, onAuthorizationRules, refreshSnap, setErr }: {
   form: ProjectSheets;
   /** Slug of the project being edited. */
   project: string;
   agents: Agent[];
   onWorkerTemplates: () => void;
+  /** Opens what the project's agents may do without asking Human (docs/authorization-rules.md). */
+  onAuthorizationRules: () => void;
   refreshSnap: () => Promise<unknown>;
   setErr: (error: string) => void;
 }) {
@@ -57,6 +59,7 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
       >
         <h2>Project {project}</h2>
         <button type="button" className="text-btn" onClick={onWorkerTemplates}>Worker templates…</button>
+        <button type="button" className="text-btn" onClick={onAuthorizationRules}>Authorization rules…</button>
         <label>
           Name
           <input value={newProjectName} onChange={(e) => setNewProjectName(e.target.value)} autoFocus />

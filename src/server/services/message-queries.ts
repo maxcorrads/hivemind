@@ -428,9 +428,11 @@ export class MessageQueries implements MessageReader {
   traceMessages(traceId: string, limit: number): Array<Record<string, any>> {
     return this.db.prepare(`SELECT m.id,m.seq,m.channel_id,m.author_id,m.body,m.event_type,m.created_at,
       ${agentLabelSql("a")} AS author_name,a.role AS author_role,p.trace_id,p.parent_message_id,p.cause_message_id,p.source,
-      te.envelope FROM messages m
+      te.envelope,qs.authorization AS asked_authorization,qa.authorization AS answered_authorization,qa.answer AS answered_choices
+      FROM messages m
       LEFT JOIN message_provenance p ON p.message_id=m.id
       LEFT JOIN agents a ON a.id=m.author_id LEFT JOIN task_events te ON te.message_id=m.id
+      LEFT JOIN question_sets qs ON qs.message_id=m.id LEFT JOIN question_sets qa ON qa.answer_message_id=m.id
       WHERE COALESCE(p.trace_id,COALESCE(m.thread_id,m.id))=?
       ORDER BY m.seq LIMIT ?`).all(traceId, limit) as Array<Record<string, any>>;
   }

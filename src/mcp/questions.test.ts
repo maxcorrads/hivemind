@@ -79,7 +79,7 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
     const noChannel = await raw(helper, "ask_human", { questions: [database] });
     assert.equal(noChannel.isError, true);
     assert.match(noChannel.text, /only a brain may omit it/);
-    assert.doesNotMatch(noChannel.text, /Retry the same questions/);
+    assert.doesNotMatch(noChannel.text, /Retry the same request/);
     assert.deepEqual(countTables(hive, ["messages", "question_sets"]), before);
 
     // A brain asks in its Human DM; a worker asks in its task thread.
@@ -129,6 +129,24 @@ test("real MCP: ask_human posts a validated question set, and Human's answer rea
     assert.deepEqual(workerMail.mail!.map(entry => [entry.rootId, entry.questionAnswer?.answers[0]?.other]), [[task.id, "Whatever staging runs"]]);
     await call(helper, "ack_delivery", { deliveryId: workerMail.delivery!.id });
     assert.deepEqual(((await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage).items, []);
+
+    // Authorization (docs/authorization-rules.md): Human allows pushes; the worker reads it in its orders and asks for
+    // the merge no rule allows, with an Approve/Deny card that only Human answers.
+    const rules = await ui("PUT", "/api/ui/projects/acme/authorization-rules", { expectedRevision: 0, rules: [{ action: "push_branch", decision: "allow" }] });
+    assert.equal(rules.status, 200);
+    const orders = await call<{ standingOrders: string }>(helper, "whoami", { orders: true });
+    assert.match(orders.standingOrders, /## Authorization rules \(project acme, revision 1\)\n.*\n- Allowed without asking: push to a branch other than the default branch\./);
+    const merge = await call<AskHumanResult>(helper, "ask_human", { authorization: { action: "merge_pull_request",
+      request: "Merge pull request 7 (importer) into main" }, channel: "work", threadId: task.id });
+    assert.deepEqual([merge.status, merge.rootId], ["open", task.id]);
+    const card = ((await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage).items[0]!.message;
+    assert.deepEqual(card.questionSet!.authorization, { action: "merge_pull_request", request: "Merge pull request 7 (importer) into main" });
+    assert.deepEqual(card.questionSet!.questions[0]!.options.map(option => option.label), ["Approve", "Deny"]);
+    await ui("POST", `/api/ui/questions/${merge.id}/answer`, { answers: [{ selected: ["Approve"] }] });
+    const decision = await call<WaitResult>(helper, "wait");
+    assert.deepEqual(decision.mail!.map(entry => [entry.body, entry.questionAnswer?.authorization?.decision]),
+      [[`Human approved authorization request #${merge.seq}`, "approved"]]);
+    await call(helper, "ack_delivery", { deliveryId: decision.delivery!.id });
   } finally {
     for (const client of clients) await client.close();
     server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });

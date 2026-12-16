@@ -28,7 +28,7 @@ Then **what waits for you**, oldest first:
 | Item | When it is listed | Actions |
 | --- | --- | --- |
 | **Blocked** | A worker blocked its task (`task_event` with `block`). The card says what the worker needs, in its words. | **Open thread**, **Message brain** (opens the brain's DM with a link to the task in the draft; nothing is sent). |
-| **Question** | An agent asked a [question set](questions.md) that is still open. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
+| **Question** | An agent asked a [question set](questions.md) that is still open. An [authorization request](authorization-rules.md) is labelled **Authorization**. | Answer it on the card, or **Open conversation**. Each project lists its oldest 20 sets inline; **Show more** loads the next ones, answerable the same way. |
 | **Disconnected** | The terminal broker lists a session whose agent has not been seen by Hivemind for longer than the threshold (6 hours unless you choose another). The CLI may have exited and left its shell, or hung. | **Resume…** stops the stale session, then opens Launch agent to resume the same agent on the host the session ran on. **Stop…** only ends the session. **Open agent** opens the agent panel. |
 
 Hosts have a group of their own, since they belong to no project:
@@ -67,6 +67,7 @@ It runs as long as the server does, with or without a Hivemind.app window, so no
 closed. These are the only notifications Needs you sends; there are no other channels.
 
 - **What it says.** "Forge is blocked · Alpha" with what Forge needs; "Atlas asks · Beta" with the first question;
+  "Forge asks for authorization · Alpha" with the action and the request;
   "Quill is disconnected · Alpha" with its session; "Build Mac is unreachable" with what went wrong, in fixed words.
 - **Once per item.** Each item has an id that changes only when the item happens again: a task blocked a second time,
   an agent that reconnected and left again, a host that failed again. The items that already waited when Hivemind

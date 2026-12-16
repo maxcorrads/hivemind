@@ -1,0 +1,149 @@
+import { z } from "zod";
+import type { Question, QuestionChoice } from "./questions.ts";
+
+/**
+ * Per-project authorization rules (docs/authorization-rules.md): what agents may do without asking Human. Nothing is
+ * allowed by default; Human adds rules in the project's settings. Rules are instructions in the standing orders and
+ * task assignments, and decisions are recorded on the thread and the task timeline: Hivemind cannot enforce what an
+ * agent runs in its own terminal.
+ */
+
+/** The fixed catalog: actions outside an agent's worktree that commonly wait for Human. */
+export const AUTHORIZATION_ACTIONS = ["merge_pull_request", "push_branch", "open_pull_request", "deploy_non_production"] as const;
+export type AuthorizationAction = (typeof AUTHORIZATION_ACTIONS)[number];
+/** What a rule names: a catalog action, or Human's own words. */
+export type AuthorizationRuleAction = AuthorizationAction | "custom";
+/** What an authorization request names: a catalog action, or `other` for anything else. */
+export const AUTHORIZATION_REQUEST_ACTIONS = [...AUTHORIZATION_ACTIONS, "other"] as const;
+export type AuthorizationRequestAction = (typeof AUTHORIZATION_REQUEST_ACTIONS)[number];
+/** `allow`: the agent goes ahead without asking. `ask`: it asks Human every time, as for an action no rule covers. */
+export type AuthorizationDecision = "allow" | "ask";
+
+export const AUTHORIZATION_LIMITS = { customRules: 8, text: 240, request: 400 } as const;
+
+/** How each action reads in the settings, the standing orders and the card Human answers. */
+export const AUTHORIZATION_ACTION_LABELS: Record<AuthorizationRequestAction, string> = {
+  merge_pull_request: "Merge a pull request",
+  push_branch: "Push to a branch other than the default branch",
+  open_pull_request: "Open or update a pull request",
+  deploy_non_production: "Deploy to a non-production environment",
+  other: "Another action",
+};
+
+/**
+ * One rule. The merge rule may hold conditions, which apply when it allows: CI checks green, and the result accepted by
+ * the brain that assigned the task. A custom rule carries Human's text.
+ */
+export type AuthorizationRule = {
+  action: AuthorizationRuleAction;
+  decision: AuthorizationDecision;
+  /** A custom rule's text, as Human wrote it. */
+  text?: string;
+  /** An allowed merge: only when the pull request's CI checks are green. */
+  requireCiGreen?: boolean;
+  /** An allowed merge: only once the assigning brain accepted the task's result. */
+  requireBrainAccepted?: boolean;
+};
+
+/** A project's rules as stored: `revision` 0 and no rules until Human saves the first. */
+export type AuthorizationRules = { projectId: string; revision: number; updatedAt: number | null; rules: AuthorizationRule[] };
+/** The rules in force when a task contract was sent, carried by its assign and revise events. */
+export type AuthorizationSnapshot = { revision: number; rules: AuthorizationRule[] };
+
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+const oneLine = (max: number) => z.string().trim().min(1).max(max)
+  .refine(value => !HIDDEN.test(value), "Use one line of visible text: no line breaks, tabs or invisible characters");
+const same = (a: string, b: string) => a.replace(/\s+/gu, " ").toLowerCase() === b.replace(/\s+/gu, " ").toLowerCase();
+
+export const authorizationRuleSchema = z.object({
+  action: z.enum([...AUTHORIZATION_ACTIONS, "custom"]),
+  decision: z.enum(["allow", "ask"]),
+  text: oneLine(AUTHORIZATION_LIMITS.text).optional(),
+  requireCiGreen: z.boolean().optional(),
+  requireBrainAccepted: z.boolean().optional(),
+}).strict().superRefine((rule, ctx) => {
+  if (rule.action === "custom" && rule.text === undefined) ctx.addIssue({ code: "custom", path: ["text"], message: "A custom rule needs its text" });
+  if (rule.action !== "custom" && rule.text !== undefined) ctx.addIssue({ code: "custom", path: ["text"], message: "Only a custom rule has text" });
+  const conditions = rule.requireCiGreen !== undefined || rule.requireBrainAccepted !== undefined;
+  if (conditions && rule.action !== "merge_pull_request")
+    ctx.addIssue({ code: "custom", path: ["action"], message: "Only the merge rule has conditions" });
+  if (rule.decision === "ask" && (rule.requireCiGreen || rule.requireBrainAccepted))
+    ctx.addIssue({ code: "custom", path: ["decision"], message: "Conditions apply to an allowed merge only" });
+});
+
+/** Human's whole list for one project (`PUT /api/ui/projects/:id/authorization-rules`), fenced by its revision. */
+export const updateAuthorizationRulesSchema = z.object({
+  expectedRevision: z.number().int().min(0).safe(),
+  rules: z.array(authorizationRuleSchema).max(AUTHORIZATION_ACTIONS.length + AUTHORIZATION_LIMITS.customRules),
+}).strict().superRefine((input, ctx) => {
+  for (const action of AUTHORIZATION_ACTIONS) {
+    if (input.rules.filter(rule => rule.action === action).length > 1)
+      ctx.addIssue({ code: "custom", path: ["rules"], message: `${AUTHORIZATION_ACTION_LABELS[action]} has more than one rule` });
+  }
+  const custom = input.rules.flatMap(rule => rule.action === "custom" && rule.text ? [rule.text] : []);
+  if (custom.length > AUTHORIZATION_LIMITS.customRules)
+    ctx.addIssue({ code: "custom", path: ["rules"], message: `At most ${AUTHORIZATION_LIMITS.customRules} custom rules` });
+  if (custom.some((text, index) => custom.slice(0, index).some(earlier => same(earlier, text))))
+    ctx.addIssue({ code: "custom", path: ["rules"], message: "Two custom rules have the same text" });
+});
+export type UpdateAuthorizationRulesInput = z.infer<typeof updateAuthorizationRulesSchema>;
+
+/**
+ * The rules as stored and shown: catalog actions in catalog order, then custom rules in Human's order. An allowed merge
+ * always states both conditions; no other rule carries them.
+ */
+export function normalizeRules(rules: readonly AuthorizationRule[]): AuthorizationRule[] {
+  const order = (rule: AuthorizationRule) => rule.action === "custom" ? AUTHORIZATION_ACTIONS.length : AUTHORIZATION_ACTIONS.indexOf(rule.action);
+  return rules.map((rule, index) => ({ rule, index })).sort((a, b) => order(a.rule) - order(b.rule) || a.index - b.index).map(({ rule }) => {
+    if (rule.action === "custom") return { action: "custom", decision: rule.decision, text: rule.text!.trim() };
+    if (rule.action === "merge_pull_request" && rule.decision === "allow")
+      return { action: rule.action, decision: rule.decision, requireCiGreen: Boolean(rule.requireCiGreen),
+        requireBrainAccepted: Boolean(rule.requireBrainAccepted) };
+    return { action: rule.action, decision: rule.decision };
+  });
+}
+
+/** The marker an agent passes to `ask_human` instead of questions: one action it wants Human to authorize. */
+export const authorizationRequestSchema = z.object({
+  action: z.enum(AUTHORIZATION_REQUEST_ACTIONS),
+  request: z.string().trim().min(1).max(AUTHORIZATION_LIMITS.request),
+}).strict();
+export type AuthorizationRequest = z.infer<typeof authorizationRequestSchema>;
+/** Human's decision on a request: an option, or `other` when Human answered in words instead. */
+export type AuthorizationOutcome = "approved" | "denied" | "other";
+
+export const APPROVE_LABEL = "Approve";
+export const DENY_LABEL = "Deny";
+export const AUTHORIZATION_HEADER = "Authorize";
+
+/** The one question an authorization request asks: the server builds it, so every request reads the same. */
+export function authorizationQuestion(request: AuthorizationRequest): Question {
+  return { header: AUTHORIZATION_HEADER, multiSelect: false,
+    question: `${AUTHORIZATION_ACTION_LABELS[request.action]}: ${request.request}`,
+    options: [
+      { label: APPROVE_LABEL, description: "Allow this once, exactly as requested" },
+      { label: DENY_LABEL, description: "Do not do it" },
+    ] };
+}
+
+/** The decision a stored answer stands for. */
+export function authorizationOutcome(choice: QuestionChoice): AuthorizationOutcome {
+  if (choice.other !== undefined) return "other";
+  return choice.selected[0] === APPROVE_LABEL ? "approved" : "denied";
+}
+
+const lower = (text: string) => text.charAt(0).toLowerCase() + text.slice(1);
+
+/** One rule as a sentence of the standing orders and the task assignment. */
+export function ruleSentence(rule: AuthorizationRule): string {
+  const verdict = rule.decision === "allow" ? "Allowed without asking" : "Ask Human first";
+  if (rule.action === "custom") return `${verdict} (Human's words): ${rule.text}`;
+  const conditions = [rule.requireCiGreen ? "its CI checks are green" : "", rule.requireBrainAccepted ? "the assigning brain accepted the task's result" : ""]
+    .filter(Boolean);
+  return `${verdict}: ${lower(AUTHORIZATION_ACTION_LABELS[rule.action])}${conditions.length ? `, only when ${conditions.join(" and ")}` : ""}.`;
+}
+
+/** The rules as lines of text, or the line that says there are none. */
+export function ruleLines(rules: readonly AuthorizationRule[]): string[] {
+  return rules.length ? rules.map(ruleSentence) : ["No rules: ask Human before every such action."];
+}

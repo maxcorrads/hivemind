@@ -35,3 +35,24 @@ test('timeline UI distinguishes inferred causality and transport wake reason',as
   assert.match(host.textContent!,/Observability only/);
  }finally{await act(async()=>root.unmount());host.remove();}
 });
+
+test('timeline UI names an authorization request and the decision Human gave, with who and what', async t => {
+  const trace = '11111111-1111-4111-8111-111111111111';
+  const base = { kind: 'message' as const, traceId: trace, source: 'hive' as const, taskAction: null, relation: null, bodyBytes: 1, bodySha256: 'x',
+    references: { evidenceSeqs: [], artifactCount: 0, checkCount: 0 } };
+  const view: TimelineView = { traceId: trace, taskId: trace, truncated: false, warning: 'Observability only', events: [
+    { ...base, id: 'm1', at: 1, messageId: '22222222-2222-4222-8222-222222222222', seq: 1, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
+      eventType: 'question', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main' } },
+    { ...base, id: 'm2', at: 2, messageId: '33333333-3333-4333-8333-333333333333', seq: 2, authorId: 'human', authorName: 'Human', authorRole: 'human',
+      eventType: 'decision', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main', decision: 'approved' } },
+  ] };
+  t.mock.method(api, 'taskTimeline', async () => ({ timeline: view }));
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  try {
+    await act(async () => root.render(<TimelinePanel taskId={trace} />));
+    const items = Array.from(host.querySelectorAll('.timeline-list li')).map(item => item.textContent);
+    assert.match(items[0]!, /Forge · question · authorization requested: merge_pull_request/);
+    assert.match(items[0]!, /Merge pull request 12 into main/);
+    assert.match(items[1]!, /Human · decision · authorization approved: merge_pull_request/);
+  } finally { await act(async () => root.unmount()); host.remove(); }
+});

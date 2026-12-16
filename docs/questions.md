@@ -22,6 +22,9 @@ FILE.json` with the same object).
 | `channel` | Where to post: a channel UUID, name or `#name`. A brain may omit it to ask in its DM with Human. |
 | `threadId` | The thread to post in, as in `send`. A reply's ID is taken as its thread. |
 | `requestId` | Optional retry key (1–100 letters, digits, `.`, `_`, `-`). |
+| `authorization` | Instead of `questions`: `{action, request}`, one action the agent asks Human to authorize. Hivemind builds the card (Approve / Deny). See [Authorization rules](authorization-rules.md#authorization-requests). |
+
+A call passes `questions` or `authorization`, never both.
 
 Human can always write an answer instead of choosing, so a question set never lists an option labelled "Other": the
 card adds one, and the server refuses a set that does.
@@ -149,6 +152,10 @@ the budget arrives as the usual oversized-item notice.
 An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
 worker blocked on a decision still reports with `task_event`.
 
+The answer to an [authorization request](authorization-rules.md#the-decision) names the decision in its first line
+(*Human approved authorization request #412*) and carries `questionAnswer.authorization: {action, request, decision}`,
+with `decision` `approved`, `denied` or `other` (Human answered in words).
+
 ## Status for the agent that asked
 
 - The set's message in `history` (its channel and `threadId: rootId`) carries `questionSet.status`: `open`,
@@ -178,7 +185,8 @@ they were.
 ## Storage
 
 A set is one row of `question_sets` (migration 54), keyed by its message: the validated questions, the agent that
-asked, the retry key and, once answered, the choices and the reply that carries them. The row is deleted with its
+asked, the retry key and, once answered, the choices and the reply that carries them. Migration 56 adds its
+`authorization` column, the marker of an authorization request. The row is deleted with its
 message, for example when the project is deleted. Retention never deletes it. See
 [Storage, backup and restore](storage-and-backup.md).
 

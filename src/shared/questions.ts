@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { authorizationRequestSchema, type AuthorizationOutcome, type AuthorizationRequest } from "./authorization.ts";
 import { referenceSchema } from "./api-contract.ts";
 import { requestIdSchema } from "./mutation.ts";
 import type { Message } from "./types.ts";
@@ -44,13 +45,18 @@ export const questionSchema = z.object({
 export const questionsSchema = z.array(questionSchema).min(1).max(QUESTION_LIMITS.questions)
   .refine(questions => distinct(questions.map(question => question.header)), "Question headers must differ");
 
-/** What an agent sends to ask (MCP `ask_human`, `POST /api/agent/questions`). */
+/**
+ * What an agent sends to ask (MCP `ask_human`, `POST /api/agent/questions`): its own questions, or `authorization` for
+ * one action it wants Human to authorize (docs/authorization-rules.md), for which the server builds the card.
+ */
 export const askHumanSchema = z.object({
-  questions: questionsSchema,
+  questions: questionsSchema.optional(),
+  authorization: authorizationRequestSchema.optional(),
   channel: referenceSchema.optional(),
   threadId: z.string().uuid().optional(),
   requestId: requestIdSchema.optional(),
-}).strict();
+}).strict().refine(input => (input.questions === undefined) !== (input.authorization === undefined),
+  { message: "Pass questions, or authorization for one action, not both", path: ["questions"] });
 
 /** One question's answer: option labels as asked, free text, or (for a multiple selection) both. */
 export const questionChoiceSchema = z.object({
@@ -86,6 +92,8 @@ export type QuestionSetView = {
   answeredAt?: number;
   /** The Human reply that carries the answer, in the same thread. */
   answerMessageId?: string;
+  /** Present when the set asks Human to authorize one action (docs/authorization-rules.md). */
+  authorization?: AuthorizationRequest;
 };
 
 /** The answer as its message carries it (`Message.questionAnswer`): what the asking agent receives from `wait`. */
@@ -94,6 +102,8 @@ export type QuestionAnswerView = {
   questionId: string;
   questionSeq: number;
   answers: Array<QuestionChoice & { header: string }>;
+  /** The answer to an authorization request: what was asked and Human's decision. */
+  authorization?: AuthorizationRequest & { decision: AuthorizationOutcome };
 };
 
 /** One unanswered question set (`GET /api/ui/questions`): its message, with `questionSet`, and its project's slug. */
@@ -116,8 +126,8 @@ const choiceText = (choice: QuestionChoice) =>
   [...choice.selected.map(quoted), ...(choice.other === undefined ? [] : [`${OTHER_LABEL}: ${quoted(choice.other)}`])].join(", ");
 
 /** The readable body of a question set: history, search and notifications show it where no card is drawn. */
-export function questionBody(questions: readonly Question[]): string {
-  return [`Question${questions.length === 1 ? "" : "s"} for Human`, ...questions.flatMap((question, index) => [
+export function questionBody(questions: readonly Question[], authorization = false): string {
+  return [authorization ? "Authorization request for Human" : `Question${questions.length === 1 ? "" : "s"} for Human`, ...questions.flatMap((question, index) => [
     `${index + 1}. [${question.header}] ${question.question} (${question.multiSelect ? "choose any" : "choose one"})`,
     ...question.options.map(option => `   - ${option.label}: ${option.description}`),
   ])].join("\n");
@@ -128,8 +138,12 @@ export function questionBody(questions: readonly Question[]): string {
  * one quoted (`"Scope": "Sign-in", "Export", Other: "Search can wait"`). The first line alone goes with the
  * structured answer in a compact wait.
  */
-export function answerBody(questionSeq: number, questions: readonly Question[], answers: readonly QuestionChoice[]): string {
-  return [`Human answered question set #${questionSeq}`,
+export function answerBody(questionSeq: number, questions: readonly Question[], answers: readonly QuestionChoice[],
+  decision?: AuthorizationOutcome): string {
+  const first = decision === undefined ? `Human answered question set #${questionSeq}`
+    : decision === "other" ? `Human answered authorization request #${questionSeq} in words`
+      : `Human ${decision} authorization request #${questionSeq}`;
+  return [first,
     ...questions.map((question, index) => `${quoted(question.header)}: ${choiceText(answers[index]!)}`)].join("\n");
 }
 

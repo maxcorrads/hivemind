@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AuthorizationOutcome, AuthorizationRequestAction } from './authorization.ts';
 import type { MessageSource } from './types.ts';
 
 export const traceMetadataSchema = z.object({
@@ -28,6 +29,11 @@ export type TimelineMessageEvent = {
   bodyBytes: number;
   bodySha256: string;
   references: { evidenceSeqs: number[]; artifactCount: number; checkCount: number };
+  /**
+   * An authorization request (docs/authorization-rules.md) on the message that asked, and Human's decision on the
+   * answer: what was asked and, on the answer, how Human decided. The author and `at` say who and when.
+   */
+  authorization?: { action: AuthorizationRequestAction; request: string; decision?: AuthorizationOutcome };
 };
 
 export type TimelineDeliveryEvent = {
@@ -57,7 +63,9 @@ export type TimelineView = {
 };
 
 export type RedactedTimelineEvent =
-  | Omit<TimelineMessageEvent, 'authorId' | 'authorName' | 'authorRole'> & { actor: string }
+  | Omit<TimelineMessageEvent, 'authorId' | 'authorName' | 'authorRole' | 'authorization'> & { actor: string;
+    /** The action and decision only: the request is the agent's own words, redacted like message bodies. */
+    authorization?: Omit<NonNullable<TimelineMessageEvent['authorization']>, 'request'> }
   | Omit<TimelineDeliveryEvent, 'agentId' | 'agentName' | 'agentRole'> & { actor: string };
 
 export type TimelineExport = {

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ruleLines, type AuthorizationSnapshot } from "./authorization.ts";
 
 const text = z.string().trim().min(1).max(700)
   .describe('Concise text, 1-700 characters.');
@@ -107,6 +108,11 @@ export type TaskEnvelope = {
   actorId: string; actorRole: 'brain' | 'worker' | 'human'; assignerId: string; workerId: string;
   previousWorkerId?: string;
   checkpointVersion?: number;
+  /**
+   * The project's authorization rules when the contract was sent (docs/authorization-rules.md): on assign and revise
+   * events written since the rules exist. The worker's standing orders carry the current ones.
+   */
+  authorization?: AuthorizationSnapshot;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
     // `rejected` is only read: task history written while a launch could wait for Human's approval.
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
@@ -177,7 +183,9 @@ export function taskBody(envelope: TaskEnvelope): string {
       `Scope: ${c.scope.join('; ') || 'none specified'}`, `Non-goals: ${c.nonGoals.join('; ') || 'none specified'}`,
       `Acceptance: ${c.acceptanceCriteria.join('; ')}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
       `Worktree: ${c.worktree ?? 'not specified'}; branch: ${c.branch ?? 'not specified'}`,
-      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`].filter(Boolean).join('\n');
+      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`,
+      ...(envelope.authorization ? [`Authorization rules (revision ${envelope.authorization.revision}):`,
+        ...ruleLines(envelope.authorization.rules).map(line => `- ${line}`)] : [])].filter(Boolean).join('\n');
   }
   if (a.type === 'checkpoint') {
     const c = a.checkpoint;

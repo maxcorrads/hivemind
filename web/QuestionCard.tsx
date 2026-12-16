@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { AUTHORIZATION_ACTION_LABELS, authorizationOutcome, type AuthorizationOutcome } from "../src/shared/authorization.ts";
 import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
@@ -28,6 +29,20 @@ const STATE: Record<QuestionSetView["status"], { tone: string; label: string }> 
   answered: { tone: "ok", label: "Answered" },
   closed: { tone: "muted", label: "Closed" },
 };
+
+/** How Human decided an authorization request (docs/authorization-rules.md). */
+const DECISION: Record<AuthorizationOutcome, { tone: string; label: string }> = {
+  approved: { tone: "ok", label: "Approved" },
+  denied: { tone: "bad", label: "Denied" },
+  other: { tone: "ok", label: "Answered in words" },
+};
+
+/** The chip of a set: its state, or for an answered authorization request, the decision. */
+function chip(set: QuestionSetView): { tone: string; label: string } {
+  if (!set.authorization) return STATE[set.status];
+  if (set.status === "open") return { tone: "warn", label: "Needs your decision" };
+  return set.status === "answered" && set.answers?.[0] ? DECISION[authorizationOutcome(set.answers[0])] : STATE[set.status];
+}
 
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
 function refusedState(failure: unknown): QuestionSetView | undefined {
@@ -72,16 +87,17 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
         })
       .finally(() => setBusy(false));
   };
-  const count = set.questions.length;
+  const count = set.questions.length, authorization = set.authorization, state = chip(set);
+  const name = authorization ? "Authorization request" : count === 1 ? "Question" : "Questions";
   return (
-    <section className={`stream-card question-card ${set.status}`} aria-label={`${count === 1 ? "Question" : "Questions"} from ${m.authorName}`}>
+    <section className={`stream-card question-card ${set.status}`} aria-label={`${name} from ${m.authorName}`}>
       <form onSubmit={send}>
         <div className="card-body">
           <div className="card-top">
-            <span className={`tone-chip ${STATE[set.status].tone}`}>{STATE[set.status].label}</span>
+            <span className={`tone-chip ${state.tone}`}>{state.label}</span>
             <small className="card-note">
               {set.status === "answered" && set.answeredAt !== undefined ? <RelativeTime at={set.answeredAt} />
-                : `${count} ${count === 1 ? "question" : "questions"}`}
+                : authorization ? "Authorization request" : `${count} ${count === 1 ? "question" : "questions"}`}
             </small>
           </div>
           {set.questions.map((question, index) => (
@@ -94,8 +110,9 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
         </div>
         {open && (
           <div className="card-actions">
-            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>{busy ? "Sending…" : count === 1 ? "Submit answer" : "Submit answers"}</button>
-            {!ready && <small>{count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
+            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
+              {busy ? "Sending…" : authorization ? "Submit decision" : count === 1 ? "Submit answer" : "Submit answers"}</button>
+            {!ready && <small>{authorization ? "Approve, deny, or write an answer." : count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
           </div>
         )}
       </form>
@@ -157,15 +174,20 @@ function QuestionField({ id, question, draft, disabled, readOnly, onChange }: {
   );
 }
 
-/** Human's answer in the thread: each question's header with the chosen labels and any written answer. */
+/**
+ * Human's answer in the thread: each question's header with the chosen labels and any written answer. The answer to
+ * an authorization request leads with the decision and the action.
+ */
 export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
+  const decision = answer.authorization ? DECISION[answer.authorization.decision] : { tone: "ok", label: "Answer" };
   return (
-    <section className="stream-card question-answer" aria-label="Answer to a question set">
+    <section className="stream-card question-answer" aria-label={answer.authorization ? "Decision on an authorization request" : "Answer to a question set"}>
       <div className="card-body">
         <div className="card-top">
-          <span className="tone-chip ok">Answer</span>
+          <span className={`tone-chip ${decision.tone}`}>{decision.label}</span>
           <small className="card-id">{`to #${answer.questionSeq}`}</small>
         </div>
+        {answer.authorization && <p className="card-meta">{AUTHORIZATION_ACTION_LABELS[answer.authorization.action]}: {answer.authorization.request}</p>}
         <dl>
           {answer.answers.map(choice => (
             <div key={choice.header}>

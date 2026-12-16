@@ -81,7 +81,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
       expand_digest: [["channel", "messageIds"], { channel: "string", messageIds: "array", afterSeq: "integer" }],
-      ask_human: [["questions"], { questions: "array-object", channel: "string", threadId: "string", requestId: "string" }],
+      ask_human: [[], { questions: "array-object", authorization: "object", channel: "string", threadId: "string", requestId: "string" }],
       assign_task: [["requestId", "worker", "contract"], { requestId: "string", worker: "string", channel: "string", contract: "object" }],
       job_event: [["requestId", "type", "title"], { requestId: "string", type: "string", title: "string", originMessageId: "string" }],
       worker_templates: [[], {}],
@@ -122,6 +122,11 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
       ["attach", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
+    const authorization = (tools.find(entry => entry.name === "ask_human")!.inputSchema.properties!.authorization as
+      { properties: Record<string, Record<string, unknown>>; required: string[] });
+    assert.deepEqual(authorization.properties.action!.enum,
+      ["merge_pull_request", "push_branch", "open_pull_request", "deploy_non_production", "other"], "ask_human.authorization.action");
+    assert.deepEqual([...authorization.required].sort(), ["action", "request"]);
     for (const [tool, field, values] of enums) {
       const schema = tools.find((entry) => entry.name === tool)!.inputSchema.properties![field] as Record<string, unknown>;
       assert.deepEqual(schema.enum, values, `${tool}.${field}`);
@@ -225,6 +230,11 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["ask_human", { questions: [askable, askable] }],
     ["ask_human", { questions: [{ ...askable, multiSelect: "no" }] }],
     ["ask_human", { questions: [askable], to: "Human" }],
+    // An authorization request replaces the questions; it names a known action and says what (docs/authorization-rules.md).
+    ["ask_human", { questions: [askable], authorization: { action: "push_branch", request: "Push feature-x" } }],
+    ["ask_human", { authorization: { action: "delete_repository", request: "Delete the repository" } }],
+    ["ask_human", { authorization: { action: "push_branch" } }],
+    ["ask_human", { authorization: { action: "push_branch", request: "Push feature-x", reason: "Ready" } }],
   ];
   const count = () => countTables(database, ["agents", "messages", "channels"]);
   const before = count();

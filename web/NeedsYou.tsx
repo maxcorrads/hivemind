@@ -117,8 +117,9 @@ function Checkpoint({ checkpoint, onOpenThread }: { checkpoint: NonNullable<Need
 }
 
 function QuestionItem({ message: m, since, onOpenThread }: { message: Message; since: number } & Pick<Props, "onOpenThread">) {
-  return <article className="needs-you-card" aria-label={`Question from ${m.authorName}`}>
-    <div className="needs-you-card-top"><span className="tone-chip accent">Question</span>
+  const kind = m.questionSet?.authorization ? "Authorization" : "Question";
+  return <article className="needs-you-card" aria-label={`${kind} from ${m.authorName}`}>
+    <div className="needs-you-card-top"><span className="tone-chip accent">{kind}</span>
       <span>{m.authorName} asked <RelativeTime at={since} /></span></div>
     <QuestionCard m={m} />
     <div className="needs-you-actions">

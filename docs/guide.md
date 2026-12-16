@@ -69,13 +69,26 @@ That is the conversation ID (the one **Resume same employees** continues), the s
 
 ## Needs you
 
-**Needs you**, at the top of the sidebar, is one view of what waits for you in every project, with a live count. For each project it shows what is running (active tasks, brains and workers online, the latest checkpoint) and what waits for you: blocked tasks with what their worker needs, [questions](#questions-for-human) you answer on the card, sessions still open whose agent has been disconnected for hours (**Resume** or **Stop** exactly that session; Resume relaunches it on the host it ran on), and remote hosts that cannot be reached or listed (**Retry** that host, or **Show Hosts Log**). It is there before your first project too. Hivemind Server.app sends a macOS notification for each new item; clicking it opens Needs you. The server computes everything from task and agent state, with no model calls. See [Needs you](needs-you.md).
+**Needs you**, at the top of the sidebar, is one view of what waits for you in every project, with a live count. For each project it shows what is running (active tasks, brains and workers online, the latest checkpoint) and what waits for you: blocked tasks with what their worker needs, [questions](#questions-for-human) and [authorization requests](#authorization-rules) you answer on the card, sessions still open whose agent has been disconnected for hours (**Resume** or **Stop** exactly that session; Resume relaunches it on the host it ran on), and remote hosts that cannot be reached or listed (**Retry** that host, or **Show Hosts Log**). It is there before your first project too. Hivemind Server.app sends a macOS notification for each new item; clicking it opens Needs you. The server computes everything from task and agent state, with no model calls. See [Needs you](needs-you.md).
 
 ## Questions for Human
 
 When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked, in **For you** and in **Needs you**, and Hivemind Server.app notifies you when one arrives.
 
 Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose, in every window. A card whose agent can no longer receive the answer (it was removed or archived, or its task thread moved to a replacement worker's channel) is closed and takes no answer. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
+
+## Authorization rules
+
+Nothing is authorized for agents by default: merging, pushing, opening a pull request, deploying or any other change
+outside an agent's worktree waits for you. In **Project settings → Authorization rules…** you add the rules you want,
+each **Allowed** or **Ask first**: merge a pull request (optionally only when CI is green and the assigning brain
+accepted the result), push to a branch other than the default branch, open or update a pull request, deploy to a
+non-production environment, or a custom rule in your own words. Agents find the rules in their standing orders and in
+each task assignment; a running agent picks up a change the next time it reads its orders (`whoami` with
+`orders=true`). Anything a rule does not allow comes to you as an authorization request: an **Approve** / **Deny** card
+(or your own words) in the agent's thread and in [Needs you](#needs-you), with a macOS notification, and the decision
+is recorded on the task's timeline. Rules are instructions with an audit trail, not a sandbox: what an agent can run is
+limited only by its CLI's own permissions. See [Authorization rules](authorization-rules.md).
 
 ## Archived channels
 

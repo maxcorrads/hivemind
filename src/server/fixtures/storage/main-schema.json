@@ -301,6 +301,12 @@
  },
  {
   "type": "table",
+  "name": "authorization_rules",
+  "tbl": "authorization_rules",
+  "sql": "CREATE TABLE authorization_rules ( project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL CHECK (revision > 0), rules TEXT NOT NULL, updated_at INTEGER NOT NULL )"
+ },
+ {
+  "type": "table",
   "name": "channel_archives",
   "tbl": "channel_archives",
   "sql": "CREATE TABLE channel_archives ( channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE, archived_at INTEGER NOT NULL )"
@@ -405,7 +411,7 @@
   "type": "table",
   "name": "question_sets",
   "tbl": "question_sets",
-  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, UNIQUE (asker_id, request_id) )"
+  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, authorization TEXT, UNIQUE (asker_id, request_id) )"
  },
  {
   "type": "table",
