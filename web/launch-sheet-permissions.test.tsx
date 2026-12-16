@@ -10,6 +10,7 @@ import { createApp } from "../src/server/app.ts";
 import type { PermissionProfile } from "../src/shared/permission-profiles.ts";
 import type { Agent, Project } from "../src/shared/types.ts";
 import type { NativeMessage } from "./native-bridge.ts";
+import { withoutListeningHooks } from "../src/test-support/listening-hooks.ts";
 
 // Permission profiles in Launch agent (#468, docs/worker-templates.md#launch-agent): the template editor's profiles, all
 // of them whatever the project's permission maximum (that limits brains only), remembered per project; the command comes
@@ -132,13 +133,19 @@ async function fixture(t: TestContext, options: Options = {}) {
     await act(async () => target.click());
     await settle();
   };
-  const launched = () => posted.filter((message): message is Extract<NativeMessage, { type: "terminal-launch" }> => message.type === "terminal-launch");
-  const preview = () => host.querySelector('[aria-label="Command preview"] pre')?.textContent ?? "";
+  // The launches, the preview and the cards' text without what keeps each agent listening (#463): `raw` and `rawPreview`
+  // have it, and src/shared/launch-prompt.test.ts checks it word for word.
+  const raw = () => posted.filter((message): message is Extract<NativeMessage, { type: "terminal-launch" }> => message.type === "terminal-launch");
+  const launched = () => raw().map(message => ({ ...message,
+    launches: message.launches.map(item => ({ ...item, command: withoutListeningHooks(item.command) })) }));
+  const rawPreview = () => host.querySelector('[aria-label="Command preview"] pre')?.textContent ?? "";
+  const preview = () => withoutListeningHooks(rawPreview());
   const card = (name: string) => Array.from(host.querySelectorAll("article.launch-card"))
     .find(item => item.querySelector("strong")?.textContent === name)!;
+  const cardText = (name: string) => withoutListeningHooks(card(name).textContent!);
   const stored = () => JSON.parse(window.localStorage.getItem("hivemind-launch")!);
-  return { hive, human, host, projects, select, choose, setInput, button, click, launched, preview, card, stored, event, settle, render,
-    templateWorker };
+  return { hive, human, host, projects, select, choose, setInput, button, click, raw, launched, rawPreview, preview, card, cardText, stored,
+    event, settle, render, templateWorker };
 }
 
 const options = (target: HTMLSelectElement | null | undefined) => Array.from(target!.options).map(option => option.textContent);
@@ -166,7 +173,7 @@ test("a brain's Development launch is built by the same builder, approves Hivemi
   const f = await fixture(t, { maxima: { beta: "read-only" }, saved: { software: "claude" } });
   assert.deepEqual(options(f.select("Permissions")), ["Read-only", "Development", "Full", "Unmanaged"]);
   await f.choose("Permissions", "development");
-  const shown = f.preview();
+  const shown = f.rawPreview();
   assert.match(shown, /hivemind_claude_settings="\$\(.* claude-settings development\)" && HIVEMIND_ROLE='brain' claude --settings "\$hivemind_claude_settings" /);
   assert.doesNotMatch(shown, /HIVEMIND_CLAUDE_SETTINGS/, "the profile's file carries the status-line tap, so Claude gets one settings file");
   // Hivemind's own tools are allowed, so a brain never waits on an approval for send, wait or request_worker.
@@ -187,7 +194,7 @@ test("a brain's Development launch is built by the same builder, approves Hivemi
   assert.deepEqual(f.stored().profiles, { acme: "development", beta: "read-only" });
 
   await f.click("Start in background");
-  const [launch] = f.launched();
+  const [launch] = f.raw();
   const item = launch!.launches[0]!;
   assert.equal(item.agent, null);
   assert.match(item.command, /claude-settings development\)" && HIVEMIND_ROLE='brain' claude --settings "\$hivemind_claude_settings" /);
@@ -248,22 +255,22 @@ test("Resume same agents reuses each card's profile, whatever the maximum, and o
   // Atlas's own pick is Full, above the Development maximum, which limits brains only; Dee's last launch had Development;
   // Bea's is not known, so she follows the sheet's pick.
   assert.equal(f.select("Permissions", f.card("Atlas"))!.value, "full");
-  assert.doesNotMatch(f.card("Atlas").textContent!, /maximum/);
-  assert.match(f.card("Atlas").textContent!, new RegExp(`HIVEMIND_ROLE='worker' codex ${escaped(FULL)} `));
+  assert.doesNotMatch(f.cardText("Atlas"), /maximum/);
+  assert.match(f.cardText("Atlas"), new RegExp(`HIVEMIND_ROLE='worker' codex ${escaped(FULL)} `));
   assert.equal(f.select("Permissions", f.card("Bea"))!.value, "");
   assert.deepEqual(options(f.select("Permissions", f.card("Bea"))), ["Same as above (Read-only)", "Read-only", "Development", "Full", "Unmanaged"]);
-  assert.match(f.card("Bea").textContent!, /HIVEMIND_ROLE='worker' codex -s read-only /);
+  assert.match(f.cardText("Bea"), /HIVEMIND_ROLE='worker' codex -s read-only /);
   assert.equal(f.select("Permissions", f.card("Dee"))!.value, "");
   assert.equal(options(f.select("Permissions", f.card("Dee")))[0], "As its last launch (Development)");
-  assert.match(f.card("Dee").textContent!, new RegExp(`HIVEMIND_ROLE='worker' codex ${escaped(DEVELOPMENT)} `));
+  assert.match(f.cardText("Dee"), new RegExp(`HIVEMIND_ROLE='worker' codex ${escaped(DEVELOPMENT)} `));
   // Cy still runs, with the Full its launch had: its session is reused, and nothing to pick.
   assert.ok(!f.select("Permissions", f.card("Cy")), "nothing to pick for a running employee");
-  assert.match(f.card("Cy").textContent!, /it keeps its session, host, account and permissions \(Full\)\./);
+  assert.match(f.cardText("Cy"), /it keeps its session, host, account and permissions \(Full\)\./);
 
   // A card's own pick is kept on it, never as what its last launch had.
   await f.choose("Permissions", "unmanaged", f.card("Bea"));
   assert.deepEqual([f.stored().tunes.Bea.profile, f.stored().tunes.Bea.lastProfile], ["unmanaged", undefined]);
-  assert.match(f.card("Bea").textContent!, /HIVEMIND_ROLE='worker' codex '/);
+  assert.match(f.cardText("Bea"), /HIVEMIND_ROLE='worker' codex '/);
   await f.choose("Permissions", "", f.card("Bea"));
   assert.equal("profile" in f.stored().tunes.Bea, false, "back to the sheet's pick");
 
@@ -291,8 +298,8 @@ test("a running employee never holds up the others, and shows the permissions it
       Atlas: { software: "", model: "", effort: "", conversation: "", lastProfile: "full" },
       Bea: { software: "", model: "", effort: "", conversation: "", profile: "unmanaged" } } },
     sessions: [{ name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1 }] });
-  assert.match(f.card("Atlas").textContent!, /it keeps its session, host, account and permissions \(Full\)\. It is left out of this launch: if its session ended, its command could not be built \(CLI flags set permissions themselves \(--full-auto\)/);
-  assert.match(f.card("Bea").textContent!, /HIVEMIND_ROLE='worker' codex --full-auto /);
+  assert.match(f.cardText("Atlas"), /it keeps its session, host, account and permissions \(Full\)\. It is left out of this launch: if its session ended, its command could not be built \(CLI flags set permissions themselves \(--full-auto\)/);
+  assert.match(f.cardText("Bea"), /HIVEMIND_ROLE='worker' codex --full-auto /);
   await f.click("Start in background");
   const [launch] = f.launched();
   assert.deepEqual(launch!.launches.map(item => item.agent), ["Bea"], "Atlas keeps its session, and nothing starts in its place");
@@ -318,7 +325,7 @@ test("a fixed agent's Resume keeps the profile its last launch had, and records 
   assert.equal(f.select("Permissions", f.card("Atlas"))!.value, "", "its settings are chosen afresh, but not its permissions");
   assert.equal(options(f.select("Permissions", f.card("Atlas")))[0], "As its last launch (Development)");
   await f.setInput("Software", "codex");
-  assert.ok(f.card("Atlas").textContent!.includes(`HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} `));
+  assert.ok(f.cardText("Atlas").includes(`HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} `));
   await f.choose("Permissions", "full", f.card("Atlas"));
   await f.click("Start in background");
   const [launch] = f.launched();
@@ -353,7 +360,7 @@ test("with the sheet left open, a new employee that joins keeps the profile it s
   assert.ok(resume);
   await act(async () => resume.click());
   await f.settle();
-  assert.match(f.card(joined.name).textContent!, /Running: it keeps its session, host, account and permissions \(Development\)\./);
+  assert.match(f.cardText(joined.name), /Running: it keeps its session, host, account and permissions \(Development\)\./);
 });
 
 test("an answer of Find last conversations that arrives after a Permissions change keeps the change", async t => {
@@ -372,5 +379,5 @@ test("an answer of Find last conversations that arrives after a Permissions chan
   assert.equal(f.stored().tunes.Atlas.profile, "read-only", "never the Full it read before");
   assert.equal(f.stored().tunes.Atlas.conversation, "01a10000-cd9d-7fa0-9b9e-000000000001");
   assert.equal(f.stored().profiles.acme, "development");
-  assert.match(f.card("Atlas").textContent!, new RegExp(`codex ${escaped(READ_ONLY)} resume 01a10000-cd9d-7fa0-9b9e-000000000001 `));
+  assert.match(f.cardText("Atlas"), new RegExp(`codex ${escaped(READ_ONLY)} resume 01a10000-cd9d-7fa0-9b9e-000000000001 `));
 });

@@ -6,7 +6,7 @@ import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { childEnv } from "../test-support/child-process.ts";
 import { remoteHivemindCli, REMOTE_SUPPORT_FOLDER } from "./hosts.ts";
-import { buildLaunchBlock, buildLaunchCommand, buildLaunchPrompt, CLAUDE_SETTINGS_FLAG, shSingleQuote, type LaunchInput } from "./launch-prompt.ts";
+import { buildLaunchBlock, buildLaunchCommand, buildLaunchPrompt, codexNotifyOverride, shSingleQuote, type LaunchInput } from "./launch-prompt.ts";
 import { cliLaunchArgs } from "./package-root.ts";
 import { claudePermissions, CURSOR_HIVEMIND_TOOLS, hivemindToolsApproved, PERMISSION_PROFILES, permissionProfileFlags } from "./permission-profiles.ts";
 
@@ -37,8 +37,8 @@ test("Codex gets its sandbox and approval policy for each profile, before the mo
     assert.equal(permissionProfileFlags("codex", profile), `${sandbox} -a never ${tools}`);
     for (const software of ["codex", "codex2", "bin/codex-work"]) {
       const block = buildLaunchBlock({ ...worker, software, model: "gpt-6", effort: "high", permissionProfile: profile, conversation: CONVERSATION });
-      assert.ok(block.startsWith(`HIVEMIND_ROLE='worker' ${software} ${sandbox} -a never ${tools} -m gpt-6 -c model_reasoning_effort=high resume ${CONVERSATION} '`),
-        block.slice(0, 200));
+      assert.ok(block.startsWith(`HIVEMIND_ROLE='worker' ${software} ${sandbox} -a never ${tools} -m gpt-6 -c model_reasoning_effort=high ` +
+        `${codexNotifyOverride()} resume ${CONVERSATION} '`), block.slice(0, 200));
     }
   }
   // The flags reach Codex as separate words, and the prompt stays one.
@@ -49,7 +49,7 @@ test("Codex gets its sandbox and approval policy for each profile, before the mo
     assert.deepEqual(JSON.parse(result.stdout), ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true",
       "-c", 'sandbox_workspace_write.writable_roots=[".git"]', "-a", "never", "-c",
       "mcp_servers.hivemind.default_tools_approval_mode=approve", "-c", "mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=development",
-      "--search", buildLaunchPrompt(input)]);
+      "-c", codexNotifyOverride().slice("-c '".length, -1), "--search", buildLaunchPrompt(input)]);
   }
 });
 
@@ -68,10 +68,13 @@ test("an unmanaged, missing or unknown profile leaves every command exactly as i
     for (const permissionProfile of ["unmanaged", null, undefined, "everything" as never] as const)
       assert.equal(buildLaunchBlock({ ...worker, software, extraFlags: "--verbose", permissionProfile }), before);
   }
-  assert.ok(buildLaunchBlock({ ...worker, software: "claude", permissionProfile: "unmanaged" }).startsWith(`HIVEMIND_ROLE='worker' claude ${CLAUDE_SETTINGS_FLAG} '`));
+  // Unmanaged still gets Hivemind's settings file (its Stop hook, #463), without permissions: `claude-settings` takes no profile.
+  assert.ok(buildLaunchBlock({ ...worker, software: "claude", permissionProfile: "unmanaged" })
+    .startsWith(`hivemind_claude_settings="$(hivemind claude-settings)" && HIVEMIND_ROLE='worker' claude --settings "$hivemind_claude_settings" '`));
   // An unmanaged template may set permissions with its own flags; a managed one may not.
   const flags = "--dangerously-bypass-approvals-and-sandbox";
-  assert.match(buildLaunchBlock({ ...worker, extraFlags: flags, permissionProfile: "unmanaged" }), /codex --dangerously-bypass-approvals-and-sandbox '/);
+  assert.ok(buildLaunchBlock({ ...worker, extraFlags: flags, permissionProfile: "unmanaged" })
+    .includes(`codex ${codexNotifyOverride()} --dangerously-bypass-approvals-and-sandbox '`));
   assert.throws(() => buildLaunchCommand({ ...worker, extraFlags: flags, permissionProfile: "full" }),
     /CLI flags set permissions themselves \(--dangerously-bypass-approvals-and-sandbox\): remove it, or choose the Unmanaged permission profile/);
   assert.throws(() => buildLaunchCommand({ ...worker, software: "claude", extraFlags: "--permission-mode plan", permissionProfile: "read-only" }),
@@ -210,8 +213,10 @@ test("the launch's own command writes a private settings file with the profile a
     assert.equal(path.dirname(file!), path.join(home, "claude-settings"));
     assert.equal(statSync(file!).mode & 0o777, 0o600);
     assert.equal(statSync(path.dirname(file!)).mode & 0o777, 0o700);
-    assert.deepEqual(JSON.parse(readFileSync(file!, "utf8")),
-      { statusLine: { type: "command", command: "/bin/sh tap status" }, permissions: claudePermissions(profile) });
+    const written = JSON.parse(readFileSync(file!, "utf8")) as { hooks: { Stop: Array<{ hooks: Array<{ command: string }> }> } };
+    assert.deepEqual(written, { statusLine: { type: "command", command: "/bin/sh tap status" }, permissions: claudePermissions(profile),
+      hooks: { Stop: [{ hooks: [{ type: "command", command: written.hooks.Stop[0]!.hooks[0]!.command, timeout: 30 }] }] } });
+    assert.match(written.hooks.Stop[0]!.hooks[0]!.command, / 'claude-stop-hook'$/, "and Hivemind's Stop hook");
   }
 });
 

@@ -21,6 +21,11 @@ export const ACTIVITY_ACTIVE_PUBLISH_MS = 60_000;
 export const ACTIVITY_WAIT_GRACE_MS = 2 * MCP_WAIT_POLL_MS + 5_000;
 /** Two missed heartbeat periods with queued mail and no wait/action is a delivery stall. */
 export const ACTIVITY_STALL_MS = 2 * MCP_HEARTBEAT_MS;
+/**
+ * The stall threshold of an agent whose last activity was a finished turn (Codex's `notify`, or Claude Code's Stop hook
+ * letting the turn end): it is not working, so its mail need not wait the full ACTIVITY_STALL_MS (docs/needs-you.md).
+ */
+export const ACTIVITY_TURN_END_STALL_MS = 60_000;
 /** A past action cannot certify continued work forever when no wait is observed. */
 export const ACTIVITY_ACTION_GRACE_MS = PRESENCE_IDLE_MS;
 

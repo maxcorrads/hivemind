@@ -12,7 +12,7 @@ import { deleteRows, findRow, readValue, setAgentPresence, updateRows } from "./
 import type { WorkerTemplate, WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { toLaunchAccount, type AccountUsage } from "../shared/accounts.ts";
 import { remoteHivemindMcp } from "../shared/hosts.ts";
-import { CLAUDE_SETTINGS_FLAG, type LaunchContext } from "../shared/launch-prompt.ts";
+import type { LaunchContext } from "../shared/launch-prompt.ts";
 import { packageVersion } from "../shared/package-root.ts";
 
 const SECRET = Buffer.alloc(32, 0x61);
@@ -393,7 +393,9 @@ test("a queued launch runs the command its account names, for a template, a brai
   // The policy's pick: Software stays codex, with Codex's flags, and the account's command is the word that runs.
   queueLaunch(f, worker);
   const picked = launchOf(takeLaunch(f));
-  assert.ok(picked.command.startsWith("HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high '"), picked.command.slice(0, 120));
+  // Its notify runs this server's CLI after each turn (#463), with the CLI's files in the clients folder.
+  assert.match(picked.command, /^HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high -c 'notify=\["\/bin\/sh", "-c", "HIVEMIND_HOME=.*\/clients.* codex-notify \\"\$@\\"", "hivemind"\]' '/,
+    picked.command.slice(0, 120));
   assert.deepEqual(picked.account, { ...toLaunchAccount(work), command: "codex-work" }, "the broker learns the command with the account");
 
   // A pin to an account without a command of its own runs the driver's, and carries no command, as before the field.
@@ -421,8 +423,10 @@ test("a queued launch runs the command its account names, for a template, a brai
     contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
   const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
   assert.equal(claim.host, host.id);
-  assert.ok(String(claim.command).startsWith(`HIVEMIND_ROLE='worker' /opt/tools/claude-work ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --mcp-config '`),
-    String(claim.command).slice(0, 160));
+  // Every Claude launch gets Hivemind's settings file, written by the host's runtime (its Stop hook, and the tap's).
+  assert.match(String(claim.command), /^hivemind_claude_settings="\$\(HIVEMIND_HOME=~\/'[^']+\/clients' [^)]+ claude-settings\)" && /);
+  assert.ok(String(claim.command).includes(`&& HIVEMIND_ROLE='worker' /opt/tools/claude-work --settings "$hivemind_claude_settings" --model opus --effort high --mcp-config '`),
+    String(claim.command).slice(0, 300));
   assert.deepEqual(claim.account, { ...toLaunchAccount(claude), command: "/opt/tools/claude-work" });
   assert.match(String(claim.command), /\$support\/remote\//, "the host's MCP");
   const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
@@ -443,7 +447,7 @@ test("a queued launch runs the command its account names, for a template, a brai
   const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
   assert.equal(resume.kind, "launch");
   assert.equal(resume.host, host.id);
-  assert.ok(String(resume.command).startsWith(`HIVEMIND_ROLE='worker' claude-work ${CLAUDE_SETTINGS_FLAG} --model opus `));
+  assert.ok(String(resume.command).includes(`&& HIVEMIND_ROLE='worker' claude-work --settings "$hivemind_claude_settings" --model opus `));
   assert.match(String(resume.command), /resume=/, "a resume prompt");
   assert.equal(resume.account.command, "claude-work");
 });

@@ -38,19 +38,20 @@ test("the command preview uses the launch builder and reports what it refuses", 
   // The command on its own; the prompt, its last argument, apart.
   assert.match(ok.prompt ?? "", /You are a Hivemind worker\. Call the hivemind MCP tool join with role=worker/);
   assert.equal(ok.text.includes("You are a Hivemind worker"), false);
-  assert.match(ok.text, /model_reasoning_effort=high$/);
+  // Codex's turn-end notify (#463) is the last flag; no prompt follows it.
+  assert.match(ok.text, /model_reasoning_effort=high -c 'notify=\[.*\]'$/);
   const refused = templateCommandPreview({ ...emptyTemplateSpec(), extraFlags: "--x $(whoami)" }, project);
   assert.equal(refused.ok, false);
 });
 
 test("the command preview runs the pinned account's command with Software's flags", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
-  // Unmanaged keeps the status-line tap's own flag; a profile's settings file carries the tap instead (below).
+  // Unmanaged still gets Hivemind's settings file (its Stop hook and the tap's settings, #463), with no permissions.
   const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const, permissionProfile: "unmanaged" as const };
   const plain = templateCommandPreview(spec, project);
   const pinned = templateCommandPreview(spec, project, { driver: "claude", command: "claude-work" });
   assert.ok(plain.ok && pinned.ok);
-  assert.match(plain.text, /^HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS:\+--settings\} .* --model opus --effort high$/);
+  assert.match(plain.text, /^hivemind_claude_settings="\$\(hivemind claude-settings\)" && HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings" --model opus --effort high$/);
   assert.equal(pinned.text, plain.text.replace("HIVEMIND_ROLE='worker' claude ", "HIVEMIND_ROLE='worker' claude-work "));
   // An account on its driver's own command changes nothing.
   assert.deepEqual(templateCommandPreview(spec, project, { driver: "claude", command: "claude" }), plain);
@@ -737,7 +738,7 @@ test("the Permissions select starts new templates at Development, describes each
   assert.equal(select().value, "unmanaged");
   assert.equal(help(), "Hivemind passes nothing: the CLI's own configuration and its CLI flags decide, as before profiles.",
     "said once");
-  assert.match(preview(), /codex --dangerously-bypass-approvals-and-sandbox '/);
+  assert.match(preview(), /codex -c 'notify=\[.*\]' --dangerously-bypass-approvals-and-sandbox '/);
   await f.type("Focus", "backend");
   await f.submit();
   assert.deepEqual([f.hive.workerTemplates.get("t-before").spec.permissionProfile, f.hive.workerTemplates.get("t-before").spec.focus],

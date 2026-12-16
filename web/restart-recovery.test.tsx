@@ -11,6 +11,7 @@ import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { Agent } from "../src/shared/types.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { NativeMessage, RecoveredSession } from "./native-bridge.ts";
+import { withoutListeningHooks } from "../src/test-support/listening-hooks.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind.app offers the agents whose sessions a restart
 // took, brains and workers with an open task selected, and resumes the ones Human keeps where they ran, with their account
@@ -187,7 +188,8 @@ test("after a restart the agents that ran are offered, those with open tasks sel
   assert.equal(atlas!.account?.id, f.claudeWork.id, "the account it ran under, whose folder holds its conversation");
   assert.match(atlas!.command, new RegExp(`'worker' claude .*--resume ${ATLAS_CONVERSATION}`));
   assert.equal(bea!.host, buildMac.id, "Bea where she ran, though this Mac has a newer conversation of hers");
-  assert.match(bea!.command, new RegExp(`codex (?:-c '[^']*' )+resume ${BEA_CONVERSATION}`));
+  // Build Mac's MCP overrides, then the notify that reports Bea's finished turns (#463), then the resume.
+  assert.match(bea!.command, new RegExp(`codex (?:-c '[^']*' )+-c 'notify=\\[.*?, "hivemind"\\]' resume ${BEA_CONVERSATION}`));
   assert.match(bea!.command, /-c 'mcp_servers\.hivemind\.command="\/bin\/sh"'/, "Build Mac's MCP on Codex's command line");
   assert.ok(f.requested.some(url => url.includes(`host=${buildMac.id}`)), "Bea's launch takes Build Mac's Hivemind connection");
   assert.match(f.dialog()!.textContent!, /Starting 2 agents…/);
@@ -408,7 +410,8 @@ test("each one resumes with the permission profile its lost session started with
     sessions[agent.name]) })), projects: [project], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
     clone: noClone, sleep: async () => undefined });
   assert.deepEqual(result.failed, {});
-  const command = (name: string) => launched.find(item => item.agent === name)!.command;
+  // Without what keeps each agent listening (#463), which src/shared/launch-prompt.test.ts checks word for word.
+  const command = (name: string) => withoutListeningHooks(launched.find(item => item.agent === name)!.command);
   assert.match(command("Atlas"), /^HIVEMIND_ROLE='worker' codex -s danger-full-access /, "its session's Full, above the Development maximum");
   assert.match(command("Bea"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "else what its card recorded");
   assert.match(command("Cy"), /^HIVEMIND_ROLE='worker' codex -s read-only /, "not known: the sheet's pick for its project");

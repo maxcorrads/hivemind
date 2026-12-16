@@ -39,6 +39,11 @@ const noConversation: ConversationFinder = async () => ({});
 /** A transcript of the worker's current session (written now), in its project's worktree unless `patch` says otherwise. */
 const found = (cli: CliConversation["cli"], software: string, patch: Partial<CliConversation> = {}): ConversationFinder => async agents =>
   Object.fromEntries(agents.map(agent => [agent.id, { cli, software, id: CONVERSATION, cwd: agent.worktree, at: Date.now(), ...patch }]));
+/**
+ * A queued command without the `notify` every Codex launch carries (#463; launch-prompt.test.ts checks its form): the
+ * profiles' flags are checked word for word around it.
+ */
+const withoutNotify = (command: string) => command.replace(/ -c 'notify=\[.*?, "hivemind"\]'/, "");
 const catalogHost = (n: number) => ({ id: `20000000-0000-4000-8000-${String(n).padStart(12, "0")}`, label: `Build Mac ${n}`, online: true });
 
 function fixture(t: TestContext, maximum: PermissionProfile = "development") {
@@ -59,7 +64,8 @@ function fixture(t: TestContext, maximum: PermissionProfile = "development") {
   const take = <K extends "launch" | "kill">(kind: K) => {
     const command = hive.launcherQueue.next(URL);
     assert.ok(command && command.kind === kind, `expected a ${kind} command, got ${JSON.stringify(command?.kind ?? null)}`);
-    return command as Extract<NonNullable<ReturnType<typeof hive.launcherQueue.next>>, { kind: K }>;
+    const taken = command.kind === "launch" ? { ...command, command: withoutNotify(command.command) } : command;
+    return taken as Extract<NonNullable<ReturnType<typeof hive.launcherQueue.next>>, { kind: K }>;
   };
   /** A worker of `slug`, launched, joined and working on its task. */
   const working = (slug: string, by = brain) => {
@@ -110,8 +116,8 @@ test("a brain's launch carries its template's profile in each CLI's own terms, a
   assert.doesNotMatch(claude, /HIVEMIND_CLAUDE_SETTINGS/);
   assert.match(command("claude-alias"), / claude-settings read-only\)" && HIVEMIND_ROLE='worker' claude-work --settings "\$hivemind_claude_settings" /);
   assert.ok(command("legacy").startsWith("HIVEMIND_ROLE='worker' codex --dangerously-bypass-approvals-and-sandbox '"));
-  assert.ok(command("legacy-claude").startsWith("HIVEMIND_ROLE='worker' claude ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "),
-    "an unmanaged Claude template keeps only the tap's own flag");
+  assert.match(command("legacy-claude"), / claude-settings\)" && HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings" --mcp-config /,
+    "an unmanaged Claude template gets Hivemind's settings file without permissions (its Stop hook, and the tap's settings)");
 
   const listed = f.hive.workerOrchestration.templates(f.brain);
   assert.equal(listed.maxPermissionProfile, "development");
