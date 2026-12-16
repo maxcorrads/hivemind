@@ -165,8 +165,9 @@ test("Needs you is a keyboard queue: j and k move between cards, a approves the 
   await expect(requests.first()).toContainText(`Task Ship the settings page · task from ${atlas.name}`);
   await expectNoAxeViolations(page, "needs you with authorization requests");
 
+  // j from nowhere focuses the first card of the queue.
   await page.keyboard.press("j");
-  await expect(page.getByRole("article", { name: "Host Build Mac" })).toBeFocused();
+  await expect(page.locator("[data-card]").first()).toBeFocused();
   await requests.first().focus();
   await page.keyboard.press("a");
   await expect.poll(() => answered).toEqual([{ id: first.id, answers: [{ selected: ["Approve"] }] }]);
