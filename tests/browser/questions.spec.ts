@@ -147,6 +147,29 @@ test("a pointer answers too, a refusal is shown on the card, and the live event 
   await expect(card.getByRole("alert")).toHaveCount(0);
 });
 
+test("a selection that holds the live bottom moves a question set's hint clear of the jump pill", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 560 });
+  const state = await install(page);
+  await page.goto("/#/c/room");
+  const hint = page.getByRole("region", { name: "Questions from Atlas" }).getByText("Answer every question to submit.", { exact: true });
+  await expect(hint).toBeVisible();
+  const stream = page.locator(".channel-messages > .stream");
+  await expect.poll(() => stream.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(1);
+  // Selecting text is reading: the next message holds the pane where it is and brings the pill.
+  await hint.evaluate(element => {
+    const range = document.createRange(); range.selectNodeContents(element);
+    const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+  });
+  state.sockets[0]!.send(JSON.stringify({ type: "message", streamId: "questions", sequence: 2,
+    payload: { ...plain, id: "m3", seq: 3, body: "One more thing", createdAt: Date.now() } }));
+  const pill = page.getByRole("button", { name: "New messages — jump to recent", exact: true });
+  await expect(pill).toBeVisible();
+  await expect(page.getByText("One more thing", { exact: true })).toHaveCount(0);
+  const pillTop = (await pill.boundingBox())!.y;
+  await expect.poll(async () => { const box = (await hint.boundingBox())!; return box.y + box.height; }).toBeLessThanOrEqual(pillTop);
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("Answer every question to submit.");
+});
+
 const states: Array<[string, Message]> = [
   ["open", asked()],
   ["answered", asked({ status: "answered", answers: [{ selected: ["PostgreSQL"] }, { selected: ["Search"], other: "Export later" }],

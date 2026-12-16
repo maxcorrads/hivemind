@@ -186,6 +186,24 @@ html.dark {
 .account-usage-window progress { width: 120px; accent-color: var(--moss); }
 .account-usage-forecast { flex-basis: 100%; opacity: 0.8; }
 .account-hosts { list-style: none; margin: 4px 0; padding: 0 0 0 12px; border-left: 2px solid var(--line); }
+/* A worker template in the list: name, slug and a Disabled chip, its settings line under them, and Edit, Duplicate and
+   Delete together on the right; the description and the rest run full width below. */
+.template-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; align-items: center; }
+.template-card > * { grid-column: 1 / -1; }
+.template-card p { margin: 0; }
+.template-card-title { grid-row: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-width: 0; }
+.template-card > .template-card-title, .template-card > .template-card-meta { grid-column: 1; }
+.template-card-title strong { font-size: 14px; font-weight: 600; }
+.template-card-title code { font-size: 12px; color: var(--mute); }
+.template-card-meta { grid-row: 2; font-size: 13px; color: var(--ink2); }
+.template-card > .template-card-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; gap: 6px; }
+/* A label or a model id with no space in it breaks rather than pushing the card wider. */
+.template-card-title > *, .template-card-meta { min-width: 0; overflow-wrap: anywhere; }
+/* A window too narrow for the three buttons beside the name: they take their own row under the settings, on the right. */
+@media (max-width: 600px) {
+  .template-card { grid-template-columns: minmax(0, 1fr); }
+  .template-card > .template-card-actions { grid-column: 1; grid-row: 3; flex-wrap: wrap; justify-content: flex-end; }
+}
 /* Worker template statistics: the window select, the list's one line and the editor's table (docs/worker-templates.md). */
 .sheet label.template-stats-window { flex-direction: row; align-items: center; gap: 8px; }
 .template-stats-window select { width: auto; }
@@ -236,7 +254,8 @@ pre {
 
 /* Shared primitives. The area partials in web/styles/ build on these and leave them alone:
    .btn               30px hairline button (13px/500); an icon goes first. Variants: .btn-primary (accent fill:
-                      Send), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted).
+                      Send), .btn-ink (ink fill: Launch agent), .btn-ghost (borderless, muted), .btn-danger (red
+                      outline and text: Stop, Remove, Delete).
    .icon-btn          28px square icon-only button, muted until hover; always give it an aria-label.
    .seg               segmented control well; a child lights up with aria-checked, aria-selected, aria-pressed or .on.
    .tone-chip         status pill with a leading dot: .accent (default) .ok .warn .bad .muted. Its text leans 15% toward
@@ -260,6 +279,8 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .btn-primary:hover, .btn-ink:hover { opacity: 0.9; }
 .btn-ghost { border-color: transparent; background: transparent; color: var(--mute); }
 .btn-ghost:hover { background: var(--hover); color: var(--ink); }
+.btn-danger { border-color: color-mix(in oklch, var(--bad) 45%, transparent); background: transparent; color: var(--bad-ink); font-weight: 600; }
+.btn-danger:hover:not(:disabled) { background: color-mix(in oklch, var(--bad) 10%, transparent); }
 .btn:disabled { opacity: 0.45; cursor: default; }
 .icon-btn { flex: none; display: inline-grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 6px; color: var(--mute); }
 .icon-btn:hover, .icon-btn[aria-expanded="true"], [open] > summary.icon-btn { background: var(--hover); color: var(--ink); }

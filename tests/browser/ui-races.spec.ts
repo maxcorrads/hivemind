@@ -463,7 +463,7 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
     });
     await page.goto(`/#/c/${alreadyOpen ? a.id : b.id}`);
     if (alreadyOpen) await expect(page.getByText('Ordinary channel view', { exact: true })).toBeVisible();
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Anvil · Human (3 unread)', exact: true });
+    const badge = page.getByRole('button', { name: '3 unread in Anvil · Human: jump to last unread message', exact: true });
     await expect(badge).toBeVisible();
     expect(await page.locator('button button').count()).toBe(0);
     if (inThread) { await badge.focus(); await page.keyboard.press(alreadyOpen ? 'Space' : 'Enter'); } else await badge.click();
@@ -498,7 +498,7 @@ for (const tab of ['Tasks']) for (const inThread of [false, true]) {
     await page.goto('/#/c/a');
     await page.getByRole('textbox', { name: 'Message #Alpha', exact: true }).fill('Keep my draft');
     const view = page.getByRole('tab', { name: tab, exact: true });
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' });
+    const badge = page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' });
     for (let repeat = 0; repeat < 2; repeat++) {
       await view.click();
       await expect(page.locator('#channel-panel-messages')).toBeHidden();
@@ -531,7 +531,7 @@ for (const delayed of ['lookup', 'page'] as const) {
       } else await fulfillJson(route, payload(id === a.id ? a : b, [message('current-' + id, 50, id, 'current ' + id)]));
     });
     await page.goto('/#/c/b');
-    await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)', exact: true }).click();
+    await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message', exact: true }).click();
     await started.promise; await page.getByRole('button', { name: '# Beta', exact: true }).click();
     release.resolve(); await expect(page.getByText('current b', { exact: true })).toBeVisible();
     await expect(page.getByText('stale unread target', { exact: true })).toHaveCount(0);
@@ -566,7 +566,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['cha
     await page.goto('/#/c/b');
     await expect(page.getByText('Default page b', { exact: true })).toBeVisible();
     await expect.poll(() => sockets.length).toBe(1);
-    await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+    await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
     await started.promise;
     interrupted = true;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'review reconnect' });
@@ -599,7 +599,7 @@ test(`unread anchor releases on explicit live navigation (thread=${inThread}, ke
     await fulfillJson(route, { ...payload(a, [...context, target, ...(historical ? [] : after)]), hasOlder: historical, hasNewer: historical });
   });
   await page.goto('/#/c/b');
-  await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+  await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
   const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
   await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
   const live = scope.getByRole('button', { name: inThread ? 'New replies — refresh thread' : 'New messages — jump to recent', exact: true });
@@ -629,7 +629,7 @@ test('a second unread jump replaces the first and survives a channel-archive ref
     await fulfillJson(route, { ...payload(id === a.id ? a : b, []), threadId });
   });
   await page.goto('/#/c/b');
-  const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
+  const badge = page.getByRole('button', { name: '2 unread in Alpha: jump to last unread message' });
   await badge.click(); await blocked.promise;
   await badge.click(); await second.promise;
   sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
@@ -663,7 +663,7 @@ test('explicit thread refresh cancels a pending unread destination permanently',
       threadId ? [message('live', 1000, a.id, 'Live thread page', threadId)] : []), threadId });
   });
   await page.goto('/#/c/b');
-  const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
+  const badge = page.getByRole('button', { name: '2 unread in Alpha: jump to last unread message' });
   await badge.click();
   await expect(page.locator('aside.thread [data-message-seq="240"]')).toHaveClass(/unread-target/);
   await badge.click(); await blocked.promise;
@@ -706,7 +706,7 @@ for (const inThread of [false, true]) {
         threadId: requestedThread, hasNewer: Boolean(before) });
     });
     await page.goto('/#/c/b');
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
+    const badge = page.getByRole('button', { name: '2 unread in Alpha: jump to last unread message' });
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await badge.click(); await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
     await badge.click(); await blocked.promise;
@@ -740,7 +740,7 @@ for (const inThread of [false, true]) {
       await fulfillJson(route, { ...payload(id === a.id ? a : b, [message('m-' + seq, seq, id, 'Page ' + seq, requestedThread, { authorId: 'worker' })]), threadId: requestedThread });
     });
     await page.goto('/#/c/b');
-    await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+    await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
     await expect(page.locator('.err')).toContainText('Transient target page failure');
     if (inThread) sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     else await sockets[0]!.close({ code: 1013, reason: 'Review recovery' });
@@ -765,7 +765,7 @@ for (const inThread of [false, true]) {
       catch { /* Navigation aborts the pending page. */ }
     });
     await page.goto('/#/c/b');
-    await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+    await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
     await blocked.promise;
     await page.getByRole('button', { name: '# Beta', exact: true }).click();
     release.resolve();
@@ -801,7 +801,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['cha
     await page.goto('/#/c/a' + (inThread ? '/t/root' : ''));
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await expect(scope.locator('[data-message-seq="1000"]')).toBeVisible();
-    await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+    await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
     await blocked.promise;
     const before = normalLoads;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'Review initial lookup' });
@@ -836,7 +836,7 @@ for (const paging of ['channel-older', 'thread-earlier', 'thread-newer'] as cons
         seq === 120 ? { authorId: 'worker' } : {})]), threadId: requestedThread, hasOlder: true, hasNewer: seq === 240 });
     });
     await page.goto('/#/c/a');
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
+    const badge = page.getByRole('button', { name: '2 unread in Alpha: jump to last unread message' });
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await badge.click();
     await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
@@ -883,7 +883,7 @@ for (const inThread of [false, true]) for (const outcome of ['empty', 'failure']
       finally { if (before === '121') done.resolve(); }
     });
     await page.goto('/#/c/a');
-    const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
+    const badge = page.getByRole('button', { name: '2 unread in Alpha: jump to last unread message' });
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await badge.click(); await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
     await badge.click(); await blocked.promise;
@@ -917,7 +917,7 @@ test('automatic refresh retains target highlight and late-reflow anchor: thread=
     await fulfillJson(route, { ...payload(a, requestedThread === threadId ? [...context, target] : []), threadId: requestedThread, hasOlder: true, hasNewer: true });
   });
   await page.goto('/#/c/a');
-  await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
+  await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message' }).click();
   const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
   const row = scope.locator('[data-message-seq="240"]');
   await expect(row).toHaveClass(/unread-target/);
@@ -944,7 +944,7 @@ for (const outcome of ['empty', 'failure'] as const) {
     await installMessages(page, (route, id) => fulfillJson(route, payload(b, [message('b', 3, id, 'Keep my place')])));
     await page.route('**/api/ui/channels/a/last-unread', route => fulfillJson(route,
       outcome === 'empty' ? { target: null } : { error: 'fixture unavailable' }, outcome === 'empty' ? 200 : 503));
-    await page.goto('/#/c/b'); await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)', exact: true }).click();
+    await page.goto('/#/c/b'); await page.getByRole('button', { name: '1 unread in Alpha: jump to last unread message', exact: true }).click();
     await expect(page.locator('.err')).toContainText(outcome === 'empty' ? 'No unread messages remain' : 'fixture unavailable');
     await expect(page).toHaveURL(/\/c\/b$/); await expect(page.getByText('Keep my place', { exact: true })).toBeVisible();
   });

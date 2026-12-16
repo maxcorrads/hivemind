@@ -32,9 +32,10 @@ export function ChannelItem({
         {/* The icon replaces the visible "#", the name keeps it: "# general" stays what is announced. */}
         <span>{ch.type === "dm" ? ch.name : <><span className="sr-only"># </span>{ch.name}</>}</span>
       </button>
+      {/* Its name starts with the count it shows, so a voice user can say what they see (WCAG 2.5.3, label in name). */}
       {unread > 0 && <button type="button" className="unread-jump" onClick={onUnread}
         title="Jump to last unread message"
-        aria-label={`Jump to last unread message in ${ch.name} (${unread} unread)`}>
+        aria-label={`${unread} unread in ${ch.name}: jump to last unread message`}>
         <em>{unread}</em>
       </button>}
     </div>

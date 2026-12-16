@@ -106,7 +106,7 @@ for (const kind of ['root', 'reply', 'system'] as const) {
         unread: { [dm.id]: 0 }, mentionCounts: {} });
     });
     await page.goto('/#/dms/alpha');
-    await page.getByRole('button', { name: 'Jump to last unread message in Beacon (1 unread)' }).tap();
+    await page.getByRole('button', { name: '1 unread in Beacon: jump to last unread message' }).tap();
     await expect(page).toHaveURL(new RegExp('#/c/dm-beacon' + (threadId ? '/t/root' : '') + '$'));
     const scope = page.locator(threadId ? 'aside.thread' : 'main.desk');
     const target = scope.locator('[data-message-seq="240"]');

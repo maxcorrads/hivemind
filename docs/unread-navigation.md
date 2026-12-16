@@ -5,6 +5,8 @@ button. Click it (or focus it and press Enter/Space) to open the **newest** unre
 message in that conversation. Replies open their thread, including old threads
 and replies beyond the initial page. The destination is briefly highlighted and
 receives keyboard focus. Clicking the conversation name keeps normal navigation.
+The badge's accessible name starts with the count it shows ("2 unread in general:
+jump to last unread message"), so it can be named by what is on screen.
 
 The jump loads a bounded historical page ending at the destination; it does not
 load the whole conversation. Use Jump to recent or Refresh thread to resume live

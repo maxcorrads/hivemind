@@ -24,6 +24,11 @@ test("a channel row draws its icon but still reads as \"# name\"; a DM shows its
   assert.match(dm, /<span>Atlas<\/span><\/button>/);
 });
 
+test("the unread badge's name starts with the count it shows (label in name)", () => {
+  const html = renderToStaticMarkup(<ChannelItem ch={channel({})} unread={3} active={false} onClick={noop} onUnread={noop} />);
+  assert.match(html, /<button type="button" class="unread-jump" title="Jump to last unread message" aria-label="3 unread in general: jump to last unread message"><em>3<\/em><\/button>/);
+});
+
 test("roster rows put role and status on the name line", () => {
   const html = renderToStaticMarkup(<AgentList projectName="Example" queued={{}} onOpen={noop} onAskClear={noop} onAskRemove={noop}
     agents={[agent({}), agent({ id: "w", name: "Forge", role: "worker", seniority: "senior", focus: "frontend", online: false })]}
