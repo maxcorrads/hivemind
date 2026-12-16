@@ -186,6 +186,30 @@ test('Mark unread on a row whose receipt waits out the gap keeps it unread, also
   assert.equal(unread(), 1, 'leaving the channel does not acknowledge the row marked unread');
 });
 
+test("a thread opened on a row marked unread leaves it unread, until new activity in the channel reads past it", async t => {
+  const f = await mount(t, '#/c/{room}', (hive, brain, room) => {
+    const root = hive.messages.postMessage(brain, { channel: room.id, body: 'needs a second look' });
+    hive.messages.postMessage(brain, { channel: room.id, threadId: root.id, body: 'a reply in its thread' });
+    return { root: root.id, seq: String(root.seq) };
+  });
+  const read = () => Boolean(f.hive.db.prepare("SELECT 1 FROM message_reads WHERE agent_id = 'human' AND message_id = ?").get(f.names.root));
+  for (let waited = 0; waited < 1_000 && !read(); waited += 50) await wait(50);
+  assert.equal(read(), true, 'the channel on screen is read');
+  const tool = (label: string) =>
+    f.host.querySelector<HTMLButtonElement>(`article[data-message-seq="${f.names.seq}"] button[aria-label="${label}"]`)!;
+  await act(async () => tool('Mark unread').click());
+  await wait(150);
+  assert.equal(read(), false);
+  await act(async () => tool('Reply in thread').click());
+  for (let waited = 0; waited < 1_000 && !f.host.textContent?.includes('a reply in its thread'); waited += 50) await wait(50);
+  await wait(200);
+  assert.ok(f.host.textContent?.includes('a reply in its thread'), 'the thread shows its root and reply');
+  assert.equal(read(), false, "the thread's receipt leaves the root marked unread");
+  await f.post('new activity');
+  for (let waited = 0; waited < 1_000 && !read(); waited += 50) await wait(50);
+  assert.equal(read(), true, 'new activity in the channel reads past the mark');
+});
+
 test('answering a question set (here in another window) is a read change: the badges catch up (#479)', async t => {
   const f = await mount(t, '#/inbox/{project}');
   const human = f.hive.identity.getAgent('human');

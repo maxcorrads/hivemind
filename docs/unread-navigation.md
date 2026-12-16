@@ -48,7 +48,9 @@ every channel only when they do not hold the page: the result is the same.
   seconds while new messages keep arriving (older rows it now shows, after a
   jump or from older history, go at once). Each receipt answers with the whole
   read state. Leaving the pane (another channel or thread, a search) sends what
-  it showed and had not acknowledged yet at once; a reconnect drops it.
+  it showed and had not acknowledged yet at once; a reconnect drops it. Rows
+  Human marked unread are left out until Human reads past them (see
+  [Mark unread](#mark-unread)).
 - **New messages.** A root message that lands in the open channel's live view
   is acknowledged by that receipt, and Human's own messages change no count:
   neither fetches the read state. Any other message does, paced to one fetch
@@ -62,6 +64,36 @@ every channel only when they do not hold the page: the result is the same.
 - **The snapshot** loads when the socket says `hello` (on connect and after
   each reconnect), once per load; without a `hello` within 5 seconds it loads
   anyway while the socket retries.
+
+## Mark unread
+
+**Mark unread** in a message's toolbar makes that message and every later
+message of the channel unread again (`POST /api/ui/unread` with `channelId`
+and `fromSeq`, a top-level message). Thread replies keep their read state. The
+answer carries the read state and where the "New messages" divider now starts
+(`firstUnreadSeq`).
+
+A mark holds until Human reads past it. As in Slack, that takes a deliberate
+new read:
+
+- **Opening the channel fresh.** Human comes back to the channel after it
+  showed another channel, a search or a DM's Terminal tab. The channel then
+  acknowledges what it shows, the messages marked unread included.
+- **New activity.** A message posted after the mark shows in the channel,
+  at the live end or once Human scrolls down to it. The channel then
+  acknowledges what it shows, the messages marked unread included.
+
+Until then, no receipt acknowledges a message marked unread, wherever it
+shows again: after it scrolls off the page and back (a jump, older history,
+back to live), after a reconnect, or as the root of a thread open beside the
+channel. Leaving the channel does not read it either. A receipt in flight when
+Human marks a message unread, the channel's or a thread's, lands first: the
+mark waits for it. A mark the server refuses holds nothing.
+
+"Posted after the mark" means newer than the newest message when the server
+applied the mark (the answer's `readSeq`). A message that existed then stays
+marked, also one Human reaches only later, such as with Jump to recent from an
+older page.
 
 ## Mute
 

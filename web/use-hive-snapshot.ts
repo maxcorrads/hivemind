@@ -4,7 +4,8 @@ import type { ReadSnapshot, ReadStamp } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Channel } from "../src/shared/types.ts";
 import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
-import { createReadCatchUp, createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
+import { createReadCatchUp, createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, createUnreadMarks, readFields,
+  type UnreadMarks } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
 import { upsertChannel } from "./labels.ts";
 
@@ -48,6 +49,8 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const readCatchUp = useRef<ReturnType<typeof createReadCatchUp> | null>(null);
   const channelReads = useRef<ReturnType<typeof createReceiptQueue> | null>(null);
   const threadReads = useRef<ReturnType<typeof createReceiptQueue> | null>(null);
+  /** Human's Mark unread, which neither the channel's receipts nor a thread's undo. */
+  const unreadMarks = useRef<UnreadMarks | null>(null);
   const [readTick, setReadTick] = useState(0);
   const [reconnectTick, setReconnectTick] = useState(0);
   const readVersion = useRef("");
@@ -83,15 +86,17 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       if (!signal.aborted && !acceptRead(next, ticket) && readFence.current.current(ticket)) refresh.request();
     }, paced, onError);
     const catchUp = createReadCatchUp((stamp) => readFence.current.behind(stamp), () => refresh.request());
+    const marks = createUnreadMarks();
     const makeQueue = () => createReceiptQueue((scope, seqs, signal) => catchUp.track((async () => {
       const ticket = readFence.current.ticket();
       const next = await api.markMessagesSeen(scope.channelId, scope.threadId, seqs, signal);
       if (!signal.aborted && !acceptRead(next, ticket)) refresh.request();
-    })()), later, onError, { gapMs: RECEIPT_GAP_MS, onFailure: () => refresh.request() });
+    })()), later, onError, { gapMs: RECEIPT_GAP_MS, onFailure: () => refresh.request(), marks });
     readRefresh.current = refresh;
     readCatchUp.current = catchUp;
     channelReads.current = makeQueue();
     threadReads.current = makeQueue();
+    unreadMarks.current = marks;
     return () => {
       archivedLoad.current.cancel();
       readFence.current.reset();
@@ -102,6 +107,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
       readCatchUp.current = null;
       channelReads.current = null;
       threadReads.current = null;
+      unreadMarks.current = null;
     };
   }, [acceptRead]);
 
@@ -208,7 +214,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, [acceptRead]);
 
   return {
-    snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
+    snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads, unreadMarks,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
     setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage, receiveChannel, receiveReadState,
   };

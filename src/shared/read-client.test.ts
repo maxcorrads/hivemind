@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import type { ReadSnapshot } from "./read-state.ts";
-import { createReadCatchUp, createReadFence, createReceiptQueue, createReadRefresh, createRequestGate, readFields, type ReadScope } from "./read-client.ts";
+import { createReadCatchUp, createReadFence, createReceiptQueue, createReadRefresh, createRequestGate, createUnreadMarks, readFields,
+  type ReadScope } from "./read-client.ts";
 
 function deferred() {
   let resolve!: () => void;
@@ -215,14 +216,17 @@ test("Mark unread wins over the receipts the pane still owes or has in flight, i
   let now = 1_000;
   const timers: Array<{ run: () => void; delay: number }> = [];
   const calls: Array<{ seqs: number[]; done: ReturnType<typeof deferred> }> = [];
+  const marks = createUnreadMarks();
   const queue = createReceiptQueue((_scope, seqs) => {
     const done = deferred(); calls.push({ seqs, done }); return done.promise;
   }, (run, delay) => {
     const timer = { run, delay }; timers.push(timer); return () => { timers.splice(timers.indexOf(timer), 1); };
-  }, () => undefined, { gapMs: 5_000, now: () => now });
+  }, () => undefined, { gapMs: 5_000, now: () => now, marks });
   t.after(queue.dispose);
   const fire = async () => { timers.shift()!.run(); await setImmediate(); await setImmediate(); };
   const settle = async () => { await setImmediate(); await setImmediate(); };
+  /** Marks `channelId` unread from `fromSeq`; the server answers that `readSeq` was its newest message then. */
+  const mark = (channelId: string, fromSeq: number, readSeq: number) => marks.mark(channelId, fromSeq, async () => ({ readSeq }));
   const scope = { channelId: "A", threadId: null };
   queue.update(scope, [500, 501]);
   await fire();
@@ -232,7 +236,7 @@ test("Mark unread wins over the receipts the pane still owes or has in flight, i
   queue.update(scope, [500, 501, 502]);
   assert.equal(timers.length, 1);
   let marked = false;
-  void queue.markUnread(scope, 501).then(() => { marked = true; });
+  void mark("A", 501, 502).then(() => { marked = true; });
   await settle();
   assert.equal(marked, true, "nothing in flight: the mark goes at once");
   assert.equal(timers.length, 0, "nothing is left to acknowledge");
@@ -245,29 +249,107 @@ test("Mark unread wins over the receipts the pane still owes or has in flight, i
   now += 60_000;
   queue.update(scope, [500, 501, 502, 503]);
   await fire();
-  assert.deepEqual(calls.at(-1)!.seqs, [500, 501, 502, 503]);
+  assert.deepEqual(calls.at(-1)!.seqs, [500, 501, 502, 503], "opened again, the channel is read past its mark");
   marked = false;
-  const mark = queue.markUnread(scope, 502).then(() => { marked = true; });
+  const later = mark("A", 502, 503).then(() => { marked = true; });
   await settle();
   assert.equal(marked, false, "the mark waits for the receipt in flight");
   calls.at(-1)!.done.reject(new Error("offline"));
-  await mark;
-  queue.update(scope, [500, 501, 502, 503, 504]);
+  await later;
+  queue.update(scope, [500, 501, 502, 503]);
   await fire();
-  assert.deepEqual(calls.at(-1)!.seqs, [500, 501, 504], "the rows before the mark and a new one, not the rows marked unread");
-  // A left pane's receipt in flight holds the mark too.
+  assert.deepEqual(calls.at(-1)!.seqs, [500, 501], "the rows before the mark, not the rows marked unread");
   calls.at(-1)!.done.resolve(); await settle();
-  now += 60_000;
-  queue.update(scope, [500, 501, 502, 503, 504, 505]);
+  // A left pane's receipt in flight holds the mark too.
+  const C = { channelId: "C", threadId: null };
+  queue.update(C, [700]);
+  await fire();
+  calls.at(-1)!.done.resolve(); await settle();
+  now += 1_000;
+  queue.update(C, [700, 701]);
   queue.update({ channelId: "B", threadId: null }, [1]);
-  assert.deepEqual(calls.at(-1)!.seqs, [505], "leaving A sends its live row, still not the rows marked unread");
+  assert.deepEqual(calls.at(-1)!.seqs, [701], "leaving C sends its live row");
   marked = false;
-  const later = queue.markUnread(scope, 505).then(() => { marked = true; });
+  const left = mark("C", 701, 701).then(() => { marked = true; });
   await settle();
   assert.equal(marked, false);
   calls.at(-1)!.done.resolve();
-  await later;
+  await left;
   assert.equal(marked, true);
+});
+
+test("rows marked unread stay unread when they come back, until the channel opens fresh or shows new activity", async (t) => {
+  const clock = scheduler();
+  const sent: Array<[string, number[]]> = [];
+  const marks = createUnreadMarks();
+  const queue = createReceiptQueue(async (scope, seqs) => { sent.push([scope.channelId, seqs]); }, clock.defer,
+    (error) => assert.fail(String(error)), { marks });
+  t.after(queue.dispose);
+  const shows = async (scope: ReadScope, seqs: number[]) => {
+    sent.length = 0; queue.update(scope, seqs); clock.flush(); await setImmediate(); await setImmediate(); return sent.map(([, seqs]) => seqs);
+  };
+  const A = { channelId: "A", threadId: null };
+  await shows(A, [500, 501, 502]);
+  // 510 is the newest message (in any channel) when the server applied the mark.
+  await marks.mark("A", 501, async () => ({ readSeq: 510 }));
+  assert.deepEqual(await shows(A, [300, 301]), [[300, 301]], "older history");
+  assert.deepEqual(await shows(A, [500, 501, 502]), [[500]], "back to live: the rows marked unread stay unread");
+  assert.deepEqual(await shows(A, [400, 501]), [[400]], "a jump");
+  queue.reset();
+  assert.deepEqual(await shows(A, [500, 501, 502]), [[500]], "a reconnect resumes the pane; it does not open it fresh");
+  assert.deepEqual(await shows(A, [500, 501, 502, 505]), [], "a row that was there when the mark was made is marked too");
+  // New activity: a row newer than the mark. Human reads past the mark.
+  assert.deepEqual(await shows(A, [500, 501, 502, 505, 511]), [[501, 502, 505, 511]]);
+  // Until the server answers, a mark holds every row from it on; a row newer than its answer then reads past it.
+  let answer!: (readSeq: number) => void;
+  const asked = marks.mark("A", 505, () => new Promise<{ readSeq: number }>((resolve) => { answer = (readSeq) => resolve({ readSeq }); }));
+  assert.deepEqual(await shows(A, [500, 501, 502, 505, 511, 530]), [], "530 waits for the answer");
+  answer(529); await asked;
+  sent.length = 0; clock.flush(); await setImmediate();
+  assert.deepEqual(sent, [["A", [505, 511, 530]]]);
+  // Opening the channel fresh reads past the mark; leaving it does not.
+  await marks.mark("A", 502, async () => ({ readSeq: 540 }));
+  assert.deepEqual(await shows({ channelId: "B", threadId: null }, [1]), [[1]], "leaving A sends none of its rows marked unread");
+  assert.deepEqual(await shows(A, [500, 501, 502, 505]), [[500, 501, 502, 505]]);
+});
+
+test("a thread's receipts respect Mark unread: none acknowledges a marked root, also one in flight", async (t) => {
+  const clock = scheduler();
+  const calls: Array<{ scope: ReadScope; seqs: number[]; done: ReturnType<typeof deferred> }> = [];
+  const marks = createUnreadMarks();
+  const send = (scope: ReadScope, seqs: number[]) => { const done = deferred(); calls.push({ scope, seqs, done }); return done.promise; };
+  const channel = createReceiptQueue(send, clock.defer, (error) => assert.fail(String(error)), { marks });
+  const thread = createReceiptQueue(send, clock.defer, (error) => assert.fail(String(error)), { marks });
+  t.after(() => { channel.dispose(); thread.dispose(); });
+  const settle = async () => { await setImmediate(); await setImmediate(); };
+  const last = () => { const call = calls.at(-1)!; return [call.scope.threadId, call.seqs]; };
+  const A = { channelId: "A", threadId: null }, T = { channelId: "A", threadId: "root" };
+  // The thread of root 501 shows it with its replies 502 and 503.
+  channel.update(A, [500, 501]);
+  thread.update(T, [501, 502, 503], [501]);
+  clock.flush(); await settle();
+  calls[0]!.done.resolve(); await settle();
+  assert.deepEqual(last(), ["root", [501, 502, 503]]);
+  let marked = false;
+  const mark = marks.mark("A", 501, async () => ({ readSeq: 600 })).then(() => { marked = true; });
+  await settle();
+  assert.equal(marked, false, "the mark waits for the thread's receipt in flight");
+  calls.at(-1)!.done.resolve();
+  await mark;
+  thread.update(T, [501, 502, 503, 601], [501]);
+  clock.flush(); await settle();
+  assert.deepEqual(last(), ["root", [601]], "a new reply is read; the root marked unread is not");
+  calls.at(-1)!.done.resolve(); await settle();
+  thread.update(T, [502, 503, 601], []);
+  thread.update(T, [501, 502, 503, 601], [501]);
+  thread.update({ channelId: "A", threadId: "other" }, [550, 551], [550]);
+  clock.flush(); await settle();
+  assert.deepEqual(last(), ["other", [551]], "neither its root coming back nor another thread of the channel reads a marked root");
+  calls.at(-1)!.done.resolve(); await settle();
+  // New activity in the channel reads past the mark, also for the thread's root.
+  channel.update(A, [500, 501, 602]);
+  clock.flush(); await settle();
+  assert.deepEqual(calls.slice(-2).map((call) => [call.scope.threadId, call.seqs]), [[null, [501, 602]], ["other", [550]]]);
 });
 
 test("a receipt that fails on its own asks for the read state again, also a left pane's; an aborted one does not (#479)", async () => {

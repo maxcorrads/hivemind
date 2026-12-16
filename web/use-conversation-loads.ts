@@ -59,7 +59,9 @@ export function useConversationLoads({ selectedChannelId, threadId, missingChann
   }, [pane, selectedChannelId, missingChannel, searching, reconnectTick, receipts, channelShown]);
   useEffect(() => {
     const valid = receipts && !missingChannel && selectedChannelId && threadId && threadPane?.channel.id === selectedChannelId && threadPane.threadId === threadId;
+    const rows = valid ? threadPane.messages.filter((m) => m.authorId !== "human") : [];
+    // Its root is the one row Mark unread covers.
     threadReads.current?.update(valid ? { channelId: selectedChannelId, threadId } : null,
-      valid ? threadPane.messages.filter((m) => m.authorId !== "human").map((m) => m.seq) : []);
+      rows.map((m) => m.seq), rows.filter((m) => m.id === threadId).map((m) => m.seq));
   }, [threadPane, selectedChannelId, threadId, missingChannel, reconnectTick, receipts]);
 }

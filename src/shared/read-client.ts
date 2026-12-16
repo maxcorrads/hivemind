@@ -40,6 +40,75 @@ type Timer = (run: () => void, delayMs: number) => () => void;
 /** The most seqs one receipt request carries (the server's limit). */
 const RECEIPT_BATCH = 200;
 
+/** What a receipt queue does for the marks it joined (`createUnreadMarks`). */
+type MarkMember = {
+  /** Its receipts in flight for `channelId`, the channel's own and its threads'. */
+  flying: (channelId: string) => Promise<unknown>[];
+  /** A mark was added, answered or lifted: acknowledge what is no longer held, forget what is. */
+  changed: () => void;
+};
+/** A channel's mark: from its first row through the newest message when the server applied it, and the marks still asked. */
+type Mark = { from: number; through: number; asked: number[] };
+
+/**
+ * The Human's "Mark unread", shared by a window's receipt queues (the channel pane's and the open thread's). A mark
+ * covers its channel's top-level rows from `fromSeq` through the newest message when the server applied it. While it
+ * holds, no receipt acknowledges them, wherever they show again (a jump, older history, back to live, a reconnect, a
+ * thread). It lifts when the Human reads past it: the channel pane opens fresh (after it showed another channel, a
+ * search or a DM's Terminal tab), or it shows a row newer than the mark (new activity).
+ */
+export function createUnreadMarks() {
+  const marks = new Map<string, Mark>();
+  const members = new Set<MarkMember>();
+  const changed = () => { for (const member of members) member.changed(); };
+  const lift = (channelId: string) => { if (marks.delete(channelId)) changed(); };
+  return {
+    /** A receipt queue joins; the function returned leaves. */
+    join: (member: MarkMember) => { members.add(member); return () => { members.delete(member); }; },
+    /** True while a mark of `channelId` covers its top-level row `seq`; until the server answered, every row from the mark on. */
+    holds: (channelId: string, seq: number) => {
+      const mark = marks.get(channelId);
+      return !!mark && seq >= Math.min(mark.from, ...mark.asked) && (mark.asked.length > 0 || seq <= mark.through);
+    },
+    /** The channel pane shows `seqs`: a row newer than the mark is new activity, and the Human reads past the mark. */
+    shown: (channelId: string, seqs: readonly number[]) => {
+      const mark = marks.get(channelId);
+      if (mark && !mark.asked.length && seqs.some((seq) => seq > mark.through)) lift(channelId);
+    },
+    /** The channel pane opens fresh: the Human reads past its mark. */
+    lift,
+    /**
+     * Marks `channelId`'s rows from `fromSeq` on unread with `apply`, the request (it answers with the read state). The
+     * rows are held at once, and `apply` waits for every receipt of the channel in flight (also a thread's), so the mark
+     * lands after them and wins. A mark the server refused holds nothing.
+     */
+    mark: async <T extends { readSeq: number }>(channelId: string, fromSeq: number, apply: () => Promise<T>): Promise<T> => {
+      let mark = marks.get(channelId);
+      if (!mark) marks.set(channelId, mark = { from: Infinity, through: -Infinity, asked: [] });
+      const current = mark;
+      current.asked.push(fromSeq);
+      changed();
+      const settle = (readSeq?: number) => {
+        if (marks.get(channelId) !== current) return;
+        current.asked.splice(current.asked.indexOf(fromSeq), 1);
+        if (readSeq !== undefined) { current.from = Math.min(current.from, fromSeq); current.through = Math.max(current.through, readSeq); }
+        else if (!current.asked.length && current.from === Infinity) marks.delete(channelId);
+        changed();
+      };
+      try {
+        await Promise.all([...members].flatMap((member) => member.flying(channelId)).map((flight) => flight.catch(() => undefined)));
+        const answer = await apply();
+        settle(answer.readSeq);
+        return answer;
+      } catch (error) {
+        settle();
+        throw error;
+      }
+    },
+  };
+}
+export type UnreadMarks = ReturnType<typeof createUnreadMarks>;
+
 /**
  * One request and one replaceable pending window per rendered pane. A pane's rows are acknowledged at once; after
  * that, rows that arrive live (newer than any it acknowledged) wait until `gapMs` passed since the receipt that caught
@@ -47,8 +116,8 @@ const RECEIPT_BATCH = 200;
  * instead of one per message. Older rows the pane now shows (a jump, older history) go at once.
  * Rows a pane rendered and did not acknowledge yet were seen: leaving the pane (`leave`, or an update for another
  * pane) sends them at once, and so does an update of the same pane that no longer shows them (older history, a jump,
- * back to live); a receipt in flight finishes. `markUnread` keeps the rows the Human marked unread from being
- * acknowledged after all. `reset` (a reconnect) drops both.
+ * back to live); a receipt in flight finishes. Rows `marks` holds (Mark unread) are never acknowledged while it holds.
+ * `reset` (a reconnect) drops what is owed and in flight; the pane it resumes is the same pane.
  * A receipt that fails without being aborted calls `onFailure`: its answer (the read state) never came, and no
  * `read-state` event may say what changed, so the window asks for the read state again.
  */
@@ -56,14 +125,16 @@ export function createReceiptQueue(
   send: (scope: ReadScope, seqs: number[], signal: AbortSignal) => Promise<void>,
   defer: Timer,
   onError: (error: unknown) => void,
-  { gapMs = 0, now = Date.now, onFailure }: { gapMs?: number; now?: () => number; onFailure?: () => void } = {},
+  { gapMs = 0, now = Date.now, onFailure, marks }: { gapMs?: number; now?: () => number; onFailure?: () => void; marks?: UnreadMarks } = {},
 ) {
   let scope: ReadScope | null = null;
   let key = "";
   let generation = 0;
   let pending: number[] = [];
-  /** The pane's rows that need no receipt: acknowledged, or marked unread by the Human since (`markUnread`). */
+  /** The pane's rows that need no receipt: acknowledged, and not marked unread since. */
   const seen = new Set<number>();
+  /** The pane's top-level rows, the ones Mark unread covers. */
+  let roots = new Set<number>();
   let active: AbortController | null = null;
   let sending: number[] = [];
   let cancel: (() => void) | null = null;
@@ -74,12 +145,14 @@ export function createReceiptQueue(
   let highest = -Infinity, paced = false;
   /** Receipts sent apart from the pane (a left pane's, rows it stopped showing): they finish on their own; `reset` and `dispose` abort them. */
   const leftBehind = new Set<AbortController>();
-  /** Every receipt in flight, the pane's own and those sent apart, with its pane's key, until it settles. */
-  const flights = new Map<AbortController, { key: string; done: Promise<unknown> }>();
+  /** Every receipt in flight, the pane's own and those sent apart, with its channel, until it settles. */
+  const flights = new Map<AbortController, { channelId: string; done: Promise<unknown> }>();
   const keyOf = (target: ReadScope | null) => target ? JSON.stringify([target.channelId, target.threadId]) : "";
-  const unsent = () => pending.filter((seq) => !seen.has(seq));
+  /** A row of the pane that a Mark unread holds: no receipt may acknowledge it. */
+  const held = (seq: number) => !!marks && !!scope && roots.has(seq) && marks.holds(scope.channelId, seq);
+  const unsent = () => pending.filter((seq) => !seen.has(seq) && !held(seq));
   const fly = (controller: AbortController, selected: ReadScope, done: Promise<unknown>) => {
-    flights.set(controller, { key: keyOf(selected), done });
+    flights.set(controller, { channelId: selected.channelId, done });
     done.catch(() => undefined).finally(() => flights.delete(controller));
   };
   /** A receipt that failed on its own (offline, refused), not one this queue aborted. */
@@ -90,7 +163,7 @@ export function createReceiptQueue(
     if (active && abort) active.abort();
     else if (active) leftBehind.add(active);
     active = null; sending = [];
-    seen.clear(); pending = [];
+    seen.clear(); pending = []; roots = new Set();
     caughtUp = -Infinity; highest = -Infinity; paced = false;
   };
   const reset = () => {
@@ -148,7 +221,8 @@ export function createReceiptQueue(
       done.then(() => {
         leftBehind.delete(controller);
         if (stopped || controller.signal.aborted || version !== generation) return;
-        for (const seq of batch) if (pending.includes(seq)) seen.add(seq);
+        // A row marked unread meanwhile is not acknowledged any more: the mark landed after this receipt.
+        for (const seq of batch) if (pending.includes(seq) && !held(seq)) seen.add(seq);
         active = null; sending = [];
         schedule();
       }).catch((error: unknown) => {
@@ -161,41 +235,49 @@ export function createReceiptQueue(
       });
     }, wait);
   };
+  /** The marks changed (`createUnreadMarks`): a row they hold is not acknowledged any more, one they freed is due. */
+  const remark = () => {
+    if (stopped) return;
+    if (scope?.threadId === null) marks?.shown(scope.channelId, pending);
+    for (const seq of seen) if (held(seq)) seen.delete(seq);
+    if (cancel && !unsent().length) { cancel(); cancel = null; paced = false; }
+    schedule();
+  };
+  const leaveMarks = marks?.join({
+    flying: (channelId) => [...flights].filter(([controller, flight]) => !controller.signal.aborted && flight.channelId === channelId)
+      .map(([, flight]) => flight.done),
+    changed: remark,
+  });
   return {
-    update: (next: ReadScope | null, seqs: number[]) => {
+    /**
+     * The pane `next` shows `seqs`. `top` are the rows among them that are top-level messages, the ones Mark unread
+     * covers: by default all of a channel pane's, none of a thread pane's (pass its root).
+     */
+    update: (next: ReadScope | null, seqs: number[], top: number[] = next?.threadId === null ? seqs : []) => {
       if (stopped) return;
       const nextKey = keyOf(next);
-      if (nextKey !== key) { leave(); key = nextKey; }
-      else if (next && scope) {
+      if (nextKey !== key) {
+        leave(); key = nextKey;
+        // The channel pane opens fresh: the Human reads past its mark.
+        if (next?.threadId === null) marks?.lift(next.channelId);
+      } else if (next && scope) {
         // The same pane shows other rows now (older history, a jump, back to live): the ones it no longer shows were seen.
         const shown = new Set(seqs);
         sendApart(scope, owed().filter((seq) => !shown.has(seq)));
       }
       scope = next;
       pending = next ? [...new Set(seqs)] : [];
+      roots = new Set(next ? top : []);
       const retained = new Set(pending);
       for (const seq of seen) if (!retained.has(seq)) seen.delete(seq);
-      schedule();
+      remark();
     },
     /** True while the queue acknowledges what `target` renders. */
     watches: (target: ReadScope) => !stopped && scope?.channelId === target.channelId && scope.threadId === target.threadId,
-    /**
-     * The Human marks `target`'s rows from `fromSeq` on unread. The rows from there the pane shows need no receipt any
-     * more, not even when one in flight fails. The promise settles once every receipt of `target` in flight did, so a
-     * mark sent after it lands after them and wins.
-     */
-    markUnread: (target: ReadScope, fromSeq: number): Promise<void> => {
-      const targetKey = keyOf(target);
-      if (!stopped && targetKey === key) {
-        for (const seq of pending) if (seq >= fromSeq) seen.add(seq);
-        if (cancel && !unsent().length) { cancel(); cancel = null; paced = false; }
-      }
-      const inFlight = [...flights].filter(([controller, flight]) => !controller.signal.aborted && flight.key === targetKey);
-      return Promise.all(inFlight.map(([, flight]) => flight.done.catch(() => undefined))).then(() => undefined);
-    },
     leave: () => { leave(); key = ""; scope = null; },
-    reset: () => { reset(); key = ""; scope = null; },
-    dispose: () => { stopped = true; reset(); scope = null; },
+    /** A reconnect: drops what is owed and in flight. The next update of the same pane resumes it; it does not open it fresh. */
+    reset: () => { reset(); scope = null; },
+    dispose: () => { stopped = true; leaveMarks?.(); reset(); scope = null; },
   };
 }
 
