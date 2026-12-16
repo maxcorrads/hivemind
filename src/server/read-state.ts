@@ -63,7 +63,8 @@ export class ReadState {
    * Why `m` (in channel `c`) is For you, as a SQL expression that is NULL when it is
    * not. The unread badge, the Unread tab, "mark all read" and the Activity feed all
    * use this one definition, so they cannot disagree. The reader's own messages are
-   * never For you.
+   * never For you. A system notice (a pull request report, by Human) is nobody's
+   * part in a thread.
    */
   private reason(actorId: string) {
     return {
@@ -74,8 +75,8 @@ export class ReadState {
         WHEN c.type = 'dm' AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = ?) THEN 'direct'
         WHEN EXISTS (SELECT 1 FROM json_each(m.mentions) WHERE value = ?)
           OR EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ?) THEN 'mention'
-        WHEN m.thread_id IS NOT NULL AND (EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ?)
-          OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ? AND p.seq < m.seq)) THEN 'thread'
+        WHEN m.thread_id IS NOT NULL AND (EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ? AND p.kind != 'system')
+          OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ? AND p.seq < m.seq AND p.kind != 'system')) THEN 'thread'
       END`,
       params: Array<SQLInputValue>(7).fill(actorId),
     };

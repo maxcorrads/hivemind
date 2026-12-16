@@ -7,10 +7,13 @@ import {
 
 const SINCE = 1_800_000_000_000;
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
+/** A fingerprint of check attempts, as Server.app sends it (SHA-256, hex); `n` stands for one set of attempts. */
+const attempts = (n = 1) => n.toString(16).padStart(64, "0");
 const snapshot = (patch: Partial<PullRequestSnapshot> = {}): PullRequestSnapshot => ({
   state: "OPEN", mergeable: "MERGEABLE", head: HEAD, url: "https://github.com/Alpha/atlas/pull/12",
-  checks: { total: 3, pending: 3, failed: 0, failedNames: [] }, reviews: [], ...patch });
-const done = (failedNames: string[] = [], total = 3) => ({ total, pending: 0, failed: failedNames.length, failedNames });
+  checks: { total: 3, pending: 3, failed: 0, failedNames: [], fingerprint: attempts(0) }, reviews: [], ...patch });
+const done = (failedNames: string[] = [], total = 3, fingerprint = attempts()) =>
+  ({ total, pending: 0, failed: failedNames.length, failedNames, fingerprint });
 const kinds = (result: ReturnType<typeof pullRequestChanges>) => result.events.map(event => event.kind);
 
 /** Feeds reads one after another, as a watch sees them, and returns the kinds each one reported. */
@@ -28,15 +31,26 @@ test("checks are reported once they all finished, once per head and outcome, and
     snapshot(),                                                    // still running
     snapshot({ checks: done(["lint"]) }),                           // finished: failed
     snapshot({ checks: done(["lint"]) }),                           // the same: nothing new
-    snapshot({ checks: { total: 3, pending: 1, failed: 0, failedNames: [] } }), // a re-run
+    snapshot({ checks: { total: 3, pending: 1, failed: 0, failedNames: [], fingerprint: attempts(2) } }), // a re-run
     snapshot({ checks: done(["lint"]) }),                           // the same failure again: reported, someone waits for it
     snapshot({ head: "fedcba9876543210fedcba9876543210fedcba98", checks: done() }), // a new commit, missed while running
     snapshot({ head: "fedcba9876543210fedcba9876543210fedcba98", checks: done() }),
   ), [[], ["checks_failed"], [], [], ["checks_failed"], ["checks_passed"], []]);
   // No checks at all report nothing; checks already finished at the first read are reported, since an agent waits for them.
   assert.deepEqual(watch(snapshot({ checks: done([], 0) }), snapshot({ checks: done(["test"]) })), [[], ["checks_failed"]]);
-  const first = pullRequestChanges(null, snapshot({ checks: { total: 30, pending: 0, failed: 25, failedNames: ["b", "a"] } }), SINCE);
+  const first = pullRequestChanges(null, snapshot({ checks: { ...done(["b", "a"], 30), failed: 25 } }), SINCE);
   assert.deepEqual(first.events, [{ kind: "checks_failed", head: "0123456", checks: { total: 30, failed: 25, failedNames: ["b", "a"] } }]);
+});
+
+test("checks that finished between two reads are news when their attempts changed: a check created later, a quick re-run", () => {
+  assert.deepEqual(watch(
+    snapshot({ checks: done([], 1, attempts(1)) }),               // the one fast check passed
+    snapshot({ checks: done([], 10, attempts(2)) }),              // nine more were created and passed before the next read
+    snapshot({ checks: done([], 10, attempts(2)) }),              // the same attempts: nothing new
+    snapshot({ checks: done([], 10, attempts(3)) }),              // re-run and passed again between two reads
+    snapshot({ checks: done(["lint"], 10, attempts(4)) }),        // re-run and failed between two reads
+    snapshot({ checks: done(["lint"], 10, attempts(5)) }),        // and failed again
+  ), [["checks_passed"], ["checks_passed"], [], ["checks_passed"], ["checks_failed"], ["checks_failed"]]);
 });
 
 test("a conflict is reported when it appears; GitHub's UNKNOWN while it computes changes nothing", () => {
@@ -64,12 +78,18 @@ test("a review is reported once; at the first read only those submitted after th
   assert.equal(pullRequestChanges(later.observed, snapshot({ reviews: many }), SINCE).observed.reviews.length, PULL_REQUEST_LIMITS.seenReviews);
 });
 
-test("a merge or a close is all a read reports, and ends the watch", () => {
-  const merged = pullRequestChanges(null, snapshot({ state: "MERGED", mergeable: "UNKNOWN", checks: done(["lint"]),
+test("a merge or a close comes last, after what else the same read shows, and ends the watch", () => {
+  const merged = pullRequestChanges(null, snapshot({ state: "MERGED", mergeable: "UNKNOWN", checks: done(),
     reviews: [{ id: "r1", author: "octocat", state: "APPROVED", submittedAt: SINCE + 1 }] }), SINCE);
-  assert.deepEqual([kinds(merged), merged.ends], [["merged"], "merged"]);
-  const closed = pullRequestChanges(merged.observed, snapshot({ state: "CLOSED" }), SINCE);
-  assert.deepEqual([kinds(closed), closed.ends], [["closed"], "closed"]);
+  assert.deepEqual([kinds(merged), merged.ends], [["checks_passed", "review", "merged"], "merged"], "auto-merge after green CI");
+  // Checks that finished, a change request and a close, all in one read: each is told, the close last; a conflict on a
+  // closed pull request is no news.
+  const running = pullRequestChanges(null, snapshot(), SINCE).observed;
+  const closed = pullRequestChanges(running, snapshot({ state: "CLOSED", mergeable: "CONFLICTING", checks: done(["lint"]),
+    reviews: [{ id: "r2", author: "hubot", state: "CHANGES_REQUESTED", submittedAt: SINCE + 2 }] }), SINCE);
+  assert.deepEqual([kinds(closed), closed.ends], [["checks_failed", "review", "closed"], "closed"]);
+  assert.deepEqual(kinds(pullRequestChanges(closed.observed, snapshot({ state: "CLOSED", checks: done(["lint"]) }), SINCE)), ["closed"],
+    "a later read of the same close tells only the close");
   assert.equal(pullRequestChanges(null, snapshot(), SINCE).ends, null);
   // A read without the page keeps the one an earlier read gave.
   assert.equal(pullRequestChanges(pullRequestChanges(null, snapshot(), SINCE).observed, snapshot({ url: null }), SINCE).observed.url,
@@ -93,6 +113,9 @@ test("each event reads as one line, and failures, conflicts, change requests and
     [{ kind: "closed", watching: false }, "Pull request Alpha/atlas#12 was closed without merging. Hivemind no longer watches it.", "progress"],
     [{ kind: "unreadable", error: "gh is not logged in: run gh auth login" },
       "Hivemind cannot read pull request Alpha/atlas#12: gh is not logged in: run gh auth login. It keeps trying every 2 minutes.", "action_required"],
+    [{ kind: "refused", watching: false },
+      "Hivemind does not read pull request Alpha/atlas#12: Alpha/atlas is not a git remote of this project's worktree. Hivemind no longer watches it.",
+      "action_required"],
   ];
   for (const [patch, body, type] of cases) {
     assert.equal(pullRequestBody(event(patch)), body);
@@ -110,9 +133,13 @@ test("the agent's input and Server.app's report are checked in full", () => {
 
   assert.equal(pullRequestReportSchema.safeParse({ snapshot: snapshot() }).success, true);
   assert.equal(pullRequestReportSchema.safeParse({ error: "gh is not logged in: run gh auth login" }).success, true);
-  for (const report of [{}, { snapshot: snapshot(), error: "x" }, { error: "" }, { error: "x".repeat(201) },
-    { snapshot: snapshot({ checks: { total: 1, pending: 1, failed: 1, failedNames: [] } }) },
-    { snapshot: snapshot({ checks: { total: 2, pending: 0, failed: 1, failedNames: ["a", "b"] } }) },
+  assert.equal(pullRequestReportSchema.safeParse({ refused: "repository" }).success, true);
+  for (const report of [{}, { snapshot: snapshot(), error: "x" }, { error: "" }, { error: "x".repeat(201) }, { refused: true },
+    { refused: "repository", error: "x" },
+    { snapshot: snapshot({ checks: { total: 1, pending: 1, failed: 1, failedNames: [], fingerprint: attempts() } }) },
+    { snapshot: snapshot({ checks: { total: 2, pending: 0, failed: 1, failedNames: ["a", "b"], fingerprint: attempts() } }) },
+    { snapshot: snapshot({ checks: { total: 1, pending: 0, failed: 0, failedNames: [], fingerprint: "ABC" } }) },
+    { snapshot: snapshot({ checks: { total: 1, pending: 0, failed: 0, failedNames: [] } as never }) },
     { snapshot: snapshot({ url: "javascript:alert(1)" }) }, { snapshot: snapshot({ head: "HEAD" }) },
     { snapshot: { ...snapshot(), body: "review text" } }])
     assert.equal(pullRequestReportSchema.safeParse(report).success, false, JSON.stringify(report).slice(0, 80));

@@ -143,9 +143,10 @@ the agent rereads its orders when they show another revision.
 ### Pull request watches (#466)
 
 `watch_pr` is new, for brains and workers: `{taskId, repo, number}` asks Hivemind to watch a pull request of a task
-the agent works on or assigned. Hivemind Server.app reads it with Human's own `gh` every 2 minutes, and the task's
-worker and brain get a system notice in the task thread, with the typed event in `pullRequest`, when its checks
-finish, on a conflict, a review, a merge or a close ([Pull request watches](pull-requests.md)). The standing orders
+the agent works on or assigned, in a repository that is a git remote of the project's worktree. Hivemind Server.app
+reads it with Human's own `gh` every 2 minutes, and the task's worker and brain get a system notice in the task
+thread, with the typed event in `pullRequest`, when its checks finish, on a conflict, a review, a merge or a close
+([Pull request watches](pull-requests.md)). The standing orders
 tell agents to use it and keep waiting for mail instead of blocking a turn on `gh pr checks --watch`. Restart agents'
 MCP clients after upgrading so that they list the tool, and ask running agents for `whoami` with `orders=true`.
 
@@ -289,14 +290,17 @@ orders and docs name tools by their `name`.
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
-| `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
-| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react`, `watch_pr` | no | no | yes | no |
+| `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach`, `watch_pr` | no | no | no | no |
+| `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
 
-No tool reaches outside the hive. `watch_pr` only records a watch: Hivemind Server.app's later reads of the pull
-request, with Human's own `gh`, change nothing, and the call itself reaches nothing (a client that asks before a call
-that reaches outside would ask the person at the terminal, who is not Human). Why the five destructive ones: `join` with `resume` cuts off the earlier session of
+No tool reaches a system of the agent's choosing outside the hive. `watch_pr` records a watch; Hivemind Server.app's
+later reads of the pull request, with Human's own `gh`, change nothing on GitHub and only ever read a repository that
+is a git remote of the project's worktree, which Human set, never one the agent names freely
+([Which repositories](pull-requests.md#which-repositories)). Its domain is closed in that sense, as a memory tool's is.
+It is not repeatable: the same call after a close, a refusal, or the end of a task that was then revised starts the
+watch again, under a new id. Why the five destructive ones: `join` with `resume` cuts off the earlier session of
 that name; `clear_context` tells a worker to discard its task memory; `relaunch_worker` closes a worker's terminal to
 start it again with a wider permission profile ([Worker templates](worker-templates.md#permissions));
 `release_worker` archives a worker and closes its terminal; an accepted review sent with `task_event` archives a
@@ -335,7 +339,7 @@ launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, sin
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
 schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 578 with no role or for a brain, 1 680 for a
+which are for the client; the same test reports their bytes apart (2 579 with no role or for a brain, 1 681 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots

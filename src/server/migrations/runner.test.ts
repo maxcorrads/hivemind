@@ -621,7 +621,7 @@ test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected 
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
 });
 
-test("pull_request_watches adds two empty tables: a watch belongs to its task, once per pull request, and an event to its message", t => {
+test("pull_request_watches adds two empty tables and a trigger: a watch belongs to its task, once per pull request, ends with it, and an event belongs to its message", t => {
   const file = temp(t);
   const version = MIGRATIONS.find(m => m.name === "pull_request_watches")!.version;
   assert.equal(version, 58);
@@ -647,6 +647,18 @@ test("pull_request_watches adds two empty tables: a watch belongs to its task, o
     watch.run("d", "t2", "Alpha/atlas", 12);
     assert.deepEqual({ ...db.prepare("SELECT failures, observed, ended_at FROM pull_request_watches WHERE id = 'a'").get() },
       { failures: 0, observed: null, ended_at: null });
+    // A task that ends ends its running watches in the same update, whatever the path; any other change leaves them.
+    const watches = db.prepare("SELECT id, ended_at, end_reason FROM pull_request_watches ORDER BY id");
+    const ended = () => watches.all().map(row => [row.id, row.ended_at, row.end_reason]);
+    db.exec(`UPDATE task_records SET snapshot = '{"state":"accepted"}' WHERE id = 't1'`);
+    assert.deepEqual(ended(), [["a", null, null], ["d", null, null]]);
+    db.exec(`UPDATE task_records SET snapshot = '{"state":"cancelled"}' WHERE id = 't1'`);
+    const at = ended();
+    assert.equal(at[0]![2], "task_ended");
+    assert.ok(Math.abs(Number(at[0]![1]) - Date.now()) < 60_000, "ended now, in Unix ms");
+    assert.deepEqual(at[1], ["d", null, null], "only that task's");
+    db.exec(`UPDATE task_records SET snapshot = '{"state":"rejected"}' WHERE id = 't1'`);
+    assert.deepEqual(ended(), at, "a watch that ended keeps its end");
     db.exec("INSERT INTO pull_request_events(message_id, event) VALUES('m1', '{}')");
     assert.throws(() => db.exec("INSERT INTO pull_request_events(message_id, event) VALUES('missing', '{}')"), /FOREIGN KEY constraint failed/);
     // What Server.app reads now comes from the partial index of the watches still running.

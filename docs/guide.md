@@ -98,8 +98,8 @@ limited only by its CLI's own permissions. See [Authorization rules](authorizati
 
 An agent that opened a pull request does not wait for CI in its own turn: it calls `watch_pr` and keeps reading its
 mail. Hivemind Server.app reads the pull request with your own `gh` every 2 minutes (log in once with `gh auth login`;
-Hivemind stores no token) and posts in the task's thread, to its worker and brain, when the checks finish, on a merge
-conflict, a review, a merge or a close. Each report is a line in the thread with a link to the pull request. Watching
+Hivemind stores no token), only in a repository that is a git remote of the project's worktree, and posts in the
+task's thread, to its worker and brain, when the checks finish, on a merge conflict, a review, a merge or a close. Each report is a line in the thread with a link to the pull request. Watching
 stops on a merge, a close or when the task ends. See [Pull request watches](pull-requests.md).
 
 ## Archived channels

@@ -25,10 +25,12 @@ type WatchRow = {
 };
 type TaskRow = { channel_id: string; worker_id: string; assigner_id: string; state: string };
 
-/** A task is over for its watches once it is accepted-complete, rejected or cancelled. */
+/**
+ * A task is over for its watches once it is accepted-complete, rejected or cancelled. The trigger of migration 58
+ * ends them in the same transaction, on every path that ends a task.
+ */
 const ENDED_STATES: readonly string[] = ["accepted_complete", "rejected", "cancelled"];
-const ENDED = `(${ENDED_STATES.map(state => `'${state}'`).join(", ")})`;
-/** Server.app reads every two minutes: without a read for longer than this, nobody reads. */
+/** Server.app lists and reads every two minutes: without a list or a read for longer than this, nobody reads. */
 const POLLER_GONE_MS = 2 * PULL_REQUEST_POLL_MS + 60_000;
 
 /** The typed event of each of `ids` that reported a pull request change; one statement whatever the number of ids. */
@@ -47,7 +49,7 @@ export function pullRequestViews(db: DatabaseSync, ids: readonly string[]): Map<
  * thread, by Human as a system notice, to the task's worker and brain.
  */
 export class PullRequestService {
-  /** When Server.app last listed the watches (memory only): `watch_pr` warns when nobody reads them. */
+  /** When Server.app last listed the watches or reported a read (memory only): `watch_pr` warns when nobody reads them. */
   private polledAt: number | null = null;
 
   constructor(private readonly deps: PullRequestServiceDeps) {}
@@ -65,9 +67,19 @@ export class PullRequestService {
       json_extract(snapshot, '$.state') AS state FROM task_records WHERE id = ?`).get(taskId) as TaskRow | undefined;
   }
 
+  /** The worktree of the project a task's channel belongs to: the only place its watched repositories may come from. */
+  private worktree(channelId: string): string | null {
+    const row = this.db.prepare("SELECT p.worktree FROM channels c JOIN projects p ON p.id = c.project_id WHERE c.id = ?")
+      .get(channelId) as { worktree: string | null } | undefined;
+    return row?.worktree?.startsWith("/") ? row.worktree : null;
+  }
+
   /**
    * Watches a pull request for a task. Only its worker or the brain that assigned it may, while the task has not
-   * ended. Asking again for the same pull request returns the watch it already has; one that ended starts again.
+   * ended, and only in a project with a worktree: Server.app reads only the repositories that are git remotes of it.
+   * Asking again for the same pull request returns the watch it already has, a merged one too; one that ended
+   * otherwise (closed, refused, its task ended and revised) starts again under a new id, so a read under way for the
+   * old one cannot touch it.
    */
   watch(actor: Agent, taskId: string, raw: unknown): WatchPrResult {
     if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only brains and workers watch pull requests");
@@ -78,21 +90,23 @@ export class PullRequestService {
         throw new HiveError(403, "Only the task's worker or the brain that assigned it watches pull requests for it");
       if (ENDED_STATES.includes(task.state))
         throw new HiveError(409, `This task was ${task.state.replace("_", "-")}: there is nothing to watch for it`);
+      if (!this.worktree(task.channelId))
+        throw new HiveError(409, "This project has no worktree: Hivemind reads only the pull requests of its git remotes. Ask Human to set the project's worktree.");
       const at = now();
       const existing = this.db.prepare("SELECT * FROM pull_request_watches WHERE task_id = ? AND repo = ? AND number = ?")
         .get(taskId, input.repo, input.number) as WatchRow | undefined;
-      if (existing?.ended_at === null) return this.result(existing, true);
+      if (existing && (existing.ended_at === null || existing.end_reason === "merged")) return this.result(existing, true);
       const active = (where: string, ...args: string[]) =>
         Number((this.db.prepare(`SELECT COUNT(*) AS n FROM pull_request_watches WHERE ended_at IS NULL${where}`).get(...args) as { n: number }).n);
       if (active(" AND task_id = ?", taskId) >= PULL_REQUEST_LIMITS.activePerTask)
         throw new HiveError(409, `This task already watches ${PULL_REQUEST_LIMITS.activePerTask} pull requests`);
       if (active("") >= PULL_REQUEST_LIMITS.active)
         throw new HiveError(409, `Hivemind already watches ${PULL_REQUEST_LIMITS.active} pull requests; try again once some are merged or closed`);
-      const id = existing?.id ?? randomUUID();
+      const id = randomUUID();
       if (existing) {
-        // A watch that ended (the pull request was reopened, say) starts again from nothing.
-        this.db.prepare(`UPDATE pull_request_watches SET watcher_id = ?, since = ?, observed = NULL, checked_at = NULL, error = NULL,
-          failures = 0, ended_at = NULL, end_reason = NULL WHERE id = ?`).run(actor.id, at, id);
+        // A watch that ended (the pull request was reopened, say) starts again from nothing, as a new watch.
+        this.db.prepare(`UPDATE pull_request_watches SET id = ?, watcher_id = ?, since = ?, observed = NULL, checked_at = NULL,
+          error = NULL, failures = 0, ended_at = NULL, end_reason = NULL WHERE id = ?`).run(id, actor.id, at, existing.id);
       } else {
         this.db.prepare("INSERT INTO pull_request_watches(id, task_id, repo, number, watcher_id, since) VALUES (?, ?, ?, ?, ?, ?)")
           .run(id, taskId, input.repo, input.number, actor.id, at);
@@ -102,6 +116,9 @@ export class PullRequestService {
   }
 
   private result(row: WatchRow, duplicate: boolean): WatchPrResult {
+    if (row.end_reason === "merged") {
+      return { ok: true, watch: this.view(row), duplicate: true, next: "It was merged: there is nothing more to watch." };
+    }
     const silent = this.polledAt === null || now() - this.polledAt > POLLER_GONE_MS;
     return { ok: true, watch: this.view(row), ...(duplicate ? { duplicate: true as const } : {}),
       next: "Hivemind Server.app reads it every 2 minutes and reports to this task's thread when its checks finish, on a conflict, a review, a merge or a close. Keep waiting for mail.",
@@ -109,30 +126,30 @@ export class PullRequestService {
   }
 
   /**
-   * The watches Hivemind Server.app reads now, the least recently read first. The watches of a task that ended end
-   * here, with nothing posted.
+   * The watches Hivemind Server.app reads now, the least recently read first, each with the worktree of its task's
+   * project (null when it has none): Server.app reads a pull request only when its repository is a git remote of it.
    */
-  active(): { watches: Array<{ id: string; repo: string; number: number }> } {
+  active(): { watches: Array<{ id: string; repo: string; number: number; folder: string | null }> } {
     this.polledAt = now();
-    return this.deps.storage.transaction(() => {
-      // Only the running watches are walked (their partial index), each with its own task: never every task.
-      this.db.prepare(`UPDATE pull_request_watches SET ended_at = ?, end_reason = 'task_ended' WHERE ended_at IS NULL
-        AND EXISTS (SELECT 1 FROM task_records t WHERE t.id = pull_request_watches.task_id
-          AND json_extract(t.snapshot, '$.state') IN ${ENDED})`).run(now());
-      const rows = this.db.prepare(`SELECT id, repo, number FROM pull_request_watches WHERE ended_at IS NULL
-        ORDER BY checked_at IS NOT NULL, checked_at, since LIMIT ?`).all(PULL_REQUEST_LIMITS.active) as Array<Pick<WatchRow, "id" | "repo" | "number">>;
-      return { watches: rows.map(row => ({ id: row.id, repo: row.repo, number: Number(row.number) })) };
-    });
+    // Only the running watches are walked (their partial index), each with its own task: never every task.
+    const rows = this.db.prepare(`SELECT w.id, w.repo, w.number, p.worktree FROM pull_request_watches w
+      JOIN task_records t ON t.id = w.task_id JOIN channels c ON c.id = t.channel_id LEFT JOIN projects p ON p.id = c.project_id
+      WHERE w.ended_at IS NULL ORDER BY w.checked_at IS NOT NULL, w.checked_at, w.since LIMIT ?`).all(PULL_REQUEST_LIMITS.active) as
+      Array<Pick<WatchRow, "id" | "repo" | "number"> & { worktree: string | null }>;
+    return { watches: rows.map(row => ({ id: row.id, repo: row.repo, number: Number(row.number),
+      folder: row.worktree?.startsWith("/") ? row.worktree : null })) };
   }
 
   /**
    * One read of a watched pull request, from Hivemind Server.app. What changed since the last read is posted in the
    * task thread, one message per change, and a merge or a close ends the watch. A failed read is posted once it has
-   * failed `failuresBeforeNotice` times in a row, then not again until a read succeeds. A report for a watch that
-   * ended, or whose task ended, posts nothing.
+   * failed `failuresBeforeNotice` times in a row, then not again until a read succeeds. A refused read (the repository
+   * is not a git remote of the project's worktree) is posted and ends the watch. A report for a watch that ended, or
+   * whose task ended, posts nothing.
    */
   report(id: string, raw: unknown): { ok: true; watching: boolean; posted: number } {
     const report = validated(pullRequestReportSchema, raw);
+    this.polledAt = now();
     return this.deps.storage.transaction(() => {
       const row = this.db.prepare("SELECT * FROM pull_request_watches WHERE id = ?").get(id) as WatchRow | undefined;
       if (!row) throw new HiveError(404, "Pull request watch not found");
@@ -144,6 +161,11 @@ export class PullRequestService {
       }
       const base = { watchId: row.id, repo: row.repo, number: Number(row.number) };
       const previous = row.observed === null ? null : JSON.parse(row.observed) as PullRequestObservation;
+      if ("refused" in report) {
+        this.db.prepare("UPDATE pull_request_watches SET checked_at = ?, ended_at = ?, end_reason = 'refused' WHERE id = ?").run(at, at, id);
+        this.post(task, row.task_id, [{ ...base, url: previous?.url ?? null, kind: "refused", watching: false }]);
+        return { ok: true as const, watching: false, posted: 1 };
+      }
       if ("error" in report) {
         const failures = Number(row.failures) + 1;
         this.db.prepare("UPDATE pull_request_watches SET checked_at = ?, error = ?, failures = ? WHERE id = ?").run(at, report.error, failures, id);

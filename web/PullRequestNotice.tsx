@@ -1,4 +1,4 @@
-import { CircleCheck, CircleExclamationPoint, CircleX, GitMerge, GitPullRequestArrow, GitPullRequestClosed, MessageSquareText, type LucideIcon } from "lucide-react";
+import { Ban, CircleCheck, CircleExclamationPoint, CircleX, GitMerge, GitPullRequestArrow, GitPullRequestClosed, MessageSquareText, type LucideIcon } from "lucide-react";
 import type { PullRequestEvent } from "../src/shared/pull-requests.ts";
 
 type Tone = "ok" | "bad" | "warn" | "muted";
@@ -14,6 +14,7 @@ function look(event: PullRequestEvent): { icon: LucideIcon; tone: Tone } {
     case "merged": return { icon: GitMerge, tone: "ok" };
     case "closed": return { icon: GitPullRequestClosed, tone: "muted" };
     case "unreadable": return { icon: CircleExclamationPoint, tone: "warn" };
+    case "refused": return { icon: Ban, tone: "warn" };
   }
 }
 

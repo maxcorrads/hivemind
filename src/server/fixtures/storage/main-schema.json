@@ -523,6 +523,12 @@
  },
  {
   "type": "trigger",
+  "name": "pull_request_watches_task_ended",
+  "tbl": "task_records",
+  "sql": "CREATE TRIGGER pull_request_watches_task_ended AFTER UPDATE OF snapshot ON task_records WHEN json_extract(NEW.snapshot, '$.state') IN ('accepted_complete', 'rejected', 'cancelled') BEGIN UPDATE pull_request_watches SET ended_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), end_reason = 'task_ended' WHERE task_id = NEW.id AND ended_at IS NULL; END"
+ },
+ {
+  "type": "trigger",
   "name": "timeline_message_default",
   "tbl": "messages",
   "sql": "CREATE TRIGGER timeline_message_default AFTER INSERT ON messages BEGIN INSERT OR IGNORE INTO message_provenance(message_id, trace_id, parent_message_id, cause_message_id, source, created_at) VALUES (NEW.id, COALESCE(NEW.thread_id, NEW.id), NEW.thread_id, NULL, 'hive', NEW.created_at); END"

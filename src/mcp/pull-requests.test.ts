@@ -21,6 +21,8 @@ test("real MCP: a worker watches its task's pull request, and the reports reach 
   const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 });
   const server = startServer({ port: 0, hive }); const base = `http://127.0.0.1:${await server.ready}`;
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
+  // The project's worktree, whose git remotes are the repositories Server.app reads.
+  hive.projects.updateProject(hive.identity.getAgent("human"), brain.agent.project!, { worktree: dir });
   const task = hive.tasks.assign(brain.agent, { requestId: randomUUID(), worker: worker.agent.name, contract: { objective: "Ship the importer",
     scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
   markInboxRead(hive);
@@ -53,7 +55,7 @@ test("real MCP: a worker watches its task's pull request, and the reports reach 
 
     // What Hivemind Server.app reads (its signed channel is tested in src/server/pull-requests.test.ts) wakes the worker.
     hive.pullRequests.report(result.watch.id, { snapshot: { state: "OPEN", mergeable: "MERGEABLE", head: "0123456789abcdef",
-      url: "https://github.com/Alpha/atlas/pull/12", checks: { total: 2, pending: 0, failed: 1, failedNames: ["lint"] }, reviews: [] } });
+      url: "https://github.com/Alpha/atlas/pull/12", checks: { total: 2, pending: 0, failed: 1, failedNames: ["lint"], fingerprint: "a".repeat(64) }, reviews: [] } });
     const woke = await raw("wait");
     assert.equal(woke.isError, false, woke.text);
     const mail = (JSON.parse(woke.text) as { mail: WaitMailItem[] }).mail;

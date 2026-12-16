@@ -41,9 +41,11 @@ const label = z.string().min(1).max(PULL_REQUEST_LIMITS.name);
 
 /**
  * What Hivemind Server.app read of one pull request with `gh pr view --json` (macos/Sources/HivemindKit/
- * PullRequestWatch.swift). `checks` counts the head commit's checks and statuses: `pending` the ones not finished,
- * `failed` the ones that failed, were cancelled or timed out, with up to 20 of their names. `reviews` are the newest
- * submitted reviews, without their text; `submittedAt` is Unix ms.
+ * PullRequestWatch.swift). `checks` counts the head commit's checks and statuses, the newest attempt of each:
+ * `pending` the ones not finished (or with an outcome that is not known to pass or fail), `failed` the ones that
+ * failed, were cancelled or timed out, with up to 20 of their names. `fingerprint` (SHA-256, hex) tells one set of
+ * attempts from another: a new check or a re-run changes it, a read of the same attempts does not. `reviews` are the
+ * newest submitted reviews, without their text; `submittedAt` is Unix ms.
  */
 export const pullRequestSnapshotSchema = z.object({
   state: z.enum(PULL_REQUEST_STATES),
@@ -55,6 +57,7 @@ export const pullRequestSnapshotSchema = z.object({
     pending: z.number().int().min(0).max(100_000),
     failed: z.number().int().min(0).max(100_000),
     failedNames: z.array(label).max(PULL_REQUEST_LIMITS.failedNames),
+    fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
   }).strict().refine(checks => checks.pending + checks.failed <= checks.total && checks.failedNames.length <= checks.failed),
   reviews: z.array(z.object({
     id: label, author: label, state: z.enum(REVIEW_STATES), submittedAt: z.number().int().min(0),
@@ -62,15 +65,19 @@ export const pullRequestSnapshotSchema = z.object({
 }).strict();
 export type PullRequestSnapshot = z.infer<typeof pullRequestSnapshotSchema>;
 
-/** `POST /api/launcher/pull-requests/:id`: what Server.app read, or why it could not (one of its fixed messages). */
+/**
+ * `POST /api/launcher/pull-requests/:id`: what Server.app read, why it could not (one of its fixed messages), or that
+ * it refused to: the repository is not a git remote of the project's worktree.
+ */
 export const pullRequestReportSchema = z.union([
   z.object({ snapshot: pullRequestSnapshotSchema }).strict(),
   z.object({ error: z.string().min(1).max(PULL_REQUEST_LIMITS.error) }).strict(),
+  z.object({ refused: z.literal("repository") }).strict(),
 ]);
 export type PullRequestReport = z.infer<typeof pullRequestReportSchema>;
 
 /** What a message in the task thread says happened, by kind. */
-export const PULL_REQUEST_EVENT_KINDS = ["checks_passed", "checks_failed", "conflict", "review", "merged", "closed", "unreadable"] as const;
+export const PULL_REQUEST_EVENT_KINDS = ["checks_passed", "checks_failed", "conflict", "review", "merged", "closed", "unreadable", "refused"] as const;
 export type PullRequestEventKind = (typeof PULL_REQUEST_EVENT_KINDS)[number];
 
 /** The typed part of a pull request message (`Message.pullRequest`): what happened, on which pull request. */
@@ -87,13 +94,13 @@ export type PullRequestEvent = {
   reviews?: Array<{ author: string; state: Exclude<ReviewState, "DISMISSED"> }>;
   /** unreadable: why Server.app could not read it. */
   error?: string;
-  /** False on the message after which Hivemind no longer watches it: merged or closed. */
+  /** False on the message after which Hivemind no longer watches it: merged, closed or refused. */
   watching: boolean;
 };
 
 /** What a watch remembers between two reads, to report each change once. */
 export type PullRequestObservation = {
-  /** The completed checks last reported (head and outcome), null while they run or before any completed. */
+  /** The completed checks last reported (head, attempts and outcome), null while they run or before any completed. */
   checks: string | null;
   /** The last mergeable state GitHub knew; UNKNOWN (still computing) keeps the previous one. */
   mergeable: "MERGEABLE" | "CONFLICTING" | null;
@@ -107,10 +114,12 @@ type Change = Omit<PullRequestEvent, "watchId" | "repo" | "number" | "url" | "wa
 
 /**
  * What changed between the last observation of a watch (null before its first read) and a new read: the events to
- * post, in order, what to remember, and whether the watch ends. A merge or a close is all that is reported of a read
- * that shows one. Checks are reported once they all finished, once per head commit and outcome; a run seen again in
- * progress is reported again when it finishes, whatever its outcome. A conflict is reported when it appears. A
- * review is reported once; at the first read only the reviews submitted after the watch started (`since`, Unix ms).
+ * post, in order, what to remember, and whether the watch ends. Checks are reported once they all finished, once per
+ * head commit, set of attempts and outcome: a new check or a re-run that finished is news, even when it finished
+ * between two reads; a run seen in progress is reported again when it finishes, whatever its outcome. A conflict is
+ * reported when it appears on an open pull request. A review is reported once; at the first read only the reviews
+ * submitted after the watch started (`since`, Unix ms). A merge or a close comes last, after what else the same read
+ * shows, and ends the watch.
  */
 export function pullRequestChanges(previous: PullRequestObservation | null, snapshot: PullRequestSnapshot, since: number):
   { events: Change[]; observed: PullRequestObservation; ends: "merged" | "closed" | null } {
@@ -119,18 +128,16 @@ export function pullRequestChanges(previous: PullRequestObservation | null, snap
   const reviews = [...new Set([...ids, ...(previous?.reviews ?? [])])].slice(0, PULL_REQUEST_LIMITS.seenReviews);
   const mergeable = snapshot.mergeable === "UNKNOWN" ? previous?.mergeable ?? null : snapshot.mergeable;
   const url = snapshot.url ?? previous?.url ?? null;
-  if (snapshot.state !== "OPEN") {
-    const kind = snapshot.state === "MERGED" ? "merged" : "closed";
-    return { events: [{ kind }], observed: { checks: previous?.checks ?? null, mergeable, reviews, url }, ends: kind };
-  }
+  const open = snapshot.state === "OPEN";
   const events: Change[] = [];
-  if (snapshot.mergeable === "CONFLICTING" && previous?.mergeable !== "CONFLICTING") events.push({ kind: "conflict" });
+  if (open && snapshot.mergeable === "CONFLICTING" && previous?.mergeable !== "CONFLICTING") events.push({ kind: "conflict" });
 
   const { checks } = snapshot;
   let reported = checks.pending > 0 ? null : previous?.checks ?? null;
   if (checks.total > 0 && checks.pending === 0) {
     const names = [...checks.failedNames].sort();
-    const key = `${snapshot.head ?? ""}:${checks.failed ? `failed:${checks.failed}:${names.join("\n")}` : "passed"}`;
+    const outcome = checks.failed ? `failed:${checks.failed}:${names.join("\n")}` : "passed";
+    const key = `${snapshot.head ?? ""}:${checks.fingerprint}:${outcome}`;
     if (key !== previous?.checks) {
       events.push({ kind: checks.failed ? "checks_failed" : "checks_passed",
         ...(snapshot.head ? { head: snapshot.head.slice(0, 7) } : {}),
@@ -144,7 +151,9 @@ export function pullRequestChanges(previous: PullRequestObservation | null, snap
     .sort((a, b) => a.submittedAt - b.submittedAt)
     .map(review => ({ author: review.author, state: review.state as Exclude<ReviewState, "DISMISSED"> }));
   if (fresh.length) events.push({ kind: "review", reviews: fresh });
-  return { events, observed: { checks: reported, mergeable, reviews, url }, ends: null };
+  const ends = open ? null : snapshot.state === "MERGED" ? "merged" as const : "closed" as const;
+  if (ends) events.push({ kind: ends });
+  return { events, observed: { checks: reported, mergeable, reviews, url }, ends };
 }
 
 const REVIEW_WORDS: Record<Exclude<ReviewState, "DISMISSED">, string> = {
@@ -171,12 +180,14 @@ export function pullRequestBody(event: PullRequestEvent): string {
     case "merged": return `${name} was merged. Hivemind no longer watches it.`;
     case "closed": return `${name} was closed without merging. Hivemind no longer watches it.`;
     case "unreadable": return `Hivemind cannot read pull request ${event.repo}#${event.number}: ${plain(event.error ?? "")}. It keeps trying every 2 minutes.`;
+    case "refused": return `Hivemind does not read pull request ${event.repo}#${event.number}: ${event.repo} is not a git remote of this project's worktree. Hivemind no longer watches it.`;
   }
 }
 
-/** Failed checks, a conflict, a change request or an unreadable pull request ask for action; the rest is news. */
+/** Failed checks, a conflict, a change request, an unreadable or a refused pull request ask for action; the rest is news. */
 export function pullRequestEventType(event: Pick<PullRequestEvent, "kind" | "reviews">): "action_required" | "progress" {
-  if (event.kind === "checks_failed" || event.kind === "conflict" || event.kind === "unreadable") return "action_required";
+  if (event.kind === "checks_failed" || event.kind === "conflict" || event.kind === "unreadable" || event.kind === "refused")
+    return "action_required";
   if (event.kind === "review" && event.reviews?.some(review => review.state === "CHANGES_REQUESTED")) return "action_required";
   return "progress";
 }
@@ -189,7 +200,7 @@ export type PullRequestWatchView = {
   /** Unix ms of Server.app's last read, and its error when it failed. */
   checkedAt: number | null; error: string | null;
   watching: boolean;
-  /** Why it is no longer watched. */
-  ended?: "merged" | "closed" | "task_ended";
+  /** Why it is no longer watched: refused when its repository is not a git remote of the project's worktree. */
+  ended?: "merged" | "closed" | "task_ended" | "refused";
 };
 export type WatchPrResult = { ok: true; watch: PullRequestWatchView; duplicate?: true; next: string; warning?: string };

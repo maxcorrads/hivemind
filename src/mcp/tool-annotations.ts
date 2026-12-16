@@ -12,7 +12,8 @@ import type { ToolName } from "./tool-text.ts";
  * - Destructive: the call can end, cancel or discard something that is not the caller's own to set again: another
  *   session, a worker's terminal, a worker's task memory.
  * - Repeatable: the same call again succeeds, answers the same and changes nothing more.
- * - Outside: the call reaches a system of the agent's choosing outside the hive. No tool does.
+ * - Outside: the call reaches a system of the agent's choosing outside the hive. No tool does: watch_pr leads to reads
+ *   of GitHub, but only of the repositories Human chose for the project (the git remotes of its worktree).
  */
 const READS: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
 const writes = ({ destructive = false, repeatable = false } = {}): ToolAnnotations =>
@@ -44,9 +45,10 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   get_task_timeline: READS,
   // An accepted review archives a task-bound worker and closes its terminal.
   task_event: writes({ destructive: true, repeatable: true }),
-  // Records a watch in the hive; the same call returns the same watch. Server.app's later reads of the pull request,
-  // with Human's own gh, change nothing there, so the call itself reaches nothing outside.
-  watch_pr: writes({ repeatable: true }),
+  // Records a watch in the hive. Server.app's later reads, with Human's own gh, change nothing on GitHub and only ever
+  // read a repository that is a git remote of the project's worktree, which Human set: not one of the agent's choosing.
+  // Not repeatable: the same call after a close (or a refusal, or the end of a revised task) starts the watch again.
+  watch_pr: writes(),
   // Offers mail: it records the delivery and moves the inbox on.
   wait: writes(),
   ack_delivery: writes({ repeatable: true }),

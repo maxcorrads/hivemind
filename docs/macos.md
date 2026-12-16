@@ -432,7 +432,7 @@ server about hosts.
 | Host connections' control sockets | `~/Library/Application Support/Hivemind/ssh/` (`0700`), or `/tmp/hivemind-ssh-<uid>/` when that path is too long for a socket |
 | Host connections log | `~/Library/Logs/Hivemind/hosts.log` (**Show Hosts Log**) |
 | Needs you log (failed reports and polls, retried) | `~/Library/Logs/Hivemind/needs-you.log` |
-| Pull request watches log (refused reads, skipped watches) | `~/Library/Logs/Hivemind/pull-requests.log` |
+| Pull request watches log (refused or lost posts, skipped watches) | `~/Library/Logs/Hivemind/pull-requests.log` |
 | Remote runtime, on each host | `~/Library/Application Support/Hivemind/remote/<version>/` there (`0700`) |
 
 Versions that had remote access for the removed iPhone and iPad app also left
@@ -513,8 +513,9 @@ The apps do not change the [Local Human security boundary](local-human-security.
 
 - **Pull request watches**: Hivemind Server.app runs `gh pr view` under your
   `gh` login for the pull requests tasks watch, only for a listed watch whose
-  id, repository and number it checked, with an environment of its own and no
-  token from the app. Only a summary of each read reaches the server; see
+  id, repository and number it checked and whose repository is a git remote of
+  the project's worktree, with an environment of its own and no token from the
+  app. Only a summary of each read reaches the server; see
   [Pull request watches](pull-requests.md#security-notes).
 
 Anything that can already talk to the local server can still do so, exactly as

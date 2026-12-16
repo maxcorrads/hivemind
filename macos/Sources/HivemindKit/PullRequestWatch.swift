@@ -4,8 +4,10 @@ import Foundation
 // pull requests its tasks watch (`GET /api/launcher/pull-requests`), reads each one with the user's own `gh`
 // (`gh pr view N --repo R --json …`) and posts what it saw (`POST /api/launcher/pull-requests/:id`). The server compares
 // that with its last read and tells the task thread what changed. The app stores no token: `gh` uses its own login.
-// What it posts is a summary of the read (states, check counts and failed check names, who reviewed and how), never a
-// review's text or the command's output; a read that failed is one of a few fixed messages.
+// It reads a pull request only when its repository is a git remote of the project's worktree on this Mac, which Human
+// set; any other is refused without running `gh`. What it posts is a summary of the read (states, check counts and
+// failed check names, who reviewed and how), never a review's text or the command's output; a read that failed is one
+// of a few fixed messages.
 
 /// One watched pull request, as the server lists it.
 public struct WatchedPullRequest: Decodable, Equatable, Sendable {
@@ -13,28 +15,112 @@ public struct WatchedPullRequest: Decodable, Equatable, Sendable {
   /// `OWNER/REPO`, or `HOST/OWNER/REPO` for a GitHub Enterprise host.
   public let repo: String
   public let number: Int
+  /// The worktree of the task's project (an absolute path), whose git remotes are the repositories it may read; nil
+  /// when the project has none.
+  public let folder: String?
 
-  public init(id: String, repo: String, number: Int) { self.id = id; self.repo = repo; self.number = number }
+  public init(id: String, repo: String, number: Int, folder: String? = nil) {
+    self.id = id; self.repo = repo; self.number = number; self.folder = folder
+  }
 
-  /// What the app checks before it runs `gh` with it, as the server did (src/shared/pull-requests.ts): an id that is
-  /// a UUID, a repository that can never read as an option, and a positive number.
+  /// What the app checks before it runs `git` or `gh` with it, as the server did (src/shared/pull-requests.ts): an id
+  /// that is a UUID, a repository that can never read as an option, a positive number, and a worktree that is an
+  /// absolute path when there is one.
   public var isValid: Bool {
     UUID(uuidString: id) != nil && (1...2_147_483_647).contains(number) && repo.utf8.count <= 400
       && repo.wholeMatch(of: #/(?:[A-Za-z0-9][A-Za-z0-9.\-]{0,252}/)?[A-Za-z0-9][A-Za-z0-9\-]{0,38}/[A-Za-z0-9._\-]{1,100}/#) != nil
       && !repo.hasSuffix("/.") && !repo.hasSuffix("/..")
+      && folder.map { $0.hasPrefix("/") && $0.utf8.count <= 4096 && !$0.contains("\0") } ?? true
+  }
+}
+
+/// Which repositories a project's worktree authorizes: its git remotes. A watch's `OWNER/REPO` (github.com) or
+/// `HOST/OWNER/REPO` is read only when a remote's URL names the same owner and repository on the same host, compared
+/// without case. A remote through an SSH host alias (a host without a dot, or the host followed by `-` and a name, such
+/// as `github.com-work`) counts for any host, since the alias hides the host it stands for.
+public enum PullRequestRepository {
+  /// The host and `owner/repo` (lowercased) a remote URL names: https, http, ssh, git, or scp-like `user@host:owner/repo`;
+  /// nil for a local path or anything else.
+  static func identity(ofRemote url: String) -> (host: String, path: String)? {
+    var host: String, path: String
+    if url.contains("://") {
+      guard let components = URLComponents(string: url), let scheme = components.scheme?.lowercased(),
+            ["https", "http", "ssh", "git", "git+ssh", "ssh+git"].contains(scheme), let name = components.host, !name.isEmpty
+      else { return nil }
+      host = name; path = components.path
+    } else if let match = url.wholeMatch(of: #/(?:[^@/:]+@)?([^@/:]+):(.+)/#) {
+      host = String(match.1); path = String(match.2)
+    } else {
+      return nil
+    }
+    while path.hasPrefix("/") { path.removeFirst() }
+    while path.hasSuffix("/") { path.removeLast() }
+    if path.lowercased().hasSuffix(".git") { path.removeLast(4) }
+    let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+    guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }) else { return nil }
+    host = host.lowercased()
+    if ["ssh.github.com", "www.github.com"].contains(host) { host = "github.com" }
+    return (host, path.lowercased())
+  }
+
+  /// Whether `repo`, as a watch names it, is one of `remotes` (the URLs `git remote -v` prints).
+  public static func isRemote(_ repo: String, of remotes: [String]) -> Bool {
+    let parts = repo.lowercased().split(separator: "/").map(String.init)
+    guard parts.count == 2 || parts.count == 3 else { return false }
+    let host = parts.count == 3 ? parts[0] : "github.com", path = parts.suffix(2).joined(separator: "/")
+    return remotes.compactMap(identity(ofRemote:)).contains { remote in
+      remote.path == path && (remote.host == host || !remote.host.contains(".") || remote.host.hasPrefix(host + "-"))
+    }
+  }
+}
+
+/// Reads the git remotes of a worktree: GitRemotes in the app, a fake in the tests. Nil when git cannot tell.
+public protocol GitRemoteReading: Sendable {
+  func remotes(of folder: String) async -> [String]?
+}
+
+/// `/usr/bin/git -C FOLDER remote -v`, with an environment of its own, no stdin, ended after 10 seconds: the URLs it
+/// prints, insteadOf rewrites applied.
+public struct GitRemotes: GitRemoteReading {
+  public init() {}
+
+  public func remotes(of folder: String) async -> [String]? {
+    let environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_TERMINAL_PROMPT": "0", "LANG": "C"]
+    return await withCheckedContinuation { continuation in
+      DispatchQueue.global(qos: .utility).async {
+        let run = GitHubCLI.run(executable: "/usr/bin/git", arguments: ["-C", folder, "remote", "-v"], environment: environment,
+                                timeout: 10)
+        guard case .exited(status: 0, output: let output, errors: _) = run else { return continuation.resume(returning: nil) }
+        continuation.resume(returning: Self.urls(String(decoding: output, as: UTF8.self)))
+      }
+    }
+  }
+
+  /// The URLs of `git remote -v`'s lines (`NAME<TAB>URL (fetch)`), each once.
+  static func urls(_ output: String) -> [String] {
+    var seen = Set<String>()
+    return output.split(whereSeparator: \.isNewline).compactMap { line -> String? in
+      guard let tab = line.firstIndex(of: "\t") else { return nil }
+      var url = line[line.index(after: tab)...]
+      for suffix in [" (fetch)", " (push)"] where url.hasSuffix(suffix) { url = url.dropLast(suffix.count) }
+      let text = String(url).trimmingCharacters(in: .whitespaces)
+      return !text.isEmpty && seen.insert(text).inserted ? text : nil
+    }
   }
 }
 
 /// What a read found, as `POST /api/launcher/pull-requests/:id` takes it (src/shared/pull-requests.ts,
 /// pullRequestSnapshotSchema). Every key is sent, `head` and `url` as null when unknown.
 public struct PullRequestSnapshot: Encodable, Equatable, Sendable {
-  /// The checks and commit statuses of the head commit: how many, how many have not finished, how many failed (with
-  /// the names of the first 20).
+  /// The checks and commit statuses of the head commit, the newest attempt of each: how many, how many have not
+  /// finished, how many failed (with the names of the first 20), and a fingerprint of the attempts.
   public struct Checks: Encodable, Equatable, Sendable {
     public let total: Int
     public let pending: Int
     public let failed: Int
     public let failedNames: [String]
+    /// SHA-256 (hex) of each check's identity, attempt and outcome: a new check or a re-run changes it.
+    public let fingerprint: String
   }
 
   /// A submitted review, without its text; `submittedAt` in Unix ms.
@@ -74,16 +160,19 @@ public struct PullRequestSnapshot: Encodable, Equatable, Sendable {
   public struct Unreadable: Error, Equatable {}
 
   /// What `gh pr view --json state,mergeable,headRefOid,url,statusCheckRollup,reviews` printed, summarized. A check
-  /// run is pending until it completed, and failed when it failed, timed out, was cancelled, needs action or did not
-  /// start; a commit status is pending while PENDING or EXPECTED, and failed on FAILURE or ERROR (as `gh pr checks`
-  /// counts them). A pending review (a draft) is left out.
+  /// that ran more than once (a re-run) counts by its newest attempt only, as `gh pr checks` does: one check is a
+  /// workflow and a name, or a status context, and its newest attempt is the one started last, or one not started yet.
+  /// A check run is pending until it completed; then it passed on SUCCESS, NEUTRAL or SKIPPED, failed when it failed,
+  /// timed out, was cancelled, needs action or did not start, and is still pending on any other conclusion (STALE, none,
+  /// one GitHub adds later). A commit status passed on SUCCESS, failed on FAILURE or ERROR, and is pending otherwise. A
+  /// pending review (a draft) is left out.
   public static func parse(_ data: Data) throws -> PullRequestSnapshot {
     guard let view = try? JSONDecoder().decode(View.self, from: data), ["OPEN", "CLOSED", "MERGED"].contains(view.state) else {
       throw Unreadable()
     }
     var pending = 0, failedNames: [String] = [], failed = 0
-    let rollup = view.statusCheckRollup ?? []
-    for check in rollup.prefix(100_000) {
+    let checks = newestAttempts(Array((view.statusCheckRollup ?? []).prefix(100_000)))
+    for check in checks {
       switch check.outcome {
       case .pending: pending += 1
       case .failed:
@@ -93,6 +182,7 @@ public struct PullRequestSnapshot: Encodable, Equatable, Sendable {
       case .passed: break
       }
     }
+    let fingerprint = SHA256Hash.hex(Data(checks.map(\.attempt).sorted().joined(separator: "\n").utf8))
     let reviews = (view.reviews ?? []).compactMap { review -> Review? in
       guard let state = review.state, ["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"].contains(state),
             let id = review.id, !id.isEmpty, let at = review.submittedAt.flatMap(milliseconds) else { return nil }
@@ -104,8 +194,21 @@ public struct PullRequestSnapshot: Encodable, Equatable, Sendable {
     return PullRequestSnapshot(
       state: view.state, mergeable: ["MERGEABLE", "CONFLICTING"].contains(view.mergeable ?? "") ? view.mergeable! : "UNKNOWN",
       head: head, url: url,
-      checks: Checks(total: rollup.count, pending: pending, failed: failed, failedNames: failedNames),
+      checks: Checks(total: checks.count, pending: pending, failed: failed, failedNames: failedNames, fingerprint: fingerprint),
       reviews: Array(reviews.sorted { $0.submittedAt > $1.submittedAt }.prefix(maxReviews)))
+  }
+
+  /// The newest attempt of each check, in the order the checks first appear.
+  private static func newestAttempts(_ rollup: [Check]) -> [Check] {
+    var order: [String] = [], newest: [String: Check] = [:]
+    for check in rollup {
+      guard let current = newest[check.key] else {
+        order.append(check.key); newest[check.key] = check
+        continue
+      }
+      if check.started > current.started { newest[check.key] = check }
+    }
+    return order.compactMap { newest[$0] }
   }
 
   /// One line of visible text of at most `maxLabel` UTF-16 code units (as the server counts), never empty.
@@ -140,21 +243,47 @@ public struct PullRequestSnapshot: Encodable, Equatable, Sendable {
   }
 
   private struct Check: Decodable {
+    let typename: String?
     let name: String?
+    let workflowName: String?
     let context: String?
     let status: String?
     let conclusion: String?
     let state: String?
+    /// A check run's start, or a commit status's creation (gh prints both as startedAt).
+    let startedAt: String?
+
+    private enum CodingKeys: String, CodingKey {
+      case typename = "__typename", name, workflowName, context, status, conclusion, state, startedAt
+    }
 
     enum Outcome { case pending, failed, passed }
 
+    /// A commit status rather than a check run.
+    var isStatus: Bool { typename == "StatusContext" || (typename == nil && state != nil && conclusion == nil && status == nil) }
+
+    /// What tells one check from another: its workflow and name, or its context.
+    var key: String { isStatus ? "status\u{1F}\(context ?? "")" : "run\u{1F}\(workflowName ?? "")\u{1F}\(name ?? "")" }
+
+    /// When this attempt started; one not started yet (no time, or gh's zero time) is the newest of all.
+    var started: Int {
+      guard let at = startedAt.flatMap(PullRequestSnapshot.milliseconds), at > 0 else { return .max }
+      return at
+    }
+
+    /// The check, its attempt and its outcome, for the fingerprint. A commit status counts by its state alone: a status
+    /// posted again with the same state is the same news.
+    var attempt: String {
+      isStatus ? "\(key)\u{1F}\(state ?? "")" : "\(key)\u{1F}\(startedAt ?? "")\u{1F}\(status ?? "")\u{1F}\(conclusion ?? "")"
+    }
+
     var outcome: Outcome {
-      if let state, conclusion == nil, status == nil {
-        // A commit status.
-        return ["PENDING", "EXPECTED"].contains(state) ? .pending : ["FAILURE", "ERROR"].contains(state) ? .failed : .passed
+      if isStatus {
+        return state == "SUCCESS" ? .passed : ["FAILURE", "ERROR"].contains(state ?? "") ? .failed : .pending
       }
       guard status == "COMPLETED" else { return .pending }
-      return ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].contains(conclusion ?? "") ? .failed : .passed
+      if ["SUCCESS", "NEUTRAL", "SKIPPED"].contains(conclusion ?? "") { return .passed }
+      return ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"].contains(conclusion ?? "") ? .failed : .pending
     }
   }
 
@@ -368,20 +497,39 @@ private final class DrainedPipe: @unchecked Sendable {
 }
 
 /// Reads every watched pull request and posts each read to the server this app runs: one round at start, then one
-/// every `interval` after the last ended (docs/pull-requests.md).
+/// every `interval` from the start of the last, or at once when a round took longer (docs/pull-requests.md).
 @MainActor public final class PullRequestWatchService {
   nonisolated public static let path = "/api/launcher/pull-requests"
   public static let interval: Duration = .seconds(120)
-  /// The most watches one round reads (the server's own limit).
+  /// The most watches one round reads (the server's own limit), and how many it reads at once.
   static let maxWatches = 64
+  static let concurrentReads = 4
+  /// The fixed message of a read whose project's worktree git could not list the remotes of.
+  public static let remotesUnreadable = "git cannot list the remotes of this project's worktree on this Mac"
 
   private struct List: Decodable { let watches: [WatchedPullRequest] }
   private struct Snapshot: Encodable { let snapshot: PullRequestSnapshot }
   private struct Failure: Encodable { let error: String }
+  private struct Refusal: Encodable { let refused = "repository" }
+
+  /// The remotes of each worktree, read once per round whatever the number of its watches.
+  @MainActor private final class Remotes {
+    private let reader: any GitRemoteReading
+    private var folders: [String: Task<[String]?, Never>] = [:]
+    init(_ reader: any GitRemoteReading) { self.reader = reader }
+    func of(_ folder: String) async -> [String]? {
+      if let read = folders[folder] { return await read.value }
+      let reader = self.reader
+      let read = Task { await reader.remotes(of: folder) }
+      folders[folder] = read
+      return await read.value
+    }
+  }
 
   private let server: @MainActor () -> LauncherService.Server?
   private let http: any LauncherHTTP
   private let reader: any PullRequestReading
+  private let remotes: any GitRemoteReading
   private let now: @Sendable () -> Date
   private let log: (@MainActor (String) -> Void)?
   private var loop: Task<Void, Never>?
@@ -389,9 +537,9 @@ private final class DrainedPipe: @unchecked Sendable {
   private var draining: Task<Void, Never>?
 
   public init(server: @escaping @MainActor () -> LauncherService.Server?, http: any LauncherHTTP = URLSessionLauncherHTTP(),
-              reader: any PullRequestReading = GitHubCLI(), now: @escaping @Sendable () -> Date = Date.init,
-              log: (@MainActor (String) -> Void)? = nil) {
-    self.server = server; self.http = http; self.reader = reader; self.now = now; self.log = log
+              reader: any PullRequestReading = GitHubCLI(), remotes: any GitRemoteReading = GitRemotes(),
+              now: @escaping @Sendable () -> Date = Date.init, log: (@MainActor (String) -> Void)? = nil) {
+    self.server = server; self.http = http; self.reader = reader; self.remotes = remotes; self.now = now; self.log = log
   }
 
   public func start() {
@@ -412,17 +560,22 @@ private final class DrainedPipe: @unchecked Sendable {
 
   public func serverChanged() { stop(); if server() != nil { start() } }
 
+  /// Rounds on a fixed cadence: the next one is due `interval` after this one started, however long it took.
   private func run() async {
+    let clock = ContinuousClock()
     while !Task.isCancelled {
+      let due = clock.now.advanced(by: Self.interval)
       do { try await pollOnce() } catch is CancellationError { return } catch {
         log?("[pull-requests] round failed (\(error.localizedDescription)); next round in 2 minutes")
       }
-      try? await Task.sleep(for: Self.interval)
+      try? await Task.sleep(until: due, clock: clock)
     }
   }
 
-  /// One round: the list, then each watch read and its read posted, in the server's order. A watch that does not look
-  /// like one is skipped, never run. Exposed for fake HTTP tests; a live run uses the same path.
+  /// One round: the list, then each watch read and its read posted, `concurrentReads` at a time, the least recently
+  /// read first. A watch that does not look like one is skipped, never run; one whose repository is not a git remote
+  /// of its project's worktree is refused without running gh. What fails for one watch (a post the server refuses or
+  /// that does not arrive) is logged and the others go on. Exposed for fake HTTP tests; a live run uses the same path.
   public func pollOnce() async throws {
     guard let current = server() else { return }
     guard await http.verifies(current), server() == current else {
@@ -430,23 +583,54 @@ private final class DrainedPipe: @unchecked Sendable {
     }
     let (status, data) = try await http.signed(current, method: "GET", path: Self.path, body: nil, timeout: 5, now: now())
     guard status == 200 else { throw BrokerFiles.Failure("pull requests HTTP \(status)") }
-    let watches = try JSONDecoder().decode(List.self, from: data).watches
-    for watch in watches.prefix(Self.maxWatches) {
-      try Task.checkCancellation()
-      guard watch.isValid else {
-        log?("[pull-requests] skipped a watch the server listed with an invalid id, repository or number")
-        continue
+    let listed = try JSONDecoder().decode(List.self, from: data).watches.prefix(Self.maxWatches)
+    let watches = listed.filter { watch in
+      if !watch.isValid { log?("[pull-requests] skipped a watch the server listed with an invalid id, repository, number or folder") }
+      return watch.isValid
+    }
+    let remotes = Remotes(self.remotes)
+    await withTaskGroup(of: Void.self) { group in
+      var next = watches.makeIterator()
+      for _ in 0..<Self.concurrentReads {
+        guard let watch = next.next() else { break }
+        group.addTask { await self.process(watch, on: current, remotes: remotes) }
       }
-      let read = await reader.read(repo: watch.repo, number: watch.number)
+      while await group.next() != nil {
+        guard !Task.isCancelled, let watch = next.next() else { continue }
+        group.addTask { await self.process(watch, on: current, remotes: remotes) }
+      }
+    }
+    try Task.checkCancellation()
+  }
+
+  /// One watch: its repository checked against its project's remotes, its read, and the read posted.
+  private func process(_ watch: WatchedPullRequest, on current: LauncherService.Server, remotes: Remotes) async {
+    do {
+      try Task.checkCancellation()
+      let body: Data
+      if let folder = watch.folder, let found = await remotes.of(folder) {
+        if PullRequestRepository.isRemote(watch.repo, of: found) {
+          body = switch await reader.read(repo: watch.repo, number: watch.number) {
+          case .read(let snapshot): try JSONEncoder().encode(Snapshot(snapshot: snapshot))
+          case .failed(let message): try JSONEncoder().encode(Failure(error: message))
+          }
+        } else {
+          body = try JSONEncoder().encode(Refusal())
+        }
+      } else if watch.folder != nil {
+        body = try JSONEncoder().encode(Failure(error: Self.remotesUnreadable))
+      } else {
+        body = try JSONEncoder().encode(Refusal())
+      }
       try Task.checkCancellation()
       guard server() == current else { return }
-      let body = switch read {
-      case .read(let snapshot): try JSONEncoder().encode(Snapshot(snapshot: snapshot))
-      case .failed(let message): try JSONEncoder().encode(Failure(error: message))
-      }
       let (posted, _) = try await http.signed(current, method: "POST", path: "\(Self.path)/\(watch.id)", body: body, timeout: 5,
                                               now: now())
       if posted != 200 { log?("[pull-requests] the server refused the read of \(watch.repo)#\(watch.number) (HTTP \(posted))") }
+    } catch is CancellationError {
+      return
+    } catch {
+      log?("[pull-requests] could not post the read of \(watch.repo)#\(watch.number) (\(error.localizedDescription)); the next round tries again")
     }
   }
 }

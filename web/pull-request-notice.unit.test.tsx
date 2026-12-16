@@ -24,6 +24,7 @@ test("a watched pull request's report is a system line with an icon of its tone 
   const tones: Array<[Partial<PullRequestEvent>, string]> = [
     [{ kind: "checks_passed" }, "ok"], [{ kind: "conflict" }, "warn"], [{ kind: "merged", watching: false }, "ok"],
     [{ kind: "closed", watching: false }, "muted"], [{ kind: "unreadable", error: "gh is not logged in" }, "warn"],
+    [{ kind: "refused", watching: false }, "warn"],
     [{ kind: "review", reviews: [{ author: "octocat", state: "APPROVED" }] }, "muted"],
     [{ kind: "review", reviews: [{ author: "octocat", state: "CHANGES_REQUESTED" }] }, "warn"],
   ];

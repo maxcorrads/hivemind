@@ -70,7 +70,8 @@ export class JobStore {
       if (input.originMessageId) {
         const message = this.deps.messageQueries.getMessageById(input.originMessageId);
         const channel = this.deps.channels.getChannel(message.channelId);
-        if (message.authorId !== 'human' || channel.projectId !== brain.projectId || !this.deps.channels.canSeeChannel(brain, channel))
+        // A system notice by Human (a pull request report) is no request of Human's.
+        if (message.authorId !== 'human' || message.kind === 'system' || channel.projectId !== brain.projectId || !this.deps.channels.canSeeChannel(brain, channel))
           throw new HiveError(403, 'originMessageId must reference a visible Human request in this project');
       }
       const id = randomUUID(), at = Date.now();

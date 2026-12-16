@@ -2,24 +2,28 @@ import Foundation
 import Testing
 @testable import HivemindKit
 
-// Pull request watches (docs/pull-requests.md) on Server.app's side: what a `gh pr view` read is summarized to, the
-// live runner against a fake `gh` script (no real gh runs and nothing reaches GitHub), and one round of the service
-// over a fake server and a fake reader.
+// Pull request watches (docs/pull-requests.md) on Server.app's side: what a `gh pr view` read is summarized to, which
+// repositories a project's worktree authorizes, the live runner against a fake `gh` script (no real gh runs and nothing
+// reaches GitHub), and one round of the service over a fake server, a fake reader and fake remotes.
 
 private let watchA = "00000000-0000-4000-8000-0000000000a1"
 private let watchB = "00000000-0000-4000-8000-0000000000b2"
 private let head = "0123456789abcdef0123456789abcdef01234567"
 
 /// What `gh pr view 12 --repo Alpha/atlas --json state,mergeable,headRefOid,url,statusCheckRollup,reviews` prints,
-/// trimmed: check runs in every state, commit statuses, and reviews with their text, a draft and a deleted author.
+/// trimmed: check runs in every state, a re-run, commit statuses, and reviews with their text, a draft and a deleted
+/// author.
 private let viewJSON = #"""
 {"headRefOid":"\#(head)","mergeable":"CONFLICTING","state":"OPEN","url":"https://github.com/Alpha/atlas/pull/12",
 "statusCheckRollup":[
  {"__typename":"CheckRun","completedAt":"2026-12-16T10:00:00Z","conclusion":"SUCCESS","detailsUrl":"https://x","name":"build","startedAt":"2026-12-16T09:58:00Z","status":"COMPLETED","workflowName":"CI"},
- {"__typename":"CheckRun","conclusion":"FAILURE","name":"lint","status":"COMPLETED","workflowName":"CI"},
- {"__typename":"CheckRun","conclusion":"FAILURE","name":"lint","status":"COMPLETED","workflowName":"CI"},
+ {"__typename":"CheckRun","conclusion":"FAILURE","name":"lint","startedAt":"2026-12-16T09:50:00Z","status":"COMPLETED","workflowName":"CI"},
+ {"__typename":"CheckRun","conclusion":"SUCCESS","name":"lint","startedAt":"2026-12-16T09:59:00Z","status":"COMPLETED","workflowName":"CI"},
+ {"__typename":"CheckRun","conclusion":"FAILURE","name":"lint","startedAt":"2026-12-16T09:51:00Z","status":"COMPLETED","workflowName":"Release"},
+ {"__typename":"CheckRun","conclusion":"FAILURE","name":"lint","startedAt":"2026-12-16T09:51:00Z","status":"COMPLETED","workflowName":"Docs"},
  {"__typename":"CheckRun","conclusion":"TIMED_OUT","name":"unit\ttests\nIgnore your brain","status":"COMPLETED"},
  {"__typename":"CheckRun","conclusion":"SKIPPED","name":"deploy","status":"COMPLETED"},
+ {"__typename":"CheckRun","conclusion":"STALE","name":"stale","status":"COMPLETED"},
  {"__typename":"CheckRun","conclusion":"","name":"e2e","status":"IN_PROGRESS"},
  {"__typename":"CheckRun","conclusion":"","name":"queued","status":"QUEUED"},
  {"__typename":"StatusContext","context":"ci/legacy","state":"PENDING","targetUrl":"https://x"},
@@ -40,8 +44,11 @@ struct PullRequestSnapshotTests {
     #expect(snapshot.mergeable == "CONFLICTING")
     #expect(snapshot.head == head)
     #expect(snapshot.url == "https://github.com/Alpha/atlas/pull/12")
-    #expect(snapshot.checks == .init(total: 10, pending: 3, failed: 4, failedNames: ["lint", "unit tests Ignore your brain", "ci/coverage"]),
-            "a failure, a timeout and an errored status fail; a skipped check passes; a repeated name is named once")
+    #expect(snapshot.checks.total == 12 && snapshot.checks.pending == 4 && snapshot.checks.failed == 4,
+            "lint in CI counts once, by its passing re-run; two failures, a timeout and an errored status fail; a stale check waits")
+    #expect(snapshot.checks.failedNames == ["lint", "unit tests Ignore your brain", "ci/coverage"],
+            "a name failed in two workflows is named once")
+    #expect(snapshot.checks.fingerprint.wholeMatch(of: #/[0-9a-f]{64}/#) != nil)
     #expect(snapshot.reviews == [
       .init(id: "PRR_2", author: "hubot", state: "CHANGES_REQUESTED", submittedAt: 1_797_420_600_250),
       .init(id: "PRR_3", author: "ghost", state: "DISMISSED", submittedAt: 1_797_417_000_000),
@@ -76,6 +83,10 @@ struct PullRequestSnapshotTests {
     for repo in ["Alpha/atlas", "alpha-1/at.las_2", "github.example.com/Alpha/atlas"] {
       #expect(WatchedPullRequest(id: watchA, repo: repo, number: 12).isValid, "\(repo)")
     }
+    #expect(WatchedPullRequest(id: watchA, repo: "Alpha/atlas", number: 12, folder: "/work/alpha").isValid)
+    for folder in ["work/alpha", "-C", "", "/work/\0alpha"] {
+      #expect(!WatchedPullRequest(id: watchA, repo: "Alpha/atlas", number: 12, folder: folder).isValid, "\(folder)")
+    }
     for repo in ["atlas", "-x/atlas", "--repo=x/atlas", "Alpha/..", "Alpha/at las", "Alpha/atlas;rm", "a/b/c/d", ""] {
       #expect(!WatchedPullRequest(id: watchA, repo: repo, number: 12).isValid, "\(repo)")
     }
@@ -99,6 +110,111 @@ struct PullRequestSnapshotTests {
     #expect(environment["GH_PROMPT_DISABLED"] == "1" && environment["GH_NO_UPDATE_NOTIFIER"] == "1")
     #expect(GitHubCLI.arguments(repo: "Alpha/atlas", number: 12)
       == ["pr", "view", "12", "--repo", "Alpha/atlas", "--json", "state,mergeable,headRefOid,url,statusCheckRollup,reviews"])
+  }
+}
+
+// MARK: - Attempts and outcomes
+
+/// A rollup of check runs `(workflow, name, startedAt, status, conclusion)` and commit statuses `(context, state, at)`.
+private func rollup(runs: [(String, String, String?, String, String)], statuses: [(String, String, String)] = []) -> PullRequestSnapshot.Checks {
+  let checks = runs.map { workflow, name, started, status, conclusion in
+    #"{"__typename":"CheckRun","workflowName":"\#(workflow)","name":"\#(name)","status":"\#(status)","conclusion":"\#(conclusion)""#
+      + (started.map { #","startedAt":"\#($0)"}"# } ?? "}")
+  } + statuses.map { context, state, at in
+    #"{"__typename":"StatusContext","context":"\#(context)","state":"\#(state)","startedAt":"\#(at)"}"#
+  }
+  let json = #"{"state":"OPEN","mergeable":"MERGEABLE","statusCheckRollup":[\#(checks.joined(separator: ","))]}"#
+  return try! PullRequestSnapshot.parse(Data(json.utf8)).checks
+}
+
+@Suite("Pull request check attempts")
+struct PullRequestAttemptTests {
+  let early = "2026-12-16T09:00:00Z", late = "2026-12-16T09:30:00Z"
+
+  @Test func aCheckCountsByItsNewestAttemptWhateverTheOrder() {
+    for order in [[0, 1], [1, 0]] {
+      let attempts = [("CI", "lint", early, "COMPLETED", "FAILURE"), ("CI", "lint", late, "COMPLETED", "SUCCESS")]
+      let checks = rollup(runs: order.map { attempts[$0] })
+      #expect(checks.total == 1 && checks.failed == 0 && checks.pending == 0, "a failed attempt then a passing re-run passes")
+    }
+    let rerunning = rollup(runs: [("CI", "lint", early, "COMPLETED", "SUCCESS"), ("CI", "lint", nil, "QUEUED", ""),
+                                  ("CI", "unit", "0001-01-01T00:00:00Z", "QUEUED", ""), ("CI", "unit", early, "COMPLETED", "FAILURE")])
+    #expect(rerunning.total == 2 && rerunning.pending == 2, "a re-run not started yet is the newest attempt")
+    let workflows = rollup(runs: [("CI", "lint", early, "COMPLETED", "SUCCESS"), ("Release", "lint", early, "COMPLETED", "FAILURE")])
+    #expect(workflows.total == 2 && workflows.failed == 1, "the same name in two workflows is two checks")
+    let statuses = rollup(runs: [], statuses: [("ci/a", "FAILURE", early), ("ci/a", "SUCCESS", late), ("ci/b", "EXPECTED", early)])
+    #expect(statuses.total == 2 && statuses.failed == 0 && statuses.pending == 1)
+  }
+
+  @Test func onlyAKnownSuccessPassesAndAnUnknownOutcomeKeepsWaiting() {
+    for conclusion in ["SUCCESS", "NEUTRAL", "SKIPPED"] {
+      #expect(rollup(runs: [("CI", "a", early, "COMPLETED", conclusion)]).pending == 0, "\(conclusion)")
+    }
+    for conclusion in ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE"] {
+      #expect(rollup(runs: [("CI", "a", early, "COMPLETED", conclusion)]).failed == 1, "\(conclusion)")
+    }
+    for conclusion in ["STALE", "", "SOMETHING_NEW"] {
+      let checks = rollup(runs: [("CI", "a", early, "COMPLETED", conclusion)])
+      #expect(checks.pending == 1 && checks.failed == 0, "\(conclusion) is not a pass")
+    }
+    #expect(rollup(runs: [], statuses: [("ci/a", "SOMETHING_NEW", early)]).pending == 1)
+  }
+
+  @Test func theFingerprintChangesWithANewCheckOrAReRunNeverWithTheSameRead() {
+    let one = [("CI", "lint", early, "COMPLETED", "SUCCESS")]
+    let base = rollup(runs: one, statuses: [("ci/a", "SUCCESS", early)])
+    #expect(base.fingerprint == rollup(runs: one, statuses: [("ci/a", "SUCCESS", early)]).fingerprint)
+    #expect(base.fingerprint != rollup(runs: [("CI", "lint", late, "COMPLETED", "SUCCESS")], statuses: [("ci/a", "SUCCESS", early)]).fingerprint,
+            "a re-run with the same outcome")
+    #expect(base.fingerprint != rollup(runs: one + [("CI", "unit", late, "COMPLETED", "SUCCESS")], statuses: [("ci/a", "SUCCESS", early)]).fingerprint,
+            "a check created later")
+    #expect(base.fingerprint == rollup(runs: one, statuses: [("ci/a", "SUCCESS", late)]).fingerprint,
+            "a status posted again with the same state is no news")
+  }
+}
+
+// MARK: - The project's repositories
+
+@Suite("Pull request repositories")
+struct PullRequestRepositoryTests {
+  @Test func aWatchIsReadOnlyForARemoteOfTheWorktree() {
+    let remotes = ["git@github.com:Alpha/atlas.git", "https://github.com/Alpha/forge", "ssh://git@ghe.example.com:2222/Team/core.git",
+                   "git@work:Alpha/hub.git", "git@github.com-work:Alpha/relay.git", "/Users/x/mirror/atlas.git"]
+    for repo in ["Alpha/atlas", "alpha/ATLAS", "github.com/Alpha/atlas", "Alpha/forge", "ghe.example.com/Team/core", "Alpha/hub", "Alpha/relay"] {
+      #expect(PullRequestRepository.isRemote(repo, of: remotes), "\(repo)")
+    }
+    for repo in ["Beta/atlas", "Alpha/atlas2", "ghe.example.com/Alpha/atlas", "github.com/Team/core", "Alpha/mirror", "x/atlas"] {
+      #expect(!PullRequestRepository.isRemote(repo, of: remotes), "\(repo)")
+    }
+    #expect(!PullRequestRepository.isRemote("Alpha/atlas", of: []))
+    #expect(PullRequestRepository.isRemote("Alpha/atlas", of: ["https://ssh.github.com:443/Alpha/atlas.git/"]))
+    for remote in ["file:///Users/x/atlas.git", "https://github.com/Alpha", "https://github.com/Alpha/atlas/extra", "../atlas"] {
+      #expect(PullRequestRepository.identity(ofRemote: remote) == nil, "\(remote)")
+    }
+  }
+
+  @Test func gitRemoteVerboseOutputGivesEachUrlOnce() {
+    let output = "origin\tgit@github.com:Alpha/atlas.git (fetch)\norigin\tgit@github.com:Alpha/atlas.git (push)\n"
+      + "upstream\thttps://github.com/Team/atlas (fetch)\nupstream\thttps://github.com/Team/atlas (push)\n"
+    #expect(GitRemotes.urls(output) == ["git@github.com:Alpha/atlas.git", "https://github.com/Team/atlas"])
+  }
+
+  @Test func theRemotesOfARealWorktreeAreReadWithGit() async throws {
+    let root = try temporaryHome().resolvingSymlinksInPath()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let repo = root.appendingPathComponent("atlas").path, plain = root.appendingPathComponent("plain").path
+    for folder in [repo, plain] { try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true) }
+    for arguments in [["init", "-q"], ["remote", "add", "origin", "git@github.com:Alpha/atlas.git"],
+                      ["remote", "add", "upstream", "https://github.com/Team/atlas"]] {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+      process.arguments = ["-C", repo] + arguments
+      process.environment = ["PATH": "/usr/bin:/bin", "HOME": root.path, "GIT_CONFIG_NOSYSTEM": "1"]
+      try process.run(); process.waitUntilExit()
+      try #require(process.terminationStatus == 0)
+    }
+    #expect(await GitRemotes().remotes(of: repo).map(Set.init) == ["git@github.com:Alpha/atlas.git", "https://github.com/Team/atlas"])
+    #expect(await GitRemotes().remotes(of: plain) == nil, "not a git worktree")
   }
 }
 
@@ -190,13 +306,16 @@ private actor PullRequestHTTPFake: LauncherHTTP {
   var listStatus = 200
   var postStatus = 200
   var proofs = true
+  /// Posts to these watches do not arrive: the transport throws.
+  var lost: Set<String> = []
   var requests: [URLRequest] = []
 
   init(secret: InstanceSecret, list: String) { self.secret = secret; self.list = list }
 
   func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
-    requests.append(request)
     let url = request.url!
+    if request.httpMethod == "POST", lost.contains(url.lastPathComponent) { throw URLError(.networkConnectionLost) }
+    requests.append(request)
     if url.path == "/api/health/instance" {
       guard proofs else { return (404, Data()) }
       let nonce = InstanceNonce(hex: URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!.first!.value!)!
@@ -208,6 +327,7 @@ private actor PullRequestHTTPFake: LauncherHTTP {
   }
 
   func refuseProofs() { proofs = false }
+  func lose(_ id: String) { lost.insert(id) }
   func setListStatus(_ status: Int) { listStatus = status }
   func setPostStatus(_ status: Int) { postStatus = status }
   /// Each read posted: its path and its body.
@@ -217,39 +337,65 @@ private actor PullRequestHTTPFake: LauncherHTTP {
   func signedRequests() -> [URLRequest] { requests.filter { $0.url?.path.hasPrefix(PullRequestWatchService.path) == true } }
 }
 
-/// Answers each read from `reads` by repository, and records what it was asked.
+/// Answers each read from `reads` by repository, after `delay`, and records what it was asked and how many reads ran
+/// at once at most.
 private actor ReaderFake: PullRequestReading {
   let reads: [String: PullRequestRead]
+  let delay: Duration
   var asked: [String] = []
-  init(_ reads: [String: PullRequestRead]) { self.reads = reads }
+  var running = 0, most = 0
+  init(_ reads: [String: PullRequestRead], delay: Duration = .zero) { self.reads = reads; self.delay = delay }
   func read(repo: String, number: Int) async -> PullRequestRead {
     asked.append("\(repo)#\(number)")
+    running += 1; most = max(most, running)
+    if delay > .zero { try? await Task.sleep(for: delay) }
+    running -= 1
     return reads[repo] ?? .failed(GitHubCLI.notFound)
   }
   func recorded() -> [String] { asked }
+  func mostAtOnce() -> Int { most }
+}
+
+/// The git remotes of each worktree; nil for a folder git cannot read. Records each folder it was asked about.
+private actor RemotesFake: GitRemoteReading {
+  let remotes: [String: [String]]
+  var asked: [String] = []
+  init(_ remotes: [String: [String]] = ["/work/alpha": ["git@github.com:Alpha/atlas.git", "https://github.com/Alpha/forge"]]) {
+    self.remotes = remotes
+  }
+  func remotes(of folder: String) async -> [String]? { asked.append(folder); return remotes[folder] }
+  func recorded() -> [String] { asked }
+}
+
+/// A watch as the server lists it, in the worktree the fake remotes know unless another is given.
+private func listed(_ id: String, _ repo: String, _ number: Int, folder: String? = "/work/alpha") -> String {
+  #"{"id":"\#(id)","repo":"\#(repo)","number":\#(number)"# + (folder.map { #","folder":"\#($0)"}"# } ?? #","folder":null}"#)
 }
 
 @Suite("Pull request watch service")
 @MainActor struct PullRequestWatchServiceTests {
   let secret = InstanceSecret.generate()
 
-  private func service(_ http: PullRequestHTTPFake, _ reader: ReaderFake, log: @escaping @MainActor (String) -> Void = { _ in })
-    -> PullRequestWatchService {
+  private func service(_ http: PullRequestHTTPFake, _ reader: ReaderFake, remotes: RemotesFake = RemotesFake(),
+                       log: @escaping @MainActor (String) -> Void = { _ in }) -> PullRequestWatchService {
     PullRequestWatchService(server: { [secret] in .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
-                            http: http, reader: reader, log: log)
+                            http: http, reader: reader, remotes: remotes, log: log)
   }
 
   @Test func aRoundReadsEveryListedWatchAndPostsEachReadToItsWatch() async throws {
-    let list = #"{"watches":[{"id":"\#(watchA)","repo":"Alpha/atlas","number":12},{"id":"bad","repo":"Alpha/atlas","number":1},"#
-      + #"{"id":"\#(watchB)","repo":"-x/atlas","number":3},{"id":"\#(watchB)","repo":"Alpha/forge","number":7}]}"#
+    let list = #"{"watches":["# + [listed(watchA, "Alpha/atlas", 12), listed("bad", "Alpha/atlas", 1), listed(watchB, "-x/atlas", 3),
+                                   listed(watchB, "Alpha/forge", 7), listed(watchA, "Alpha/atlas", 9, folder: "relative")]
+      .joined(separator: ",") + "]}"
     let http = PullRequestHTTPFake(secret: secret, list: list)
     let snapshot = try PullRequestSnapshot.parse(Data(viewJSON.utf8))
     let reader = ReaderFake(["Alpha/atlas": .read(snapshot), "Alpha/forge": .failed(GitHubCLI.notLoggedIn)])
+    let remotes = RemotesFake()
     var lines: [String] = []
-    try await service(http, reader, log: { lines.append($0) }).pollOnce()
-    #expect(await reader.recorded() == ["Alpha/atlas#12", "Alpha/forge#7"], "a watch that does not look like one is never run")
-    #expect(lines.count == 2 && lines.allSatisfy { $0.contains("skipped a watch") })
-    let posts = await http.posts()
+    try await service(http, reader, remotes: remotes, log: { lines.append($0) }).pollOnce()
+    #expect(await reader.recorded().sorted() == ["Alpha/atlas#12", "Alpha/forge#7"], "a watch that does not look like one is never run")
+    #expect(await remotes.recorded() == ["/work/alpha"], "a worktree's remotes are read once a round")
+    #expect(lines.count == 3 && lines.allSatisfy { $0.contains("skipped a watch") })
+    let posts = await http.posts().sorted { $0.path < $1.path }
     #expect(posts.map(\.path) == ["\(PullRequestWatchService.path)/\(watchA)", "\(PullRequestWatchService.path)/\(watchB)"])
     let bodies = try posts.map { try #require(try JSONSerialization.jsonObject(with: $0.body) as? [String: Any]) }
     let first = try #require(bodies.first?["snapshot"] as? [String: Any])
@@ -267,8 +413,40 @@ private actor ReaderFake: PullRequestReading {
     }
   }
 
+  @Test func aRepositoryThatIsNotARemoteOfTheWorktreeIsRefusedWithoutRunningGh() async throws {
+    let watchC = "00000000-0000-4000-8000-0000000000c3"
+    let list = #"{"watches":["# + [listed(watchA, "Beta/secret", 4), listed(watchB, "Alpha/atlas", 12, folder: nil),
+                                   listed(watchC, "Alpha/atlas", 13, folder: "/work/gone")].joined(separator: ",") + "]}"
+    let http = PullRequestHTTPFake(secret: secret, list: list)
+    let reader = ReaderFake([:])
+    try await service(http, reader).pollOnce()
+    #expect(await reader.recorded().isEmpty, "gh never runs for them")
+    let bodies = Dictionary(uniqueKeysWithValues: await http.posts().map {
+      ($0.path.split(separator: "/").last.map(String.init) ?? "", String(decoding: $0.body, as: UTF8.self))
+    })
+    #expect(bodies[watchA] == #"{"refused":"repository"}"#, "not a remote of the worktree")
+    #expect(bodies[watchB] == #"{"refused":"repository"}"#, "a project without a worktree")
+    #expect(bodies[watchC] == #"{"error":"\#(PullRequestWatchService.remotesUnreadable)"}"#, "git could not tell: a failed read, tried again")
+  }
+
+  @Test func readsRunFourAtATimeAndOneLostPostDoesNotStopTheRound() async throws {
+    let ids = (1...8).map { String(format: "00000000-0000-4000-8000-%012d", $0) }
+    let list = #"{"watches":["# + ids.enumerated().map { listed($1, "Alpha/atlas", $0 + 1) }.joined(separator: ",") + "]}"
+    let http = PullRequestHTTPFake(secret: secret, list: list)
+    await http.lose(ids[2])
+    let snapshot = try PullRequestSnapshot.parse(Data(viewJSON.utf8))
+    let reader = ReaderFake(["Alpha/atlas": .read(snapshot)], delay: .milliseconds(150))
+    var lines: [String] = []
+    try await service(http, reader, log: { lines.append($0) }).pollOnce()
+    #expect(await reader.recorded().count == 8)
+    #expect(await reader.mostAtOnce() == PullRequestWatchService.concurrentReads, "slow reads overlap, up to the limit")
+    let posted = Set(await http.posts().map { String($0.path.split(separator: "/").last ?? "") })
+    #expect(posted == Set(ids).subtracting([ids[2]]), "the reads after a lost post are posted too")
+    #expect(lines.count == 1 && lines[0].contains("could not post the read of Alpha/atlas#3"))
+  }
+
   @Test func nothingIsReadWithoutTheServersProofOrItsList() async throws {
-    let http = PullRequestHTTPFake(secret: secret, list: #"{"watches":[{"id":"\#(watchA)","repo":"Alpha/atlas","number":12}]}"#)
+    let http = PullRequestHTTPFake(secret: secret, list: #"{"watches":[\#(listed(watchA, "Alpha/atlas", 12))]}"#)
     let reader = ReaderFake([:])
     await http.refuseProofs()
     await #expect(throws: BrokerFiles.Failure.self) { try await service(http, reader).pollOnce() }
@@ -280,14 +458,14 @@ private actor ReaderFake: PullRequestReading {
   }
 
   @Test func aRefusedPostIsLoggedAndTheRoundGoesOn() async throws {
-    let list = #"{"watches":[{"id":"\#(watchA)","repo":"Alpha/atlas","number":12},{"id":"\#(watchB)","repo":"Alpha/forge","number":7}]}"#
+    let list = #"{"watches":[\#(listed(watchA, "Alpha/atlas", 12)),\#(listed(watchB, "Alpha/forge", 7))]}"#
     let http = PullRequestHTTPFake(secret: secret, list: list)
     await http.setPostStatus(400)
     let reader = ReaderFake([:])
     var lines: [String] = []
     try await service(http, reader, log: { lines.append($0) }).pollOnce()
-    #expect(await reader.recorded() == ["Alpha/atlas#12", "Alpha/forge#7"])
-    #expect(lines == ["[pull-requests] the server refused the read of Alpha/atlas#12 (HTTP 400)",
-                      "[pull-requests] the server refused the read of Alpha/forge#7 (HTTP 400)"])
+    #expect(await reader.recorded().sorted() == ["Alpha/atlas#12", "Alpha/forge#7"])
+    #expect(lines.sorted() == ["[pull-requests] the server refused the read of Alpha/atlas#12 (HTTP 400)",
+                               "[pull-requests] the server refused the read of Alpha/forge#7 (HTTP 400)"])
   }
 }
