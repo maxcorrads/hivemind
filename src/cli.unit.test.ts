@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { after, beforeEach, test, type TestContext } from "node:test";
 import { arg, argRest, codexMcpConfig, isCliEntrypoint, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC, mcpLauncher, runCli, serveOptions, stopOnSignals } from "./cli.ts";
 import { BODY_MAX } from "./shared/types.ts";
+import { InstanceLockError, acquireInstanceLock } from "./server/instance-lock.ts";
+import { applyMigrations, LATEST_VERSION } from "./server/migrations/index.ts";
 
 // Every command runs in-process against a mocked fetch; HIVEMIND_HOME is a
 // throwaway directory so send journals and gc never touch a real hive.
@@ -156,13 +159,8 @@ test("mcp-config launcher uses plain node and the compiled CLI for an installed 
   assert.deepEqual(mcpLauncher(false, "/pkg"), { command: "npx", args: ["tsx", path.resolve("/pkg", "src/cli.ts"), "mcp"] });
 });
 
-test("bots delegates to the bot definition manager", async (t) => {
-  harness(t);
-  await assert.rejects(runCli(["bots", "list", "--home", "relative"]), /absolute Hivemind --home/);
-});
-
 const joined = (created: boolean, standingOrders?: string) => ({
-  agent: { name: "Ada" }, token: "new-token", created, describe: "worker · senior", standingOrders,
+  agent: { name: "Ada" }, token: "new-token", created, describe: "worker · senior", standingOrders, authorizationRevision: 3,
 });
 
 test("join as a worker sends role, seniority, focus and project with the env token", async (t) => {
@@ -176,12 +174,13 @@ test("join as a worker sends role, seniority, focus and project with the env tok
   assert.deepEqual(out, ["Joined as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token", "", "ORDERS"]);
 });
 
-test("join --resume sends no stored credential and reports unchanged orders", async (t) => {
+test("join --resume sends no stored credential and names the authorization rules revision its orders should show", async (t) => {
   const { calls, out } = harness(t, joined(false));
   await runCli(["join", "--as", "brain", "--resume", "Ada"]);
   assert.equal(calls[0]!.auth, null);
   assert.deepEqual(calls[0]!.body, { role: "brain", seniority: null, focus: null, resume: "Ada", project: null, cwd: process.cwd() });
-  assert.deepEqual(out, ["Back as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token", "orders unchanged — hivemind standing-orders"]);
+  assert.deepEqual(out, ["Back as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token",
+    "orders not resent (authorization rules revision 3) — hivemind standing-orders"]);
 });
 
 test("join inside a Hivemind tmux session reports it; any other value is not sent", async (t) => {
@@ -267,19 +266,6 @@ function inputFile(name: string, value: unknown) {
   return file;
 }
 
-test("capabilities get and set", async (t) => {
-  const file = inputFile("caps.json", { skills: ["ts"] });
-  const { calls } = harness(t, { ok: true });
-  await runCli(["capabilities", "get", "--worker", "w 1"]);
-  await runCli(["capabilities", "set", "--input", file]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/workers/w%201/capabilities", undefined],
-    ["POST", "/api/agent/capabilities", { skills: ["ts"] }],
-  ]);
-  await assert.rejects(runCli(["capabilities", "get"]), /capabilities get --worker UUID/);
-  await assert.rejects(runCli(["capabilities", "set"]), /capabilities get --worker UUID/);
-});
-
 test("task reads route to handoffs, handoff and get", async (t) => {
   const { calls, out } = harness(t, { ok: true });
   await runCli(["task", "handoffs"]);
@@ -299,16 +285,10 @@ test("task writes route each operation to its endpoint", async (t) => {
   const file = inputFile("task.json", { title: "x" });
   const { calls } = harness(t, { ok: true });
   await runCli(["task", "assign", "--input", file]);
-  for (const operation of ["event", "claim-preview", "suggest", "routing-outcome", "routing-override"]) {
-    await runCli(["task", operation, "--id", "t1", "--input", file]);
-  }
+  await runCli(["task", "event", "--id", "t1", "--input", file]);
   assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
     "POST /api/agent/tasks",
     "POST /api/agent/tasks/t1/events",
-    "POST /api/agent/tasks/t1/claim-preview",
-    "POST /api/agent/tasks/t1/routing",
-    "POST /api/agent/tasks/t1/routing-outcome",
-    "POST /api/agent/tasks/t1/routing-override",
   ]);
   assert.ok(calls.every(call => JSON.stringify(call.body) === '{"title":"x"}'));
 });
@@ -316,52 +296,38 @@ test("task writes route each operation to its endpoint", async (t) => {
 test("task rejects missing input, unknown operations and missing ids", async (t) => {
   const file = inputFile("task.json", {});
   const { calls } = harness(t);
-  for (const argv of [["task", "assign"], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"]]) {
+  // The operations of the removed claims and worker matching are unknown ones now.
+  for (const argv of [["task", "assign"], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"],
+    ...["claim-preview", "suggest", "routing-outcome", "routing-override"].map(operation => ["task", operation, "--id", "t1", "--input", file])]) {
     await assert.rejects(runCli(argv), /task assign --input FILE\.json \| task get/);
   }
   assert.equal(calls.length, 0);
 });
 
-test("room get, history and event", async (t) => {
-  const file = inputFile("room.json", { kind: "note" });
-  const { calls } = harness(t, { ok: true });
-  await runCli(["room", "get", "--channel", "ops room"]);
-  await runCli(["room", "history", "--channel", "ops"]);
-  await runCli(["room", "history", "--channel", "ops", "--before", "4"]);
-  await runCli(["room", "event", "--channel", "ops", "--input", file]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/channels/ops%20room/room", undefined],
-    ["GET", `/api/agent/channels/ops/room/history?before=${Number.MAX_SAFE_INTEGER}`, undefined],
-    ["GET", "/api/agent/channels/ops/room/history?before=4", undefined],
-    ["POST", "/api/agent/channels/ops/room", { kind: "note" }],
-  ]);
-  await assert.rejects(runCli(["room", "get"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "bogus", "--channel", "ops"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "--channel", "ops"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "event", "--channel", "ops"]), /room event requires --input/);
-});
-
-test("subscriptions list, set and reset", async (t) => {
-  const { calls } = harness(t, { ok: true });
-  await runCli(["subscriptions", "list"]);
-  await runCli(["subscriptions", "set", "--channel", "ops", "--events", "progress,blocker"]);
-  await runCli(["subscriptions", "set", "--channel", "ops", "--thread", "root", "--mute"]);
-  await runCli(["subscriptions", "reset", "--channel", "ops"]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/subscriptions", undefined],
-    ["POST", "/api/agent/subscriptions", { channel: "ops", eventTypes: ["progress", "blocker"] }],
-    ["POST", "/api/agent/subscriptions", { channel: "ops", threadId: "root", eventTypes: [] }],
-    ["POST", "/api/agent/subscriptions/reset", { channel: "ops" }],
-  ]);
-});
-
-test("subscriptions reject bad operations and ambiguous event choices", async (t) => {
-  const { calls } = harness(t);
-  await assert.rejects(runCli(["subscriptions", "bogus"]), /subscriptions list\|set\|reset/);
-  await assert.rejects(runCli(["subscriptions", "set"]), /subscriptions requires --channel/);
-  await assert.rejects(runCli(["subscriptions", "set", "--channel", "ops"]), /Choose --events TYPE,TYPE or --mute/);
-  await assert.rejects(runCli(["subscriptions", "set", "--channel", "ops", "--events", "progress", "--mute"]), /Choose --events/);
-  assert.equal(calls.length, 0);
+test("ask posts a validated question set with a retry key, and refuses a bad one before contacting the hive", async (t) => {
+  const question = { question: "Ship today?", header: "Release", options: [
+    { label: "Ship", description: "Tag and publish" }, { label: "Hold", description: "Wait for the fix" }] };
+  const { calls, out, err } = harness(t, { ok: true, status: "open" });
+  await runCli(["ask", "--input", inputFile("ask.json", { questions: [question], channel: "work", requestId: "ask-1" })]);
+  await runCli(["ask", "--input", inputFile("ask-default.json", { questions: [question] })]);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/questions", "POST /api/agent/questions"]);
+  assert.deepEqual(calls[0]!.body, { questions: [question], channel: "work", requestId: "ask-1" });
+  const generated = (calls[1]!.body as { requestId: string }).requestId;
+  assert.match(generated, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(err, ["Ask requestId: ask-1", `Ask requestId: ${generated}`]);
+  assert.equal(JSON.parse(out[0]!).status, "open");
+  await assert.rejects(runCli(["ask"]), /ask --input FILE\.json/);
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-bad.json", { questions: [{ ...question, header: "A header too long" }] })]),
+    /Invalid request field: questions\.0\.header/);
+  assert.equal(calls.length, 2);
+  // An authorization request takes the place of the questions, never both (docs/authorization-rules.md).
+  const authorization = { action: "merge_pull_request", request: "Merge pull request 12 into main" };
+  await runCli(["ask", "--input", inputFile("ask-authorization.json", { authorization, channel: "work", requestId: "ask-2" })]);
+  assert.deepEqual(calls[2]!.body, { authorization, channel: "work", requestId: "ask-2" });
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-both.json", { questions: [question], authorization })]),
+    /Invalid request field: questions/);
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-none.json", { channel: "work" })]), /Invalid request field: questions/);
+  assert.equal(calls.length, 3);
 });
 
 const sent = { ok: true, id: "m1", seq: 7 };
@@ -488,6 +454,22 @@ test("gc collects unreferenced files in the local hive", async (t) => {
   const { out } = harness(t);
   await runCli(["gc"]);
   assert.deepEqual(out, ["gc attachments=0 blobs=0"]);
+});
+
+test("gc does not upgrade the schema under a running older server", async (t) => {
+  const { out } = harness(t);
+  const served = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-served-"));
+  const db = new DatabaseSync(path.join(served, "hive.db"));
+  try { applyMigrations(db, { target: LATEST_VERSION - 1, validate: false }); } finally { db.close(); }
+  const server = acquireInstanceLock(served);
+  process.env.HIVEMIND_HOME = served;
+  t.after(() => {
+    process.env.HIVEMIND_HOME = home;
+    server.release();
+    rmSync(served, { recursive: true, force: true });
+  });
+  await assert.rejects(runCli(["gc"]), InstanceLockError);
+  assert.deepEqual(out, []);
 });
 
 test("search prints hits, DM names and the next page hint", async (t) => {

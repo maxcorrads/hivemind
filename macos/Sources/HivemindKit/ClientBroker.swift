@@ -3,8 +3,7 @@ import Foundation
 // A client of the terminal broker (docs/terminal-broker.md): connects over a
 // BrokerConnecting transport, says hello with the token, matches replies to
 // requests by id, hands everything else on as pushed events, and reconnects
-// with backoff for as long as it runs. Hivemind.app keeps one per window;
-// an iOS client will reuse it over its own transport.
+// with backoff for as long as it runs. Hivemind.app keeps one per window.
 
 /// Where a client stands with the broker.
 public struct BrokerClientStatus: Equatable, Sendable {

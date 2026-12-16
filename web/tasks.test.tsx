@@ -234,14 +234,17 @@ test('latest checkpoint renders next action, age and stale-contract warnings wit
 });
 
 
-test('advisory task UI labels expiry and inaccessible prerequisites without granting execution', () => {
-  const html = renderToStaticMarkup(<TaskCard task={{ ...task, claim: {
-    version: 1, coordinatorId: 'b', coordinatorName: '<script>claim</script>', workerId: 'w', contractVersion: 1,
-    state: 'held', paths: ['src/parser'], overlapAcknowledgements: [], expiresAt: 1, updatedAt: 0,
-  }, coordination: { claim: 'uncertain', dependencies: [{ taskId: 'unavailable-task', status: 'unavailable' }], overlaps: [], truncated: false } }} />);
-  assert.ok(html.includes('uncertain')); assert.ok(html.includes('unavailable'));
-  assert.ok(html.includes('not a filesystem lock')); assert.ok(html.includes('No execution or reassignment'));
-  assert.ok(html.includes('&lt;script&gt;')); assert.ok(!html.includes('<script>'));
+test('task UI labels each prerequisite, including an inaccessible one, without granting access', () => {
+  const html = renderToStaticMarkup(<TaskCard task={{ ...task,
+    contract: { ...task.contract, dependencies: ['done-task', 'unavailable-task'] },
+    coordination: { dependencies: [{ taskId: 'done-task', status: 'accepted_complete' }, { taskId: 'unavailable-task', status: 'unavailable' }] } }} />);
+  assert.match(html, /Prerequisite status at last refresh/);
+  assert.match(html, /done-task: accepted complete/); assert.match(html, /unavailable-task: unavailable/);
+  assert.ok(html.includes('Unavailable references do not grant access'));
+  // A task written while advisory claims existed renders as any other: the lease no longer shows.
+  const legacy = { ...task, claim: { version: 1, coordinatorName: 'Old coordinator', state: 'held', paths: ['src/parser'], expiresAt: 1 } };
+  const old = renderToStaticMarkup(<TaskCard task={legacy} />);
+  assert.doesNotMatch(old, /Advisory claim|Old coordinator|src\/parser|Lease/); assert.match(old, /Structured task/);
 });
 
 test('task stepper walks sent → accepted → blocked/result → reviewed and never passes Accepted on receipt alone', () => {

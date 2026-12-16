@@ -1,14 +1,15 @@
 import { useSyncExternalStore } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import type { LaunchAccount } from "../src/shared/accounts.ts";
-import type { CliConversation } from "../src/shared/cli-conversations.ts";
+import type { CliConversation, ConversationAccount, ConversationHome } from "../src/shared/cli-conversations.ts";
+import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
-  TERMINAL_EVENT, brokerUnavailableHint, decodeTerminalData, encodeTerminalInput, inNativeApp, onMacDesktop, onNativePlatform,
-  launchAccountProblem, parseTerminalEvent, postNative, reportedNativePlatform, serverUnverifiedHint, terminalDataLength, terminalLaunchItems,
-  templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize, tmuxInstallHint,
-  TERMINAL_BROKER_LIMITS, type ConversationAgent, type NativePlatform, type TerminalEvent,
+  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, decodeTerminalData, encodeTerminalInput, inNativeApp,
+  launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
+  templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
+  TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
   type TerminalKillFailure, type TerminalMessage, type TerminalSessionInfo, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
 
@@ -27,11 +28,6 @@ export type AccountPreparation = { ok: boolean; loggedIn: boolean; error?: strin
 export type TerminalState = {
   /** False in a browser: no terminal UI at all. */
   native: boolean;
-  /**
-   * Which app hosts the page: null in a browser. "macos" until the app says otherwise, as Hivemind.app on the Mac,
-   * which predates the field, never does; the iOS app says "ios" in its answer to ready and in every terminal-status.
-   */
-  platform: NativePlatform | null;
   /** Null until the app reports them. */
   tmux: Status["tmux"] | null;
   broker: Status["broker"] | null;
@@ -41,6 +37,8 @@ export type TerminalState = {
   lastKnownSessions?: TerminalSessionInfo[] | null;
   /** The latest error that answered no request of this page, e.g. Open in Terminal on a session that just ended. */
   lastError: { code: string; message: string } | null;
+  /** The sessions a restart took (docs/terminal-broker.md#restart-recovery); null until the app answered or pushed them. */
+  recovery?: RecoveredSession[] | null;
 };
 
 /** A refused request: `code` is the broker's (BrokerErrorCode), or "no-answer" / "not-sent" from the page. */
@@ -96,6 +94,9 @@ type Pending =
   | { kind: "account"; resolve: (result: AccountPreparation) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "conversations"; resolve: (found: Record<string, CliConversation>) => void; reject: (error: TerminalRequestError) => void;
       timer: number }
+  | { kind: "recovery"; resolve: (items: RecoveredSession[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
+  | { kind: "clone"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number; progress: (text: string) => void }
+  | { kind: "host-retry"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "attach"; stream: StreamEntry };
 type StreamEntry = {
   handlers: TerminalStreamHandlers;
@@ -112,12 +113,16 @@ type StreamEntry = {
 /** How much input typed before the stream is attached is kept for it (64 KiB); older keys beyond are dropped. */
 export const HELD_INPUT_BYTES = 64 * 1024;
 
-const BROWSER_STATE: TerminalState = { native: false, platform: null, tmux: null, broker: null, sessions: null,
+const BROWSER_STATE: TerminalState = { native: false, tmux: null, broker: null, sessions: null,
   lastKnownSessions: null, lastError: null };
 const NO_ANSWER = "Hivemind did not answer. Is Hivemind Server running?";
-/** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's transcripts. */
+/** How long a Prepare on a host may take (a copy of plugins over SSH), and a scan of a host's or this Mac's transcripts. */
 const HOST_PREPARE_TIMEOUT = 16 * 60_000;
-const HOST_SCAN_TIMEOUT = 60_000;
+const SCAN_TIMEOUT = 60_000;
+/** How many sessions the hub remembers after they stop being listed. */
+const SEEN_SESSIONS = 512;
+/** A clone on a host may run this long (HivemindKit RemoteHostScripts.cloneTimeout), plus a margin. */
+const CLONE_TIMEOUT = 61 * 60_000;
 
 export type TerminalHub = ReturnType<typeof createTerminalHub>;
 
@@ -125,20 +130,32 @@ export type TerminalHub = ReturnType<typeof createTerminalHub>;
  * The hub for `win`'s bridge. `timeouts.request` bounds how long a launch, kill or attach waits for its
  * answer (the app answers a throttled one with an error, but drops a malformed one silently); `timeouts.linger` keeps the
  * sessions subscription a moment after the last viewer leaves, so remounts do not churn it; `timeouts.batchGap` spaces
- * the batches of a Terminate all of more sessions than one batch takes.
+ * the batches of a Terminate all of more sessions than one batch takes; `timeouts.scan` bounds a scan of transcripts.
  */
-export function createTerminalHub(win: Win, timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number } = {}) {
+export function createTerminalHub(win: Win,
+  timeouts: { request?: number; attach?: number; linger?: number; batchGap?: number; scan?: number } = {}) {
   const requestTimeout = timeouts.request ?? 15_000;
+  const scanTimeout = timeouts.scan ?? SCAN_TIMEOUT;
   /** Between two batch kills: past the app's one-kill-a-second throttle. */
   const batchGap = timeouts.batchGap ?? 1_100;
   const attachTimeout = timeouts.attach ?? 10_000;
   const linger = timeouts.linger ?? 1_000;
   let state: TerminalState = {
-    native: true, platform: reportedNativePlatform() ?? "macos", tmux: null, broker: null, sessions: null,
+    native: true, tmux: null, broker: null, sessions: null,
     lastKnownSessions: null, lastError: null,
   };
   const listeners = new Set<() => void>();
   const pending = new Map<string, Pending>();
+  /**
+   * Every session this page has seen listed, by name, as last listed: where it ran once it is no longer listed, as a
+   * session of a host that went offline is not (docs/terminal-broker.md#conversation-size). The newest SEEN_SESSIONS.
+   */
+  const seen = new Map<string, TerminalSessionInfo>();
+  const remember = (session: TerminalSessionInfo) => {
+    seen.delete(session.name);
+    seen.set(session.name, session);
+    if (seen.size > SEEN_SESSIONS) seen.delete(seen.keys().next().value!);
+  };
   const streams = new Map<number, StreamEntry>();
   let nextId = 0;
   let subscribed = false;
@@ -198,12 +215,11 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
    * attaches still waiting are lost, not ended: their viewers attach again once the broker is back.
    */
   const brokerLost = () => {
-    const hint = brokerUnavailableHint(state.platform);
     for (const entry of streams.values()) loseStream(entry);
     for (const [id, request] of pending) {
       pending.delete(id);
       if (request.kind === "attach") loseStream(request.stream);
-      else { win.clearTimeout(request.timer); request.reject(new TerminalRequestError("no-answer", hint)); }
+      else { win.clearTimeout(request.timer); request.reject(new TerminalRequestError("no-answer", BROKER_UNAVAILABLE_HINT)); }
     }
   };
 
@@ -213,13 +229,14 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     switch (detail.type) {
       case "terminal-status": {
         const lost = state.broker === "connected" && detail.broker !== "connected";
-        setState({ platform: detail.platform, tmux: detail.tmux, broker: detail.broker,
+        setState({ tmux: detail.tmux, broker: detail.broker,
           ...(detail.broker === "connected" ? {} : { sessions: null }),
           ...(detail.broker === "unverified" ? { lastKnownSessions: null } : {}) });
         if (lost) brokerLost();
         return;
       }
       case "sessions":
+        for (const item of detail.items) remember(item);
         setState({ sessions: detail.items, lastKnownSessions: detail.items });
         return;
       case "terminal-launched": {
@@ -266,6 +283,36 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
         pending.delete(detail.id!);
         win.clearTimeout(request.timer);
         request.resolve(detail.conversations);
+        return;
+      }
+      case "recovery": {
+        setState({ recovery: detail.items });
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "recovery") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve(detail.items);
+        return;
+      }
+      case "clone-progress": {
+        const request = pending.get(detail.id);
+        if (request?.kind === "clone") request.progress(detail.text);
+        return;
+      }
+      case "project-cloned": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "clone") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve();
+        return;
+      }
+      case "host-retried": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "host-retry") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve();
         return;
       }
       case "terminal-attached": {
@@ -320,8 +367,6 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
           else { win.clearTimeout(request.timer); request.reject(error); }
           return;
         }
-        // Approval has its own request listener and inline error on its card.
-        if (detail.id?.startsWith("approval-")) return;
         // A stream the broker no longer knows is over; other stream errors (a refused input) are not.
         const entry = detail.stream !== null ? streams.get(detail.stream) : undefined;
         if (entry && detail.code === "no-such-stream") loseStream(entry);
@@ -331,7 +376,6 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     }
   };
   win.addEventListener(TERMINAL_EVENT, onEvent);
-  const offPlatform = onNativePlatform(platform => { if (platform !== state.platform) setState({ platform }); });
 
   const retain = () => {
     if (releaseTimer !== null) { win.clearTimeout(releaseTimer); releaseTimer = null; }
@@ -345,8 +389,8 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations", message: TerminalMessage & { id?: string },
-    timeout = requestTimeout) {
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry",
+    message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
       const id = message.id!;
       if (!post(message)) { reject(new TerminalRequestError("not-sent", "Terminals are available only in Hivemind.app")); return; }
@@ -354,7 +398,7 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
         pending.delete(id);
         reject(new TerminalRequestError("no-answer", NO_ANSWER));
       }, timeout);
-      pending.set(id, { kind, resolve, reject, timer } as Pending);
+      pending.set(id, { kind, resolve, reject, timer, ...extra } as Pending);
     });
   }
 
@@ -371,24 +415,33 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     },
     /**
      * Starts (or reuses) one session per launch; resolves with the session names, rejects when refused or unanswered.
-     * `openInTerminal` asks for Terminal.app windows, which only the Mac has: off it, the launch goes without them.
+     * `openInTerminal` asks for Terminal.app windows.
      */
     launch(launches: readonly TerminalSessionLaunch[], openInTerminal: boolean): Promise<TerminalLaunched> {
       const problem = terminalSessionLaunchProblem(launches);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
       const id = newId();
       return request<TerminalLaunched>("launch", {
-        type: "terminal-launch", id, openInTerminal: openInTerminal && onMacDesktop(state.platform),
+        type: "terminal-launch", id, openInTerminal,
         launches: terminalLaunchItems(launches),
       });
     },
-    /** Opens Terminal.app attached to a running session; false when the page could not ask, or off the Mac. */
+    /** Opens Terminal.app attached to a running session; false when the page could not ask. */
     open(session: string) {
-      return onMacDesktop(state.platform) && terminalSessionName(session) !== null && post({ type: "terminal-open", session });
+      return terminalSessionName(session) !== null && post({ type: "terminal-open", session });
     },
-    kill(session: string): Promise<void> {
+    /**
+     * Ends `session`. With `expect` (its host, null for this Mac, and tmux creation time), only that exact session: the
+     * broker lists it again first and refuses with no-such-session when it ended or another took its name.
+     */
+    kill(session: string, expect?: { host: string | null; createdAt: number }): Promise<void> {
       if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
-      return request<void>("kill", { type: "terminal-kill", id: newId(), session });
+      return request<void>("kill", { type: "terminal-kill", id: newId(), session, ...(expect ? { expect } : {}) });
+    },
+    /** Needs you's Retry of one remote host (docs/needs-you.md); resolves once Hivemind Server took it. */
+    retryHost(host: string): Promise<void> {
+      if (!HOST_ID_PATTERN.test(host)) return Promise.reject(new TerminalRequestError("bad-message", "Not a host id"));
+      return request<void>("host-retry", { type: "host-retry", id: newId(), host });
     },
     /**
      * Terminate all: ends every one of `sessions` with batch terminal-kills of at most TERMINAL_BROKER_LIMITS.kills,
@@ -428,22 +481,62 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     },
     /**
      * The Accounts sheet's Prepare: Hivemind Server.app builds the account's shadow before its login (a primary is only
-     * checked). The account is checked here as the app checks it and sent with its five fields only. An older app
-     * answers unknown-type.
+     * checked). The account is checked here as the app checks it and sent with its five fields only, and its command
+     * when it names one (the app's login hints and same-account check run it). An older app answers unknown-type.
      */
     prepareAccount(account: LaunchAccount, host?: string): Promise<AccountPreparation> {
       const problem = launchAccountProblem(account);
       if (problem) return Promise.reject(new TerminalRequestError("bad-message", problem));
-      const { driver, label, homePath, shadowPath } = account;
+      const { driver, label, homePath, shadowPath, command } = account;
       // On a host (docs/remote-hosts.md#accounts) Prepare copies this Mac's configuration over SSH: it may take minutes.
       return request<AccountPreparation>("account",
-        { type: "account-prepare", id: newId(), account: { id: account.id, driver, label, homePath, shadowPath }, ...(host ? { host } : {}) },
+        { type: "account-prepare", id: newId(),
+          account: { id: account.id, driver, label, homePath, shadowPath, ...(command && command !== driver ? { command } : {}) },
+          ...(host ? { host } : {}) },
         host ? HOST_PREPARE_TIMEOUT : requestTimeout);
     },
-    /** Find last conversations on a remote host (docs/remote-hosts.md#conversations); each one carries the host. */
-    findConversations(host: string, agents: ConversationAgent[]): Promise<Record<string, CliConversation>> {
-      return request<Record<string, CliConversation>>("conversations", { type: "conversations-find", id: newId(), host, agents },
-        HOST_SCAN_TIMEOUT);
+    /**
+     * Find last conversations where they live: on a remote host (docs/remote-hosts.md#conversations), each one carrying
+     * the host, or with `host` null on this Mac, none carrying one (docs/terminal-broker.md#conversation-size). `homes`
+     * are account homes to read besides `~/.claude*` and `~/.codex*`; with the catalog's `accounts`, each conversation names
+     * the ones whose config folder holds it there; `since` (Unix ms) looks further back than the last week (restart
+     * recovery). An answer from anywhere else is refused. An older app drops a find with no host, and nothing answers.
+     */
+    async findConversations(host: string | null, agents: ConversationAgent[],
+      scan: { homes?: readonly ConversationHome[]; accounts?: readonly ConversationAccount[]; since?: number } = {}):
+      Promise<Record<string, CliConversation>> {
+      const { homes = [], accounts = [], since } = scan;
+      const found = await request<Record<string, CliConversation>>("conversations",
+        { type: "conversations-find", id: newId(), ...(host ? { host } : {}), agents, ...(homes.length ? { homes: [...homes] } : {}),
+          ...(accounts.length ? { accounts: [...accounts] } : {}), ...(since === undefined ? {} : { since: Math.max(0, Math.floor(since)) }) },
+        scanTimeout);
+      if (Object.values(found).some(conversation => (conversation.host ?? null) !== host)) {
+        throw new TerminalRequestError("bad-message", "The conversations are not from where they were asked for");
+      }
+      return found;
+    },
+    /** The session `name` as this page last saw it listed, listed now or not; undefined when it never was. */
+    seenSession(name: string): TerminalSessionInfo | undefined {
+      return seen.get(name);
+    },
+    /** The sessions a restart took (docs/terminal-broker.md#restart-recovery), also kept in `state.recovery`. */
+    recovery(): Promise<RecoveredSession[]> {
+      return request<RecoveredSession[]>("recovery", { type: "recovery-list", id: newId() });
+    },
+    /** Human resumed or dismissed these lost sessions; resolves with what is left. */
+    dismissRecovery(sessions: readonly string[]): Promise<RecoveredSession[]> {
+      const names = [...new Set(sessions)].filter(name => terminalSessionName(name));
+      if (names.length === 0) return Promise.resolve(state.recovery ?? []);
+      return request<RecoveredSession[]>("recovery", { type: "recovery-dismiss", id: newId(), sessions: names.slice(0, 64) });
+    },
+    /**
+     * Clones a project folder missing on a remote host, after Human confirmed it (docs/remote-hosts.md#launch). `progress`
+     * gets each line of git's progress; `cancel` stops it, and the host removes what it cloned.
+     */
+    clone(host: string, cwd: string, progress: (text: string) => void): { done: Promise<void>; cancel: () => void } {
+      const id = newId();
+      const done = request<void>("clone", { type: "project-clone", id, host, cwd }, CLONE_TIMEOUT, { progress } as Partial<Pending>);
+      return { done, cancel: () => { post({ type: "project-clone-cancel", id }); } };
     },
     attach(session: string, cols: number, rows: number, handlers: TerminalStreamHandlers): TerminalAttachment {
       const entry: StreamEntry = {
@@ -485,7 +578,6 @@ export function createTerminalHub(win: Win, timeouts: { request?: number; attach
     },
     dispose() {
       win.removeEventListener(TERMINAL_EVENT, onEvent);
-      offPlatform();
       if (releaseTimer !== null) win.clearTimeout(releaseTimer);
       for (const request of pending.values()) {
         if (request.kind !== "attach") win.clearTimeout(request.timer);
@@ -553,22 +645,19 @@ export function agentLiveSession(state: TerminalState, agent: SessionAgent | und
   return label ? liveSession(state, label) : recordedSession(state, agent, agents);
 }
 
+/** `server` offers Start Hivemind Server. */
 export type TerminalBlocker = {
   kind: "server" | "unverified" | "tmux" | "connecting";
   message: string;
-  /** Offer Start Hivemind Server: only Hivemind.app on the Mac can start it; a device cannot. */
-  canStart?: boolean;
 };
 
 /** Why terminals cannot be used right now, or null when they can. */
 export function terminalBlocker(state: TerminalState): TerminalBlocker | null {
   if (!state.native) return null;
-  if (state.broker === "unverified") return { kind: "unverified", message: serverUnverifiedHint(state.platform) };
-  if (state.broker === "unavailable") {
-    return { kind: "server", message: brokerUnavailableHint(state.platform), canStart: onMacDesktop(state.platform) };
-  }
+  if (state.broker === "unverified") return { kind: "unverified", message: SERVER_UNVERIFIED_HINT };
+  if (state.broker === "unavailable") return { kind: "server", message: BROKER_UNAVAILABLE_HINT };
   if (state.broker !== "connected") return { kind: "connecting", message: "Connecting to Hivemind Server…" };
-  if (state.tmux === "missing") return { kind: "tmux", message: tmuxInstallHint(state.platform) };
+  if (state.tmux === "missing") return { kind: "tmux", message: TMUX_INSTALL_HINT };
   if (state.tmux !== "available") return { kind: "connecting", message: "Looking for tmux…" };
   return null;
 }

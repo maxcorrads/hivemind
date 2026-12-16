@@ -119,7 +119,7 @@ export function InviteSheet({ form, channel, agents, onInvited, setErr }: {
       >
         <h2>Invite to #{channel.name}</h2>
         <fieldset className="checks">
-          <legend>Agents and bots</legend>
+          <legend>Agents</legend>
           {agents
             .filter(
               (a) =>

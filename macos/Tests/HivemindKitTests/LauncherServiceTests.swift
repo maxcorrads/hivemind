@@ -60,15 +60,9 @@ private func launchCommand(account: LaunchAccount? = nil) -> LauncherCommand {
   }
 }
 
-@MainActor private final class ApprovalNotifierFake: LauncherApprovalNotifying {
-  var approvals: [LauncherApproval] = []
-  func notify(_ approval: LauncherApproval) { approvals.append(approval) }
-}
-
 private actor HTTPFake: LauncherHTTP {
   let secret: InstanceSecret
   var next: Data
-  var approvals = Data("{\"requests\":[]}".utf8)
   var requests: [URLRequest] = []
   var validProof = true
 
@@ -86,14 +80,12 @@ private actor HTTPFake: LauncherHTTP {
       return (200, Data("{\"proof\":\"\(proof)\"}".utf8))
     }
     if url.path == "/api/launcher/next" { return (200, next) }
-    if url.path == "/api/launcher/approvals" { return (200, approvals) }
-    if url.path.hasSuffix("/result") || url.path.hasSuffix("/approve") || url.path.hasSuffix("/reject") { return (200, Data("{}".utf8)) }
+    if url.path.hasSuffix("/result") { return (200, Data("{}".utf8)) }
     return (404, Data())
   }
 
   func recorded() -> [URLRequest] { requests }
   func invalidateProof() { validProof = false }
-  func setApprovals(_ data: Data) { approvals = data }
 }
 
 @Suite("Native launcher")
@@ -169,6 +161,38 @@ private actor HTTPFake: LauncherHTTP {
     saved.values[commandID] = try JSONDecoder().decode(LauncherJournalEntry.self, from: Data(entry.utf8))
     #expect(try await service(fresh, saved).execute(decoded) == .launched(workerSession))
     #expect(fresh.launches.isEmpty, "the saved result replays, never a second launch")
+  }
+
+  @Test func anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne() async throws {
+    // An account that runs its driver's own command, however it was written, is the account from before the field:
+    // the same wire and the same digest, so a journal entry written then still matches.
+    let plain = launchCommand(account: codexWork)
+    let sameAsPlain = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
+                                    shadowPath: codexWork.shadowPath, command: "codex")
+    #expect(launchCommand(account: sameAsPlain).digest == plain.digest)
+    #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("\"command\":\"codex\""))
+
+    let wrapped = LaunchAccount(id: codexWork.id, driver: codexWork.driver, label: codexWork.label, homePath: codexWork.homePath,
+                                shadowPath: codexWork.shadowPath, command: "codex-work")
+    let command = launchCommand(account: wrapped)
+    #expect(command.digest != plain.digest)
+    #expect(try JSONDecoder().decode(LauncherCommand.self, from: JSONEncoder().encode(command)) == command)
+    let broker = BrokerFake(), journal = JournalFake()
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(broker.launches.map(\.account?.command) == ["codex-work"])
+    // As the server sends it.
+    let wire = #"{"account":{"command":"codex-work","driver":"codex","homePath":"\#(codexWork.homePath)","id":"\#(codexWork.id)","label":"\#(codexWork.label)","#
+      + #""shadowPath":"\#(codexWork.shadowPath)"},"agent":"forge-task","command":"codex task\n","cwd":"/tmp/acme","environment":{"MODE":"test"},"#
+      + #""id":"\#(commandID)","kind":"launch","project":"acme","requestId":"\#(requestID)","session":"hm-acme-forge-task","#
+      + #""templateId":"\#(templateID)","title":"Forge task"}"#
+    #expect(try JSONDecoder().decode(LauncherCommand.self, from: Data(wire.utf8)) == command)
+
+    // A command that is not one plain word launches nothing.
+    let bad = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", shadowPath: "", command: "codex; rm -rf ~")
+    let refused = BrokerFake(), untouched = JournalFake()
+    #expect(try await service(refused, untouched).execute(launchCommand(account: bad)) == .failed("invalid launcher launch fields"))
+    #expect(refused.launches.isEmpty)
+    #expect(untouched.writes.isEmpty)
   }
 
   @Test func theHostGoesToTheBrokerAndIntoTheDigestOnlyWhenSet() async throws {
@@ -260,51 +284,9 @@ private actor HTTPFake: LauncherHTTP {
     #expect((await http.recorded()).count == 1)
   }
 
-  @Test func nativeApprovalIsSignedAndRejectHasAnEmptyBody() async throws {
-    let secret = InstanceSecret.generate(), broker = BrokerFake(), journal = JournalFake()
-    let http = HTTPFake(secret: secret)
-    let sut = service(broker, journal, http: http, secret: secret)
-    let approve = await sut.decide(requestId: requestID, templateId: TemplateID(templateID), approve: true)
-    let reject = await sut.decide(requestId: requestID, templateId: nil, approve: false)
-    guard case .success = approve, case .success = reject else { Issue.record("native decision failed"); return }
-    let requests = await http.recorded()
-    let decisions = requests.filter { $0.url!.path.contains("/requests/") }
-    #expect(decisions.count == 2)
-    #expect(String(decoding: decisions[0].httpBody!, as: UTF8.self).contains(templateID))
-    #expect(String(decoding: decisions[1].httpBody!, as: UTF8.self) == "{}")
-    #expect(decisions.allSatisfy { $0.value(forHTTPHeaderField: "X-Hivemind-Signature")?.count == 64 })
-  }
-
-  @Test func backgroundApprovalPollNotifiesOnceWithVerifiedServer() async throws {
-    let secret = InstanceSecret.generate(), broker = BrokerFake(), journal = JournalFake()
-    let http = HTTPFake(secret: secret)
-    let notifier = ApprovalNotifierFake()
-    await http.setApprovals(Data("{\"requests\":[{\"id\":\"\(requestID)\",\"reason\":\"Need review\"}]}".utf8))
-    let sut = LauncherService(server: { .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
-                              http: http, broker: broker, journal: journal, notifier: notifier)
-    try await sut.pollOnce()
-    try await sut.pollOnce()
-    #expect(notifier.approvals == [LauncherApproval(id: requestID, reason: "Need review")])
-    let approvals = await http.recorded().filter { $0.url!.path == "/api/launcher/approvals" }
-    #expect(approvals.count == 2)
-    #expect(approvals.allSatisfy { $0.value(forHTTPHeaderField: "X-Hivemind-Signature")?.count == 64 })
-    await http.invalidateProof()
-    do { try await sut.pollOnce(); Issue.record("accepted an unverified server") } catch { }
-    #expect(notifier.approvals.count == 1)
-  }
-
-  @Test func approvalNotificationURLCanOnlyOpenInbox() {
-    #expect(UIAppURLCommand(UIAppURLCommand.inboxURL.absoluteString) == .inbox)
-    #expect(UIAppURLCommand.inbox.route == "#/inbox")
-    for text in ["hivemind://inbox/other", "hivemind://inbox?x=1", "hivemind://evil",
-                 "https://127.0.0.1/inbox", "hivemind://user@inbox"] {
-      #expect(UIAppURLCommand(text) == nil)
-    }
-  }
-
   @Test func hmacMatchesTheNodeCanonicalVector() {
     let endpoint = ServerEndpoint(port: ServerPort(7520)!)
-    let url = URL(string: "api/launcher/requests/\(requestID)/reject", relativeTo: endpoint.baseURL)!.absoluteURL
+    let url = URL(string: "api/launcher/\(requestID)/result", relativeTo: endpoint.baseURL)!.absoluteURL
     var request = URLRequest(url: url)
     request.httpMethod = "POST"
     request.httpBody = Data("{}".utf8)
@@ -312,7 +294,7 @@ private actor HTTPFake: LauncherHTTP {
                        now: Date(timeIntervalSince1970: 1_780_000_000),
                        nonce: InstanceNonce(hex: String(repeating: "22", count: 32))!)
     #expect(request.value(forHTTPHeaderField: "X-Hivemind-Signature") ==
-            "64dc9abeebd96f07ca06c7934ad14ec3ba15125cf2c5db76b17524b5e0536fcb")
+            "37a2dd31ae42632fcbdc59321131e9615043e8432c05724d2515ba13fcbc14ba")
   }
 
   @Test func fileJournalSurvivesNewInstanceWithoutPersistingCommandValues() throws {
@@ -361,30 +343,5 @@ private actor HTTPFake: LauncherHTTP {
     }
     sut.stop()
     #expect(broker.launches == 1)
-  }
-
-  @Test func nativeDecisionsAreValidatedAndTrustGated() throws {
-    let parsed = BridgeMessage(body: ["type": "launcher-approve", "id": "page-1",
-                                      "requestId": requestID, "templateId": templateID])
-    #expect(parsed == .launcherApprove(id: "page-1", requestId: requestID, templateId: TemplateID(templateID)))
-    #expect(BridgeMessage(body: ["type": "launcher-reject", "requestId": "not-a-uuid"]) == nil)
-    #expect(TerminalTrustGate.refusal(parsed!) == .answer(.error(id: "page-1", code: .unauthorized,
-                                                                  message: TerminalTrustGate.unverifiedMessage, stream: nil)))
-    let frame = BrokerRequestFrame(id: "page-1", .launcherReject(requestId: requestID))
-    #expect(try BrokerRequestFrame.decode(Data(frame.line().dropLast())) == frame)
-  }
-
-  @Test func brokerRelaysNativeDecisionAndKeepsRequestIdentity() async throws {
-    let harness = BrokerHarness()
-    harness.broker.launcherDecision = { id, template, approve in
-      #expect(id == requestID)
-      #expect(template?.rawValue == templateID)
-      #expect(approve)
-      return .success(())
-    }
-    await harness.start()
-    let (transport, connection) = await harness.client()
-    await harness.send(connection, .launcherApprove(requestId: requestID, templateId: TemplateID(templateID)), id: "page-1")
-    #expect(transport.take() == [BrokerEventFrame(id: "page-1", .launcherDecided(requestId: requestID, action: "approve"))])
   }
 }

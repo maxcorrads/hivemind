@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowUp, Copy, FolderCog, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES, accountLoginCommand, accountPathProblem, type AccountDriver,
-  toLaunchAccount, type AccountPolicy, type AccountUsage as Usage, type AgentAccount } from "../src/shared/accounts.ts";
+import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES, accountCommandProblem, accountLoginCommand, accountPathProblem,
+  type AccountDriver, toLaunchAccount, type AccountPolicy, type AccountUsage as Usage, type AgentAccount } from "../src/shared/accounts.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api, type AccountsView } from "./api.ts";
 import { AccountUsage, useNow } from "./AccountUsage.tsx";
@@ -15,8 +15,11 @@ const POLICY_LINES: Record<AccountPolicy, string> = {
   balanced: "Spread launches; prefer the account with the most quota left in the window that resets first.",
 };
 
-/** An account's editable fields. A path is stored exactly as typed; "" is the driver's default tree or no shadow. */
-type AccountFields = { label: string; homePath: string; shadowPath: string };
+/**
+ * An account's editable fields. A path is stored exactly as typed; "" is the driver's default tree or no shadow.
+ * `command` is what the account runs; "" is the driver's own `codex` or `claude` (docs/accounts.md#command).
+ */
+type AccountFields = { label: string; homePath: string; shadowPath: string; command: string };
 
 /**
  * A row's last Prepare, for the paths it ran with: null while the app works on it. `hosts` has one entry per remote
@@ -150,8 +153,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
             const accounts = view.accounts.filter(account => account.driver === driver);
             const policy = view.policies[driver];
             return (
-              <section key={driver} className="bot-settings-card" aria-label={`${DRIVER_NAMES[driver]} accounts`}>
-                <div className="bot-settings-heading">
+              <section key={driver} className="settings-card" aria-label={`${DRIVER_NAMES[driver]} accounts`}>
+                <div className="settings-heading">
                   <strong>{DRIVER_NAMES[driver]}</strong>
                   <span>{accounts.length} of {ACCOUNT_LIMITS.perDriver}</span>
                 </div>
@@ -175,7 +178,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                     <li key={account.id}>
                       {editing?.id === account.id ? (
                         <AccountForm driver={driver} submitLabel="Save account" busy={busy}
-                          initial={{ label: editing.label, homePath: editing.homePath, shadowPath: editing.shadowPath }}
+                          initial={{ label: editing.label, homePath: editing.homePath, shadowPath: editing.shadowPath,
+                            command: editing.command === editing.driver ? "" : editing.command }}
                           onCancel={() => setEditing(null)}
                           onSubmit={fields => void change(async () => {
                             await api.updateAccount(editing.id, { expectedRevision: editing.revision, ...fields });
@@ -183,10 +187,11 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                             refetch();
                           })} />
                       ) : (<>
-                        <div className="bot-settings-heading">
+                        <div className="settings-heading">
                           <strong>{account.label}</strong>
                           <span>Home path <code>{account.homePath || "default"}</code></span>
                           <span>Shadow path <code>{account.shadowPath || "none"}</code></span>
+                          {account.command !== account.driver && <span>Command <code>{account.command}</code></span>}
                           <button type="button" className="btn" disabled={busy || index === 0} aria-label={`Move ${account.label} up`}
                             onClick={() => move(driver, accounts, index, -1)}>
                             <ArrowUp size={13} aria-hidden="true" /> Up
@@ -219,7 +224,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
                 </ol>
                 {adding === driver ? (
                   <AccountForm driver={driver} submitLabel="Add account" busy={busy} showLogin
-                    initial={{ label: "", homePath: "", shadowPath: "" }}
+                    initial={{ label: "", homePath: "", shadowPath: "", command: "" }}
                     onCancel={() => setAdding(null)}
                     onSubmit={fields => void change(async () => {
                       await api.createAccount({ driver, ...fields });
@@ -258,8 +263,8 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
 }
 
 /**
- * An account's label and paths, with the path rules checked as Human types. Add also shows the login command for
- * the paths typed, with a Copy button: Human runs it once in a terminal.
+ * An account's label, paths and command, with their rules checked as Human types. Add also shows the login command for
+ * the paths and the command typed, with a Copy button: Human runs it once in a terminal.
  */
 function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, onCancel }: {
   driver: AccountDriver;
@@ -274,16 +279,19 @@ function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, 
   const set = (patch: Partial<AccountFields>) => setFields(old => ({ ...old, ...patch }));
   const homeProblem = accountPathProblem(fields.homePath);
   const shadowProblem = accountPathProblem(fields.shadowPath);
+  const command = fields.command.trim();
+  const commandProblem = accountCommandProblem(command);
   const pathsValid = !homeProblem && !shadowProblem;
-  const valid = fields.label.trim() !== "" && pathsValid;
-  // The command depends on the paths only, so it shows before a label is typed.
-  const login = showLogin && pathsValid ? accountLoginCommand({ driver, homePath: fields.homePath, shadowPath: fields.shadowPath }) : null;
+  const valid = fields.label.trim() !== "" && pathsValid && !commandProblem;
+  // The login command depends on the paths and the command only, so it shows before a label is typed.
+  const login = showLogin && pathsValid && !commandProblem
+    ? accountLoginCommand({ driver, homePath: fields.homePath, shadowPath: fields.shadowPath, command }) : null;
 
   return (
     <form className="template-editor account-form" aria-label={`${submitLabel} for ${DRIVER_NAMES[driver]}`}
       onSubmit={event => {
         event.preventDefault();
-        if (valid && !busy) onSubmit({ label: fields.label.trim(), homePath: fields.homePath, shadowPath: fields.shadowPath });
+        if (valid && !busy) onSubmit({ label: fields.label.trim(), homePath: fields.homePath, shadowPath: fields.shadowPath, command });
       }}>
       <label>
         Label
@@ -304,6 +312,18 @@ function AccountForm({ driver, initial, busy, submitLabel, showLogin, onSubmit, 
           onChange={event => set({ shadowPath: event.target.value })} />
       </label>
       {shadowProblem && <p className="err">Shadow path: {shadowProblem}</p>}
+      <label>
+        Command
+        <input className="mono" value={fields.command} maxLength={ACCOUNT_LIMITS.command}
+          placeholder={`empty for ${driver}, or a wrapper such as ${driver}-work`}
+          autoComplete="off" spellCheck={false} aria-invalid={commandProblem ? true : undefined}
+          onChange={event => set({ command: event.target.value })} />
+      </label>
+      {commandProblem && <p className="err">Command: {commandProblem}</p>}
+      <p className="help-p">
+        What a launch under this account runs in place of <code>{driver}</code>: a wrapper script or an alias your shell
+        knows. Software stays <code>{driver}</code> in the Launch sheet and in worker templates.
+      </p>
       {login && <LoginCommand command={login} />}
       <div className="row">
         <button type="button" disabled={busy} onClick={onCancel}>Cancel</button>

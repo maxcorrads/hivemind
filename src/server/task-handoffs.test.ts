@@ -71,6 +71,19 @@ test('checkpoints version and persist reports without accepting or completing wo
   assert.equal(f.hive.tasks.handoff(f.worker.agent, task.id).newerMessages, true);
 });
 
+test('a checkpoint stays available after blocking, resuming and completing review', t => {
+  const f = fixture(t), task = f.assign().task;
+  f.event(task.id, f.worker.agent, { type: 'accept' });
+  f.event(task.id, f.worker.agent, { type: 'checkpoint', checkpoint: data() });
+  assert.equal(f.hive.tasks.handoff(f.brain.agent, task.id).freshness, 'current');
+  f.event(task.id, f.worker.agent, { type: 'block', needed: 'A decision is pending' });
+  f.event(task.id, f.worker.agent, { type: 'accept' });
+  f.event(task.id, f.worker.agent, { type: 'result', result: { summary: 'Done', artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+  const done = f.event(task.id, f.brain.agent, { type: 'review', decision: 'accepted', summary: 'Reviewed', evidenceSeqs: [] }).task;
+  assert.equal(done.state, 'accepted_complete');
+  assert.equal(f.hive.tasks.handoff(f.worker.agent, task.id).checkpoint?.version, 1);
+});
+
 test('a contract revision/reassignment retains but invalidates the old worker checkpoint', t => {
   const f = fixture(t), next = f.hive.identity.join({ role: 'worker', seniority: 'senior' }).agent;
   const room = f.hive.channels.createChannel(f.brain.agent, { name: 'handoff-room', type: 'private', memberNames: [f.worker.agent.name, next.name] });

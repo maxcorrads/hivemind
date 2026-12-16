@@ -19,18 +19,6 @@
  },
  {
   "type": "index",
-  "name": "capabilities_project",
-  "tbl": "worker_capabilities",
-  "sql": "CREATE INDEX capabilities_project ON worker_capabilities(project_id, worker_id)"
- },
- {
-  "type": "index",
-  "name": "idx_agent_aliases_agent",
-  "tbl": "agent_name_aliases",
-  "sql": "CREATE INDEX idx_agent_aliases_agent ON agent_name_aliases(agent_id)"
- },
- {
-  "type": "index",
   "name": "idx_agent_lifecycle_agent",
   "tbl": "agent_lifecycle_events",
   "sql": "CREATE INDEX idx_agent_lifecycle_agent ON agent_lifecycle_events(agent_id,seq DESC)"
@@ -58,6 +46,12 @@
   "name": "idx_agents_role",
   "tbl": "agents",
   "sql": "CREATE INDEX idx_agents_role ON agents(role)"
+ },
+ {
+  "type": "index",
+  "name": "idx_agents_template",
+  "tbl": "agents",
+  "sql": "CREATE INDEX idx_agents_template ON agents(template_id) WHERE template_id IS NOT NULL"
  },
  {
   "type": "index",
@@ -145,9 +139,21 @@
  },
  {
   "type": "index",
-  "name": "idx_room_events_channel_revision",
-  "tbl": "room_events",
-  "sql": "CREATE INDEX idx_room_events_channel_revision ON room_events(channel_id, revision)"
+  "name": "idx_question_sets_answer",
+  "tbl": "question_sets",
+  "sql": "CREATE UNIQUE INDEX idx_question_sets_answer ON question_sets(answer_message_id) WHERE answer_message_id IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_question_sets_open",
+  "tbl": "question_sets",
+  "sql": "CREATE INDEX idx_question_sets_open ON question_sets(asker_id, message_id) WHERE answered_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_events_assignee",
+  "tbl": "task_events",
+  "sql": "CREATE INDEX idx_task_events_assignee ON task_events(json_extract(envelope,'$.workerId')) WHERE json_extract(envelope,'$.action.type') IN ('assign','revise')"
  },
  {
   "type": "index",
@@ -160,30 +166,6 @@
   "name": "idx_tasks_job",
   "tbl": "task_records",
   "sql": "CREATE INDEX idx_tasks_job ON task_records(job_id)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_failures_open",
-  "tbl": "telegram_failures",
-  "sql": "CREATE INDEX idx_telegram_failures_open ON telegram_failures(resolved_at, created_at)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_out_seq",
-  "tbl": "telegram_out",
-  "sql": "CREATE INDEX idx_telegram_out_seq ON telegram_out(seq)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_parts_seq",
-  "tbl": "telegram_delivery_parts",
-  "sql": "CREATE INDEX idx_telegram_parts_seq ON telegram_delivery_parts(seq)"
- },
- {
-  "type": "index",
-  "name": "idx_telegram_update_retry",
-  "tbl": "telegram_update_failures",
-  "sql": "CREATE INDEX idx_telegram_update_retry ON telegram_update_failures(bot_key, state, retry_at)"
  },
  {
   "type": "index",
@@ -208,18 +190,6 @@
   "name": "message_reads_message",
   "tbl": "message_reads",
   "sql": "CREATE INDEX message_reads_message ON message_reads(message_id)"
- },
- {
-  "type": "index",
-  "name": "routing_evidence",
-  "tbl": "routing_outcomes",
-  "sql": "CREATE INDEX routing_evidence ON routing_outcomes(worker_id, category, configuration, recorded_at DESC)"
- },
- {
-  "type": "index",
-  "name": "routing_project_retention",
-  "tbl": "routing_outcomes",
-  "sql": "CREATE INDEX routing_project_retention ON routing_outcomes(project_id, recorded_at)"
  },
  {
   "type": "index",
@@ -256,12 +226,6 @@
   "name": "task_event_task",
   "tbl": "task_events",
   "sql": "CREATE INDEX task_event_task ON task_events(task_id)"
- },
- {
-  "type": "index",
-  "name": "task_held_claims",
-  "tbl": "task_records",
-  "sql": "CREATE INDEX task_held_claims ON task_records(channel_id, id) WHERE json_extract(snapshot, '$.claim.state') = 'held'"
  },
  {
   "type": "index",
@@ -309,7 +273,7 @@
   "type": "table",
   "name": "agent_accounts",
   "tbl": "agent_accounts",
-  "sql": "CREATE TABLE agent_accounts ( id TEXT PRIMARY KEY, driver TEXT NOT NULL CHECK (driver IN ('codex','claude')), label TEXT NOT NULL, position INTEGER NOT NULL, home_path TEXT NOT NULL DEFAULT '', shadow_path TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, last_selected_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL )"
+  "sql": "CREATE TABLE agent_accounts ( id TEXT PRIMARY KEY, driver TEXT NOT NULL CHECK (driver IN ('codex','claude')), label TEXT NOT NULL, position INTEGER NOT NULL, home_path TEXT NOT NULL DEFAULT '', shadow_path TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 1, last_selected_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL , command TEXT NOT NULL DEFAULT '')"
  },
  {
   "type": "table",
@@ -319,15 +283,9 @@
  },
  {
   "type": "table",
-  "name": "agent_name_aliases",
-  "tbl": "agent_name_aliases",
-  "sql": "CREATE TABLE agent_name_aliases ( name TEXT PRIMARY KEY COLLATE NOCASE, agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, created_at INTEGER NOT NULL )"
- },
- {
-  "type": "table",
   "name": "agents",
   "tbl": "agents",
-  "sql": "CREATE TABLE agents ( id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, role TEXT NOT NULL, seniority TEXT, focus TEXT, token_hash TEXT NOT NULL, online INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER NOT NULL, created_at INTEGER NOT NULL, inbox_cursor INTEGER NOT NULL DEFAULT 0 , project_id TEXT, removed_at INTEGER, terminal_session TEXT, pending_until INTEGER, claim_hash TEXT, template_id TEXT, launch_mode TEXT NOT NULL DEFAULT 'approval' CHECK(launch_mode IN ('approval','auto')), archived_at INTEGER, reserved_by_brain_id TEXT REFERENCES agents(id) ON DELETE SET NULL, identity_revision INTEGER NOT NULL DEFAULT 1, seniority_overridden INTEGER NOT NULL DEFAULT 0 CHECK(seniority_overridden IN (0,1)), focus_overridden INTEGER NOT NULL DEFAULT 0 CHECK(focus_overridden IN (0,1)))"
+  "sql": "CREATE TABLE agents ( id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, role TEXT NOT NULL, seniority TEXT, focus TEXT, token_hash TEXT NOT NULL, online INTEGER NOT NULL DEFAULT 0, last_seen_at INTEGER NOT NULL, created_at INTEGER NOT NULL, inbox_cursor INTEGER NOT NULL DEFAULT 0 , project_id TEXT, removed_at INTEGER, terminal_session TEXT, pending_until INTEGER, claim_hash TEXT, template_id TEXT, archived_at INTEGER, reserved_by_brain_id TEXT REFERENCES agents(id) ON DELETE SET NULL, identity_revision INTEGER NOT NULL DEFAULT 1, seniority_overridden INTEGER NOT NULL DEFAULT 0 CHECK(seniority_overridden IN (0,1)), focus_overridden INTEGER NOT NULL DEFAULT 0 CHECK(focus_overridden IN (0,1)), template_snapshot TEXT)"
  },
  {
   "type": "table",
@@ -343,21 +301,9 @@
  },
  {
   "type": "table",
-  "name": "bot_access",
-  "tbl": "bot_access",
-  "sql": "CREATE TABLE bot_access ( bot_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, capabilities TEXT NOT NULL, receive_channels TEXT NOT NULL, definition_id TEXT, revision INTEGER NOT NULL CHECK(revision > 0) )"
- },
- {
-  "type": "table",
-  "name": "bot_credentials",
-  "tbl": "bot_credentials",
-  "sql": "CREATE TABLE bot_credentials ( bot_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, revision INTEGER NOT NULL, revoked INTEGER NOT NULL )"
- },
- {
-  "type": "table",
-  "name": "bot_events",
-  "tbl": "bot_events",
-  "sql": "CREATE TABLE bot_events ( message_id TEXT PRIMARY KEY, bot_id TEXT NOT NULL, channel_id TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', event_id TEXT NOT NULL, metadata TEXT NOT NULL, payload_hash TEXT NOT NULL, UNIQUE (bot_id, channel_id, thread_id, event_id) )"
+  "name": "authorization_rules",
+  "tbl": "authorization_rules",
+  "sql": "CREATE TABLE authorization_rules ( project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL CHECK (revision > 0), rules TEXT NOT NULL, updated_at INTEGER NOT NULL )"
  },
  {
   "type": "table",
@@ -423,7 +369,7 @@
   "type": "table",
   "name": "launch_requests",
   "tbl": "launch_requests",
-  "sql": "CREATE TABLE launch_requests ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id), template_id TEXT REFERENCES worker_templates(id) ON DELETE SET NULL, template_snapshot TEXT NOT NULL, task_id TEXT, job_id TEXT, agent_id TEXT NOT NULL REFERENCES agents(id), ticket_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_approval','approved','launching','launched','failed','rejected','cancelled','expired')), reason TEXT, requested_at INTEGER NOT NULL, decided_by TEXT, decided_at INTEGER, session TEXT, error TEXT , request_hash TEXT, launch_kind TEXT NOT NULL DEFAULT 'claim' CHECK(launch_kind IN ('claim','resume')), host_id TEXT)"
+  "sql": "CREATE TABLE launch_requests ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id), template_id TEXT REFERENCES worker_templates(id) ON DELETE SET NULL, template_snapshot TEXT NOT NULL, task_id TEXT, job_id TEXT, agent_id TEXT NOT NULL REFERENCES agents(id), ticket_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_approval','approved','launching','launched','failed','rejected','cancelled','expired')), reason TEXT, requested_at INTEGER NOT NULL, session TEXT, error TEXT , request_hash TEXT, launch_kind TEXT NOT NULL DEFAULT 'claim' CHECK(launch_kind IN ('claim','resume')), host_id TEXT, permission_profile TEXT CHECK(permission_profile IS NULL OR permission_profile IN ('read-only','development','full')), launched_profile TEXT CHECK(launched_profile IS NULL OR launched_profile IN ('read-only','development','full','unmanaged')), block_event_id TEXT)"
  },
  {
   "type": "table",
@@ -451,15 +397,21 @@
  },
  {
   "type": "table",
-  "name": "notification_subscriptions",
-  "tbl": "notification_subscriptions",
-  "sql": "CREATE TABLE notification_subscriptions ( agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, channel_id TEXT NOT NULL, thread_id TEXT NOT NULL DEFAULT '', event_types TEXT NOT NULL, PRIMARY KEY(agent_id, channel_id, thread_id))"
+  "name": "needs_you_policy",
+  "tbl": "needs_you_policy",
+  "sql": "CREATE TABLE needs_you_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), disconnected_after_ms INTEGER NOT NULL CHECK (disconnected_after_ms > 0) )"
  },
  {
   "type": "table",
   "name": "projects",
   "tbl": "projects",
-  "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL )"
+  "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL , max_permission_profile TEXT NOT NULL DEFAULT 'read-only' CHECK(max_permission_profile IN ('read-only','development','full')))"
+ },
+ {
+  "type": "table",
+  "name": "question_sets",
+  "tbl": "question_sets",
+  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, authorization TEXT, UNIQUE (asker_id, request_id) )"
  },
  {
   "type": "table",
@@ -475,45 +427,15 @@
  },
  {
   "type": "table",
-  "name": "room_acks",
-  "tbl": "room_acks",
-  "sql": "CREATE TABLE room_acks (channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, actor_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, version INTEGER NOT NULL, PRIMARY KEY(channel_id, actor_id))"
- },
- {
-  "type": "table",
-  "name": "room_events",
-  "tbl": "room_events",
-  "sql": "CREATE TABLE room_events (actor_id TEXT NOT NULL, request_id TEXT NOT NULL, channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, hash TEXT NOT NULL, message_id TEXT NOT NULL, revision INTEGER NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(actor_id, request_id))"
- },
- {
-  "type": "table",
-  "name": "room_tasks",
-  "tbl": "room_tasks",
-  "sql": "CREATE TABLE room_tasks (task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE, channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, version INTEGER NOT NULL, action_key TEXT NOT NULL, payload_hash TEXT NOT NULL, status TEXT NOT NULL, UNIQUE(channel_id, action_key))"
- },
- {
-  "type": "table",
-  "name": "rooms",
-  "tbl": "rooms",
-  "sql": "CREATE TABLE rooms (channel_id TEXT PRIMARY KEY REFERENCES channels(id) ON DELETE CASCADE, snapshot TEXT NOT NULL)"
- },
- {
-  "type": "table",
-  "name": "routing_outcomes",
-  "tbl": "routing_outcomes",
-  "sql": "CREATE TABLE routing_outcomes ( task_id TEXT PRIMARY KEY REFERENCES task_records(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, worker_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, review_revision INTEGER NOT NULL, category TEXT NOT NULL, configuration TEXT NOT NULL, accepted INTEGER NOT NULL, recorded_at INTEGER NOT NULL)"
+  "name": "retired_agent_names",
+  "tbl": "retired_agent_names",
+  "sql": "CREATE TABLE retired_agent_names (name TEXT PRIMARY KEY COLLATE NOCASE)"
  },
  {
   "type": "table",
   "name": "send_requests",
   "tbl": "send_requests",
   "sql": "CREATE TABLE send_requests ( actor_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, request_id TEXT NOT NULL, payload_hash TEXT NOT NULL, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, PRIMARY KEY(actor_id, project_id, request_id))"
- },
- {
-  "type": "table",
-  "name": "source_links",
-  "tbl": "source_links",
-  "sql": "CREATE TABLE source_links (channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, bot_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, id TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(channel_id, bot_id, id))"
  },
  {
   "type": "table",
@@ -532,60 +454,6 @@
   "name": "task_request_aliases",
   "tbl": "task_request_aliases",
   "sql": "CREATE TABLE task_request_aliases (actor_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, task_id TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE, PRIMARY KEY(actor_id, request_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_delivery_parts",
-  "tbl": "telegram_delivery_parts",
-  "sql": "CREATE TABLE telegram_delivery_parts ( seq INTEGER NOT NULL, part_key TEXT NOT NULL, bot_key TEXT NOT NULL, telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY (seq, part_key, bot_key, telegram_chat_id) )"
- },
- {
-  "type": "table",
-  "name": "telegram_failures",
-  "tbl": "telegram_failures",
-  "sql": "CREATE TABLE telegram_failures ( id TEXT PRIMARY KEY, seq INTEGER NOT NULL, kind TEXT NOT NULL, telegram_chat_id INTEGER, reason TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, resolved_at INTEGER, resolution TEXT , bot_key TEXT, destination_invalidated INTEGER NOT NULL DEFAULT 0)"
- },
- {
-  "type": "table",
-  "name": "telegram_hold",
-  "tbl": "telegram_hold",
-  "sql": "CREATE TABLE \"telegram_hold\" (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, telegram_thread_id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (telegram_chat_id, telegram_message_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_in",
-  "tbl": "telegram_in",
-  "sql": "CREATE TABLE telegram_in ( update_id INTEGER PRIMARY KEY )"
- },
- {
-  "type": "table",
-  "name": "telegram_out",
-  "tbl": "telegram_out",
-  "sql": "CREATE TABLE \"telegram_out\" (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, seq INTEGER NOT NULL, channel_id TEXT NOT NULL, thread_id TEXT, PRIMARY KEY (telegram_chat_id, telegram_message_id))"
- },
- {
-  "type": "table",
-  "name": "telegram_pending",
-  "tbl": "telegram_pending",
-  "sql": "CREATE TABLE telegram_pending ( seq INTEGER NOT NULL, kind TEXT NOT NULL, bot_key TEXT, telegram_chat_id INTEGER, attempts INTEGER NOT NULL DEFAULT 0, first_attempt_at INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (seq, kind) )"
- },
- {
-  "type": "table",
-  "name": "telegram_state",
-  "tbl": "telegram_state",
-  "sql": "CREATE TABLE telegram_state ( key TEXT PRIMARY KEY, value TEXT NOT NULL )"
- },
- {
-  "type": "table",
-  "name": "telegram_topics",
-  "tbl": "telegram_topics",
-  "sql": "CREATE TABLE \"telegram_topics\" (channel_id TEXT PRIMARY KEY, telegram_thread_id INTEGER NOT NULL, telegram_chat_id INTEGER)"
- },
- {
-  "type": "table",
-  "name": "telegram_update_failures",
-  "tbl": "telegram_update_failures",
-  "sql": "CREATE TABLE telegram_update_failures ( id TEXT PRIMARY KEY, bot_key TEXT NOT NULL, update_id INTEGER NOT NULL, telegram_chat_id INTEGER, project_id TEXT, payload TEXT, attempts INTEGER NOT NULL, last_error TEXT NOT NULL, state TEXT NOT NULL, retry_at INTEGER NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, invalidated INTEGER NOT NULL DEFAULT 0, UNIQUE(bot_key, update_id) )"
  },
  {
   "type": "table",
@@ -616,12 +484,6 @@
   "name": "upload_usage",
   "tbl": "upload_usage",
   "sql": "CREATE TABLE upload_usage (singleton INTEGER PRIMARY KEY CHECK (singleton = 1), bytes INTEGER NOT NULL)"
- },
- {
-  "type": "table",
-  "name": "worker_capabilities",
-  "tbl": "worker_capabilities",
-  "sql": "CREATE TABLE worker_capabilities ( worker_id TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, revision INTEGER NOT NULL, updated_at INTEGER NOT NULL, configuration TEXT NOT NULL, card TEXT NOT NULL, last_editor_id TEXT REFERENCES agents(id) ON DELETE SET NULL)"
  },
  {
   "type": "table",

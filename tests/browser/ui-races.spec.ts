@@ -2,7 +2,6 @@ import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixt
 
 import type { Agent, Channel, Message, Project, Thread } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
-import type { RoomView } from "../../src/shared/rooms.ts";
 
 for (const deferredReply of [false, true]) {
   test(`long threads resume live updates when returning to the bottom (deferred=${deferredReply})`, async ({ page }) => {
@@ -363,7 +362,6 @@ function snapshot(projects: Project[], channels: Channel[]): Snapshot {
     mentions: [],
     mentionsHasMore: false,
     queued: {},
-    telegram: { running: false, configured: false },
   };
 }
 
@@ -392,7 +390,6 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
   await page.route("**/api/ui/snapshot", async route => fulfillJson(route, reads()));
   await page.route("**/api/ui/read-state", async route => fulfillJson(route, reads()));
   await page.route("**/api/ui/nav-status", async route => fulfillJson(route, { agentWork: {} }));
-  await page.route("**/api/ui/launch-requests", route => fulfillJson(route, { requests: [] }));
   await page.route("**/api/ui/read", async route => {
     const receipt = route.request().postDataJSON() as { messageSeqs: number[] };
     harness.receipts.push(receipt.messageSeqs);
@@ -403,9 +400,6 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
     readInstance: "browser-fixture", readRevision: harness.revision, readSeq: harness.seq,
     items: [], hasMore: false,
   }));
-  const room: RoomView = { room: null, archived: false, tasks: [], activeTaskCount: 0, tasksHasMore: false,
-    nextTaskCursor: null, links: [], unmanagedBots: [] };
-  await page.route("**/api/ui/channels/*/room", async route => fulfillJson(route, room));
   // The Tasks tab counts the channel's tasks.
   await page.route("**/api/ui/channels/*/tasks", async route => fulfillJson(route, { items: [], hasMore: false }));
 }
@@ -423,341 +417,6 @@ async function installMessages(
 }
 
 type FixtureSocket = Pick<WebSocketRoute, "close"> & { send: (data: string) => void };
-
-test('composable bots have one accessible panel, scoped Receive and explicit monitor controls', async ({ page }, testInfo) => {
-  const p = project('bots', 'Example'), ch = channel('bot-channel', 'review-updates', p);
-  const custom: Agent = { ...human, id: 'feed', name: 'BuildFeed', role: 'bot', projectId: p.id, project: p.slug };
-  const gitlab: Agent = { ...custom, id: 'gitlab', name: 'GitLab' };
-  ch.memberIds.push(custom.id, gitlab.id);
-  const snap = snapshot([p], [ch]); snap.agents.push(custom, gitlab);
-  let access = { capabilities: ['publish'], receiveChannels: [] as string[], definitionId: null, revision: 1 };
-  const controls: string[] = [];
-  await installSnapshot(page, () => snap); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, {
-    bots: [{ bot: custom, access, credential: { revision: 1, revoked: false } },
-      { bot: gitlab, access: { capabilities: ['publish', 'tools'], receiveChannels: [], definitionId: 'hivemind-gitlab', revision: 1 }, credential: { revision: 1, revoked: false } }],
-    channels: [ch], definitions: [{ id: 'hivemind-gitlab', name: 'GitLab', capabilities: ['publish', 'tools'], configured: true, enabled: true,
-      revision: 1, home: '/fixture/private-profile', settings: { version: 1, fields: [] }, values: {},
-      tools: ['status', 'start', 'stop'].map(name => ({ name, description: 'Local monitor control.', effect: name === 'status' ? 'read' : 'configure', parameters: { version: 1, fields: [] } })) }],
-  }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/access`, async route => {
-    expect(route.request().method()).toBe('PUT');
-    const body = route.request().postDataJSON();
-    expect(body).toEqual({ capabilities: ['publish', 'receive'], receiveChannels: [ch.id], definitionId: null, expectedRevision: 1 });
-    access = { ...body, revision: 2 }; await fulfillJson(route, access);
-  });
-  await page.route(`**/api/ui/projects/${p.id}/bots/gitlab/control`, async route => {
-    expect(route.request().postDataJSON().expectedAccessRevision).toBe(1);
-    controls.push(route.request().postDataJSON().action); await fulfillJson(route, { result: { monitorRunning: false } });
-  });
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Example', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Example', exact: true });
-  await expect(panel.getByRole('button', { name: 'Add bot', exact: true })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('bots-overview.png') });
-  await panel.getByRole('button', { name: /^BuildFeed/ }).click();
-  await panel.getByRole('checkbox', { name: /^Receive Read/ }).check();
-  await panel.getByRole('checkbox', { name: '#review-updates', exact: true }).check();
-  await expect(panel.getByRole('checkbox', { name: /^Tools Expose/ })).toBeDisabled();
-  await panel.getByRole('button', { name: 'Save access', exact: true }).click();
-  await expect(panel.getByRole('status')).toContainText('Bot access saved');
-  expect(access.revision).toBe(2);
-  const { default: AxeBuilder } = await import('@axe-core/playwright');
-  expect((await new AxeBuilder({ page }).include('.bots-sheet').analyze()).violations).toEqual([]);
-  await panel.getByRole('button', { name: '← All bots', exact: true }).click();
-  await panel.getByRole('button', { name: /^GitLab/ }).click();
-  expect(controls).toEqual([]);
-  await panel.getByRole('button', { name: 'Check status', exact: true }).click();
-  expect(controls).toEqual(['status']);
-  await expect(panel.getByRole('status')).toContainText('Status checked');
-  for (const [width, dark] of [[1280, false], [390, true]] as const) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.evaluate(value => document.documentElement.classList.toggle('dark', value), dark);
-    await expect(panel).toBeVisible();
-    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    await panel.locator('.sheet-body').evaluate(el => { el.scrollTop = 0; });
-    await page.screenshot({ path: testInfo.outputPath(`bots-detail-${width}.png`) });
-  }
-});
-
-for (const phase of ['initial', 'refresh'] as const) {
-  for (const dismissal of ['Close', 'Escape', 'backdrop'] as const) {
-    test(`Bots ${phase} loading can be dismissed with ${dismissal} and ignores its late response`, async ({ page }) => {
-      const p = project('bot-loading', 'Loading Bots'), ch = channel('loading-room', 'updates', p);
-      const staleBot: Agent = { ...human, id: 'stale-feed', name: 'StaleFeed', role: 'bot', projectId: p.id, project: p.slug };
-      const started = deferred(), release = deferred(), finished = deferred();
-      const pendingRead = phase === 'initial' ? 1 : 2;
-      let reads = 0;
-      await installSnapshot(page, () => snapshot([p], [ch]));
-      await installSocketHarness(page);
-      await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-      await page.route(`**/api/ui/projects/${p.id}/bots`, async route => {
-        if (++reads !== pendingRead) return fulfillJson(route, { bots: [], channels: [ch], definitions: [] });
-        started.resolve();
-        await release.promise;
-        try {
-          await fulfillJson(route, { bots: [{ bot: staleBot,
-            access: { capabilities: ['publish'], receiveChannels: [], definitionId: null, revision: 1 },
-            credential: { revision: 1, revoked: false } }], channels: [ch], definitions: [] });
-        } catch { /* Closing the sheet cancels the outstanding read. */ }
-        finally { finished.resolve(); }
-      });
-      await page.goto(`/#/c/${ch.id}`);
-      const open = page.getByRole('button', { name: 'Manage bots in Loading Bots', exact: true });
-      const panel = page.getByRole('dialog', { name: 'Bots for Loading Bots', exact: true });
-      try {
-        await open.click();
-        if (phase === 'refresh') {
-          await expect(panel.getByRole('button', { name: 'Add bot', exact: true })).toBeEnabled();
-          await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-        }
-        await started.promise;
-        await expect(panel).toHaveAttribute('aria-busy', 'true');
-        await expect(panel.getByRole('button', { name: 'Close', exact: true })).toBeEnabled();
-        if (dismissal === 'Close') await panel.getByRole('button', { name: 'Close', exact: true }).click();
-        else if (dismissal === 'Escape') await page.keyboard.press('Escape');
-        else await page.locator('[data-modal-root]').click({ position: { x: 2, y: 2 } });
-        await expect(panel).toHaveCount(0);
-        await open.click();
-        await expect(panel.getByRole('button', { name: 'Add bot', exact: true })).toBeEnabled();
-        release.resolve();
-        await finished.promise;
-        await expect(panel.getByText('No bots yet', { exact: true })).toBeVisible();
-        await expect(panel.getByRole('button', { name: /^StaleFeed/ })).toHaveCount(0);
-        await expect(panel.getByRole('alert')).toHaveCount(0);
-      } finally { release.resolve(); }
-    });
-  }
-}
-
-test('unavailable bot catalog preserves bindings and credential controls until an explicit refresh recovers it', async ({ page }) => {
-  const p = project('bot-catalog', 'Catalog recovery'), ch = channel('catalog-room', 'updates', p);
-  const bot: Agent = { ...human, id: 'feed', name: 'Feed', role: 'bot', projectId: p.id, project: p.slug };
-  const custom: Agent = { ...bot, id: 'custom', name: 'Independent' };
-  const snap = snapshot([p], [ch]); snap.agents.push(bot, custom);
-  let broken = true, accessRevision = 1, credentialRevision = 1, revoked = false;
-  let capabilities = ['publish', 'tools'];
-  const controls: string[] = [];
-  await installSnapshot(page, () => snap); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, {
-    bots: [{ bot, access: { capabilities, receiveChannels: [], definitionId: 'fixture', revision: accessRevision },
-      credential: { revision: credentialRevision, revoked } },
-    { bot: custom, access: { capabilities: ['publish'], receiveChannels: [], definitionId: null, revision: 1 },
-      credential: { revision: 1, revoked: false } }], channels: [ch],
-    ...(broken ? { definitions: [], catalogError: 'Bot catalog unavailable. Existing identities and credentials remain manageable.' }
-      : { definitions: [{ id: 'fixture', name: 'Fixture', capabilities: ['publish', 'tools'], configured: true, enabled: true,
-        revision: 1, home: '/fixture/profile', values: {}, settings: { version: 1, fields: [] },
-        tools: [{ name: 'status', description: 'Local status', effect: 'read', parameters: { version: 1, fields: [] } }] }] }),
-  }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/access`, async route => {
-    expect(route.request().postDataJSON()).toEqual({ capabilities: ['publish'], receiveChannels: [], definitionId: 'fixture', expectedRevision: 1 });
-    capabilities = ['publish']; accessRevision++;
-    await fulfillJson(route, { capabilities, receiveChannels: [], definitionId: 'fixture', revision: accessRevision });
-  });
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/credential`, route => {
-    if (route.request().method() === 'POST') {
-      expect(route.request().postDataJSON()).toEqual({ action: 'revoke', expectedRevision: 1 });
-      credentialRevision++; revoked = true;
-    }
-    return fulfillJson(route, { bot, credential: { revision: credentialRevision, revoked } });
-  });
-  await page.route(`**/api/ui/projects/${p.id}/bots/custom/credential`, route => fulfillJson(route, {
-    bot: custom, credential: { revision: 1, revoked: false },
-  }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/control`, route => {
-    controls.push(route.request().postDataJSON().action);
-    return fulfillJson(route, { result: { monitorRunning: false } });
-  });
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Catalog recovery', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Catalog recovery' });
-  await expect(panel.getByRole('alert')).toContainText('Bot catalog unavailable');
-  await panel.getByRole('button', { name: /^Feed/ }).click();
-  await expect(panel.locator('select')).toHaveValue('fixture');
-  await expect(panel.locator('select')).toBeDisabled();
-  await expect(panel.getByRole('checkbox', { name: /^Receive Read/ })).toBeDisabled();
-  await expect(panel.getByRole('button', { name: 'Check status', exact: true })).toHaveCount(0);
-  await expect(panel.getByRole('button', { name: 'Reconnect service…', exact: true })).toHaveCount(0);
-  await panel.getByRole('checkbox', { name: /^Tools Expose/ }).uncheck();
-  await panel.getByRole('button', { name: 'Save access', exact: true }).click();
-  await expect(panel.getByRole('status')).toContainText('Bot access saved');
-  await expect(panel.locator('select')).toHaveValue('fixture');
-  await expect(panel.getByRole('checkbox', { name: /^Tools Expose/ })).toBeDisabled();
-  await panel.locator('summary', { hasText: 'Advanced · credentials and connection' }).click();
-  await panel.getByRole('button', { name: 'Revoke token', exact: true }).click();
-  await panel.getByRole('button', { name: 'Confirm revocation', exact: true }).click();
-  await expect(panel.getByText('Credential: revoked · revision 2', { exact: true })).toBeVisible();
-  broken = false;
-  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(panel.getByRole('alert')).toHaveCount(0);
-  await expect(panel.locator('select')).toHaveValue('fixture');
-  await expect(panel.locator('select')).toBeEnabled();
-  await expect(panel.getByRole('button', { name: 'Check status', exact: true })).toBeVisible();
-  expect(controls).toEqual([]);
-  broken = true;
-  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(panel.getByRole('alert')).toContainText('Bot catalog unavailable');
-  await panel.getByRole('button', { name: '← All bots', exact: true }).click();
-  await panel.getByRole('button', { name: /^Independent/ }).click();
-  await panel.locator('summary', { hasText: 'Advanced · credentials and connection' }).click();
-  await expect(panel.getByRole('button', { name: 'Rotate token', exact: true })).toBeEnabled();
-  await expect(panel.getByRole('button', { name: 'Revoke token', exact: true })).toBeEnabled();
-});
-
-test('a catalog failure during bot creation retains the selected service instead of creating a custom bot', async ({ page }) => {
-  const p = project('catalog-create', 'Catalog creation'), ch = channel('catalog-create-room', 'updates', p);
-  let broken = false;
-  await installSnapshot(page, () => snapshot([p], [ch])); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, {
-    bots: [], channels: [ch],
-    ...(broken ? { definitions: [], catalogError: 'Bot catalog unavailable.' } : {
-      definitions: [{ id: 'fixture', name: 'Fixture', capabilities: ['publish'], configured: true, enabled: true,
-        revision: 1, home: '/fixture/profile', values: {}, settings: { version: 1, fields: [] }, tools: [] }],
-    }),
-  }));
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Catalog creation', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Catalog creation' });
-  await panel.getByRole('button', { name: 'Add bot', exact: true }).click();
-  const service = panel.getByRole('combobox', { name: 'Service', exact: true });
-  await service.selectOption('fixture');
-  await expect(panel.getByRole('button', { name: 'Create and connect bot', exact: true })).toBeEnabled();
-  broken = true;
-  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(panel.getByRole('alert')).toContainText('Bot catalog unavailable');
-  await expect(service).toHaveValue('fixture');
-  await expect(service).toBeDisabled();
-  await expect(panel.getByText('Selected service unavailable.', { exact: false })).toBeVisible();
-  await expect(panel.locator('form')).toHaveCount(0);
-  broken = false;
-  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(panel.getByRole('alert')).toHaveCount(0);
-  await expect(service).toHaveValue('fixture');
-  await expect(panel.getByRole('button', { name: 'Create and connect bot', exact: true })).toBeEnabled();
-});
-
-test('bot credentials cannot overlap an in-flight access update, including opening Advanced while busy', async ({ page }) => {
-  const p = project('bot-busy', 'Bot race'), ch = channel('bot-room', 'updates', p);
-  const bot: Agent = { ...human, id: 'feed', name: 'Feed', role: 'bot', projectId: p.id, project: p.slug };
-  const snap = snapshot([p], [ch]); snap.agents.push(bot);
-  let revision = 1, credentialReads = 0;
-  const started = deferred(), release = deferred();
-  await installSnapshot(page, () => snap); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, { bots: [{ bot,
-    access: { capabilities: ['publish'], receiveChannels: [], definitionId: null, revision }, credential: { revision: 1, revoked: false } }], channels: [ch], definitions: [] }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/credential`, route => {
-    credentialReads++; return fulfillJson(route, { bot, credential: { revision: 1, revoked: false } });
-  });
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/access`, async route => {
-    started.resolve(); await release.promise;
-    await fulfillJson(route, { ...route.request().postDataJSON(), revision: ++revision });
-  });
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Bot race', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Bot race' });
-  await panel.getByRole('button', { name: /^Feed/ }).click();
-  const advanced = panel.locator('details').filter({ has: page.locator('summary', { hasText: 'Advanced · credentials and connection' }) });
-  try {
-    await panel.getByRole('button', { name: 'Save access', exact: true }).click();
-    await started.promise;
-    await advanced.locator('summary').click();
-    await expect(advanced).not.toHaveAttribute('open', '');
-    expect(credentialReads).toBe(0);
-  } finally { release.resolve(); }
-  await expect(panel.getByRole('button', { name: 'Save access', exact: true })).toBeEnabled();
-  await advanced.locator('summary').click();
-  await expect(panel.getByRole('button', { name: 'Rotate token', exact: true })).toBeEnabled();
-  const second = deferred(), secondRelease = deferred();
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/access`, async route => {
-    second.resolve(); await secondRelease.promise;
-    await fulfillJson(route, { ...route.request().postDataJSON(), revision: ++revision });
-  });
-  try {
-    await panel.getByRole('button', { name: 'Save access', exact: true }).click();
-    await second.promise;
-    await expect(panel.getByRole('button', { name: 'Rotate token', exact: true })).toBeDisabled();
-    await expect(panel.getByRole('button', { name: 'Reload credential state', exact: true })).toBeDisabled();
-    await expect(panel.getByRole('button', { name: 'Close', exact: true })).toBeDisabled();
-    await page.keyboard.press('Escape');
-    await expect(panel).toBeVisible();
-    await page.locator('[data-modal-root]').click({ position: { x: 2, y: 2 } });
-    await expect(panel).toBeVisible();
-  } finally { secondRelease.resolve(); }
-});
-
-test('bot monitor controls reject an obsolete page until Human refreshes, without retrying', async ({ page }) => {
-  const p = project('bot-stale-control', 'Stale Controls'), ch = channel('stale-control-room', 'updates', p);
-  const bot: Agent = { ...human, id: 'feed', name: 'Feed', role: 'bot', projectId: p.id, project: p.slug };
-  const snap = snapshot([p], [ch]); snap.agents.push(bot);
-  let revision = 1, requests = 0, executions = 0;
-  await installSnapshot(page, () => snap); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, { bots: [{ bot,
-    access: { capabilities: ['tools'], receiveChannels: [], definitionId: 'fixture', revision }, credential: { revision: 1, revoked: false } }], channels: [ch],
-    definitions: [{ id: 'fixture', name: 'Fixture', capabilities: ['tools'], configured: true, enabled: true, revision: 1,
-      home: '/fixture/profile', values: {}, settings: { version: 1, fields: [] },
-      tools: [{ name: 'stop', description: 'Stop monitor', effect: 'configure', parameters: { version: 1, fields: [] } }] }] }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/control`, route => {
-    requests++;
-    if (route.request().postDataJSON().expectedAccessRevision !== revision)
-      return fulfillJson(route, { error: 'Bot access changed; refresh before this operation' }, 409);
-    executions++;
-    return fulfillJson(route, { result: { stopRequested: true, monitorRunning: false } });
-  });
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Stale Controls', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Stale Controls' });
-  await panel.getByRole('button', { name: /^Feed/ }).click();
-  await expect(panel.getByRole('button', { name: 'Stop monitor', exact: true })).toBeVisible();
-  revision = 2; // Another Human tab changed the saved binding/access.
-  await panel.getByRole('button', { name: 'Stop monitor', exact: true }).click();
-  await expect(panel.getByRole('alert')).toContainText('Bot access changed');
-  expect(requests).toBe(1); expect(executions).toBe(0);
-  await panel.getByRole('button', { name: 'Refresh', exact: true }).click();
-  await expect(panel.getByRole('alert')).toHaveCount(0);
-  await panel.getByRole('button', { name: 'Stop monitor', exact: true }).click();
-  await expect(panel.getByRole('status')).toContainText('Stop requested');
-  expect(requests).toBe(2); expect(executions).toBe(1);
-});
-
-test('bot reconnect clears obsolete displayed tokens and reloads credential state even on an ambiguous failure', async ({ page }) => {
-  const p = project('bot-reconnect', 'Reconnect'), ch = channel('reconnect-room', 'updates', p);
-  const bot: Agent = { ...human, id: 'feed', name: 'Feed', role: 'bot', projectId: p.id, project: p.slug };
-  const snap = snapshot([p], [ch]); snap.agents.push(bot);
-  let revision = 1;
-  await installSnapshot(page, () => snap); await installSocketHarness(page);
-  await installMessages(page, route => fulfillJson(route, payload(ch, [])));
-  await page.route(`**/api/ui/projects/${p.id}/bots`, route => fulfillJson(route, { bots: [{ bot,
-    access: { capabilities: ['publish', 'tools'], receiveChannels: [], definitionId: 'fixture', revision: 1 }, credential: { revision, revoked: false } }], channels: [ch],
-    definitions: [{ id: 'fixture', name: 'Fixture', capabilities: ['publish', 'tools'], configured: true, enabled: true, revision: 1,
-      home: '/fixture/profile', values: {}, settings: { version: 1, fields: [] }, tools: [] }] }));
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/credential`, route => {
-    const rotate = route.request().method() === 'POST';
-    if (rotate) revision++;
-    return fulfillJson(route, { bot, credential: { revision, revoked: false }, ...(rotate ? { token: 'obsolete-fixture-token' } : {}) });
-  });
-  await page.route(`**/api/ui/projects/${p.id}/bots/feed/connect`, route => {
-    expect(route.request().postDataJSON()).toEqual({ expectedRevision: 2, expectedAccessRevision: 1 }); revision++;
-    return fulfillJson(route, { error: 'Credential replaced; connection outcome is unknown.' }, 502);
-  });
-  await page.goto(`/#/c/${ch.id}`);
-  await page.getByRole('button', { name: 'Manage bots in Reconnect', exact: true }).click();
-  const panel = page.getByRole('dialog', { name: 'Bots for Reconnect' });
-  await panel.getByRole('button', { name: /^Feed/ }).click();
-  await panel.locator('summary', { hasText: 'Advanced · credentials and connection' }).click();
-  await panel.getByRole('button', { name: 'Rotate token', exact: true }).click();
-  await panel.getByRole('button', { name: 'Confirm rotation', exact: true }).click();
-  await expect(panel.getByLabel('New bot token', { exact: true })).toHaveValue('obsolete-fixture-token');
-  await panel.getByRole('button', { name: 'Reconnect service…', exact: true }).click();
-  await panel.getByRole('button', { name: 'Replace token and connect', exact: true }).click();
-  await expect(panel.getByLabel('New bot token', { exact: true })).toHaveCount(0);
-  await expect(panel.getByRole('alert')).toContainText('Credential replaced');
-  await expect(panel.getByText('Credential: active · revision 3', { exact: true })).toBeVisible();
-});
 
 async function installSocketHarness(page: Page) {
   const sockets: FixtureSocket[] = [];
@@ -822,7 +481,7 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
   });
 }
 
-for (const tab of ['Tasks', 'Contract']) for (const inThread of [false, true]) {
+for (const tab of ['Tasks']) for (const inThread of [false, true]) {
   test(`unread badge reveals Messages from ${tab} (thread=${inThread})`, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p);
     const snap = { ...snapshot([p], [a]), unread: { a: 1 } };
@@ -883,7 +542,7 @@ for (const delayed of ['lookup', 'page'] as const) {
   });
 }
 
-for (const [interruption, inThread] of [['hello', false], ['hello', true], ['room', true]] as const) {
+for (const [interruption, inThread] of [['hello', false], ['hello', true], ['channel-archive', true]] as const) {
   test(`unread jump survives an automatic ${interruption} refresh (thread=${inThread})`, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
     const root = message('root', 1, a.id, 'Thread root');
@@ -911,7 +570,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['roo
     await started.promise;
     interrupted = true;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'review reconnect' });
-    else sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    else sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     await refreshed.promise;
     release.resolve();
     const scope = page.locator(threadId ? 'aside.thread' : 'main.desk');
@@ -949,7 +608,7 @@ test(`unread anchor releases on explicit live navigation (thread=${inThread}, ke
 });
 }
 
-test('a second unread jump replaces the first and survives a room refresh', async ({ page }) => {
+test('a second unread jump replaces the first and survives a channel-archive refresh', async ({ page }) => {
   const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
   const blocked = deferred(), release = deferred(), second = deferred(), refreshed = deferred();
   let lookups = 0, secondLoads = 0;
@@ -973,7 +632,7 @@ test('a second unread jump replaces the first and survives a room refresh', asyn
   const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
   await badge.click(); await blocked.promise;
   await badge.click(); await second.promise;
-  sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
   await expect.poll(() => secondLoads).toBe(2);
   refreshed.resolve(); release.resolve();
   await expect(page.locator('aside.thread [data-message-seq="120"]')).toHaveClass(/unread-target/);
@@ -1012,7 +671,7 @@ test('explicit thread refresh cancels a pending unread destination permanently',
   await expect(page.getByText('Live thread page', { exact: true })).toBeVisible();
   release.resolve();
   const beforeRefresh = normalLoads;
-  sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
   await expect.poll(() => normalLoads).toBeGreaterThan(beforeRefresh);
   await expect(page.locator('[data-message-seq="120"]')).toHaveCount(0);
   expect(targetLoads).toBe(2);
@@ -1083,7 +742,7 @@ for (const inThread of [false, true]) {
     await page.goto('/#/c/b');
     await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
     await expect(page.locator('.err')).toContainText('Transient target page failure');
-    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     else await sockets[0]!.close({ code: 1013, reason: 'Review recovery' });
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
@@ -1120,7 +779,7 @@ for (const inThread of [false, true]) {
   });
 }
 
-for (const [interruption, inThread] of [['hello', false], ['hello', true], ['room', true]] as const) {
+for (const [interruption, inThread] of [['hello', false], ['hello', true], ['channel-archive', true]] as const) {
   test('delayed lookup survives automatic ' + interruption + ' thread=' + inThread, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p);
     const threadId = inThread ? 'root' : null;
@@ -1146,7 +805,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['roo
     await blocked.promise;
     const before = normalLoads;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'Review initial lookup' });
-    else sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    else sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     await expect.poll(() => normalLoads).toBeGreaterThan(before);
     release.resolve();
     await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
@@ -1233,7 +892,7 @@ for (const inThread of [false, true]) for (const outcome of ['empty', 'failure']
     release.resolve(); await done.promise;
     await expect(scope.locator('[data-message-seq="240"]')).toBeVisible();
     const before = normalLoads;
-    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     else await sockets[0]!.close({ code: 1013, reason: 'Review cancelled replacement' });
     await expect.poll(() => normalLoads).toBeGreaterThan(before);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -1267,7 +926,7 @@ test('automatic refresh retains target highlight and late-reflow anchor: thread=
     const url = new URL(response.url());
     return url.pathname.endsWith('/messages') && url.searchParams.get('threadId') === threadId && !historyBefore(url);
   });
-  sockets[0]!.send(JSON.stringify({ type: inThread ? 'room' : 'project', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: inThread ? 'channel-archive' : 'project', payload: { channelId: a.id } }));
   await refreshed;
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(Date.now() - start).toBeLessThan(2000);
@@ -1446,24 +1105,24 @@ test("archive and reopen update other channels live and preserve a selected chan
   await expect(row).toBeVisible();
   await expect.poll(() => sockets.length).toBe(1);
   snap = { ...snap, archivedChannelIds: [b.id] };
-  sockets[0]!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets[0]!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels")).toHaveCount(1);
   await expect(row).toBeHidden();
   await expect(page).toHaveURL(/#\/c\/a$/);
-  // An incoming message cannot undo the room lifecycle state.
+  // An incoming message cannot undo the archive state.
   sockets[0]!.send(JSON.stringify({ type: "message", payload: message("late", 2, b.id, "Late observation") }));
   await expect(row).toBeHidden();
   await page.goto("/#/c/b/t/root");
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
   snap = { ...snap, archivedChannelIds: [] };
-  sockets.at(-1)!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets.at(-1)!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels")).toHaveCount(0);
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
   await expect(page).toHaveURL(/#\/c\/b\/t\/root$/);
   snap = { ...snap, archivedChannelIds: [b.id] };
-  sockets.at(-1)!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets.at(-1)!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels[open]")).toHaveCount(1);
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
@@ -1842,8 +1501,7 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
     ...human, id, name, role, projectId: alpha.id, project: alpha.slug, ...patch,
   });
   snap.agents.push(agent("brain", "Beacon", "brain"),
-    agent("worker", "LongWorkerNameForLayout", "worker", { seniority: "senior", focus: "Frontend and accessibility" }),
-    agent("bot", "BuildFeed", "bot"));
+    agent("worker", "LongWorkerNameForLayout", "worker", { seniority: "senior", focus: "Frontend and accessibility" }));
   snap.inbox = { brain: { awaitingReceipt: 0, acknowledgedMessages: 7, lastAcknowledgedAt: 1 },
     worker: { awaitingReceipt: 12, acknowledgedMessages: 24, lastAcknowledgedAt: 1, queued: { atLeast: 120, exact: false } } };
   await installSnapshot(page, () => snap);
@@ -1852,7 +1510,6 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   await page.goto("/#/c/a");
   const row = page.locator(".person").filter({ has: page.getByRole("button", { name: "Actions for LongWorkerNameForLayout", exact: true }) });
   await expect(row).toBeVisible();
-  await expect(page.getByText("Credentials", { exact: true })).toHaveCount(0);
   for (const width of [260, 300]) {
     await page.addStyleTag({ content: `.shell { grid-template-columns: ${width}px minmax(0, 1fr); }` });
     for (const dark of [false, true]) {
@@ -1877,9 +1534,9 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
     }
   }
   await page.route("**/api/ui/agents/worker/overview", route => fulfillJson(route, {
-    agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1, resumeAliases: [],
+    agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1,
     profile: { type: "fixed" }, work: null, currentTask: null, inbox: snap.inbox!.worker,
-    traffic: null, capability: null, lifecycle: [],
+    traffic: null, lifecycle: [],
   }));
   await page.route("**/api/ui/agents/worker/remove-impact", route => fulfillJson(route, {
     agentId: "worker", name: "LongWorkerNameForLayout", cancelled: { count: 0, taskIds: [] },
@@ -1889,8 +1546,7 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   const action = row.getByRole("button", { name: "Actions for LongWorkerNameForLayout", exact: true });
   await action.click();
   const menu = row.getByRole("menu");
-  // Workers have no credentials to manage: details precede their scoped actions.
-  await expect(menu.getByRole("menuitem", { name: "Manage credentials for LongWorkerNameForLayout" })).toHaveCount(0);
+  // Details precede the worker's scoped actions.
   await expect(menu.getByRole("menuitem", { name: "Agent details", exact: true })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(menu.getByRole("menuitem", { name: "Clear context", exact: true })).toBeFocused();
@@ -1902,6 +1558,11 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   await action.click();
   await menu.getByRole("menuitem", { name: "Remove", exact: true }).click();
   await expect(page.getByRole("heading", { name: "LongWorkerNameForLayout", exact: true })).toBeVisible();
+  // A browser has no terminal broker to read a conversation's size with: the panel shows the session line and no
+  // Conversation line (docs/terminal-broker.md#conversation-size).
+  const overview = page.getByRole("region", { name: "Agent status", exact: true });
+  await expect(overview).toContainText("Session:");
+  await expect(overview).not.toContainText("Conversation:");
   await page.getByRole("button", { name: "Review removal impact…", exact: true }).click();
   await expect(page.getByText("Removing LongWorkerNameForLayout will cancel 0 tasks and leave 0 tasks without a reviewer.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -1915,20 +1576,10 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   await installSnapshot(page, () => snap);
   await installSocketHarness(page);
   await installMessages(page, async route => fulfillJson(route, payload(a, [])));
-  await page.route("**/api/ui/telegram", route => fulfillJson(route, {
-    configured: false, running: false, tokenSet: false, tokenHint: null, allowUserIds: [], projects: {},
-  }));
-  await page.route("**/api/ui/launch-context?*", route => fulfillJson(route, {
-    project: { id: alpha.id, slug: alpha.slug }, botDefinitions: [], botInstructions: "",
-    hivemindMcp: { command: "hivemind", args: ["mcp"], env: {} },
-  }));
-  // The Launch sheet loads the account catalog for its account picker (docs/accounts.md).
-  await page.route("**/api/ui/accounts", route => fulfillJson(route, {
-    accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [],
-  }));
+  // In a browser the Launch sheet loads nothing: it only says that launching needs the macOS app.
   await page.setViewportSize({ width: 1180, height: 700 });
   await page.goto("/#/c/a");
-  for (const title of ["Telegram", "Launch agent"]) {
+  for (const title of ["Launch agent"]) {
     await page.locator(".tools-menu > summary").click();
     await page.getByTitle(title, { exact: true }).click();
     const modal = page.locator(".modal"), sheet = modal.locator(".sheet");

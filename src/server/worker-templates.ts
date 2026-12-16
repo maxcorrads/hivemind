@@ -6,6 +6,7 @@ import {
   createWorkerTemplateSchema, updateWorkerTemplateSchema, WORKER_TEMPLATE_LIMITS,
   type WorkerTemplate, type WorkerTemplateSpec,
 } from "../shared/worker-templates.ts";
+import { DEFAULT_TEMPLATE_PROFILE, templatePermissionProfile } from "../shared/permission-profiles.ts";
 import type { AccountStore } from "./accounts.ts";
 import type { HostCatalog } from "./host-catalog.ts";
 import type { Core } from "./services/ports.ts";
@@ -32,7 +33,8 @@ function assertLaunchable(spec: WorkerTemplateSpec, accounts: WorkerTemplateDeps
   try {
     buildLaunchCommand({ software: spec.software, model: spec.model, effort: spec.effort, extraFlags: spec.extraFlags,
       workspacePath: null, cdWorktree: false, projectSlug: "project", passProject: true, role: "worker",
-      seniority: spec.seniority, focus: spec.focus || null, adoptUntrusted: true });
+      seniority: spec.seniority, focus: spec.focus || null, adoptUntrusted: true,
+      permissionProfile: spec.permissionProfile });
   } catch (error) {
     throw new HiveError(400, `Invalid worker template: ${(error as Error).message}`);
   }
@@ -66,9 +68,11 @@ export class WorkerTemplateStore {
 
   private get db() { return this.deps.storage.db; }
 
+  /** A template always reads with its permission profile: one saved before profiles is unmanaged. */
   private view(row: Row): WorkerTemplate {
+    const spec = JSON.parse(row.spec) as WorkerTemplateSpec;
     return { id: row.id, projectId: row.project_id, slug: row.slug, revision: row.revision, createdAt: row.created_at,
-      updatedAt: row.updated_at, spec: JSON.parse(row.spec) as WorkerTemplateSpec };
+      updatedAt: row.updated_at, spec: { ...spec, permissionProfile: templatePermissionProfile(spec) } };
   }
 
   private human(actor: Agent) {
@@ -100,6 +104,7 @@ export class WorkerTemplateStore {
   create(actor: Agent, projectId: string, raw: unknown): WorkerTemplate {
     this.human(actor);
     const input = parse(createWorkerTemplateSchema, raw);
+    input.spec.permissionProfile ??= DEFAULT_TEMPLATE_PROFILE;
     assertLaunchable(input.spec, this.deps.accounts);
     assertHostKnown(input.spec, this.deps.hosts);
     return this.deps.storage.transaction(() => {
@@ -121,7 +126,13 @@ export class WorkerTemplateStore {
     return this.deps.storage.transaction(() => {
       const row = this.row(id);
       if (row.revision !== input.expectedRevision) throw new HiveError(409, "The worker template changed; reload it before saving");
-      assertHostKnown(input.spec, this.deps.hosts, (JSON.parse(row.spec) as WorkerTemplateSpec).hostId);
+      const saved = JSON.parse(row.spec) as WorkerTemplateSpec;
+      if (input.spec.permissionProfile === undefined) {
+        // An edit that says nothing about the profile keeps it, and its flags must still go with it.
+        input.spec.permissionProfile = templatePermissionProfile(saved);
+        assertLaunchable(input.spec, this.deps.accounts);
+      }
+      assertHostKnown(input.spec, this.deps.hosts, saved.hostId);
       const slug = input.slug ?? row.slug;
       if (this.slugTaken(row.project_id, slug, id)) throw new HiveError(409, `A worker template named ${slug} already exists`);
       this.db.prepare("UPDATE worker_templates SET slug = ?, spec = ?, revision = revision + 1, updated_at = ? WHERE id = ?")

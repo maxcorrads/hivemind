@@ -1,10 +1,5 @@
 import { HiveError } from "../shared/types.ts";
 
-/** Fits a worst-case JSON-escaped BODY_MAX bot body (6 bytes per unit) plus event metadata. */
-export const BOT_JSON_BYTES = 256 * 1024;
-export const BOT_CONFIGURATION_REQUEST_BYTES = 128 * 1024;
-export const CREDENTIAL_JSON_BYTES = 4 * 1024;
-
 /** Bound actual streamed bytes, not just a caller-supplied Content-Length. */
 export async function readLimitedJson(request: Request, maxBytes: number, timeoutMs = 10_000, allowEmpty = false): Promise<unknown> {
   const declared = request.headers.get("content-length");
@@ -49,48 +44,9 @@ export async function readLimitedJson(request: Request, maxBytes: number, timeou
   }
 }
 
-type Bucket = { tokens: number; updated: number; active: number };
-/** Timer-free, bounded admission state. Only authenticated bot IDs are keys. */
-export class BotIngressBudget {
-  private readonly buckets = new Map<string, Bucket>();
-  private active = 0;
-  constructor(private readonly clock: () => number = () => performance.now()) {}
-
-  acquire(id: string): (() => void) | undefined {
-    const now = this.clock();
-    if (this.active >= 32) return undefined;
-    let bucket = this.buckets.get(id);
-    if (!bucket) {
-      if (this.buckets.size >= 1024) {
-        for (const [key, value] of this.buckets) {
-          if (!value.active && now - value.updated >= 6000) this.buckets.delete(key);
-        }
-        if (this.buckets.size >= 1024) return undefined;
-      }
-      bucket = { tokens: 60, updated: now, active: 0 };
-      this.buckets.set(id, bucket);
-    }
-    // A test clock or system clock rollback cannot refill an exhausted bucket.
-    const monotonic = Math.max(now, bucket.updated);
-    bucket.tokens = Math.min(60, bucket.tokens + (monotonic - bucket.updated) / 100);
-    bucket.updated = monotonic;
-    if (bucket.active >= 4 || bucket.tokens < 1) return undefined;
-    bucket.tokens -= 1;
-    bucket.active += 1;
-    this.active += 1;
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      bucket.active -= 1;
-      this.active -= 1;
-    };
-  }
-}
-
 /** Browser defense in depth, NOT authentication of other programs on this OS account. */
 export function assertLocalHumanRequest(request: Request): void {
-  if (request.headers.has("authorization")) throw new HiveError(403, "Credentials for agents or bots do not authorize Human operations");
+  if (request.headers.has("authorization")) throw new HiveError(403, "Agent credentials do not authorize Human operations");
   const target = new URL(request.url);
   const local = (url: URL) => url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && !url.username && !url.password;
   if (!local(target)) throw new HiveError(403, "Human operations require the local Hivemind UI");

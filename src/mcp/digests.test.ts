@@ -18,7 +18,7 @@ test("real MCP and CLI send typed events, reply by root ID and expand the same d
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-digest-clients-"));
   const hive = new Hive(path.join(dir, "hive.db"));
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const port = await server.ready;
   const brain = hive.identity.join({ role: "brain" });
   const worker = hive.identity.join({ role: "worker", seniority: "mid" });

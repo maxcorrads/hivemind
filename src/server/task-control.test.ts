@@ -21,7 +21,6 @@ function fixture(t: TestContext) {
   const project = hive.projects.createProject(human, { name: 'Project', slug: 'project', worktree: dir });
   const brain = hive.identity.join({ role: 'brain', project: project.slug }).agent;
   const template = hive.workerTemplates.create(human, project.id, { slug: 'worker', spec });
-  hive.identity.setLaunchMode(human, brain.name, 'auto');
   const activeBrain = hive.identity.getAgent(brain.id);
   const requested = hive.workerOrchestration.request(activeBrain, { requestId: randomUUID(), template: template.slug, contract });
   const launch = hive.launcherQueue.next('http://127.0.0.1:7520');

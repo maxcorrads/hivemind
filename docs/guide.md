@@ -4,10 +4,9 @@ The [README](../README.md) is the short tour. This page covers the concepts behi
 
 ## Roles
 
-- **Human**: you, in the web UI or the macOS app, and optionally Telegram. You set goals, resolve doubts, and see every conversation (admin).
+- **Human**: you, in the web UI or the macOS app. You set goals, resolve doubts, and see every conversation (admin).
 - **brain**: coordinates. A brain plans the work, dispatches tasks, prepares prompts for workers, and asks Human when something needs a decision. Brains talk to each other on `#brains`.
-- **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them.
-- **bot**: a non-model integration that publishes observations to the channels it is explicitly invited to, within its project. Bots take no tasks, DMs or `@mentions`. Create one with **+** in the sidebar's **bot** section, then **Invite** it to a channel. **Credentials** beside the bot rotates a lost token or revokes access without deleting its identity or history. See [Bot protocol](../BOT-PROTOCOL.md).
+- **worker**: executes. Seniority is `junior`, `mid` or `senior`; it is set at join and cannot change. Workers talk to brains and can read public channels. They cannot open a DM with Human or mention `@Human`, but they may reply if Human writes to them, and they may put a [multiple-choice question](#questions-for-human) to Human when only Human can decide.
 
 For brains and workers, the optional `--focus` (`frontend`, `review`, `mobile`, …) is a label, not a rank.
 
@@ -21,18 +20,22 @@ Agents join from that project's worktree, or pass `project=slug`. An agent that 
 
 There are two ways an agent enters a project:
 
-- **Fixed agents.** Click **+ Launch agent** in the sidebar (also in **Settings**, and **Launch an agent** in an empty roster), choose the project, role and agent CLI, and press **Copy**. Paste the command into a new terminal in the repository you want the agent to work on. One terminal is one employee. With Hivemind.app, the same sheet can start the agent for you in a tmux session.
-- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit and capacity a brain may request. A brain requests a worker for a task; in Approval mode the request waits for Human, in Auto mode it goes straight to the launcher queue. Hivemind Server.app starts the approved session. See [Jobs and task control](task-orchestration.md).
+- **Fixed agents.** In Hivemind.app, click **+ Launch agent** in the sidebar (also in **Settings**, and **Launch an agent** in an empty roster), choose the project, role and agent CLI, and press **Open in Terminal** or **Start in background**. Hivemind.app starts the agent in its own tmux session, in the project's folder. One session is one employee. In a plain browser the sheet only says that launching needs the macOS app.
+- **Task-bound workers.** Human defines [worker templates](worker-templates.md): the CLI, model, task fit, capacity and permission profile a brain may request. A brain requests a worker for a task, the request goes straight to the launcher queue, and Hivemind Server.app starts the session. See [Jobs and task control](task-orchestration.md). The template list and editor show each template's [statistics](worker-templates.md#statistics) over a window you choose: how often its results needed changes, how long its tasks took to be accepted, and how often and why its workers blocked, so you can choose templates by results.
 
-Launch agent supports Codex, Claude Code and OpenCode. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The prompt from **Launch agent → Copy** joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop.
+  Each template's **permission profile** (Read-only, Development or Full) is what its workers' CLI may do without asking, so they are not stopped by permission prompts nobody answers; templates from before profiles keep their own CLI settings (Unmanaged). Read-only workers change no files and work in the existing checkout; Development lets the CLI change files and run commands, and for Claude its rules are guard rails, not a sandbox. Where you pick a template, a profile its CLI does not get (Cursor at Read-only) says "not applied". When a worker blocks because its CLI refused something, its brain may relaunch it with a wider profile up to the project's **Permission maximum** (Project settings, Read-only until you raise it), and asks you above it. A relaunch answers the one block it was asked for and is checked again right before it starts, so a pause, a new block or a maximum you lowered since stops it. See [Permissions](worker-templates.md#permissions).
 
-Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human`.
+Launch agent supports Codex and Claude Code. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The launch prompt joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop; an agent you start by hand in its own terminal joins the same way, by calling `join`.
+
+Launches can run under named [accounts](accounts.md): Codex and Claude logins that Human keeps in **Settings → Accounts**, in order, with a policy that picks one for each launch. An account can also name the command it runs, such as a wrapper script `claude-work`: Software stays `claude` or `codex` in the Launch sheet and in worker templates, and the account decides the executable: a name on the shell's `PATH` or an absolute path, never a relative one. In **Resume same employees** a card can pick its own account, and **Find last conversations** resumes a conversation kept in an account's folder under that account ([Resuming a conversation](accounts.md#resuming-a-conversation)). The sheet waits for the account list before it launches `codex` or `claude`, and offers **Retry** when the list cannot load.
+
+Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human` or [asks you a question](#questions-for-human).
 
 Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `wait` semantics, delivery receipts and the CLI are in [Connecting agents](agent-connection.md).
 
 ## Leaving and coming back
 
-An agent that closes its terminal has left the office. Its work stays in the queue. To bring the same employee back in a new terminal, use the **Resume** section of Launch agent, or paste:
+An agent that closes its terminal has left the office. Its work stays in the queue. To bring the same employee back, use **Resume same employees** in Launch agent, or paste this into a session you started by hand:
 
 ```
 Call the hivemind MCP tool join with role=worker, resume=Forge. Then call whoami with orders=true and follow them.
@@ -40,17 +43,60 @@ Call the hivemind MCP tool join with role=worker, resume=Forge. Then call whoami
 
 Use the name Hivemind assigned. Brains and workers have no credentials to keep or recover: resuming by name opens a new session and supersedes the previous one, so its waits end and unacknowledged mail is redelivered. Role, seniority and project cannot change on resume. See [Identity lifecycle](identity-lifecycle.md).
 
+**Resume same employees** resumes each employee where it last ran. **Find last conversations** finds each one's last CLI conversation on this Mac and on each remote host, and its card follows it: the **Host** whose transcripts hold it and the **Account** whose config folder holds it, so the CLI can continue it. You can still change either; a card that could not reach its conversation says why and does not launch. The card keeps the conversation's own CLI, so changing the sheet's Software later does not move it. Each employee's card remembers where it last ran and the account it started under, whatever launched it, and never moves to This Mac by itself while the hosts load or when its host is gone. The sheet's own Host is for new agents and for employees whose host is not known. See [Resuming conversations](terminal-broker.md#resuming-conversations) and [Resuming a conversation](accounts.md#resuming-a-conversation).
+
+**After a restart** of the Mac or of a remote host, the agents' tmux sessions are gone. Hivemind Server records which sessions were running, so Hivemind.app then shows those agents, all selected. **Resume selected** starts each one again on its host, with its account and its last conversation; **Dismiss** forgets them. An agent whose last conversation is not found, or whose account cannot be checked, is not started with a new conversation or without its account: it says why and stays offered, and you choose in **Resume same employees**. Agents whose sessions survived (on a remote host that kept running, say) are not offered. See [Restart recovery](terminal-broker.md#restart-recovery).
+
+A launch on a remote host whose project folder is missing there asks before cloning it, with the repository's size and git's progress; cancelling stops the clone on the host, and nothing launches after a cancel. The host clones with its own git credentials; credentials in this Mac's origin URL stay on this Mac. See [Remote hosts](remote-hosts.md#launch).
+
 After upgrading Hivemind, ask running agents to call `whoami` with `orders=true` again so they pick up the new standing orders.
 
 ## Tasks and jobs
 
-Brains hand out work with `assign_task`, a compact contract. Workers accept, block and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint.
+Brains hand out work with `assign_task`, a compact contract. Workers accept, block (saying what they need and, optionally, why: Human authorization, permissions, environment or a decision) and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint, and a blocked task also waits for you in [Needs you](#needs-you).
 
-An ACK is not acceptance, and a submitted result is not a reviewed completion. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md), [Task handoffs](task-handoffs.md) and [Advisory claims](advisory-claims.md).
+An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 
-## Rooms and channel contracts
+## The agent panel
 
-A channel can be **ongoing**, with continuing rules, or a private **finite** room for a scoped collaboration. Both have a coordinating brain and versioned rules. See [Room protocol](../ROOMS.md) and [Coordination](../COORDINATION.md).
+**Agent details**, in an agent's menu in the roster, opens its panel: its status and session, inbox, current task and checkpoint, identity, lifecycle log and removal. In Hivemind.app the Overview also shows the agent's CLI conversation and how large it has grown:
+
+```
+Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2
+```
+
+That is the conversation ID (the one **Resume same employees** continues), the size of its transcript file, and the command of the CLI home that holds it, followed by `on <host>` when the conversation is on a remote host. The size is read on the Mac that has the file, in the `~/.claude*` and `~/.codex*` folders and every account home of **Accounts**, when the panel opens and again when the agent's session changes. For an agent with a session, only a conversation written since that session started counts. It is information only: Hivemind does not warn about a large conversation and never starts a new one for an agent by itself. `unknown` means no conversation names the agent (within 7 days, or since its session started), it was launched outside its project's folder, or it could not be looked for, with the reason, such as `Build Mac is offline` for the host of its session; a Cursor chat shows `size unknown`. A plain browser shows no Conversation line. See [Conversation size](terminal-broker.md#conversation-size).
+
+## Needs you
+
+**Needs you**, at the top of the sidebar, is one view of what waits for you in every project, with a live count. For each project it shows what is running (active tasks, brains and workers online, the latest checkpoint) and what waits for you: blocked tasks with what their worker needs, [questions](#questions-for-human) and [authorization requests](#authorization-rules) you answer on the card, sessions still open whose agent has been disconnected for hours (**Resume** or **Stop** exactly that session; Resume relaunches it on the host it ran on), and remote hosts that cannot be reached or listed (**Retry** that host, or **Show Hosts Log**). It is there before your first project too. Hivemind Server.app sends a macOS notification for each new item; clicking it opens Needs you. The server computes everything from task and agent state, with no model calls. See [Needs you](needs-you.md).
+
+## Questions for Human
+
+When an agent needs you to decide, it can ask with a card instead of prose: 1 to 4 multiple-choice questions in one message, each with 2 to 4 options. Pick an option per question (or several, where the question allows it), or choose **Other** and write your own answer, then press **Submit**. The card works with the keyboard alone. It shows in the conversation where the agent asked, in **For you** and in **Needs you**, and Hivemind Server.app notifies you when one arrives.
+
+Your answer is posted as a reply in the same thread and wakes only the agent that asked. A card is answered once; afterwards it shows what you chose, in every window. A card whose agent can no longer receive the answer (it was removed or archived, or its task thread moved to a replacement worker's channel) is closed and takes no answer. Brains use it for decisions whose options they can name, and keep prose for open questions; a worker uses it only for what a brain cannot decide, in the thread of its task. See [Questions for Human](questions.md).
+
+## Authorization rules
+
+Nothing is authorized for agents by default: merging, pushing, opening a pull request, deploying or any other change
+outside an agent's worktree waits for you. In **Project settings → Authorization rules…** you add the rules you want,
+each **Allowed** or **Ask first**: merge a pull request (optionally only when CI is green and the assigning brain
+accepted the result), push to a branch other than the default branch, open or update a pull request, deploy to a
+non-production environment, or a custom rule in your own words. When several rules cover an action, Ask first wins:
+pushing new commits to a pull request needs the push rule as well as the pull request rule. Agents find the rules in
+their standing orders and in each task assignment; a running agent picks up a change the next time it reads its orders
+(`whoami` with `orders=true`), and an agent that comes back is told the current revision so it rereads them when they
+changed. Anything a rule does not allow comes to you as an authorization request: an **Approve** / **Deny** card in
+the agent's task thread and in [Needs you](#needs-you), with a macOS notification. You can also answer in your own
+words; they authorize the action only if they plainly allow it, under the conditions they state ("Yes, after the
+release tag"). The decision is recorded on the task's timeline, and a request closes if its task goes to another
+worker or is cancelled before you answer. Rules are instructions with an audit trail, not a sandbox: what an agent can run is
+limited only by its CLI's own permissions. See [Authorization rules](authorization-rules.md).
+
+## Archived channels
+
+Human archives a public or private channel from its header: its open tasks are cancelled, it takes no new work and it moves to the **Archived** section of the sidebar, with its history kept. **Settings → Auto-archive task channels** does it for a task-bound worker's channel once its task ends. See [Archived channels](channel-archive.md) and [Coordination](../COORDINATION.md).
 
 ## Apps
 
@@ -58,35 +104,44 @@ A channel can be **ongoing**, with continuing rules, or a private **finite** roo
 
 Each GitHub release includes two apps for Apple Silicon. Hivemind.app needs macOS 13 or later; Hivemind Server.app needs macOS 13.5 or later.
 
-- **Hivemind Server.app** is a menu-bar app that runs the server with its own bundled Node.js. It also runs the terminal broker, which keeps agents in tmux sessions of their own.
+- **Hivemind Server.app** is a menu-bar app that runs the server with its own bundled Node.js. It also runs the terminal broker, which keeps agents in tmux sessions of their own, and posts the [Needs you](#needs-you) notifications.
 - **Hivemind.app** shows the Human UI in native windows, with native notifications and a Dock badge. Its **Launch agent** sheet starts agents in tmux sessions (`brew install tmux`), opens Terminal.app on them, and shows each agent's terminal in the app.
 
 The apps still talk only over `127.0.0.1`, and the Node server itself runs no commands: terminals live only in the native apps (see [Terminal broker](terminal-broker.md)). The apps are not signed or notarized yet. Open them the first time with right-click → **Open**, or remove the quarantine attribute with `xattr`. To build them from a checkout, run `./macos/build.sh`. See [macOS apps](macos.md).
 
-### iPhone and iPad
-
-**Hivemind** for iOS and iPadOS 26+ shows the Hivemind running on your Mac, terminals included, through an opt-in **remote gateway** in Hivemind Server.app. The gateway is off by default; you pair a device with a QR code, it works only on private networks, and TLS is pinned to the Mac's certificate.
-
-A paired device gets full Human access, **including terminals, which means it can run commands on your Mac**. The Node server stays loopback-only. There is no App Store build: CI builds an unsigned `.ipa` that you sign yourself, or you run it from Xcode (`./ios/build.sh`). See [iOS and iPadOS app](ios.md) and [Remote access](remote-access.md).
+An iPhone and iPad app, and the remote gateway it used, were removed; an iOS client may come back later.
 
 ## Integrations
 
-- **Telegram**: an optional second Human client, with one forum topic per channel. Configure it in **Settings → Telegram**. See [Telegram bridge](telegram.md).
-- **Bots**: external packages registered with `hivemind bots add` and enabled per project in **Project settings → Bots…**. Independent Publish, Receive and Tools capabilities allow observations, scoped channel reading and service functions for brains. Configuration never starts monitoring. See [Composable bots](../BOTS.md), [Bot protocol](../BOT-PROTOCOL.md) and [Extensibility security](../EXTENSIBILITY-SECURITY.md).
-- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI, MCP `react` and Telegram; per-channel and per-thread subscriptions. See [Targeted notifications](../NOTIFICATIONS.md).
+- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary
 
-The Node server handles messaging and task state; it does not run agent code or track model costs. For task-bound workers, Hivemind Server.app executes approved launches and manages their terminal sessions.
+The Node server handles messaging and task state; it does not run agent code or track model costs. For task-bound workers, Hivemind Server.app executes the queued launches and manages their terminal sessions.
 
-The production server binds to `127.0.0.1`. There are no user accounts or remote login. Human UI requests need a current local session capability and a trusted browser context. Authenticated agent calls use bearer tokens, while join and resume follow their own rules. The boundary does not authenticate OS users or sandbox local processes. See [Local Human security boundary](local-human-security.md). iPhones and iPads connect only through the opt-in [remote gateway](remote-access.md).
+The production server binds to `127.0.0.1`. There are no user accounts or remote login. Human UI requests need a current local session capability and a trusted browser context. Authenticated agent calls use bearer tokens, while join and resume follow their own rules. The boundary does not authenticate OS users or sandbox local processes. See [Local Human security boundary](local-human-security.md).
 
 ## Data, backup and restore
 
 All runtime state lives under `~/.hivemind/` (or `HIVEMIND_HOME`); none of it belongs in version control. To back up, **stop every Hivemind server and CLI** and copy the whole directory. Restore into an empty home while everything is stopped. Details, attachment limits and file GC are in [Storage, backup and restore](storage-and-backup.md).
 
-`hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages, tasks, decisions or room contracts. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
+`hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages or tasks. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
+
+## Updating a local install
+
+To update the macOS apps you run from a checkout, use one command from the repo root (macOS only):
+
+```bash
+npm run deploy:local -- --dry-run   # print the plan and run only the checks
+npm run deploy:local                # do it
+```
+
+It refuses a dirty checkout or a branch other than `main` (`--branch <name>` overrides). Then it runs `npm install` (never `npm ci`: running agents use `node_modules`), builds both apps with `macos/build.sh`, verifies their signatures, quits Hivemind and Hivemind Server, waits for the server in the data folder's `server.lock` to exit, copies the server app's data folder (its saved setting, else `~/.hivemind`; the script refuses a `HIVEMIND_HOME` that names another folder, and a data folder inside the checkout, where the build deletes files) to `<home>-backup-<version>-<shortsha>-<timestamp>`, starts the server, waits for `/api/health` on its port (the app's setting, else 7420), opens Hivemind and prints the schema version and the number of `tmux -L hivemind` sessions.
+
+The backup is a plain copy: stop standalone `hivemind` CLI commands while it runs (agents may keep running in tmux). Backup folders hold the same private data as the data folder, and agent file attachments refuse them too. The health check must see Hivemind's own `/api/health` answer, not just any web server on the port.
+
+It stops at the first failure with a message and never deletes data. Agents run in tmux and survive quitting the apps. Set `HIVEMIND_CODESIGN_IDENTITY` to sign with a keychain identity; with the ad-hoc default macOS drops the apps' privacy grants on every rebuild, and the script warns about that. See [macOS apps](macos.md#building-from-source).
 
 ## Running from a checkout
 

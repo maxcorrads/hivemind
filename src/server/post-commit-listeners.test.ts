@@ -16,7 +16,7 @@ test("a throwing post-commit listener neither fails the committed send nor skips
   const later = (message: Message) => { seen.push(message.body); };
   // Registered before the server's web socket fan-out, so a rethrow would also skip it.
   hive.bus.on("message", throwing);
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   hive.bus.on("message", later);
   t.after(async () => {
     hive.bus.off("message", throwing);
@@ -47,10 +47,10 @@ test("outside a transaction, a throwing listener is logged and every later liste
   t.after(() => { hive.close(); rmSync(dir, { recursive: true, force: true }); });
   t.mock.method(console, "error", () => undefined);
   const ran: string[] = [];
-  hive.bus.on("room", () => { throw new Error("first fails"); });
-  hive.bus.once("room", () => { ran.push("once"); });
-  hive.bus.on("room", ({ channelId }) => { ran.push(channelId); });
-  assert.equal(hive.bus.emit("room", { channelId: "c1", archived: false }), true);
-  hive.bus.emit("room", { channelId: "c2", archived: false });
+  hive.bus.on("channel-archive", () => { throw new Error("first fails"); });
+  hive.bus.once("channel-archive", () => { ran.push("once"); });
+  hive.bus.on("channel-archive", ({ channelId }) => { ran.push(channelId); });
+  assert.equal(hive.bus.emit("channel-archive", { channelId: "c1", archived: false }), true);
+  hive.bus.emit("channel-archive", { channelId: "c2", archived: false });
   assert.deepEqual(ran, ["once", "c1", "c2"]);
 });

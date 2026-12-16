@@ -1,16 +1,18 @@
 import { createHash } from 'node:crypto';
-import type { InboxDelivery, Agent, Channel, Message } from '../shared/types.ts';
+import { authorizationOutcome, type AuthorizationRequest } from '../shared/authorization.ts';
+import type { QuestionChoice } from '../shared/questions.ts';
+import type { InboxDelivery, Agent, Channel } from '../shared/types.ts';
 import {
   TIMELINE_EVENT_LIMIT, TIMELINE_MAX_DELIVERY_ROWS, TIMELINE_MAX_PROVENANCE_ROWS, TIMELINE_RETENTION_MS,
   traceMetadataSchema, type RedactedTimelineEvent, type TimelineDeliveryEvent, type TimelineExport,
   type TimelineMessageEvent, type TimelineView,
 } from '../shared/timeline.ts';
-import { agentLabel, HiveError } from '../shared/types.ts';
+import { agentLabel, HiveError, type MessageSource } from '../shared/types.ts';
 import type { TimelineDeps } from './services/ports.ts';
 
 type ProvenanceRow = {
   message_id: string; trace_id: string; parent_message_id: string | null; cause_message_id: string | null;
-  source: 'hive' | 'telegram' | 'bot'; created_at: number;
+  source: MessageSource; created_at: number;
 };
 type DeliveryRow = {
   delivery_id: string; agent_id: string; message_seq: number; wake_reason: string;
@@ -35,7 +37,7 @@ export class TimelineStore {
     return { traceId, causeMessageId: parsed.data.causeMessageId ?? null };
   }
 
-  recordMessage(messageId: string, input: { source?: 'hive' | 'telegram' | 'bot'; traceId?: string | null; causeMessageId?: string | null } = {}) {
+  recordMessage(messageId: string, input: { source?: MessageSource; traceId?: string | null; causeMessageId?: string | null } = {}) {
     const ref = this.deps.messageQueries.messageRef(messageId);
     if (!ref) throw new HiveError(404, 'Message not found');
     const row = { id: ref.id, thread_id: ref.threadId, created_at: ref.createdAt };
@@ -54,11 +56,6 @@ export class TimelineStore {
     if (recipients.includes(actor.id)) return 'targeted';
     if (mentions.includes(actor.id)) return 'mention';
     if (row.task) return 'task';
-    const root = String(row.root_id), event = String(row.event_type ?? 'message');
-    const subscribed = this.deps.notifications.subscribedEventTypes(actor.id, String(row.channel_id), root);
-    if (subscribed?.includes(event)) return 'subscription:' + event;
-    const room = row.author_role === 'bot' && actor.role === 'brain' ? this.deps.rooms.peek(String(row.channel_id)) : null;
-    if (room?.state === 'active' && room.coordinatorId === actor.id) return 'room_coordinator';
     if (!recipients.length && !row.task && ['dm','private','brains'].includes(String(row.type))) return 'channel_default';
     return 'routed';
   }
@@ -79,12 +76,6 @@ export class TimelineStore {
       WHERE delivery_id=? AND agent_id=?`).run(at, deliveryId, actor.id);
   }
 
-  source(messageId: string): Message['source'] {
-    const row = this.deps.storage.db.prepare('SELECT source FROM message_provenance WHERE message_id=?').get(messageId) as
-      { source: 'hive'|'telegram'|'bot' } | undefined;
-    return row?.source === 'hive' ? undefined : row?.source;
-  }
-
   private references(envelope: any): TimelineMessageEvent['references'] {
     const action = envelope?.action;
     if (!action) return { evidenceSeqs: [], artifactCount: 0, checkCount: 0 };
@@ -98,6 +89,21 @@ export class TimelineStore {
   private taskAction(envelope: any): string | null {
     const action = envelope?.action; if (!action?.type) return null;
     return action.type === 'review' ? 'review:' + String(action.decision) : String(action.type);
+  }
+
+  /** The authorization request a message asked, or the decision its answer gave (docs/authorization-rules.md). */
+  private authorization(row: Record<string, any>): TimelineMessageEvent['authorization'] {
+    if (row.asked_authorization) {
+      const asked = JSON.parse(String(row.asked_authorization)) as AuthorizationRequest;
+      return { action: asked.action, request: asked.request };
+    }
+    if (!row.answered_authorization || !row.answered_choices) return undefined;
+    const asked = JSON.parse(String(row.answered_authorization)) as AuthorizationRequest;
+    const [choice] = JSON.parse(String(row.answered_choices)) as QuestionChoice[];
+    // The decision names the request it answers, and keeps Human's words when Human answered in words.
+    return { action: asked.action, request: asked.request, decision: authorizationOutcome(choice!),
+      questionId: String(row.answered_question_id), questionSeq: Number(row.answered_question_seq),
+      ...(choice!.other !== undefined ? { other: choice!.other } : {}) };
   }
 
   traceForTask(actor: Agent, taskId: string): TimelineView {
@@ -124,11 +130,13 @@ export class TimelineStore {
       const messageEvent: TimelineMessageEvent = {
         kind:'message', id:'message:'+row.id, at:Number(row.created_at), traceId, messageId:String(row.id), seq:Number(row.seq),
         authorId:String(row.author_id), authorName:String(row.author_name ?? 'unknown'),
-        authorRole:String(row.author_role ?? 'unknown'), source:(provenance?.source ?? (this.deps.messageQueries.postedByBot(String(row.id)) ? 'bot' : 'hive')) as any,
+        authorRole:String(row.author_role ?? 'unknown'), source:provenance?.source ?? 'hive',
         eventType:row.event_type ? String(row.event_type) : null, taskAction:this.taskAction(envelope),
         relation:cause ? { kind:'explicit', messageId:cause } : parent ? { kind:'inferred', messageId:parent } : null,
         bodyBytes:Buffer.byteLength(body), bodySha256:createHash('sha256').update(body).digest('hex'), references:this.references(envelope),
       };
+      const authorization = this.authorization(row);
+      if (authorization) messageEvent.authorization = authorization;
       events.push(messageEvent);
       // Deliveries to agents removed since are dropped, as before.
       const deliveries = (this.deps.storage.db.prepare(`SELECT d.* FROM timeline_deliveries d
@@ -155,7 +163,10 @@ export class TimelineStore {
       const n=(counts.get(role)??0)+1; counts.set(role,n); const value=role+'-'+n; aliases.set(id,value); return value;
     };
     const events: RedactedTimelineEvent[] = view.events.map(event => event.kind==='message'
-      ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined } as unknown as RedactedTimelineEvent
+      ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined,
+        ...(event.authorization ? { authorization:{ action:event.authorization.action,
+          ...(event.authorization.decision ? { decision:event.authorization.decision, questionId:event.authorization.questionId,
+            questionSeq:event.authorization.questionSeq } : {}) } } : {}) } as unknown as RedactedTimelineEvent
       : { ...event, actor:alias(event.agentRole,event.agentId), agentId:undefined, agentName:undefined, agentRole:undefined } as unknown as RedactedTimelineEvent);
     return { schemaVersion:1, mode:'fake-only', traceId:view.traceId, taskId:view.taskId, exportedAt:Date.now(), events,
       truncated:view.truncated, redaction:{ messageBodies:'sha256+byte-length-only', actorNames:'stable-role-aliases',

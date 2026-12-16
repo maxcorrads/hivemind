@@ -18,7 +18,7 @@ const channels = [
   channel("beta-gen", "general", "beta"), channel("release", "release", "beta"),
 ];
 const snap = { projects, channels, archivedChannelIds: ["old"], agents: [agent("human", "human", null), agent("ada", "brain", "alpha"),
-  agent("bo", "worker", "alpha"), agent("cy", "worker", "beta"), agent("hook", "bot", "beta")],
+  agent("bo", "worker", "alpha"), agent("cy", "worker", "beta")],
   unread: { gen: 2, old: 9, "dm-ada": 3, "dm-agents": 5, release: 1 }, mentionCounts: { alpha: 1, beta: 0 } };
 
 test("project attention counts mentions and Human DMs, ignores archived rooms and agent-only DMs", () => {
@@ -50,7 +50,6 @@ test("agent status line names the current task and state", () => {
   assert.equal(agentStatusLine(agent("ada", "brain", "alpha"), work({ delegated: 2 })), "coordinating 2 tasks");
   assert.equal(agentStatusLine(bo), "idle");
   assert.equal(agentStatusLine(agent("bo", "worker", "alpha", false)), "offline");
-  assert.equal(agentStatusLine(agent("hook", "bot", "beta")), null);
   assert.equal(agentStatusLine(agent("human", "human", null)), null);
 });
 
@@ -61,12 +60,11 @@ test("switcher lists the current project's live conversations when empty and ran
   assert.deepEqual(switcherItems(snap, "#old", "alpha").map(item => item.hint), ["Alpha Hive · archived"]);
   assert.ok(switcherItems(snap, "bo", "alpha").some(item => item.kind === "agent" && item.agent.id === "bo"), "agents without a Human DM are listed");
   assert.ok(!switcherItems(snap, "ada", "alpha").some(item => item.kind === "agent"), "the Human DM stands for Ada");
-  assert.ok(!switcherItems(snap, "hook", "alpha").some(item => item.kind === "agent"), "bots are not DM targets");
   assert.deepEqual(switcherItems(snap, "beta", "alpha").map(item => item.kind), ["project"]);
   assert.deepEqual(switcherItems(snap, "(", "alpha"), [], "regex characters are literal");
 });
 
-test("desktop notices cover mentions and Human DMs only", () => {
+test("desktop notices cover mentions and Human DMs only, and leave question sets to Needs you", () => {
   const message = (extra: Partial<Message>): Message => ({ id: "m", seq: 1, channelId: "gen", threadId: null, authorId: "ada",
     authorName: "Ada", authorRole: "brain", body: "hello", kind: "chat", control: null, mentions: [], createdAt: 0, ...extra });
   const notice = (type: string, payload: unknown) => noticeFor({ type, payload }, channels);
@@ -78,4 +76,15 @@ test("desktop notices cover mentions and Human DMs only", () => {
   assert.equal(notice("message", message({ authorId: "human", mentions: ["human"] })), null);
   assert.equal(notice("message", message({ kind: "system", mentions: ["human"] })), null);
   assert.equal(notice("agent", {}), null);
+  // A question set (ask_human) is addressed to Human, but it waits in Needs you, which Hivemind Server notifies of:
+  // the page raises no second notice for it, in a DM or a channel.
+  const option = (label: string) => ({ label, description: `About ${label}` });
+  const question = (text: string, header: string) => ({ question: text, header, multiSelect: false, options: [option("Yes"), option("No")] });
+  const asked = (extra: Partial<Message> = {}) => notice("message", message({ recipientIds: ["human"],
+    body: "Questions for Human\n1. [Ship] Ship today? (choose one)", ...extra,
+    questionSet: { askerId: "ada", status: "open", questions: [question("Ship today?", "Ship")] } }));
+  assert.equal(asked(), null);
+  assert.equal(asked({ channelId: "dm-ada" }), null);
+  assert.equal(notice("message", message({ recipientIds: ["human"], body: "Answer when you can" }))?.title, "Ada in #general",
+    "a plain message to Human is still a notice");
 });

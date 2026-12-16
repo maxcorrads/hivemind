@@ -2,9 +2,8 @@ import Foundation
 
 // How a BrokerClient reaches the broker: a byte stream and nothing more. The
 // protocol code (BrokerProtocol.swift) never knows which transport carries
-// it. Now that is the local Unix socket (UnixSocketBrokerConnector); an iOS
-// client will bring a remote one. Tests use a fake, so nothing in them opens
-// a socket.
+// it: the local Unix socket (UnixSocketBrokerConnector). Tests use a fake, so
+// nothing in them opens a socket.
 
 /// What a transport tells its client, always on the main actor and in order:
 /// `onOpen` once, then `onData` any number of times, then `onClose` once

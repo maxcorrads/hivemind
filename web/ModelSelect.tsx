@@ -36,8 +36,8 @@ export function ModelSelect({
   // A model that is in no list (typed by hand, or saved before the list changed) opens as custom.
   const [customPicked, setCustomPicked] = useState(false);
   const custom = customPicked || (value !== "" && !known.has(value));
-  // Cursor folds the effort into the model slug, and OpenCode does not take one.
-  const takesEffort = family !== "cursor" && family !== "opencode";
+  // Cursor folds the effort into the model slug.
+  const takesEffort = family !== "cursor";
   const efforts = EFFORTS.filter((level) => family === "codex" || !CODEX_ONLY_EFFORTS.has(level));
   const error = custom && model.trim() ? modelError(model) : "";
   return (

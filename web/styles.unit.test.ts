@@ -121,19 +121,15 @@ test("text tokens keep readable contrast on every surface in both themes", () =>
   }
 });
 
-test("avatar initials keep readable contrast for every name hue, bots included, in both themes", () => {
+test("avatar initials keep readable contrast for every name hue in both themes", () => {
   assert.equal(declaration(".avatar", "color"), "var(--avink)");
   assert.equal(declaration(".avatar", "background"), "oklch(var(--avl) 0.06 var(--h, 262))");
-  assert.equal(declaration(".avatar.role-bot", "color"), "var(--ink2)");
-  assert.equal(declaration(".avatar.role-bot", "background"), "var(--sunk)");
   for (const scope of THEMES) {
     const ink = token(scope, "--avink"), lightness = token(scope, "--avl");
     for (let hue = 0; hue < 360; hue += 5) {
       const ratio = contrast(ink, `oklch(${lightness} 0.06 ${hue})`);
       assert.ok(ratio >= 4.5, `${scope} avatar hue ${hue} is only ${ratio.toFixed(2)}:1`);
     }
-    const bot = contrast(token(scope, "--ink2"), token(scope, "--sunk"));
-    assert.ok(bot >= 4.5, `${scope} bot avatar contrast is only ${bot.toFixed(2)}:1`);
   }
 });
 

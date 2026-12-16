@@ -141,7 +141,7 @@ test('stalled uploads enforce deadlines and remove temporary files and quota res
 });
 
 test('body/header deadlines do not shorten an already admitted long-poll response', async t => {
-  const f = fixture(t), service = startServer({ hive: f.hive, port: 0, telegram: false });
+  const f = fixture(t), service = startServer({ hive: f.hive, port: 0 });
   t.after(() => service.shutdown()); await service.ready;
   assert.equal(service.server.headersTimeout, REQUEST_HEADER_MS);
   assert.equal(service.server.requestTimeout, REQUEST_BODY_MS);

@@ -15,7 +15,6 @@ import { StreamDivider } from "./StreamCards.tsx";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { Popover } from "./Popover.tsx";
 import { RelativeTime } from "./RelativeTime.tsx";
-import { RoomPanel } from './RoomPanel.tsx';
 import type { Sel } from "./selection.ts";
 import { isOpenTask } from "./task-progress.ts";
 import { TaskChip } from "./TaskCard.tsx";
@@ -28,14 +27,14 @@ import type { ThreadOpenAnchor } from "./use-thread-scroll-anchor.ts";
 
 const NO_MESSAGES: Message[] = [];
 
-export type ChannelTab = "messages" | "tasks" | "contract" | "terminal";
+export type ChannelTab = "messages" | "tasks" | "terminal";
 
 /**
- * The selected channel: header with its members, tabs (Messages · Tasks · Contract for rooms) and, on
- * Messages, the message stream and composer.
+ * The selected channel: header with its members, tabs (Messages · Tasks, and Terminal for a DM with a
+ * running session) and, on Messages, the message stream and composer.
  */
-export function ChannelDesk({ channelId, activeChannel, archived = false, agents, roomAgents, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
-  go, onReopenThread, roomTick, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
+export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, channel, threadPaneId, stickBottom, threadOpenAnchor, unreadTarget,
+  go, onReopenThread, channelTick, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr, onBack }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
   unreadTarget?: UnreadTarget | null;
@@ -43,14 +42,16 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   /** Archived channels leave the main sidebar list; history and posting stay available. */
   archived?: boolean;
   agents: Agent[];
-  roomAgents: Agent[];
+  /** Who the composer offers for @mentions: Human and the agents of this project. */
+  projectAgents: Agent[];
   channel: ChannelPane;
   threadPaneId: string | null | undefined;
   stickBottom: MutableRefObject<boolean>;
   threadOpenAnchor: MutableRefObject<ThreadOpenAnchor | null>;
   go: (next: Sel) => void;
   onReopenThread?: (channelId: string, threadId: string) => void;
-  roomTick: number;
+  /** Bumps when this channel's tasks may have changed; the Tasks tab reloads. */
+  channelTick: number;
   onInvite: () => void;
   compose: ReturnType<typeof useSend>;
   draftInsert?: { token: string; text: string } | null;
@@ -97,7 +98,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const sendChannel = compose.sendChannel;
   // A tab belongs to the channel it was picked in: another channel opens on Messages.
   const [picked, setPicked] = useState<{ channelId: string; tab: ChannelTab; unreadTarget?: UnreadTarget | null }>({ channelId, tab: "messages" });
-  const room = Boolean(activeChannel && ["private", "public"].includes(activeChannel.type));
+  const shared = Boolean(activeChannel && ["private", "public"].includes(activeChannel.type));
   const dm = activeChannel?.type === "dm";
   const [archiving, setArchiving] = useState(false);
   const toggleArchived = () => {
@@ -112,8 +113,8 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const peerRuntime = agentRuntime(dmPeer, { agents }, terminals);
   const terminalSession = peerRuntime.sessionState === "running" || peerRuntime.sessionState === "reconnecting"
     ? peerRuntime.sessionName : null;
-  const tab = (requested === "contract" && !room) || (requested === "terminal" && !terminalSession) ? "messages" : requested;
-  const work = useChannelWork(activeChannel, roomTick);
+  const tab = requested === "terminal" && !terminalSession ? "messages" : requested;
+  const work = useChannelWork(activeChannel, channelTick);
   // The hidden stream loses its scroll position; coming back to a live pane lands on its newest message.
   useLayoutEffect(() => {
     const stream = channelStream.current;
@@ -123,7 +124,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const tabs: Array<{ id: ChannelTab; label: string; count?: number }> = [
     { id: "messages", label: "Messages" },
     { id: "tasks", label: "Tasks", count: openTasks },
-    ...(room ? [{ id: "contract" as const, label: "Contract" }] : []),
     ...(terminalSession ? [{ id: "terminal" as const, label: "Terminal" }] : []),
   ];
   return (
@@ -152,13 +152,13 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
         {!dm && (
           <div className="channel-h-tools">
             {activeChannel && <MemberStack channel={activeChannel} agents={agents} />}
-            {room && (
+            {shared && (
               <button type="button" className="btn" onClick={onInvite}>
                 <UserPlus size={14} aria-hidden="true" />
                 Invite
               </button>
             )}
-            {room && (
+            {shared && (
               <button type="button" className="btn" disabled={archiving} onClick={toggleArchived}>
                 {archived ? <ArchiveRestore size={14} aria-hidden="true" /> : <Archive size={14} aria-hidden="true" />}
                 {archived ? "Unarchive" : "Archive"}
@@ -171,10 +171,6 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
         <div className="stream channel-panel" role="tabpanel" id="channel-panel-tasks" aria-labelledby="channel-tab-tasks">
           <TaskList page={work.tasks} error={work.error} activeId={threadPaneId}
             onOpen={(id) => go({ kind: "channel", id: channelId, thread: id })} />
-        </div>
-      ) : tab === "contract" && activeChannel ? (
-        <div className="stream channel-panel" role="tabpanel" id="channel-panel-contract" aria-labelledby="channel-tab-contract">
-          <RoomPanel key={activeChannel.id} channel={activeChannel} archived={archived} agents={agents} tick={roomTick} />
         </div>
       ) : tab === "terminal" && terminalSession ? (
         <div className="channel-panel terminal-panel" role="tabpanel" id="channel-panel-terminal" aria-labelledby="channel-tab-terminal">
@@ -234,7 +230,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
         </div>
       )}
       <Composer
-        agents={roomAgents}
+        agents={projectAgents}
         draftInsert={draftInsert}
         onDraftInserted={onDraftInserted}
         placeholder={

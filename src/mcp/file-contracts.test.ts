@@ -38,7 +38,7 @@ test("real MCP fetch_file reads large image headers rather than a synthetic plac
   const dir = workspace(t);
   const hive = new Hive(path.join(dir, "hive.db"));
   t.after(() => hive.db.close());
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const port = await server.ready;
   t.after(async () => { const closed = once(server.server, "close"); server.shutdown(); server.server.closeAllConnections(); await closed; });
   const joined = hive.identity.join({ role: "worker", seniority: "mid" });
@@ -68,6 +68,11 @@ test("real MCP cancellation aborts its HTTP download and cleans the partial file
   const closedResponse = new Promise<void>((resolve) => { disconnected = resolve; });
   const http = createServer((req, res) => {
     assert.equal(req.headers.authorization, "Bearer fixture-token");
+    // fetch_file first reads the worker's permission profile, which picks the folder (docs/worker-templates.md#permissions).
+    if (req.url?.startsWith("/api/agent/me")) {
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ you: { name: "Fixture", permissionProfile: "development" } }));
+      return;
+    }
     res.writeHead(200, { "content-type": "text/plain", "content-disposition": 'attachment; filename="slow.txt"', "content-length": "100000" });
     res.write("partial");
     res.on("close", disconnected);

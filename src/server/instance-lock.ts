@@ -16,8 +16,8 @@ export class InstanceLockError extends Error {}
 
 /**
  * Takes the single-instance lock of a hive home, or throws InstanceLockError when a
- * live server already holds it. Two servers on one home would both poll Telegram
- * (409 Conflict), pump the same outbox twice and keep separate waiters.
+ * live server already holds it. Two servers on one home would both run maintenance
+ * and keep separate waiters.
  *
  * The lock is a file created atomically with its content (write a private temp file,
  * then hard-link it into place, which fails if the lock exists). A lock whose pid is

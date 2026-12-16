@@ -4,10 +4,10 @@ import type { Message, ThreadStatus } from "../src/shared/types.ts";
 import { EXTRA_REACTION_EMOJIS, REACTION_EMOJIS } from "../src/shared/types.ts";
 import { Attachments } from "./Attachments.tsx";
 import { Avatar } from "./Avatar.tsx";
-import { BotOrigin } from "./Bots.tsx";
 import { EmojiPicker } from "./EmojiPicker.tsx";
 import { Markdown } from "./markdown.tsx";
 import { formatTime } from "./message-stream.ts";
+import { QuestionAnswerCard, QuestionCard } from "./QuestionCard.tsx";
 import { hashFor } from "./selection.ts";
 import { TaskEventCard } from "./StreamCards.tsx";
 
@@ -22,7 +22,8 @@ export function messageLink(m: Pick<Message, "id" | "channelId" | "threadId">): 
 
 /**
  * One message row. `grouped` hides the header of a follow-up from the same author (time on hover);
- * system messages render as a centered line, task events as compact cards. `threadOpen` highlights the reply
+ * system messages render as a centered line, task events as compact cards, a question set as the card Human answers
+ * and its answer as a summary of the choices. `threadOpen` highlights the reply
  * summary while that thread is open beside the stream.
  * Memoized: a row re-renders only when its message, counts or (stable) handlers change, so keep props
  * primitive or stable (see MessageRow).
@@ -120,9 +121,10 @@ export const Msg = memo(function Msg({
             {status && <span className={`st st-${status} tone-chip ${STATUS_TONE[status]}`}>{status.replace("_", " ")}</span>}
           </div>
         )}
-        {m.taskEvent ? <TaskEventCard envelope={m.taskEvent} route={taskRoute} body={m.body} onOpen={open} />
+        {m.questionSet ? <QuestionCard m={m} />
+          : m.questionAnswer ? <QuestionAnswerCard answer={m.questionAnswer} />
+          : m.taskEvent ? <TaskEventCard envelope={m.taskEvent} route={taskRoute} body={m.body} onOpen={open} />
           : m.body && <Markdown body={m.body} />}
-        <BotOrigin event={m.botEvent} />
         {(m.attachments?.length ?? 0) > 0 && <Attachments items={m.attachments!} />}
         {m.kind === "chat" && placed.length > 0 && (
           <div className="reacts">

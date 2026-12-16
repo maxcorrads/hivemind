@@ -1,5 +1,5 @@
 import { AtSign, Paperclip, SendHorizontal, Smile, X } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import { ALL_EMOJIS, EmojiPicker } from "./EmojiPicker.tsx";
 
@@ -35,7 +35,6 @@ export function Composer({
   const [sending, setSending] = useState(false);
   const [emoji, setEmoji] = useState(false);
   const sendingRef = useRef(false);
-  const names = useMemo(() => agents.filter((a) => a.role !== "bot"), [agents]);
   const pick = useRef<HTMLInputElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
   const emojiBox = useRef<HTMLDivElement>(null);
@@ -103,7 +102,7 @@ export function Composer({
     // A bare "@" already offers everyone; each typed letter narrows the list.
     if (word.startsWith("@")) {
       const q = word.slice(1).toLowerCase();
-      setHint(names.filter((a) => a.name.toLowerCase().startsWith(q)).slice(0, 6));
+      setHint(agents.filter((a) => a.name.toLowerCase().startsWith(q)).slice(0, 6));
     } else setHint([]);
     setActive(0);
   };

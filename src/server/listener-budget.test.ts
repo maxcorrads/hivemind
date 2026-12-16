@@ -16,6 +16,6 @@ test('invalid listener ports fail before creating an owned database or timers', 
     rmSync(dir, { recursive: true, force: true });
   });
   for (const port of [-1, NaN, Infinity, 1.5, 65536])
-    assert.throws(() => startServer({ port, telegram: false }), /integer|Invalid request/);
+    assert.throws(() => startServer({ port }), /integer|Invalid request/);
   assert.equal(existsSync(home), false);
 });

@@ -51,8 +51,7 @@ export const replies = [
 ];
 export const threads = [{ id: id(107), channelId: shipping.id, status: 'open', updatedAt: now - 300000 }];
 const snapshot = { readInstance: 'readme-demo', readRevision: 1, readSeq: 120, mentionCounts: {},
-  you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {},
-  telegram: { running: false, configured: false } };
+  you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {} };
 const templates = [
   ['implementation', 'Implementation', 'codex', 'gpt-6-sol', 'xhigh', 'senior', 2, 'Build scoped features and fix bugs. Work on an isolated branch, verify the changed paths, and report a reviewable result.'],
   ['review', 'Independent review', 'claude', 'claude-opus-5-5', 'xhigh', 'senior', 1, 'Review a completed change independently. Report concrete correctness and regression risks with evidence.'],
@@ -96,12 +95,10 @@ function fixture(url, request) {
   if (endpoint === '/api/ui/session') return { ok: true };
   if (['/api/ui/snapshot', '/api/ui/read-state', '/api/ui/read'].includes(endpoint)) return snapshot;
   if (endpoint === '/api/ui/nav-status') return { agentWork: {} };
-  if (endpoint === '/api/ui/launch-requests') return { requests: [] };
   if (endpoint === '/api/ui/activity') return { readInstance: snapshot.readInstance, readRevision: 1, readSeq: 120, items: [], hasMore: false };
   if (endpoint === '/api/ui/tasks') return taskPage;
   if (endpoint.endsWith('/worker-templates')) return { templates };
   if (endpoint.endsWith('/tasks')) return { items: taskItems.map(item => item.task), hasMore: false };
-  if (endpoint.endsWith('/room')) return { room: null, tasks: [], activeTaskCount: 3, tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] };
   if (endpoint.endsWith('/messages') && request.method() === 'GET') {
     const threadId = url.searchParams.get('threadId');
     return channelPage(threadId, threadId ? [conversation[2], ...replies] : conversation, { [id(107)]: 4 }, 120);

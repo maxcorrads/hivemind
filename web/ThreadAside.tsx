@@ -14,13 +14,13 @@ import type { useSend } from "./use-send.ts";
 import type { ThreadPane } from "./use-thread-pane.ts";
 
 /** The open side thread: status or task state, paged replies and the reply composer. */
-export function ThreadAside({ channelId, threadId, threadPane, thread, onClose, roomAgents, compose }: {
+export function ThreadAside({ channelId, threadId, threadPane, thread, onClose, projectAgents, compose }: {
   channelId: string;
   threadId: string;
   threadPane: ChannelPayload;
   thread: ThreadPane;
   onClose: () => void;
-  roomAgents: Agent[];
+  projectAgents: Agent[];
   compose: ReturnType<typeof useSend>;
 }) {
   const { threadStream, onThreadMessage } = thread;
@@ -112,7 +112,7 @@ export function ThreadAside({ channelId, threadId, threadPane, thread, onClose, 
         <div />
       </div>
       <Composer
-        agents={roomAgents}
+        agents={projectAgents}
         placeholder="Reply in thread…"
         onSend={onSend}
         compact

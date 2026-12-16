@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { HUMAN_ID } from "../../shared/types.ts";
 import { hasColumn, hasUniqueKey, primaryKey, rebuild, requireKey, requireShape } from "./schema.ts";
-import { validateCoreStorage } from "./validate.ts";
+import { validateBaselineStorage } from "./validate.ts";
 
 // Baseline migrations: every one of them must stay idempotent and state-detecting,
 // because legacy databases (user_version 0 or 2) may be in any historical state and
@@ -227,7 +227,7 @@ export function projectStorage(db: DatabaseSync): void {
     db.prepare("UPDATE agents SET project_id = ? WHERE project_id IS NULL AND id != ?").run(id, HUMAN_ID);
     db.prepare("UPDATE channels SET project_id = ? WHERE project_id IS NULL").run(id);
   }
-  validateCoreStorage(db);
+  validateBaselineStorage(db);
 }
 
 /** Project columns exist only after the project migration. */

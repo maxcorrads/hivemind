@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react";
 import { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem, ActivityPage } from "../src/shared/read-state.ts";
-import type { Project } from "../src/shared/types.ts";
-import { filterReasons, mergeActivity, receiveActivity, type ActivityFilter, type ActivityView } from "./activity.ts";
+import type { Message, Project } from "../src/shared/types.ts";
+import { filterReasons, mergeActivity, receiveActivity, updateActivity, type ActivityFilter, type ActivityView } from "./activity.ts";
 import { api } from "./api.ts";
 import type { InboxBox, Sel } from "./selection.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
@@ -76,6 +76,15 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
     });
   }, []);
 
+  /** A message again in a fresher state (the server's `question` and `reaction` events), in the pages already loaded. */
+  const update = useCallback((message: Message) => {
+    setInboxPage((previous) => {
+      if (!previous) return previous;
+      const items = updateActivity(previous.items, message);
+      return items === previous.items ? previous : { ...previous, items };
+    });
+  }, []);
+
   const markRead = (ids: Set<string> | null) => setInboxPage((previous) => previous && {
     ...previous,
     items: previous.unreadOnly
@@ -121,5 +130,5 @@ export function useInbox({ sel, selRef, projects, hive, setErr }: {
   // Nothing to show yet for the selected view: never say "all caught up" before its first page arrived.
   const inboxLoading = key !== null && inboxPage?.key !== key && inboxFailed !== key;
 
-  return { inboxPage, inboxBusy, inboxLoading, inboxFailed: key !== null && inboxFailed === key, inboxLoad, inboxBox, inboxItems, filter, setFilter, receive, markMessage, loadOlder, markAllSeen };
+  return { inboxPage, inboxBusy, inboxLoading, inboxFailed: key !== null && inboxFailed === key, inboxLoad, inboxBox, inboxItems, filter, setFilter, receive, update, markMessage, loadOlder, markAllSeen };
 }

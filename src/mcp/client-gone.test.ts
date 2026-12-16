@@ -89,7 +89,7 @@ function processes(t: TestContext, cwd: string, env: NodeJS.ProcessEnv) {
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-client-gone-"));
   const hive = new Hive(path.join(dir, "hive.db"));
-  const server = startServer({ hive, port: 0, telegram: false });
+  const server = startServer({ hive, port: 0 });
   const port = await server.ready;
   // Hooks run in the order they are added: the processes stop before the server does.
   const launch = processes(t, dir, { PATH: process.env.PATH ?? "", HIVEMIND_HOME: path.join(dir, "client"),

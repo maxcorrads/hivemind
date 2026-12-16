@@ -103,10 +103,13 @@ private actor UsageHTTPFake: LauncherHTTP {
 @MainActor private final class CodexProbeFake: CodexProbeRunning {
   var responses: [[String]]
   var calls: [(set: [String], unset: [String])] = []
+  /// The account's own command each probe ran with; "" is codex itself.
+  var commands: [String] = []
 
   init(_ responses: [[String]]) { self.responses = responses }
 
-  func probe(set: [(name: String, value: String)], unset: [String]) async -> [String] {
+  func probe(command: String, set: [(name: String, value: String)], unset: [String]) async -> [String] {
+    commands.append(command)
     calls.append((set.map { "\($0.name)=\($0.value)" }, unset))
     return responses.count > 1 ? responses.removeFirst() : responses.first ?? []
   }
@@ -229,6 +232,7 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
       #expect(codex.calls.map(\.set) == [[], ["CODEX_HOME=\(mac.home)/.codex_personal", "CODEX_SQLITE_HOME=\(mac.home)/.codex"]])
       #expect(codex.calls.map(\.unset) == [["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
                                            ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]])
+      #expect(codex.commands == ["", ""], "an account that names no command is read through codex itself")
       #expect(shadowHomes.prepared.map(\.account) == [codexShadow], "only a Codex shadow is prepared, as before a launch")
       #expect(shadowHomes.prepared.map(\.home) == [mac.home])
       #expect(told.calls == [[claudeShadow, claudePrimary]], "the broker learns the catalog's Claude accounts")
@@ -241,6 +245,46 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
       let text = await http.postedText()
       for secret in [fakeEmail, fakeMcpValue, fakeUUID, "API_TOKEN", "fake-mcp", "tmp.FAKE"] { #expect(!text.contains(secret)) }
     }
+  }
+
+  @Test func anAccountIsReadThroughTheCommandItNames() async throws {
+    // docs/accounts.md, "Command": the read runs what a launch under the account runs.
+    try await withFakeMac { mac in
+      let wrapped = LaunchAccount(id: "10000000-0000-4000-8000-000000000007", driver: .codex, label: "Codex wrapped",
+                                  homePath: "~/.codex-wrapped", shadowPath: "", command: "codex-work")
+      let byPath = LaunchAccount(id: "10000000-0000-4000-8000-000000000008", driver: .codex, label: "Codex path",
+                                 homePath: "", shadowPath: "~/.codex_path", command: "/opt/tools/codex-work")
+      // The catalog refuses such a command; if one came anyway, the account is skipped, never run.
+      let unsafe = LaunchAccount(id: "10000000-0000-4000-8000-000000000009", driver: .codex, label: "Codex unsafe",
+                                 homePath: "~/.codex-unsafe", shadowPath: "", command: "codex; touch /tmp/never")
+      let http = UsageHTTPFake(secret: secret, accounts: [wrapped, codexPrimary, unsafe, byPath])
+      let codex = CodexProbeFake([subscriberLines])
+      try await service(mac, http: http, codex: codex).refreshOnce()
+      #expect(codex.commands == ["codex-work", "", "/opt/tools/codex-work"])
+      #expect(codex.calls.map(\.set) == [["CODEX_HOME=\(mac.home)/.codex-wrapped"], [],
+                                         ["CODEX_HOME=\(mac.home)/.codex_path", "CODEX_SQLITE_HOME=\(mac.home)/.codex"]])
+      #expect(try await posts(http).first == [
+        snapshot(wrapped, windows: subscriberWindows), snapshot(codexPrimary, windows: subscriberWindows),
+        snapshot(byPath, windows: subscriberWindows),
+      ] as NSArray)
+      // The catalog as the server sends it carries the command only for the accounts that name one.
+      let sent = String(decoding: try JSONEncoder().encode(["accounts": [wrapped, codexPrimary]]), as: UTF8.self)
+      #expect(sent.components(separatedBy: "\"command\"").count == 2)
+    }
+  }
+
+  @Test func thisMacsSideOfTheSameAccountCheckAsksThroughTheAccountsCommandToo() async {
+    // docs/remote-hosts.md#accounts: both sides of the check run what a launch under the account runs.
+    let reply = [#"{"id":2,"result":{"account":{"type":"chatgpt","email":"\#(fakeEmail)"}}}"#]
+    let codex = CodexProbeFake([reply])
+    let wrapped = LaunchAccount(id: "a1", driver: .codex, label: "Codex wrapped", homePath: "~/.codex-wrapped", shadowPath: "",
+                                command: "codex-work")
+    let reader = LocalAccountIdentity(codex: codex)
+    guard case .success(let identity) = await reader.identity(of: wrapped, home: "/Users/a") else { Issue.record("no identity"); return }
+    #expect(identity == AccountIdentity.codex(type: "chatgpt", email: fakeEmail))
+    _ = await reader.identity(of: codexPrimary, home: "/Users/a")
+    #expect(codex.commands == ["codex-work", ""])
+    #expect(codex.calls.map(\.set) == [["CODEX_HOME=/Users/a/.codex-wrapped"], []])
   }
 
   @Test func errorsAreFixedMessagesAndNeverTheProbesOutput() async throws {
@@ -484,5 +528,51 @@ private let fakeCodex = #"""
     #expect(CodexAppServerProbe.script(codex: "codex", set: [("CODEX_HOME", "/Users/a/it's")], unset: ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"])
       == "builtin export CODEX_HOME='/Users/a/it'\\''s'\nbuiltin unset -v CODEX_API_KEY CODEX_ACCESS_TOKEN\nexec 'codex' app-server")
     #expect(CodexAppServerProbe.script(codex: "codex", set: [], unset: []) == "exec 'codex' app-server")
+    #expect(CodexAppServerProbe.script(codex: "codex", command: "", set: [], unset: []) == "exec 'codex' app-server", "no command of its own: as before")
+  }
+
+  @Test func anAccountsOwnCommandRunsAsALaunchRunsItAndOnlyAsOnePlainWord() {
+    // docs/accounts.md, "Command": unquoted and without exec, so an alias of ~/.zshrc applies as in a session.
+    #expect(CodexAppServerProbe.script(codex: "codex", command: "codex-work", set: [("CODEX_HOME", "/Users/a/it's")], unset: ["CODEX_API_KEY"])
+      == "builtin export CODEX_HOME='/Users/a/it'\\''s'\nbuiltin unset -v CODEX_API_KEY\ncodex-work app-server")
+    #expect(CodexAppServerProbe.script(codex: "codex", command: "/opt/tools/codex-work", set: [], unset: []) == "/opt/tools/codex-work app-server")
+    // Anything else is quoted as one word, so the shell runs none of it: it only fails to start.
+    for unsafe in ["codex; rm -rf ~", "$(id)", "codex work", "~/bin/codex", "codex\nrm"] {
+      #expect(CodexAppServerProbe.script(codex: "codex", command: unsafe, set: [], unset: [])
+        == "exec \(TerminalScript.shellQuoted(unsafe)) app-server", "\(unsafe.debugDescription)")
+    }
+  }
+
+  @Test func anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns() async throws {
+    let (root, home, codex) = try fakeMac()
+    defer { try? FileManager.default.removeItem(at: root) }
+    // An alias of ~/.zshrc that points CODEX_HOME elsewhere and runs the fake codex, and a wrapper script on the PATH.
+    let rc = "export CODEX_API_KEY=\(fakeKey)\nalias codex2=\(TerminalScript.shellQuoted("CODEX_HOME=/from/alias " + TerminalScript.shellQuoted(codex)))\n"
+    try Data(rc.utf8).write(to: URL(fileURLWithPath: home + "/.zshrc"))
+    let bin = root.appendingPathComponent("bin").path
+    try FileManager.default.createDirectory(atPath: bin, withIntermediateDirectories: true)
+    try Data("#!/bin/sh\nCODEX_SQLITE_HOME=/from/wrapper exec \(TerminalScript.shellQuoted(codex)) \"$@\"\n".utf8)
+      .write(to: URL(fileURLWithPath: bin + "/codex-work"))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bin + "/codex-work")
+    // The probe's own codex does not exist: only the account's command can answer.
+    let probe = CodexAppServerProbe(codex: root.path + "/no-codex", environment: ["PATH": "\(bin):/usr/bin:/bin", "HOME": home], directory: home)
+
+    let aliased = await probe.probe(command: "codex2", set: [], unset: ["CODEX_API_KEY"])
+    let alias = try environmentLine(aliased)
+    #expect(alias["argument"] as? String == "app-server")
+    #expect(alias["home"] as? String == "/from/alias", "the alias ran, as it does in a session")
+    #expect(alias["key"] as? String == "unset")
+    #expect(CodexUsage.parseCodexProbe(lines: aliased).map(\.plan) == .success("subscription"))
+
+    let wrapped = await probe.probe(command: "codex-work", set: [("CODEX_HOME", home + "/.codex-work")], unset: [])
+    let wrapper = try environmentLine(wrapped)
+    #expect(wrapper["argument"] as? String == "app-server")
+    #expect(wrapper["home"] as? String == home + "/.codex-work", "the account's variable reaches the wrapper")
+    #expect(wrapper["sqlite"] as? String == "/from/wrapper")
+    #expect(CodexUsage.parseCodexProbe(lines: wrapped).map(\.plan) == .success("subscription"))
+
+    // No command of its own runs the probe's codex, which is missing here; a command that does not exist reads nothing.
+    #expect(await probe.probe(set: [], unset: []) == [])
+    #expect(await probe.probe(command: "no-such-codex", set: [], unset: []) == [])
   }
 }

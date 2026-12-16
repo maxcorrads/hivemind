@@ -5,7 +5,7 @@ import { hiveHome } from "../server/paths.ts";
 
 /**
  * Credential stores under the home directory that `attach` never uploads (#218). A prompt-injected agent
- * could otherwise post them to a channel, and from there they may leave the machine (e.g. via Telegram).
+ * could otherwise post them to a channel, and from there they may leave the machine.
  * Everything outside this denylist stays attachable.
  */
 const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".config/gcloud", ".hivemind", ".kube", ".docker", ".azure",
@@ -33,8 +33,13 @@ function sensitiveReason(target: string, roots: AttachRoots): string | undefined
     for (const dir of SENSITIVE_HOME_DIRS) if (within(target, path.join(home, dir))) return `it is inside ~/${dir}`;
     for (const file of SENSITIVE_HOME_FILES) if (within(target, path.join(home, file))) return `it is ~/${file}`;
   }
-  for (const hive of new Set([roots.hiveHome, canonical(roots.hiveHome)]))
+  for (const hive of new Set([roots.hiveHome, canonical(roots.hiveHome), ...homes.map(h => path.join(h, ".hivemind"))])) {
     if (within(target, hive)) return "it is inside the Hivemind data directory";
+    // `npm run deploy:local` copies the data directory to a sibling `<name>-backup-*` folder; it holds the same private data.
+    const parent = path.dirname(hive), prefix = `${path.basename(hive).toLowerCase()}-backup-`;
+    const rel = path.relative(parent.toLowerCase(), target.toLowerCase()).split(path.sep)[0] ?? "";
+    if (rel.startsWith(prefix)) return "it is inside a Hivemind data backup directory";
+  }
   return undefined;
 }
 

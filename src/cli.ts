@@ -20,6 +20,7 @@ import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
+import { askHumanSchema } from "./shared/questions.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -38,20 +39,11 @@ function help() {
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
-  hivemind capabilities get --worker UUID | set --input FILE.json
-  hivemind task suggest|routing-outcome|routing-override --id TASK_ID --input FILE.json
-  hivemind task claim-preview --id TASK_ID --input FILE.json
   hivemind task handoffs [--before TASK_ID]
   hivemind task handoff --id TASK_ID
   hivemind task get --id TASK_ID
   hivemind task event --id TASK_ID --input FILE.json
-  hivemind room get --channel NAME
-  hivemind room history --channel NAME [--before REVISION]
-  hivemind room event --channel NAME --input FILE.json
-  hivemind subscriptions list
-  hivemind subscriptions set --channel NAME [--thread ROOT_ID] --events progress,blocker
-  hivemind subscriptions set --channel NAME [--thread ROOT_ID] --mute
-  hivemind subscriptions reset --channel NAME [--thread ROOT_ID]
+  hivemind ask --input FILE.json
   hivemind search --q TEXT [--channel NAME] [--before N]
   hivemind agents
   hivemind channels
@@ -65,9 +57,7 @@ function help() {
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind cursor-stop-hook
   hivemind conversations < agents.json
-  hivemind bots add /absolute/hivemind-bot.json [--home /hive]
-  hivemind bots list | remove ID [--home /hive]
-  hivemind bots bind ID --project SLUG --config-home /existing/profile [--home /hive]
+  hivemind claude-settings read-only|development|full
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -144,12 +134,6 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  if (cmd === "bots") {
-    const { botsMain } = await import("./server/bot-definitions.ts");
-    await botsMain(argv.slice(1));
-    return;
-  }
-
   if (cmd === "cursor-stop-hook") {
     // Cursor's stop hook (docs/agent-connection.md, "Cursor"): stdin is the stop event, stdout its JSON answer.
     const { cursorStopHookOutput } = await import("./mcp/cursor-idle.ts");
@@ -166,6 +150,14 @@ export async function runCli(argv: string[]): Promise<void> {
     let input = "";
     for await (const chunk of process.stdin) input += String(chunk);
     console.log(JSON.stringify(await conversationsAnswer(input, process.env.HIVEMIND_CLI_HOME || os.homedir())));
+    return;
+  }
+
+  if (cmd === "claude-settings") {
+    // A Claude launch with a permission profile (docs/worker-templates.md#permissions): its command runs this before
+    // Claude starts and passes the printed file to `--settings`.
+    const { writeClaudeProfileSettings } = await import("./client/claude-settings.ts");
+    console.log(writeClaudeProfileSettings(argv[1]));
     return;
   }
 
@@ -222,6 +214,7 @@ export async function runCli(argv: string[]): Promise<void> {
       token: string;
       created: boolean;
       standingOrders?: string;
+      authorizationRevision?: number;
       describe: string;
     }>("POST", "/api/agent/join", {
       role: as,
@@ -239,7 +232,8 @@ export async function runCli(argv: string[]): Promise<void> {
       console.log("");
       console.log(result.standingOrders);
     } else {
-      console.log("orders unchanged — hivemind standing-orders");
+      // Orders are not resent to a returning agent: reread them if they show another authorization rules revision.
+      console.log(`orders not resent (authorization rules revision ${result.authorizationRevision ?? 0}) — hivemind standing-orders`);
     }
     return;
   }
@@ -291,13 +285,6 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  if (cmd === 'capabilities') {
-    const file = arg(argv, '--input'), worker = arg(argv, '--worker');
-    if (argv[1] === 'get' && worker) console.log(JSON.stringify(await agentRequest('GET', `/api/agent/workers/${encodeURIComponent(worker)}/capabilities`, undefined, token), null, 2));
-    else if (argv[1] === 'set' && file) console.log(JSON.stringify(await agentRequest('POST', '/api/agent/capabilities', JSON.parse(readFileSync(file, 'utf8')), token), null, 2));
-    else throw new Error('capabilities get --worker UUID | capabilities set --input FILE.json');
-    return;
-  }
   if (cmd === 'task') {
     const operation = argv[1];
     const id = arg(argv, '--id');
@@ -315,37 +302,25 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     const file = arg(argv, '--input');
-    if (!file || !['assign', 'event', 'claim-preview', 'suggest', 'routing-outcome', 'routing-override'].includes(operation) || (operation !== 'assign' && !id))
-      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json | task claim-preview --id ID --input FILE.json');
+    if (!file || !['assign', 'event'].includes(operation) || (operation !== 'assign' && !id))
+      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json');
     const input = JSON.parse(readFileSync(file, 'utf8'));
     console.log(JSON.stringify(await agentRequest('POST', operation === 'assign' ? '/api/agent/tasks' :
-      `/api/agent/tasks/${encodeURIComponent(id!)}/${operation === 'claim-preview' ? 'claim-preview' : operation === 'suggest' ? 'routing' : operation.startsWith('routing-') ? operation : 'events'}`, input, token), null, 2));
+      `/api/agent/tasks/${encodeURIComponent(id!)}/events`, input, token), null, 2));
     return;
   }
 
-  if (cmd === 'room') {
-    const operation = argv[1], channel = arg(argv, '--channel');
-    if (!channel || !['get', 'history', 'event'].includes(operation ?? '')) throw new Error('room get|history|event --channel NAME [--input FILE.json]');
-    const endpoint = `/api/agent/channels/${encodeURIComponent(channel)}/room`;
-    const file = arg(argv, '--input');
-    if (operation === 'event' && !file) throw new Error('room event requires --input FILE.json');
-    console.log(JSON.stringify(await agentRequest(operation === 'event' ? 'POST' : 'GET',
-      endpoint + (operation === 'history' ? `/history?before=${encodeURIComponent(arg(argv, '--before') ?? String(Number.MAX_SAFE_INTEGER))}` : ''),
-      operation === 'event' ? JSON.parse(readFileSync(file!, 'utf8')) : undefined, token), null, 2)); return;
-  }
-  if (cmd === 'subscriptions') {
-    const operation = argv[1];
-    if (operation === 'list') {
-      console.log(JSON.stringify(await agentRequest('GET', '/api/agent/subscriptions', undefined, token), null, 2)); return;
-    }
-    if (operation !== 'set' && operation !== 'reset') throw new Error('subscriptions list|set|reset');
-    const channel = arg(argv, '--channel'), threadId = arg(argv, '--thread');
-    if (!channel) throw new Error('subscriptions requires --channel');
-    const events = arg(argv, '--events');
-    if (operation === 'set' && (!events && !argv.includes('--mute') || events && argv.includes('--mute')))
-      throw new Error('Choose --events TYPE,TYPE or --mute');
-    console.log(JSON.stringify(await agentRequest('POST', operation === 'set' ? '/api/agent/subscriptions' : '/api/agent/subscriptions/reset',
-      { channel, threadId, ...(operation === 'set' ? { eventTypes: events ? events.split(',') : [] } : {}) }, token), null, 2)); return;
+  // A question set for Human (docs/questions.md), or an authorization request (docs/authorization-rules.md): the file
+  // holds what the MCP tool ask_human takes.
+  if (cmd === "ask") {
+    const file = arg(argv, "--input");
+    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request}, channel?, threadId?, requestId?})");
+    const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
+    // The key is printed before the call, so an uncertain outcome can be retried without a second card.
+    const requestId = input.requestId ?? randomUUID();
+    console.error(`Ask requestId: ${requestId}`);
+    console.log(JSON.stringify(await agentRequest("POST", "/api/agent/questions", { ...input, requestId }, token), null, 2));
+    return;
   }
 
   if (cmd === "send") {
@@ -406,7 +381,8 @@ export async function runCli(argv: string[]): Promise<void> {
 
   if (cmd === "gc") {
     const { Hive } = await import("./server/hive.ts");
-    const hive = new Hive();
+    // Standalone: it upgrades the schema only while no (older) server is using the hive.
+    const hive = new Hive(undefined, { standalone: true });
     const result = hive.files.gcFiles();
     hive.close();
     console.log(`gc attachments=${result.attachments} blobs=${result.blobs}`);
@@ -432,8 +408,8 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     for (const hit of result.hits) {
-      const room = hit.channelType === "dm" ? hit.channelName : `#${hit.channelName}`;
-      console.log(`${hit.seq} ${room} ${hit.authorName}: ${hit.body}`);
+      const where = hit.channelType === "dm" ? hit.channelName : `#${hit.channelName}`;
+      console.log(`${hit.seq} ${where} ${hit.authorName}: ${hit.body}`);
     }
     if (result.hasMore) console.log("more: search --q … --before " + result.hits[result.hits.length - 1]!.seq);
     return;
@@ -494,7 +470,7 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "whoami") {
-    const result = await agentRequest<{ you: Agent; ordersRef?: string }>("GET", "/api/agent/me", undefined, token);
+    const result = await agentRequest<{ you: Agent; authorizationRevision?: number }>("GET", "/api/agent/me", undefined, token);
     console.log(JSON.stringify(result, null, 2));
     return;
   }

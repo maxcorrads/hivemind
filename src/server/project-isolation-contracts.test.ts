@@ -131,7 +131,7 @@ test("project isolation covers channels, history, search, DMs, waits, mentions, 
   const unchanged = hive.messageQueries.threadsInChannel(betaGeneral.id).find((thread) => thread.id === betaRoot.id);
   assert.equal(unchanged?.status, "open");
 
-  started = startServer({ port: 0, hive, telegram: false });
+  started = startServer({ port: 0, hive });
   const port = await started.ready;
   const base = `http://127.0.0.1:${port}`;
 

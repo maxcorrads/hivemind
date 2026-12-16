@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 
 import type { createRequestGate } from "../src/shared/read-client.ts";
 import type { ActivityItem } from "../src/shared/read-state.ts";
 import type { AgentWork, TaskSnapshot } from '../src/shared/tasks.ts';
+import type { NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { Agent, Channel, InboxStatus, Message, Thread } from "../src/shared/types.ts";
 import { connectWs, type Snapshot } from "./api.ts";
 import { applyChannelMessage, recordChannelMessage, recordChannelThread } from "./channel-state.ts";
@@ -9,16 +10,15 @@ import { createThrottle, createUpdateBatch } from "./coalesce.ts";
 import { upsertById } from "./labels.ts";
 import { holdLivePane, isReadingHistory } from "./pane-window.ts";
 import { parseHash, type Sel } from "./selection.ts";
-import { newerTelegramHealth, type TelegramHealth } from "./telegram-health.ts";
 import { selectThread, receiveThreadStatus, receiveThreadTask } from './thread-state.ts';
 import type { ChannelPane } from "./use-channel-pane.ts";
 import type { HiveSnapshot } from "./use-hive-snapshot.ts";
 import type { Selection } from "./use-selection.ts";
 import type { ThreadPane } from "./use-thread-pane.ts";
 
-/** Roster/queue/health updates are applied at most once per this window. */
+/** Roster/queue updates are applied at most once per this window. */
 const SNAP_BATCH_MS = 50;
-/** Refetch ticks (room panel, channel tasks) run at most once per this window. */
+/** Refetch ticks (channel tasks, accounts) run at most once per this window. */
 const TICK_MS = 250;
 
 /**
@@ -28,7 +28,7 @@ const TICK_MS = 250;
  * of roster events and refetch ticks are coalesced (leading and trailing edge).
  */
 export function useRealtime({ selection, hive, channel, thread, inboxLoad, changeSelection, reopenDm, onActivity,
-  onLiveEvent, setErr }: {
+  onMessageUpdate, onLiveEvent, setErr }: {
   selection: Pick<Selection, "selRef" | "threadIdRef" | "viewingThread">;
   hive: HiveSnapshot;
   channel: ChannelPane;
@@ -37,20 +37,24 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   changeSelection: (next: Sel) => void;
   reopenDm: (channelId: string) => void;
   onActivity: (item: ActivityItem) => void;
+  /** A message again in a fresher state (an answered question set, a reaction), for views outside the panes (For you). */
+  onMessageUpdate?: (message: Message) => void;
   /** Sees every live event first (badges, notifications); it must not change the snapshot or panes. */
   onLiveEvent?: (event: { type: string; payload: unknown }) => void;
   setErr: (error: string) => void;
 }) {
   const { selRef, threadIdRef, viewingThread } = selection;
-  const { setSnap, latestTelegramHealth, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
-    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork } = hive;
+  const { setSnap, readFence, readRefresh, channelReads, threadReads, snapshotLoad, archivedLoad,
+    setReconnectTick, refreshSnap, refreshArchivedChannels, setArchivedChannel, receiveAgentWork, receiveNeedsYou } = hive;
   const { setPane, channelStream, channelLoad, channelJournal, loadChannel } = channel;
-  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage } = thread;
+  const { setThreadView, setThreadPane, threadLoad, loadThread, onThreadMessage, onThreadUpdate } = thread;
   const [live, setLive] = useState(false);
-  const [roomTick, setRoomTick] = useState(0);
+  const [channelTick, setChannelTick] = useState(0);
   const [accountsTick, setAccountsTick] = useState(0);
   const tap = useRef(onLiveEvent);
   tap.current = onLiveEvent;
+  const updated = useRef(onMessageUpdate);
+  updated.current = onMessageUpdate;
 
   const resetReadConnection = useCallback(() => {
     readFence.current.reset();
@@ -67,7 +71,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
   useEffect(() => {
     refreshSnap().catch((e) => { if (e?.name !== "AbortError") setErr(String(e.message || e)); });
     const snapUpdates = createUpdateBatch<Snapshot | null>(setSnap, SNAP_BATCH_MS);
-    const roomTicks = createThrottle(() => setRoomTick(t => t + 1), TICK_MS);
+    const channelTicks = createThrottle(() => setChannelTick(t => t + 1), TICK_MS);
     const accountTicks = createThrottle(() => setAccountsTick(t => t + 1), TICK_MS);
     const off = connectWs((ev) => {
       tap.current?.(ev);
@@ -75,15 +79,9 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         // The fresh snapshot supersedes queued roster updates from before the reconnect.
         snapUpdates.cancel();
         resetReadConnection();
-        roomTicks.request();
+        channelTicks.request();
         // An open Accounts sheet may have missed `accounts` events while disconnected.
         accountTicks.request();
-        return;
-      }
-      if (ev.type === "telegram-health") {
-        const health = newerTelegramHealth(latestTelegramHealth.current, ev.payload as TelegramHealth);
-        latestTelegramHealth.current = health;
-        snapUpdates.push((current) => current ? { ...current, telegram: { running: false, configured: false, ...current.telegram, ...health } } : current);
         return;
       }
       if (ev.type === "accounts") {
@@ -105,18 +103,25 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         onActivity(ev.payload as ActivityItem);
         return;
       }
-      if (ev.type === "reaction") {
+      // An answered question set arrives like a reaction: its message again, now with the answer. Every view that
+      // holds the message takes the new state in place; none adds it, so no loaded page grows past its edge.
+      if (ev.type === "reaction" || ev.type === "question") {
         const payload = ev.payload as { message?: Message };
         if (payload.message) {
           recordChannelMessage(channelJournal.current, payload.message, false);
           setPane((p) => applyChannelMessage(p, payload.message!, false));
-          onThreadMessage(payload.message);
+          onThreadUpdate(payload.message);
+          updated.current?.(payload.message);
         }
         return;
       }
       if (ev.type === "agent") {
         const agent = ev.payload as Agent;
         snapUpdates.push((s) => (s ? { ...s, agents: upsertById(s.agents, agent) } : s));
+        return;
+      }
+      if (ev.type === "needs-you") {
+        receiveNeedsYou(ev.payload as NeedsYouSummary);
         return;
       }
       if (ev.type === "agent-work") {
@@ -161,21 +166,21 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       }
       if (ev.type === 'task') {
         const task = ev.payload as TaskSnapshot;
-        if (selRef.current.kind === 'channel' && selRef.current.id === task.channelId) roomTicks.request();
+        if (selRef.current.kind === 'channel' && selRef.current.id === task.channelId) channelTicks.request();
         if (viewingThread(task.channelId, task.id)) {
           setThreadView(view => receiveThreadTask(selectThread(view, task.channelId, task.id), task));
           loadThread(task.channelId, task.id).catch(() => undefined);
         }
         return;
       }
-      if (ev.type === 'room') {
+      if (ev.type === 'channel-archive') {
         const payload = ev.payload as { channelId: string; archived?: boolean };
-        // Archive/reopen also changes navigation for rooms that are not currently selected.
+        // Archive/unarchive also changes navigation for channels that are not currently selected.
         // The event carries the new state; refetch only without it (or before the first snapshot).
         if (typeof payload.archived !== "boolean" || !setArchivedChannel(payload.channelId, payload.archived))
           refreshArchivedChannels().catch(error => { if (error?.name !== "AbortError") setErr(String(error.message || error)); });
         if (selRef.current.kind === 'channel' && selRef.current.id === payload.channelId) {
-          roomTicks.request();
+          channelTicks.request();
           if (threadIdRef.current) loadThread(payload.channelId, threadIdRef.current).catch(() => undefined);
         }
         return;
@@ -191,7 +196,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
     return () => {
       off();
       snapUpdates.cancel();
-      roomTicks.cancel();
+      channelTicks.cancel();
       accountTicks.cancel();
       channelLoad.current.cancel();
       channelJournal.current = null;
@@ -201,7 +206,7 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
       inboxLoad.current.cancel();
       window.removeEventListener("hashchange", onHash);
     };
-  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, viewingThread, loadThread, setThreadPane]);
+  }, [loadChannel, refreshSnap, refreshArchivedChannels, setArchivedChannel, resetReadConnection, changeSelection, onThreadMessage, onThreadUpdate, viewingThread, loadThread, setThreadPane]);
 
-  return { live, roomTick, setRoomTick, accountsTick };
+  return { live, channelTick, accountsTick };
 }

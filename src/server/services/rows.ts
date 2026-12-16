@@ -18,7 +18,6 @@ export type AgentRow = {
   pending_until: number | null;
   claim_hash: string | null;
   template_id: string | null;
-  launch_mode: "approval" | "auto";
   archived_at: number | null;
   reserved_by_brain_id: string | null;
   identity_revision: number;
@@ -48,6 +47,7 @@ export type ProjectRow = {
   name: string;
   worktree: string | null;
   created_at: number;
+  max_permission_profile: string;
 };
 
 export type MessageRow = {

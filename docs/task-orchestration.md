@@ -21,8 +21,8 @@ brain and worker receive them through normal delivery.
   a Node restart and the 15-second sweep processes it. Stopping a session does not prove a checkpoint was saved.
   If native closure fails, another explicit hard-pause action retries the stop; the sweep never retries it silently.
 - `{type:"resume"}` resumes a soft pause immediately. For a hard pause it requires confirmed session closure and
-  creates a new launch attempt for the same identity, using its template and current brain Approval/Auto mode.
-  The worker rereads its handoff. Failed or rejected resumes remain paused for explicit retry.
+  creates a new launch attempt for the same identity, using its template.
+  The worker rereads its handoff. A failed resume remains paused for explicit retry.
 - `{type:"cancel", reason}` cancels immediately. A task-bound worker is archived and its session is queued for closure;
   a fixed worker receives the event and remains an available identity.
 
@@ -47,7 +47,7 @@ aborts its pending wait and exits ([Agent connection](agent-connection.md#wait))
 Activity observations are in memory. After a server restart, a heartbeat alone does not restore ready/working status;
 new wait/action evidence does. Pending mail is observed again by the sweep. Nothing relaunches automatically.
 
-The Human snapshot carries `agentWork`; task, room and project events publish a full `agent-work` map. The UI no longer
+The Human snapshot carries `agentWork`; task, channel-archive and project events publish a full `agent-work` map. The UI no longer
 polls the separate nav-status endpoint. Its pure `agentRuntime` selector keeps server activity separate from native
 terminal evidence: an unavailable broker means unknown session state, not a stopped session. Reported terminal labels
 remain display metadata and never give the Node server permission to execute a command.
@@ -71,11 +71,15 @@ Migration 37 adds indexes for the descending task cursor and saved launch-templa
 
 Use **Tasks** in the project sidebar or mobile navigation, or **All tasks** in the project rail/top bar. Jobs group the
 cards; active jobs remain visible before any task is assigned. Each card includes the latest saved checkpoint, template,
-worker and brain, native terminal access when available, and the actions allowed by its current state. Requests reuse
-the native launch-approval cards. A realtime change reloads the first page; use Load older tasks to browse further.
+worker and brain, native terminal access when available, and the actions allowed by its current state. A realtime change reloads the first page; use Load older tasks to browse further.
 
 **Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.
+
+A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each
+project's active tasks and newest checkpoint next to what waits: the place to look first, with Tasks for the detail.
+The checkpoint is shown with the worker that saved it and the objective it was saved for, and marked as saved before
+the task was revised or reassigned when it was (the same freshness as `get_handoffs`).
 
 Traffic is the worker's API response-byte counter since this server started, including archived workers. It is neither
 per-task usage nor model token consumption and is unavailable after a restart until new traffic is measured. Unknown

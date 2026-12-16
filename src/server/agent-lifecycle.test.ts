@@ -6,7 +6,7 @@ import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Hive } from './hive.ts';
 import { createApp } from './app.ts';
-import { countRows, failWrites, insertRow, snapshotTables } from './test-fixtures.ts';
+import { countRows, failWrites, snapshotTables } from './test-fixtures.ts';
 import { HiveError } from '../shared/types.ts';
 
 // #215: removing an agent leaves a tombstone. History stays readable and attributed; the agent can no longer act, be
@@ -83,14 +83,11 @@ test('removing a brain keeps its history, and its worker can still submit', asyn
   assert.equal(submitted.task.assignerName, `${brain.agent.name} (removed)`);
 });
 
-test('removing a worker cancels its unfinished tasks, keeps routing evidence and lets the brain reassign', async t => {
+test('removing a worker cancels its unfinished tasks and lets the brain reassign', async t => {
   const f = fixture(t);
   const { hive, brain, worker, room } = f;
-  const done = hive.tasks.assign(brain.agent, { requestId: 'done', worker: worker.agent.name, channel: room.id, contract }).task;
+  hive.tasks.assign(brain.agent, { requestId: 'other', worker: worker.agent.name, channel: room.id, contract });
   const open = hive.tasks.assign(brain.agent, { requestId: 'open', worker: worker.agent.name, channel: room.id, contract }).task;
-  insertRow(hive, 'routing_outcomes', { task_id: done.id, project_id: room.projectId, worker_id: worker.agent.id, review_revision: 3,
-    category: 'implementation', configuration: 'cfg', accepted: 1, recorded_at: Date.now() });
-  const outcomes = snapshotTables(hive, ['routing_outcomes']);
 
   assert.equal((await f.remove(worker.agent.name)).status, 200);
   const cancelled = hive.tasks.view(f.human, open.id);
@@ -98,8 +95,6 @@ test('removing a worker cancels its unfinished tasks, keeps routing evidence and
   assert.equal(cancelled.revision, open.revision + 1);
   assert.equal(cancelled.cancellation?.reason, `${worker.agent.name} was removed from the hive`);
   assert.equal(cancelled.workerName, `${worker.agent.name} (removed)`);
-  assert.deepEqual(snapshotTables(hive, ['routing_outcomes']), outcomes, 'routing evidence is kept');
-  assert.equal(hive.identity.projectWorkerIds(room.projectId).includes(worker.agent.id), false, 'no longer suggested');
   const general = hive.messageQueries.listMessages(f.human, 'general').messages.at(-1)!;
   assert.match(general.body, /2 unfinished tasks assigned to .* cancelled/);
 
@@ -131,9 +126,8 @@ test('removed names stay reserved and removal is a single transaction', async t 
 
   assert.equal((await f.remove(worker.agent.name)).status, 200);
   assert.equal((await f.remove(worker.agent.name)).status, 404, 'a removed agent cannot be removed again');
-  // The name stays attached to the tombstone: no bot, join or resume can take it over.
+  // The name stays attached to the tombstone: no join or resume can take it over.
   assert.equal(hive.identity.findAgentByName(worker.agent.name)?.id, worker.agent.id);
-  assert.throws(() => hive.bots.createBot(f.human, room.projectId, { name: worker.agent.name }), status(409));
   assert.throws(() => hive.identity.join({ role: 'worker', seniority: 'mid', resumeName: worker.agent.name }), /was removed from the hive/);
   for (let i = 0; i < 5; i++) assert.notEqual(hive.identity.join({ role: 'worker', seniority: 'mid' }).agent.name, worker.agent.name);
 });

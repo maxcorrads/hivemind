@@ -83,6 +83,22 @@ struct CodexThreadLockTests {
     #expect(CodexThreadLock.resumedThread(in: "resume \(thread)") == nil)
   }
 
+  @Test func theCommandACodexAccountNamesRunsCodexSoItsResumeIsChecked() {
+    // docs/accounts.md, "Command": the launch runs the account's command in Codex's place.
+    let work = LaunchAccount(id: "a1", driver: .codex, label: "Work", homePath: "", shadowPath: "", command: "codex-work")
+    let byPath = LaunchAccount(id: "a2", driver: .codex, label: "Path", homePath: "", shadowPath: "", command: "/opt/tools/codex-work")
+    let launch = "HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol resume \(thread) 'prompt'"
+    #expect(CodexThreadLock.resumedThread(in: launch, account: work) == thread)
+    #expect(CodexThreadLock.resumedThread(in: "/opt/tools/codex-work exec resume \(thread)", account: byPath) == thread)
+    #expect(CodexThreadLock.resumedThread(in: "codex resume \(thread)", account: work) == thread, "codex itself still counts")
+    #expect(CodexThreadLock.resumedThread(in: launch) == nil, "without the account the word is not Codex")
+    #expect(CodexThreadLock.resumedThread(in: launch, account: byPath) == nil, "another account's command")
+    let claude = LaunchAccount(id: "a3", driver: .claude, label: "Claude", homePath: "", shadowPath: "", command: "codex-work")
+    #expect(CodexThreadLock.resumedThread(in: launch, account: claude) == nil, "a Claude account's command is not Codex")
+    #expect(CodexThreadLock.resumedThread(in: "codex-work resume --last", account: work) == nil)
+    #expect(CodexThreadLock.resumedThread(in: "codex-work fork \(thread)", account: work) == nil)
+  }
+
   @Test func theSharedHomeIsTheCodexAccountsHomeOrTheDefault() {
     func account(_ driver: LaunchAccount.Driver, home: String, shadow: String = "") -> LaunchAccount {
       LaunchAccount(id: "a", driver: driver, label: "A", homePath: home, shadowPath: shadow)
@@ -126,6 +142,25 @@ struct CodexThreadLockBrokerTests {
     #expect(transport.events().first == .launched(
       names: [nil, second], created: [second], errors: [BrokerLaunchFailure(index: 0, code: .internal, message: message)]))
     #expect(h.tmux.calls("new-session").count == 1)
+  }
+
+  @Test func resumingAnOpenThreadThroughTheAccountsOwnCommandFailsItsItemToo() async throws {
+    let (h, root, folder) = try harness()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let fd = open(folder + "/\(thread).lock", O_RDWR | O_CREAT, 0o600)
+    try #require(fd >= 0)
+    defer { close(fd) }
+    try #require(flock(fd, LOCK_EX) == 0)
+    await h.start()
+    let (transport, connection) = await h.client()
+    let wrapped = LaunchAccount(id: "a0", driver: .codex, label: "Codex", homePath: "", shadowPath: "", command: "codex-work")
+    let resume = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme",
+                                  command: "HIVEMIND_ROLE='worker' codex-work resume \(thread) 'prompt'", account: wrapped)
+    await h.send(connection, .launch([resume]))
+    let message = "launches[0].command: Codex thread `\(thread)` is already open in another process. Close it there, or start a new session."
+    #expect(transport.events().first == .launched(
+      names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal, message: message)]))
+    #expect(h.tmux.calls("new-session").isEmpty)
   }
 
   @Test func withoutAnAccountAResumeOfAnOpenThreadRunsAsBefore() async throws {

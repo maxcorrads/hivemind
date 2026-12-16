@@ -47,7 +47,7 @@ test("Vite builds on the test runtime and serves React with real API and WS prox
     }
   }, { timeout: 10_000 });
   hive = new Hive(path.join(dir, "hive.db"));
-  server = startServer({ hive, port: 0, telegram: false });
+  server = startServer({ hive, port: 0 });
   server.server.on("connection", track);
   const backendPort = await server.ready;
   process.env.HIVEMIND_URL = `http://127.0.0.1:${backendPort}`;

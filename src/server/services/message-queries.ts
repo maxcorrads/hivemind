@@ -2,14 +2,13 @@ import type { SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
 import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
-import type { TaskEnvelope } from "../../shared/tasks.ts";
+import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
   FILES_PER_MESSAGE,
   WAIT_MAX_BYTES,
   HiveError,
   type Agent,
   type AttachmentMeta,
-  type BotEvent,
   type DigestExpansionResult,
   type Message,
   type ReactionCount,
@@ -19,6 +18,7 @@ import {
 } from "../../shared/types.ts";
 import type { ChannelService } from "./channels.ts";
 import type { Core, MessageReader, ProjectDirectory } from "./ports.ts";
+import { questionViews } from "./questions.ts";
 import { agentLabelSql, batches, type MessageRow } from "./rows.ts";
 
 export type MessageRef = { id: string; channelId: string; threadId: string | null; createdAt: number };
@@ -57,33 +57,18 @@ export class MessageQueries implements MessageReader {
   mapMessages(rows: MessageRow[]): Message[] {
     type Author = { id: string; name: string; role: Role };
     const authors = new Map<string, Author>();
-    const botEvents = new Map<string, BotEvent>();
-    const taskEvents = new Map<string, TaskEnvelope>();
-    const sources = new Map<string, Message["source"]>();
+    const taskEvents = new Map<string, StoredTaskEnvelope>();
     for (const ids of batches(rows.map(row => row.id))) {
       const found = this.db.prepare(`SELECT message_id, envelope FROM task_events WHERE message_id IN (${ids.map(() => "?").join(",")})`)
         .all(...ids) as Array<{ message_id: string; envelope: string }>;
-      for (const event of found) taskEvents.set(event.message_id, JSON.parse(event.envelope) as TaskEnvelope);
+      for (const event of found) taskEvents.set(event.message_id, JSON.parse(event.envelope) as StoredTaskEnvelope);
     }
-    for (const ids of batches(rows.map(row => row.id))) {
-      const found = this.db.prepare(`SELECT message_id, source FROM message_provenance WHERE message_id IN (${ids.map(() => "?").join(",")})`)
-        .all(...ids) as Array<{ message_id: string; source: "hive" | "telegram" | "bot" }>;
-      for (const item of found) if (item.source !== "hive") sources.set(item.message_id, item.source);
-    }
+    const questions = questionViews(this.db, rows.map(row => row.id));
     for (const ids of batches([...new Set(rows.map((row) => row.author_id))])) {
       const found = this.db.prepare(
         `SELECT id, ${agentLabelSql("agents")} AS name, role FROM agents WHERE id IN (${ids.map(() => "?").join(",")})`,
       ).all(...ids) as Author[];
       for (const author of found) authors.set(author.id, author);
-    }
-    const botMessageIds = [...new Set(
-      rows.filter((row) => authors.get(row.author_id)?.role === "bot").map((row) => row.id),
-    )];
-    for (const ids of batches(botMessageIds)) {
-      const found = this.db.prepare(
-        `SELECT message_id, metadata FROM bot_events WHERE message_id IN (${ids.map(() => "?").join(",")})`,
-      ).all(...ids) as Array<{ message_id: string; metadata: string }>;
-      for (const event of found) botEvents.set(event.message_id, JSON.parse(event.metadata) as BotEvent);
     }
     return rows.map((row) => ({
       id: row.id, seq: row.seq, channelId: row.channel_id, threadId: row.thread_id,
@@ -98,8 +83,7 @@ export class MessageQueries implements MessageReader {
       mentions: JSON.parse(row.mentions) as string[], createdAt: row.created_at,
       ...(row.recipients && row.recipients !== '[]' ? { recipientIds: JSON.parse(row.recipients) as string[] } : {}),
       ...(taskEvents.has(row.id) ? { taskEvent: taskEvents.get(row.id)! } : {}),
-      ...(sources.has(row.id) ? { source: sources.get(row.id)! } : {}),
-      ...(botEvents.has(row.id) ? { source: "bot" as const, botEvent: botEvents.get(row.id)! } : {}),
+      ...questions.get(row.id),
     }));
   }
 
@@ -253,7 +237,6 @@ export class MessageQueries implements MessageReader {
     const ch = this.deps.channels.getChannel(channel, actor.projectId);
     if (!this.deps.channels.canSeeChannel(actor, ch)) throw new HiveError(403, "Cannot read this channel");
     const headers = this.db.prepare(`SELECT id, seq, channel_id, length(CAST(body AS BLOB)) AS body_bytes,
-      COALESCE((SELECT length(CAST(metadata AS BLOB)) FROM bot_events WHERE message_id = messages.id), 0) +
       COALESCE((SELECT length(CAST(envelope AS BLOB)) FROM task_events WHERE message_id = messages.id), 0) AS metadata_bytes FROM messages
       WHERE id IN (SELECT value FROM json_each(?)) ORDER BY seq`).all(JSON.stringify(messageIds)) as
         { id: string; seq: number; channel_id: string; body_bytes: number; metadata_bytes: number }[];
@@ -303,24 +286,24 @@ export class MessageQueries implements MessageReader {
     const tokens = parseSearchQuery(input.q ?? "");
     if (tokens.length === 0) throw new HiveError(400, "Search needs a query");
     const project = this.deps.projects.searchProject(actor, input.project);
-    let rooms = this.deps.channels.listChannels(actor).filter((ch) => ch.projectId === project.id);
+    let channels = this.deps.channels.listChannels(actor).filter((ch) => ch.projectId === project.id);
     if (input.channel) {
       const ch = this.deps.channels.getChannel(input.channel, project.id);
       if (!this.deps.channels.canSeeChannel(actor, ch) || ch.projectId !== project.id) {
         throw new HiveError(403, "Cannot search this channel");
       }
-      rooms = [ch];
+      channels = [ch];
     }
-    if (rooms.length === 0) return { hits: [], hasMore: false };
+    if (channels.length === 0) return { hits: [], hasMore: false };
     const limit = clampSearchLimit(input.limit);
     const before =
       Number.isFinite(input.beforeSeq) && Number(input.beforeSeq) > 0
         ? Number(input.beforeSeq)
         : Number.MAX_SAFE_INTEGER;
-    const roomScope = input.channel
-      ? { sql: "SELECT id FROM channels WHERE id = ?", args: [rooms[0]!.id] }
+    const channelScope = input.channel
+      ? { sql: "SELECT id FROM channels WHERE id = ?", args: [channels[0]!.id] }
       : this.deps.channels.visibleChannelScope(actor);
-    const params: SQLInputValue[] = [project.id, ...roomScope.args, before];
+    const params: SQLInputValue[] = [project.id, ...channelScope.args, before];
     const tokenSql = tokens.map((token) => {
       const like = likeNeedle(token);
       params.push(like, like, like, like, like, like);
@@ -349,7 +332,7 @@ export class MessageQueries implements MessageReader {
        JOIN channels c ON c.id = m.channel_id
        JOIN agents a ON a.id = m.author_id
        WHERE c.project_id = ?
-         AND c.id IN (${roomScope.sql})
+         AND c.id IN (${channelScope.sql})
          AND m.seq < ?
          AND ${tokenSql.join(" AND ")}
        ORDER BY m.seq DESC
@@ -361,7 +344,7 @@ export class MessageQueries implements MessageReader {
       page.map((row) => row.id),
       actor.id,
     );
-    const byId = new Map(rooms.map((ch) => [ch.id, ch]));
+    const byId = new Map(channels.map((ch) => [ch.id, ch]));
     return {
       hasMore,
       hits: messages.map((msg) => {
@@ -377,7 +360,6 @@ export class MessageQueries implements MessageReader {
           body: snippetAround(msg.body, tokens),
           createdAt: msg.createdAt,
           kind: msg.kind,
-          botEvent: msg.botEvent,
           attachments: (msg.attachments ?? []).map((a) => a.name),
           reactions: [...new Set((msg.reactions ?? []).map((r) => r.emoji))],
         };
@@ -422,11 +404,6 @@ export class MessageQueries implements MessageReader {
     ).get(channelId, threadId, afterSeq));
   }
 
-  /** True when a bot posted the message. */
-  postedByBot(messageId: string): boolean {
-    return Boolean(this.db.prepare("SELECT 1 FROM bot_events WHERE message_id=?").get(messageId));
-  }
-
   /** Seqs of the given messages (missing ids are skipped). */
   seqsOf(ids: string[]): number[] {
     return (this.db.prepare("SELECT seq FROM messages WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(ids)) as { seq: number }[])
@@ -451,9 +428,13 @@ export class MessageQueries implements MessageReader {
   traceMessages(traceId: string, limit: number): Array<Record<string, any>> {
     return this.db.prepare(`SELECT m.id,m.seq,m.channel_id,m.author_id,m.body,m.event_type,m.created_at,
       ${agentLabelSql("a")} AS author_name,a.role AS author_role,p.trace_id,p.parent_message_id,p.cause_message_id,p.source,
-      te.envelope FROM messages m
+      te.envelope,qs.authorization AS asked_authorization,qa.authorization AS answered_authorization,qa.answer AS answered_choices,
+      qa.message_id AS answered_question_id,qm.seq AS answered_question_seq
+      FROM messages m
       LEFT JOIN message_provenance p ON p.message_id=m.id
       LEFT JOIN agents a ON a.id=m.author_id LEFT JOIN task_events te ON te.message_id=m.id
+      LEFT JOIN question_sets qs ON qs.message_id=m.id LEFT JOIN question_sets qa ON qa.answer_message_id=m.id
+      LEFT JOIN messages qm ON qm.id=qa.message_id
       WHERE COALESCE(p.trace_id,COALESCE(m.thread_id,m.id))=?
       ORDER BY m.seq LIMIT ?`).all(traceId, limit) as Array<Record<string, any>>;
   }

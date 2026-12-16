@@ -10,7 +10,6 @@ import { createRealtimeStream } from "../shared/realtime-client.ts";
 import { Hive } from "./hive.ts";
 import type { HiveEvents } from "./hive-events.ts";
 import { createApps } from "./app.ts";
-import { startTelegram } from "./telegram.ts";
 import { LocalHumanAuth, isAgentListenerPath } from "./local-auth.ts";
 import { acquireInstanceLock } from "./instance-lock.ts";
 import { hiveHome } from "./paths.ts";
@@ -21,12 +20,16 @@ import { packageRoot } from "../shared/package-root.ts";
 import { retentionDays, startMaintenance } from "./maintenance.ts";
 import { takeInstanceSecret } from "./instance-proof.ts";
 
-/** Hive events forwarded verbatim to every web UI socket; Telegram wake signals stay server-side. */
+/** Hive events forwarded verbatim to every web UI socket. */
 const FORWARDED_EVENTS = [
-  "message", "activity", "agent", "channel", "thread", "reaction", "queued", "project", "telegram-health",
-  "task", "job", "agent-work", "room", "worker-templates", "accounts", "launch-requests",
+  "message", "activity", "agent", "channel", "thread", "reaction", "question", "queued", "project",
+  "task", "job", "agent-work", "channel-archive", "worker-templates", "accounts", "launch-requests", "needs-you",
 ] as const satisfies ReadonlyArray<keyof HiveEvents>;
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
+/** Events after which Needs you is computed again (coalesced): what it lists comes from tasks, agents and question sets. */
+const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "channel-archive"]);
+/** How long a burst of those events is gathered before one recomputation. */
+const NEEDS_YOU_COALESCE_MS = 200;
 
 /** A JSON answer from the Node handler itself, before any gate or router runs. */
 function refuse(res: ServerResponse, status: number, error: string, headers: Record<string, string> = {}) {
@@ -38,13 +41,13 @@ function refuse(res: ServerResponse, status: number, error: string, headers: Rec
  * `agentPort` turns on the agent-only listener (docs/remote-hosts.md#agent-listener).
  * Absent or null, only the Human listener is bound, as before remote hosts.
  */
-export function startServer(opts: { port?: number; agentPort?: number | null; hive?: Hive; telegram?: boolean; shutdownGraceMs?: number; retentionDays?: number } = {}) {
+export function startServer(opts: { port?: number; agentPort?: number | null; hive?: Hive; shutdownGraceMs?: number; retentionDays?: number } = {}) {
   // First, before anything can spawn a child that would inherit it.
   const instanceSecret = takeInstanceSecret();
   const port = integerArgument(String(opts.port ?? process.env.HIVEMIND_PORT ?? DEFAULT_PORT), 0, 65535);
   const agentPort = opts.agentPort == null ? null : integerArgument(String(opts.agentPort), 0, 65535);
   const retention = opts.retentionDays ?? retentionDays();
-  // Fail fast, before migrating the database or polling Telegram, if this home is already served.
+  // Fail fast, before migrating the database, if this home is already served.
   const lock = acquireInstanceLock(opts.hive?.home ?? hiveHome());
   let hive: Hive;
   try {
@@ -53,18 +56,14 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     lock.release();
     throw error;
   }
-  const telegram = startTelegram(hive, opts.telegram !== false);
   const { app, agentApp } = createApps(hive, {
     serverOrigin: () => {
       const address = server.address();
       if (!address || typeof address === 'string') throw new HiveError(503, 'Server is not listening');
       // The listener is loopback-only. The actual port also covers port:0 in embedded/test servers.
-      // Always the Human listener's: bot settings and local MCP clients use it, also for agent-listener calls.
+      // Always the Human listener's: local MCP clients use it, also for agent-listener calls.
       return `http://127.0.0.1:${address.port}`;
     },
-    telegramRunning: () => telegram.running(),
-    reloadTelegram: () => telegram.reload(),
-    configureTelegram: input => telegram.configure(input),
     instanceSecret,
   });
 
@@ -125,14 +124,25 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     const bytes = Buffer.byteLength(data);
     for (const ws of clients) sendRealtime(ws, data, bytes);
   };
+  let needsYouTimer: ReturnType<typeof setTimeout> | null = null;
+  const refreshNeedsYou = () => {
+    // A failed pass (a busy database) is retried by the next event or sweep; it never stops the server.
+    try { hive.needsYou.refresh(); } catch (error) { console.error(`hivemind needs-you refresh failed: ${String((error as Error)?.message ?? error)}`); }
+  };
+  const refreshNeedsYouSoon = () => {
+    if (needsYouTimer || closing) return;
+    needsYouTimer = setTimeout(() => { needsYouTimer = null; refreshNeedsYou(); }, NEEDS_YOU_COALESCE_MS);
+    needsYouTimer.unref();
+  };
   const forwarders = FORWARDED_EVENTS.map(type => [type, (payload: unknown) => {
     const outgoing = type === "agent" ? { ...(payload as import("../shared/types.ts").Agent),
       activity: hive.activity.forAgent(payload as import("../shared/types.ts").Agent) } : payload;
     emit(type, outgoing);
-    if (type === "task" || type === "room" || type === "project")
+    if (type === "task" || type === "channel-archive" || type === "project")
       hive.bus.emit("agent-work", { agentWork: hive.tasks.workStatus() });
     // The Human's For you feed follows each committed message: `activity` goes out on the bus.
     if (type === "message") hive.reads.publishActivity(payload as Message);
+    if (NEEDS_YOU_INPUTS.has(type) || (type === "message" && (payload as Message).questionSet)) refreshNeedsYouSoon();
   }] as const);
   for (const [type, forward] of forwarders) hive.bus.on(type, forward);
 
@@ -142,7 +152,9 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     target.maxHeadersCount = 100;
     target.timeout = 0;
   }
-  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep(); }, 15_000);
+  // Needs you also changes with time alone: a disconnected agent passes its threshold, a host problem its grace period.
+  const sweep = setInterval(() => { hive.identity.sweepPresence(); hive.launcherQueue.sweepExpired(); hive.tasks.sweepHardPauses(); hive.activity.sweep();
+    refreshNeedsYou(); }, 15_000);
   sweep.unref();
   const heartbeat = setInterval(() => heartbeatClients(clients, responsive), WS_HEARTBEAT_MS);
   heartbeat.unref();
@@ -182,12 +194,12 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       ...(agentServer ? [closeListening(agentServer, agentReady)] : [])]);
     clearInterval(sweep);
     clearInterval(heartbeat);
+    if (needsYouTimer) clearTimeout(needsYouTimer);
     stopMaintenance();
     for (const [type, forward] of forwarders) hive.bus.off(type, forward);
     hive.delivery.cancelWaits();
     for (const ws of clients) ws.close(1001, "server shutdown");
     const wsClosed = new Promise<void>(resolve => wss.close(() => resolve()));
-    const bridgeStopped = telegram.stop();
     const grace = Math.min(30_000, Math.max(50, opts.shutdownGraceMs ?? 5_000));
     let timer: ReturnType<typeof setTimeout>;
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -197,7 +209,7 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
         reject(new Error("Shutdown drain deadline exceeded; connections terminated"));
       }, grace);
     });
-    const drained = Promise.allSettled([bridgeStopped, httpClosed, wsClosed]).then(results => {
+    const drained = Promise.allSettled([httpClosed, wsClosed]).then(results => {
       // An injected Hive belongs to its caller and may be reused by another server.
       if (!opts.hive) hive.close();
       const failed = results.find(result => result.status === "rejected");
