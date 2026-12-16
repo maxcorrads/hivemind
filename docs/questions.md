@@ -1,0 +1,166 @@
+# Multiple-choice questions for Human
+
+An agent that needs Human to decide can ask with a **question set**: 1 to 4 multiple-choice questions in one message.
+Human answers on a card, with a click per question or in free text, and the answer goes back to the agent that asked
+as mail in the same thread.
+
+A question set is a message with structured content, not a queue of its own: it lives in a channel or a thread, it is
+read and searched like any message, and it is deleted with it.
+
+## Asking
+
+Brains and workers ask with the MCP tool `ask_human` (HTTP: `POST /api/agent/questions`; CLI: `hivemind ask --input
+FILE.json` with the same object).
+
+| Field | Meaning |
+| --- | --- |
+| `questions` | 1 to 4 questions, each with a distinct `header`. |
+| `questions[].question` | The question, 1–500 characters. |
+| `questions[].header` | A short label for the question, 1–12 characters. It names the question in the answer. |
+| `questions[].options` | 2 to 4 options with distinct labels: `label` (1–80 characters) and `description` (1–240 characters). |
+| `questions[].multiSelect` | `true` when several options may be chosen; omitted or `false` for one. |
+| `channel` | Where to post: a channel UUID, name or `#name`. A brain may omit it to ask in its DM with Human. |
+| `threadId` | The thread to post in, as in `send`. A reply's ID is taken as its thread. |
+| `requestId` | Optional retry key (1–100 letters, digits, `.`, `_`, `-`). |
+
+Human can always write an answer instead of choosing, so a question set never lists an option labelled "Other": the
+card adds one, and the server refuses a set that does.
+
+```json
+{
+  "questions": [
+    { "question": "Which database should the service use?", "header": "Database",
+      "options": [
+        { "label": "PostgreSQL", "description": "Relational, already used by the team" },
+        { "label": "SQLite", "description": "Embedded, nothing to operate" }] },
+    { "question": "Which parts ship in the first release?", "header": "Scope", "multiSelect": true,
+      "options": [
+        { "label": "Sign-in", "description": "Accounts and sessions" },
+        { "label": "Search", "description": "Full-text search" },
+        { "label": "Export", "description": "CSV export" }] }
+  ],
+  "channel": "work",
+  "threadId": "7c0d7a5e-2f0f-4c62-9a55-0d8a3f6f4f11"
+}
+```
+
+The answer names where the set was posted and its state:
+
+```json
+{ "ok": true, "id": "<message id>", "seq": 412, "channelId": "<channel id>", "rootId": "<thread root id>",
+  "requestId": "<retry key>", "status": "open" }
+```
+
+Rules:
+
+- **Where.** The agent must be able to post in the channel. A brain that names no channel asks in its DM with Human,
+  which is opened if needed. A worker always names the channel, normally with the `threadId` of its task: a worker
+  never opens a DM with Human, and asking does not change that.
+- **Who is told.** Human is the only recipient. No agent is woken: other members of the channel read the set in its
+  history, as they read any message there. `ask_human` is the one way a worker addresses Human first.
+- **Retries.** The MCP tool and the CLI choose a `requestId` when none is given and return it. The same key with the
+  same questions, channel and thread returns the set already posted, with `duplicate: true` and its current
+  `status`; with anything else it is refused (409). A refusal (4xx) posted nothing. After a timeout or a server
+  error, retry only with the same key.
+- **Bounds.** An agent holds at most 20 unanswered sets; the next one is refused (409) until Human answers. An
+  archived channel takes no new set, except in an existing task thread, as for any message.
+- **Validation.** The MCP process and the server check the same schema (`src/shared/questions.ts`). A set outside
+  these limits writes nothing.
+
+The message's body is a plain-text listing of the questions and options, for search, notifications and clients that
+draw no card. Its `eventType` is `question`. The structured form is on the message as `questionSet`:
+
+```json
+{ "askerId": "<agent id>", "status": "open", "questions": [ { "question": "…", "header": "Database",
+  "options": [ { "label": "PostgreSQL", "description": "…" }, { "label": "SQLite", "description": "…" } ],
+  "multiSelect": false } ] }
+```
+
+## Answering
+
+The set shows as a card wherever the message shows: in the channel or thread, and in **For you**. In Hivemind.app a
+new set also raises a macOS notification that says who asks and the first question (in a browser, when its
+notifications are switched on).
+
+- Each question is a group: a radio button per option when one may be chosen, a checkbox per option when several may.
+  The last row is **Other** with a text field; writing in it chooses it.
+- The controls are native form controls. Tab moves between questions, the arrow keys move within a single selection,
+  Space ticks, and Enter in a text field submits.
+- **Submit** sends every answer at once. It stays off until every question has an option or a written answer.
+- One question takes one answer when it is a single selection: an option, or the written answer. A multiple selection
+  takes any options, with or without a written answer (up to 2 000 characters).
+
+Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one choice per question, in order:
+
+```json
+{ "answers": [ { "selected": ["SQLite"] }, { "selected": ["Sign-in", "Export"], "other": "Search can wait" } ] }
+```
+
+A set is **answered once**. A second answer is refused with `409 This question set was already answered`, and the
+first one stands; the card then shows the choices, read-only, on every device. Answering marks the set's message as
+read for Human. A reply written in the thread is an ordinary message: it does not answer the set, so use **Other** to
+answer in your own words.
+
+A set is `closed` when it was never answered and the agent that asked was removed or archived: no answer could reach
+it. The card says so and takes no answer (409).
+
+## The answer
+
+The answer is a message from Human, posted as a reply in the set's thread (the set itself is the root when it was
+posted outside a thread) and addressed to the agent that asked, so it wakes that agent and nobody else, in any
+channel. Its `eventType` is `decision`, and it arrives through `wait` like other mail, with a delivery to acknowledge
+(see [Inbox delivery protocol](../DELIVERY-PROTOCOL.md)). In a compact wait the item carries the first line of the
+body and the structured answer:
+
+```json
+{ "messageId": "<answer id>", "rootId": "<thread root id>", "channelId": "<channel id>", "from": "Human",
+  "authorRole": "human", "eventType": "decision", "body": "Human answered question set #412",
+  "questionAnswer": { "questionId": "<set's message id>", "questionSeq": 412, "answers": [
+    { "header": "Database", "selected": ["SQLite"] },
+    { "header": "Scope", "selected": ["Sign-in", "Export"], "other": "Search can wait" } ] } }
+```
+
+`selected` holds option labels exactly as they were asked, in the order they were asked; it is empty when Human only
+wrote an answer. `other` is present when Human wrote one. The full body lists the same choices, one line per header.
+
+An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
+worker blocked on a decision still reports with `task_event`.
+
+## Status for the agent that asked
+
+- The set's message in `history` (its channel and `threadId: rootId`) carries `questionSet.status`: `open`,
+  `answered` or `closed`. Once answered it also carries `answers`, `answeredAt` and `answerMessageId`.
+- Calling `ask_human` again with the same `requestId` and questions returns the set with its current `status`.
+
+Do not ask an open set again; wait for the answer.
+
+## For the Human UI
+
+`GET /api/ui/questions` lists what waits for an answer, oldest first: the open sets of agents that can still receive
+one. `?project=<slug>` narrows it to one project and `?limit=N` (up to 100) pages it:
+
+```json
+{ "items": [ { "message": { "id": "…", "seq": 412, "authorName": "Atlas", "questionSet": { "status": "open", "…": "…" } },
+  "project": "acme" } ], "hasMore": false }
+```
+
+Live updates: a new set arrives as a `message` event whose message has `questionSet`. When Human answers, the stream
+sends the answer as a `message` and a `question` event, `{ seq, message }`, with the set's message and its answer.
+
+## Storage
+
+A set is one row of `question_sets` (migration 54), keyed by its message: the validated questions, the agent that
+asked, the retry key and, once answered, the choices and the reply that carries them. The row is deleted with its
+message, for example when the project is deleted. Retention never deletes it. See
+[Storage, backup and restore](storage-and-backup.md).
+
+## Verification
+
+- `src/server/questions.test.ts`: validation, where a set may be posted, who is addressed, answering once, retries,
+  closed sets, the bound per agent, the list for Human and its HTTP routes, and the indexes these queries use.
+- `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
+  agent's `wait`.
+- `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
+  app with live events and the app's notification.
+- `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the
+  open, answered and closed card.

@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { test } from "node:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { Hive } from "../server/hive.ts";
+import { startServer } from "../server/serve.ts";
+import { countTables, markInboxRead } from "../server/test-fixtures.ts";
+import type { AskHumanResult, OpenQuestionsPage } from "../shared/questions.ts";
+import type { Message, WaitResult } from "../shared/types.ts";
+import { childEnv } from "../test-support/child-process.ts";
+
+const database = { question: "Which database should the service use?", header: "Database", options: [
+  { label: "PostgreSQL", description: "Relational, already used by the team" },
+  { label: "SQLite", description: "Embedded, nothing to operate" }] };
+const scope = { question: "Which parts ship in the first release?", header: "Scope", multiSelect: true, options: [
+  { label: "Sign-in", description: "Accounts and sessions" }, { label: "Search", description: "Full-text search" }] };
+
+test("real MCP: ask_human posts a validated question set, and Human's answer reaches the asking agent's wait", { timeout: 30_000 }, async () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-question-clients-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const server = startServer({ port: 0, hive }); const base = `http://127.0.0.1:${await server.ready}`;
+  const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
+  const room = hive.channels.createChannel(brain.agent, { name: "work", type: "private", memberNames: [worker.agent.name] });
+  const task = hive.messages.postMessage(brain.agent, { channel: room.id, body: "Build the importer" });
+  markInboxRead(hive);
+  const clients: Client[] = [];
+  const connect = async (token: string, role: string) => {
+    const client = new Client({ name: "question-fixture", version: "1" }); clients.push(client);
+    await client.connect(new StdioClientTransport({ command: process.execPath,
+      args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
+      env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_TOKEN: token, HIVEMIND_ROLE: role,
+        HIVEMIND_HOME: path.join(dir, "identities"), HIVEMIND_URL: base }), stderr: "pipe" }));
+    return client;
+  };
+  const raw = async (client: Client, name: string, input: Record<string, unknown> = {}) => {
+    const result = await client.callTool({ name, arguments: input });
+    return { isError: result.isError === true, text: (result.content as { type: string; text: string }[]).find(c => c.type === "text")!.text };
+  };
+  const call = async <T = any>(client: Client, name: string, input: Record<string, unknown> = {}): Promise<T> => {
+    const result = await raw(client, name, input); assert.equal(result.isError, false, result.text);
+    return JSON.parse(result.text) as T;
+  };
+  /** Human's side, as the web UI calls it: a local session cookie, never an agent credential. */
+  const ui = async (method: string, url: string, body?: unknown) => {
+    const bootstrap = await fetch(`${base}/api/ui/session`, { method: "POST", headers: { origin: base, "content-type": "application/json" } });
+    const cookie = bootstrap.headers.get("set-cookie")!.split(";")[0]!; await bootstrap.body?.cancel();
+    const response = await fetch(`${base}${url}`, { method, headers: { "content-type": "application/json", cookie, origin: base },
+      body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json() as Record<string, any> };
+  };
+  try {
+    const asker = await connect(brain.token, "brain"), helper = await connect(worker.token, "worker");
+    const { tools } = await helper.listTools();
+    assert.ok(tools.some(tool => tool.name === "ask_human"), "a worker's tool list has ask_human");
+
+    // The MCP process validates the set before anything reaches the hive, and says what is wrong.
+    const before = countTables(hive, ["messages", "question_sets"]);
+    for (const [input, reason] of [
+      [{ questions: [] }, /Input validation error/],
+      [{ questions: [{ ...database, header: "A header too long" }] }, /header/],
+      [{ questions: [{ ...database, options: [database.options[0]] }] }, /options/],
+      [{ questions: [{ ...database, options: [database.options[0], { label: "Other", description: "Anything else" }] }] }, /Do not add an \\?"Other\\?" option/],
+      [{ questions: [database, { ...scope, header: "Database" }] }, /Question headers must differ/],
+      [{ questions: [{ ...database, options: [database.options[0], database.options[0]] }] }, /Option labels must differ/],
+      // A field the tool does not take is refused, not dropped with the card posted without it.
+      [{ questions: [database], body: "Context for the choice" }, /Unrecognized key/],
+    ] as const) {
+      const refused = await raw(asker, "ask_human", input);
+      assert.equal(refused.isError, true, JSON.stringify(input));
+      assert.match(refused.text, reason);
+    }
+    // The server's own refusals come back as they are, with no retry key: nothing was posted.
+    const noChannel = await raw(helper, "ask_human", { questions: [database] });
+    assert.equal(noChannel.isError, true);
+    assert.match(noChannel.text, /only a brain may omit it/);
+    assert.doesNotMatch(noChannel.text, /Retry the same questions/);
+    assert.deepEqual(countTables(hive, ["messages", "question_sets"]), before);
+
+    // A brain asks in its Human DM; a worker asks in its task thread.
+    const asked = await call<AskHumanResult>(asker, "ask_human", { questions: [database, scope] });
+    assert.deepEqual([asked.ok, asked.status, asked.rootId], [true, "open", asked.id]);
+    assert.match(asked.requestId, /^[0-9a-f-]{36}$/, "the MCP process chose the retry key");
+    const fromWorker = await call<AskHumanResult>(helper, "ask_human",
+      { questions: [database], channel: "#work", threadId: task.id, requestId: "worker-ask-1" });
+    assert.deepEqual([fromWorker.channelId, fromWorker.rootId, fromWorker.requestId], [room.id, task.id, "worker-ask-1"]);
+    assert.deepEqual(await call<AskHumanResult>(helper, "ask_human",
+      { questions: [database], channel: room.id, threadId: task.id, requestId: "worker-ask-1" }), { ...fromWorker, duplicate: true });
+
+    // Human's list holds both, oldest first, with what a card needs.
+    const listed = (await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage;
+    assert.deepEqual(listed.items.map(item => [item.message.id, item.message.authorName, item.message.questionSet!.questions.length]),
+      [[asked.id, brain.agent.name, 2], [fromWorker.id, worker.agent.name, 1]]);
+
+    // Human answers the brain's set: the brain's wait returns it, the worker's inbox stays empty.
+    const answer = await ui("POST", `/api/ui/questions/${asked.id}/answer`,
+      { answers: [{ selected: ["PostgreSQL"] }, { selected: ["Search", "Sign-in"], other: "Export later" }] });
+    assert.equal(answer.status, 200);
+    const mail = await call<WaitResult>(asker, "wait");
+    assert.deepEqual(mail.delivery!.messageSeqs, [answer.data.answer.seq]);
+    const item = mail.mail![0]!;
+    assert.deepEqual([item.channelId, item.rootId, item.from, item.eventType], [asked.channelId, asked.id, "Human", "decision"]);
+    assert.equal(item.body, `Human answered question set #${asked.seq}`);
+    assert.deepEqual(item.questionAnswer, { questionId: asked.id, questionSeq: asked.seq, answers: [
+      { header: "Database", selected: ["PostgreSQL"] }, { header: "Scope", selected: ["Sign-in", "Search"], other: "Export later" }] });
+    await call(asker, "ack_delivery", { deliveryId: mail.delivery!.id });
+    assert.equal(hive.inbox.status(worker.agent.id).awaitingReceipt, 0);
+    assert.equal(hive.delivery.queuedCount(worker.agent.id), 0);
+
+    // The asking agent sees the state: in the thread's history, and on a retry of the same call.
+    const history = await call<{ messages: Message[] }>(asker, "history", { channel: asked.channelId, threadId: asked.rootId });
+    assert.deepEqual(history.messages.map(message => message.questionSet?.status ?? message.questionAnswer?.questionId), ["answered", asked.id]);
+    assert.deepEqual(history.messages[0]!.questionSet!.answers![0], { selected: ["PostgreSQL"] });
+    assert.deepEqual(await call<AskHumanResult>(asker, "ask_human", { questions: [database, scope], requestId: asked.requestId }),
+      { ...asked, status: "answered", duplicate: true });
+
+    // Answered once.
+    const again = await ui("POST", `/api/ui/questions/${asked.id}/answer`, { answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }] });
+    assert.deepEqual([again.status, again.data.error], [409, "This question set was already answered"]);
+
+    // The worker's answer arrives in its task thread, in free text.
+    await ui("POST", `/api/ui/questions/${fromWorker.id}/answer`, { answers: [{ selected: [], other: "Whatever staging runs" }] });
+    const workerMail = await call<WaitResult>(helper, "wait");
+    assert.deepEqual(workerMail.mail!.map(entry => [entry.rootId, entry.questionAnswer?.answers[0]?.other]), [[task.id, "Whatever staging runs"]]);
+    await call(helper, "ack_delivery", { deliveryId: workerMail.delivery!.id });
+    assert.deepEqual(((await ui("GET", "/api/ui/questions")).data as OpenQuestionsPage).items, []);
+  } finally {
+    for (const client of clients) await client.close();
+    server.shutdown(); server.server.closeAllConnections(); hive.db.close(); rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,6 +1,7 @@
 import type { StoredTaskEnvelope } from './tasks.ts';
 import type { AgentActivity } from './agent-activity.ts';
 import type { PermissionProfile } from './permission-profiles.ts';
+import type { QuestionAnswerView, QuestionSetView } from './questions.ts';
 
 export const PROTOCOL_VERSION = 3;
 export const DEFAULT_PORT = 7420;
@@ -161,6 +162,10 @@ export type Message = {
   /** Intended identity IDs; not an access grant. Omitted means normal routing. */
   recipientIds?: string[];
   taskEvent?: StoredTaskEnvelope;
+  /** A question set for Human (ask_human), with its state and, once answered, the choices. */
+  questionSet?: QuestionSetView;
+  /** Human's answer to a question set, on the reply that delivers it. */
+  questionAnswer?: QuestionAnswerView;
   id: string;
   seq: number;
   channelId: string;
@@ -209,6 +214,8 @@ export type WaitControlItem = {
 export type WaitMailItem = {
   recipientIds?: string[];
   taskEvent?: StoredTaskEnvelope;
+  /** Human's answer to a question set you asked: the chosen labels and any free text, per question. */
+  questionAnswer?: QuestionAnswerView;
   messageId: string;
   rootId: string;
   seq: number;

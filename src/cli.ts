@@ -20,6 +20,7 @@ import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
+import { askHumanSchema } from "./shared/questions.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
@@ -42,6 +43,7 @@ function help() {
   hivemind task handoff --id TASK_ID
   hivemind task get --id TASK_ID
   hivemind task event --id TASK_ID --input FILE.json
+  hivemind ask --input FILE.json
   hivemind search --q TEXT [--channel NAME] [--before N]
   hivemind agents
   hivemind channels
@@ -303,6 +305,18 @@ export async function runCli(argv: string[]): Promise<void> {
     const input = JSON.parse(readFileSync(file, 'utf8'));
     console.log(JSON.stringify(await agentRequest('POST', operation === 'assign' ? '/api/agent/tasks' :
       `/api/agent/tasks/${encodeURIComponent(id!)}/events`, input, token), null, 2));
+    return;
+  }
+
+  // A question set for Human (docs/questions.md): the file holds what the MCP tool ask_human takes.
+  if (cmd === "ask") {
+    const file = arg(argv, "--input");
+    if (!file) throw new Error("ask --input FILE.json  ({questions, channel?, threadId?, requestId?})");
+    const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
+    // The key is printed before the call, so an uncertain outcome can be retried without a second card.
+    const requestId = input.requestId ?? randomUUID();
+    console.error(`Ask requestId: ${requestId}`);
+    console.log(JSON.stringify(await agentRequest("POST", "/api/agent/questions", { ...input, requestId }, token), null, 2));
     return;
   }
 

@@ -303,6 +303,24 @@ test("task rejects missing input, unknown operations and missing ids", async (t)
   assert.equal(calls.length, 0);
 });
 
+test("ask posts a validated question set with a retry key, and refuses a bad one before contacting the hive", async (t) => {
+  const question = { question: "Ship today?", header: "Release", options: [
+    { label: "Ship", description: "Tag and publish" }, { label: "Hold", description: "Wait for the fix" }] };
+  const { calls, out, err } = harness(t, { ok: true, status: "open" });
+  await runCli(["ask", "--input", inputFile("ask.json", { questions: [question], channel: "work", requestId: "ask-1" })]);
+  await runCli(["ask", "--input", inputFile("ask-default.json", { questions: [question] })]);
+  assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), ["POST /api/agent/questions", "POST /api/agent/questions"]);
+  assert.deepEqual(calls[0]!.body, { questions: [question], channel: "work", requestId: "ask-1" });
+  const generated = (calls[1]!.body as { requestId: string }).requestId;
+  assert.match(generated, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(err, ["Ask requestId: ask-1", `Ask requestId: ${generated}`]);
+  assert.equal(JSON.parse(out[0]!).status, "open");
+  await assert.rejects(runCli(["ask"]), /ask --input FILE\.json/);
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-bad.json", { questions: [{ ...question, header: "A header too long" }] })]),
+    /Invalid request field: questions\.0\.header/);
+  assert.equal(calls.length, 2);
+});
+
 const sent = { ok: true, id: "m1", seq: 7 };
 
 test("send posts a multi-word body to a channel with thread, event type and recipients", async (t) => {

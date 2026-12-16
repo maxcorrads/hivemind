@@ -8,7 +8,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { agentDownloadToFile, agentRequest } from "../client/http.ts";
+import { HttpError, agentDownloadToFile, agentRequest } from "../client/http.ts";
 import { imagePreview } from "../server/files.ts";
 import { guessMime } from "../shared/mime.ts";
 import { waitHasMail, waitUntilMail } from "./wait-loop.ts";
@@ -18,6 +18,7 @@ import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSessi
 import { digestExpansionSchema } from "../shared/digest.ts";
 import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
+import { askHumanSchema } from '../shared/questions.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { inboxFolder } from "./inbox-folder.ts";
@@ -287,6 +288,23 @@ export async function startMcp() {
       return text(await sendOperation({ channel: channelId, body, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId }, token(), requestId));
     },
   );
+
+  // The whole strict schema, as for assign_task: a field the tool does not take (a body, a recipient) is refused, not
+  // dropped with the card posted without it.
+  server.registerTool("ask_human",
+    { ...declared("ask_human"), inputSchema: askHumanSchema },
+    async ({ questions, channel, threadId, requestId }) => {
+      // The key is chosen here, so a call whose response never arrived can be repeated without posting a second card.
+      const key = requestId ?? randomUUID();
+      try {
+        return text(await agentRequest('POST', '/api/agent/questions',
+          { questions, channel: channel ? normalizeChannelReference(channel) : undefined, threadId, requestId: key }, token()));
+      } catch (error) {
+        // A refusal (4xx) posted nothing. Anything else may follow a commit: only the same key is a safe retry.
+        if (error instanceof HttpError && error.status < 500) throw error;
+        throw new Error(`ask_human ${key} failed: ${error instanceof Error ? error.message : "unknown outcome"}. Retry the same questions with requestId ${key}; do not choose a new key.`, { cause: error });
+      }
+    });
 
   // The whole strict schema, not its shape: a field that no longer exists (the removed `room`) is refused here as
   // it is over HTTP, instead of being dropped and the rest assigned as ordinary work.

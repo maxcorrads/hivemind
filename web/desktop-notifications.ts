@@ -20,8 +20,12 @@ export function noticeFor(event: { type: string; payload: unknown }, channels: C
     const channel = channels.find(item => item.id === message.channelId);
     const dm = Boolean(channel && isHumanDm(channel));
     if (!dm && !message.mentions?.includes("human") && !message.recipientIds?.includes("human")) return null;
-    const body = message.body.length > 160 ? `${message.body.slice(0, 159)}…` : message.body;
-    return { title: dm || !channel ? message.authorName : `${message.authorName} in #${channel.name}`,
+    // A question set shows what is asked, not its listing of options.
+    const questions = message.questionSet?.questions;
+    const text = questions ? `${questions[0]!.question}${questions.length > 1 ? ` (+${questions.length - 1} more)` : ""}` : message.body;
+    const body = text.length > 160 ? `${text.slice(0, 159)}…` : text;
+    const who = questions ? `${message.authorName} asks` : message.authorName;
+    return { title: dm || !channel ? who : `${who} in #${channel.name}`,
       body: body || "(attachment)", tag: message.id,
       target: { kind: "channel", id: message.channelId, thread: message.threadId ?? undefined } };
   }

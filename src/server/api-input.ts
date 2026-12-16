@@ -8,6 +8,7 @@ import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
+import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
@@ -53,6 +54,8 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/agent/workers/release" && method === "POST") return releaseWorkerSchema;
   if (path === "/api/agent/workers/relaunch" && method === "POST") return relaunchWorkerSchema;
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
+  if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
+  if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
   if (path.endsWith('/channels')) return channelInputSchema;

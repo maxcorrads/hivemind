@@ -62,9 +62,11 @@ export function packWait(
     kind: m.kind,
     eventType: m.eventType,
     taskEvent: m.taskEvent,
+    questionAnswer: m.questionAnswer,
     recipientIds: m.recipientIds,
-    // A task message's body is taskBody(taskEvent): its header line is enough beside the envelope.
-    body: m.taskEvent ? m.body.split("\n", 1)[0]! : m.body.length > BODY_MAX ? m.body.slice(0, BODY_MAX) : m.body,
+    // A task message's body is taskBody(taskEvent), and an answer's is answerBody: the header line is enough beside
+    // the envelope or the structured answer.
+    body: m.taskEvent || m.questionAnswer ? m.body.split("\n", 1)[0]! : m.body.length > BODY_MAX ? m.body.slice(0, BODY_MAX) : m.body,
     threadId: m.threadId,
     attachments: m.attachments,
     attachmentCount: m.attachments?.length ?? 0,

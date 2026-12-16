@@ -98,7 +98,8 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         onActivity(ev.payload as ActivityItem);
         return;
       }
-      if (ev.type === "reaction") {
+      // An answered question set arrives like a reaction: its message again, now with the answer.
+      if (ev.type === "reaction" || ev.type === "question") {
         const payload = ev.payload as { message?: Message };
         if (payload.message) {
           recordChannelMessage(channelJournal.current, payload.message, false);

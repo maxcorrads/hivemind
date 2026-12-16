@@ -107,6 +107,11 @@ export function rowsContaining(owner: DbOwner, table: string, column: string, fr
     .all(`%${fragment}%`).map(row => ({ ...row }));
 }
 
+/** SQLite's plan for a statement, one step per line: for assertions that a query reads an index, not a table. */
+export function queryPlan(owner: DbOwner, sql: string, args: readonly SQLInputValue[] = []): string {
+  return dbOf(owner).prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...args).map(row => String(row.detail)).join("\n");
+}
+
 /** Parsed JSON `snapshot` column of a stored task. */
 export function storedSnapshot<T = Record<string, unknown>>(owner: DbOwner, table: "task_records", id: string): T {
   const value = readValue(owner, table, "snapshot", { id });

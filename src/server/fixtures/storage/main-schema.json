@@ -139,6 +139,18 @@
  },
  {
   "type": "index",
+  "name": "idx_question_sets_answer",
+  "tbl": "question_sets",
+  "sql": "CREATE UNIQUE INDEX idx_question_sets_answer ON question_sets(answer_message_id) WHERE answer_message_id IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_question_sets_open",
+  "tbl": "question_sets",
+  "sql": "CREATE INDEX idx_question_sets_open ON question_sets(asker_id, message_id) WHERE answered_at IS NULL"
+ },
+ {
+  "type": "index",
   "name": "idx_task_events_assignee",
   "tbl": "task_events",
   "sql": "CREATE INDEX idx_task_events_assignee ON task_events(json_extract(envelope,'$.workerId')) WHERE json_extract(envelope,'$.action.type') IN ('assign','revise')"
@@ -382,6 +394,12 @@
   "name": "projects",
   "tbl": "projects",
   "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL , max_permission_profile TEXT NOT NULL DEFAULT 'read-only' CHECK(max_permission_profile IN ('read-only','development','full')))"
+ },
+ {
+  "type": "table",
+  "name": "question_sets",
+  "tbl": "question_sets",
+  "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, UNIQUE (asker_id, request_id) )"
  },
  {
   "type": "table",

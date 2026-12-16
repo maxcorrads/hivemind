@@ -5,6 +5,7 @@ import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, Accoun
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
+import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -237,6 +238,15 @@ export const api = {
     req<{ message: Message; added: boolean }>(`/api/ui/messages/${seq}/reactions`, {
       method: "POST",
       body: JSON.stringify({ emoji, present }),
+    }),
+  /** The question sets that wait for Human's answer, oldest first (docs/questions.md); with `project`, that project's. */
+  openQuestions: (project?: string, signal?: AbortSignal) =>
+    req<OpenQuestionsPage>(`/api/ui/questions${project ? `?project=${encodeURIComponent(project)}` : ""}`, { signal }),
+  /** Answers a question set, once: one choice per question, in order. Returns the set's message and the reply that carries the answer. */
+  answerQuestions: (id: string, answers: QuestionChoice[]) =>
+    req<{ message: Message; answer: Message }>(`/api/ui/questions/${encodeURIComponent(id)}/answer`, {
+      method: "POST",
+      body: JSON.stringify({ answers }),
     }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
   /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
