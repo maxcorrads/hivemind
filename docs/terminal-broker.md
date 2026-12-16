@@ -95,6 +95,7 @@ The contract lives in `macos/Sources/HivemindKit`:
 | `LaunchAccount.swift` | A launch's [account](accounts.md) (`LaunchAccount`: its path and command rules, its variables and the names it controls); see [Launch environment](#launch-environment) |
 | `ShadowHome.swift`, `ShadowHomePreparing.swift`, `ClaudeLiveSessions.swift` | Building and checking a Codex or Claude shadow (`ShadowHome`, `ShadowLayout`, `FileShadowHomes`) and the open-transcript check; Codex's open-thread check is `CodexThreadLock` in `BrokerServer.swift` |
 | `ClaudeStatusTap.swift`, `ClaudeUsage.swift`, `CodexUsage.swift`, `UsageProbeService.swift` | Usage: the Claude status-line tap, the parsers of each source, and the probe that posts every account's snapshot ([Usage](accounts.md#usage)) |
+| `SessionRecord.swift`, `BrokerRecovery.swift` | [Restart recovery](#restart-recovery): the record of the sessions that run and of the ones a restart took (`SessionRecord`, its file `SessionRecordStore`), and the broker's side of it |
 | `Bridge.swift` | The page ↔ app terminal messages (`BridgeMessage`, `BridgeTerminalEvent`) |
 | `BrokerServer.swift`, `BrokerIO.swift`, `BrokerOutput.swift`, `BrokerFiles.swift`, `BrokerStatus.swift` | The broker itself (`TerminalBroker`, `BrokerConnection`) behind injectable tmux, PTY and transport seams, output batching and backpressure, its files, and the menu's status line |
 | `ClientBroker.swift`, `ClientTransport.swift`, `ClientTerminalRouter.swift` | The client (`BrokerClient`), the Unix-socket transport, and the per-window relay to the page (`TerminalBridgeRouter`) |
@@ -320,7 +321,11 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
 | `secrets.delete` | `template` id, `name`? (absent or null: every secret of the template) | `secrets` |
 | `account.prepare` | `account`: as a launch's `account` below, required; `host`?: a [remote host](remote-hosts.md#accounts) id | `account.prepared` |
-| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs) | `conversations` |
+| `conversations.find` | `host`?: a remote host id ([Find last conversations on a host](remote-hosts.md#conversations)); absent or null: this Mac ([Conversation size](#conversation-size)). `agents`: up to 1000 of `{id, name, worktree}`. `homes`?: up to 32 account homes to read too, each `{driver, path}` with `driver` `claude` or `codex` and `path` as an account stores it (absolute or `~/…`, expanded where the scan runs). `accounts`?: up to 16 of `{id, driver, homePath, shadowPath}`, the [account](accounts.md#resuming-a-conversation) catalog's paths as stored. `since`?: Unix ms, to look further back than the last week ([Restart recovery](#restart-recovery), at most 90 days) | `conversations` |
+| `recovery.list` | none | `recovery`: the sessions a restart took ([Restart recovery](#restart-recovery)) |
+| `recovery.dismiss` | `sessions`: 1–64 session names | `recovery`: what is still offered |
+| `clone` | `host`: a remote host id; `cwd`: the absolute project folder (≤1024 bytes); `tag`: 1–64 characters, no control characters | `cloned` once the folder is there, after `clone.progress` pushes; an `error` when it failed or was stopped ([Clone](remote-hosts.md#launch)) |
+| `clone.cancel` | `tag` | none: the clone's own answer says it stopped |
 
 A launch is:
 
@@ -342,7 +347,7 @@ A launch is:
 | --- | --- |
 | `welcome` | `version` int, `tmuxPath` string or null |
 | `sessions` | `items`: `[{name, project?, agent?, alive, attached, createdAt, host?}]`, sorted by name. `project` and `agent` are what the launch recorded, or absent. `alive` is false when the pane is dead. `attached` counts clients (Terminal.app windows and streams). `createdAt` is Unix milliseconds. `host` is present only on a [remote host](remote-hosts.md#sessions-and-terminals)'s session: its host id. |
-| `launched` | `names`: one per launch, the session name or null when that launch failed. `created`: the sessions this launch started; the others were reused. `errors`: `[{index, code, message}]`. |
+| `launched` | `names`: one per launch, the session name or null when that launch failed. `created`: the sessions this launch started; the others were reused. `errors`: `[{index, code, message, clone?}]`; a `clone-required` failure carries `clone`: `{host, cwd, bytes}` (`bytes` an estimate, or null). |
 | `attached` | `stream` int, `session` |
 | `output` | `stream`, `data` base64 (1 B–64 KiB decoded) |
 | `exit` | `stream`, `status` int or null. The stream is over: detached, the session ended, or its tmux client exited. |
@@ -350,7 +355,10 @@ A launch is:
 | `attach.command` | `session`, `command`: shell text for a `.command` file, 1 B–8 KiB, no NUL: `exec '<tmux>' … 'attach-session' '-t' '=<name>'` for this Mac's session, `exec '/usr/bin/ssh' … '-tt' '<ssh>' '/bin/sh -c …'` for a host's |
 | `secrets` | `template`, `names`: the template's secret names after the request, sorted; never a value |
 | `account.prepared` | `ok` boolean, `loggedIn` boolean, `error` string exactly when `ok` is false. See [Preparing an account](#preparing-an-account). |
-| `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, size?, host?}}`, each agent's last conversation where it was asked for. `host` is on a host's conversation only, its host id. `size` is the transcript file's size in bytes, absent when the scan gives none ([Conversation size](#conversation-size)). |
+| `conversations` | `conversations`: `{<agent id>: {cli, software, id, cwd, at, size?, host?, folder?, accounts?}}`, each agent's last conversation where it was asked for. `host` is on a host's conversation only, its host id. `size` is the transcript file's size in bytes, absent when the scan gives none ([Conversation size](#conversation-size)). `folder` is the CLI home it was found in (`~/…`) and `accounts` the ids of the accounts whose folder holds it ([Resuming a conversation](accounts.md#resuming-a-conversation)) |
+| `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
+| `cloned` | `host`, `cwd` |
+| `clone.progress` | `tag`, `text`: one line of git's progress (≤300 characters), pushed at most twice a second |
 | `error` | `code`, `message`, `stream`? |
 
 Error codes (`BrokerErrorCode`):
@@ -368,6 +376,7 @@ Error codes (`BrokerErrorCode`):
 | `too-many-streams` | More than 16 streams on this connection |
 | `cwd-missing` | A launch's folder is not a directory |
 | `tmux-failed` | tmux ran and failed; the message has its first stderr line |
+| `clone-required` | A launch on a remote host whose project folder is missing there, while this Mac's copy has an origin: nothing ran. The failure carries what a clone would take; the client asks Human, then sends `clone` ([Clone](remote-hosts.md#launch)) |
 | `internal` | Anything else. A client also reads an error code it does not know as this. |
 
 ### Limits and flow control (`BrokerLimits`)
@@ -377,6 +386,8 @@ Error codes (`BrokerErrorCode`):
 | One client → broker line | 1 MiB. `BrokerLineReader` refuses a longer line before buffering all of it. |
 | One broker → client line | 4 MiB |
 | Launches per message | 24 |
+| Lost sessions | 64 offered at most (`SessionRecord.maxRecoverable`, the oldest go first), 512 running sessions recorded; `recovery.dismiss` names at most 64 |
+| A clone | At most 60 minutes (`RemoteHostScripts.cloneTimeout`); one at a time per host and folder; a heartbeat on its stdin every 10 s, and the host stops it after 45 s without one; after `clone.cancel` the host has 15 s (`SSHProcessRunner.cancelGrace`) to stop it before ssh is ended |
 | One tmux command | A launch's `new-session` arguments (with the folder, title, project and agent) may take at most 15 KiB (`TmuxCommand.maxCommandLineBytes`); tmux refuses a command over about 16 KiB. The field limits above keep every valid launch under it, and the broker still checks each one before running tmux: a longer one fails alone with `bad-message` ("too long for tmux"). |
 | Streams per connection | 16 |
 | Connections at once | 32 |
@@ -399,6 +410,112 @@ Quitting Hivemind Server.app hangs up every PTY and closes every connection. It
 never runs `kill-session`: the tmux server, its sessions and the agents in them
 keep running, and the next broker finds them. The broker logs to
 `~/Library/Logs/Hivemind/broker.log`, never with the token.
+
+## Restart recovery
+
+tmux sessions do not survive a restart of the Mac, and a remote host's do not
+survive that host's. So the broker keeps a record of the Hivemind sessions that
+run, on this Mac and on each [remote host](remote-hosts.md), and after a
+restart Hivemind.app offers to resume the ones that are gone
+(`SessionRecord.swift`, `BrokerRecovery.swift`).
+
+**The record.** `~/Library/Application Support/Hivemind/sessions.json`
+(`HivemindPaths.sessionRecord`, written 0600 through a rename in the 0700
+folder, as `hosts.json`). For each session it keeps its name, the project and
+agent tmux recorded at launch (labels, as in `sessions`), its host (absent on
+this Mac), its creation time and, for a session this broker created, the
+[account](accounts.md) it started under (id and driver). Every list of a host
+updates it, and so does every launch that creates a session (at once, so a
+crash before the next list still finds it) and every `kill`. It is saved only
+when it changed. A file that cannot be read is set aside in the log and
+replaced: losing it costs only the offer to resume. Nothing in it is a secret;
+no command, prompt, variable or path is recorded.
+
+**What counts as lost.** The first list of a host after the broker started, or
+after that host was unreachable (offline, or its list failed), compares the
+host's sessions with the record: a recorded session that is gone there was
+lost to a restart of Server.app's Mac or of the host, and is offered. On every
+later list a session that is gone ended while the broker watched (a kill, a
+shell that exited, Terminate in the app) and is only forgotten. So:
+
+- Server.app alone restarted: the tmux server kept running, every session is
+  still listed, and nothing is offered;
+- the Mac restarted: this Mac's sessions are offered; a host's sessions that
+  survived are listed there and are not;
+- a host restarted while this Mac kept running: its sessions are offered once
+  the host is back.
+
+A lost session stops being offered when Human resumes or dismisses it
+(`recovery.dismiss`), when a launch through the broker starts the same agent
+(by project and agent name) or reuses its name, when a list shows the same
+agent running again anywhere (resumed by hand, say), or when its host is
+removed from Hivemind Server. A session the broker never saw run (one started
+while it was not running and gone before it started) is not known. The record
+keeps at most 512 running sessions and the 64 most recent lost ones; past 64
+the oldest lost session is dropped (and logged).
+
+**Names that are not confirmed.** Until a host is listed (Server.app just
+started and the host is not connected yet, or it was unreachable), its recorded
+sessions may still run there, so their names stay reserved
+(`SessionRecord.reservedNames`): a new agent never takes one, and a launch on
+another host for that agent is refused with "`hm-acme-atlas` ran on Build Mac,
+which Hivemind Server has not listed since it started, so it may still run
+there. Launch again once Build Mac is connected". The record of that session
+keeps its host and account. A new agent's lost session
+(`hm-<project>-new-<n>`) stays reserved too until it is resumed or dismissed, so
+a new launch does not take its name and its offer.
+
+**No offer missed.** `recovery.list` is answered at once, so an answer before
+the first list of the sessions may be empty. The broker therefore pushes the
+lost sessions to a connection as its `sessions.subscribe` completes, after that
+first list, and to every subscriber whenever they change; the page asks again
+on every new connection.
+
+**In Hivemind.app.** Once the broker is connected and has listed its sessions,
+the page asks `recovery-list` and listens for the pushes. Each lost session is
+mapped to its employee by what the broker recorded: the agent of its project
+and agent name (a brain or a worker that joined, not archived or removed). A
+session recorded for no agent (a new agent's `hm-<project>-new-<n>`) is the
+employee's that reported it (`agent.terminalSession`). The label alone never
+maps a session recorded for another employee: any agent can report any session
+name. A reserved worker that never joined is not offered (only its launch, with
+its ticket, can join it), and an agent that runs again is left out. When any remain, the app shows **N agents were running before
+Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
+**Dismiss**:
+
+- **Resume selected** resumes each selected employee where it ran, through the
+  same path as **Resume same employees** ([Resuming conversations](#resuming-conversations)):
+  its last conversation is looked for on the host it ran on only (this Mac's
+  scan on the server, a host's through `conversations.find`), as far back as a
+  day before its session started (`since`, at most 90 days) rather than the
+  last week, so a session that ran for weeks is still found; its account is the
+  one it started under (else the one it last ran under), unless the
+  conversation lives in another account's folder
+  ([Resuming a conversation](accounts.md#resuming-a-conversation)); and its
+  software, model, effort and environment variables are its Resume card's,
+  else the Launch sheet's. They start in the background, each in its own
+  session on its host, in batches the app takes at once (at most 24, one batch
+  a second), a missing project folder on a host cloned once Human agrees
+  ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now
+  run and the account they started under. One that cannot start says why and
+  stays offered, still selected; the others, and the ones left unchecked, are
+  dismissed. Nothing starts in place of what was lost: an employee whose last
+  conversation is not found there ("Its last conversation was not found on This
+  Mac. Choose one, or a new conversation, in Launch agent → Resume same
+  employees.") never starts a new one, nor one a card remembers; and one whose
+  account cannot be checked (the account catalog cannot be read, the account
+  was removed, or its config folder changed since) does not start without it.
+  Its host offline, its account used up, its conversation in no account's
+  folder are refused the same way.
+- **Dismiss** stops offering all of them; nothing starts. Each employee's
+  Resume card keeps where it ran, so Resume same employees still starts it
+  there.
+- Closing the dialog (**Not now**, Escape) hides it until the offer changes or
+  the app opens again.
+
+Every window of the app shows the same offer, and a choice in one closes it in
+the others (the broker pushes `recovery` to every subscriber). A plain browser
+has no broker, and no offer.
 
 ## Launch file
 
@@ -746,7 +863,11 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
 | `account-prepare` | `id`?, `account`: `{id, driver, label, homePath, shadowPath, command?}`, `host`? | [Preparing an account](#preparing-an-account); answered with `account-prepared`. The account is checked as a launch's and its paths go as stored; `command`, when the account names one, is the word its login hints and the same-account check run. `host`, a host id, prepares it on that [remote host](remote-hosts.md#accounts). A page of an unverified server is answered `unauthorized`. |
-| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]` | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. A page of an unverified server is answered `unauthorized`. |
+| `conversations-find` | `id`?, `host`?, `agents`: `[{id, name, worktree}]`, `homes`?: `[{driver, path}]`, `accounts`?: `[{id, driver, homePath, shadowPath}]` (up to 16), `since`?: Unix ms, a whole number | [Find last conversations](remote-hosts.md#conversations) on a remote host, or with no `host` (absent or null) on this Mac, which the agent panel asks for its [conversation size](#conversation-size), with the account homes as the broker's `homes`; answered with `conversations-found`. With the catalog's accounts each conversation names the ones whose folder holds it there. A page of an unverified server is answered `unauthorized`. |
+| `recovery-list` | `id` | [Restart recovery](#restart-recovery); answered with `recovery`. A page of an unverified server is answered `unauthorized`. |
+| `recovery-dismiss` | `id`, `sessions`: 1–64 session names | Repeats are dropped; answered with `recovery`, what is left. |
+| `project-clone` | `id` (required), `host`, `cwd` (absolute) | A clone Human confirmed ([Clone](remote-hosts.md#launch)): answered with `project-cloned` or `terminal-error`, git's progress coming as `clone-progress` with the same `id`. At most 1 per second per window. A reload, navigation or the window closing stops it. |
+| `project-clone-cancel` | `id` | Stops that clone; its own answer follows. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -755,14 +876,17 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | --- | --- |
 | `terminal-status` | `tmux`: `available` \| `missing` \| `unknown`; `broker`: `connected` \| `connecting` \| `unavailable` \| `unverified` |
 | `sessions` | `items` as the broker sends them, with `null` for a missing project or agent, and `host` only on a host's session |
-| `terminal-launched` | `id`, `names`, `created`, `errors` |
+| `terminal-launched` | `id`, `names`, `created`, `errors` (a `clone-required` one with its `clone` offer) |
 | `terminal-attached` | `id`, `stream`, `session` |
 | `terminal-output` | `stream`, `data` base64 |
 | `terminal-exit` | `stream`, `status` |
 | `terminal-killed` | `id`, `session`; or, answering a batch `terminal-kill`, `id`, `sessions` (the names that ended, in order) and `errors`: `[{session, code, message}]` (`no-such-session` for one that had already ended) |
 | `template-secrets` | `id`, `template`, `names` |
 | `account-prepared` | `id`, `ok`, `loggedIn`, and `error` when `ok` is false |
-| `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only and `size` (bytes) when the scan gave one |
+| `conversations-found` | `id`, `conversations`: by agent id, each `{cli, software, id, cwd, at}`, with `host` on a host's conversation only, `size` (bytes) when the scan gave one, and `folder`?, `accounts`? |
+| `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, lostAt?}` |
+| `project-cloned` | `id`, `host`, `cwd` |
+| `clone-progress` | `id`, `text` |
 | `terminal-error` | `id`, `code`, `message`, `stream` |
 
 `terminal-status` is sent on every `sessions-subscribe`, and then on every
@@ -949,14 +1073,16 @@ resume from here.
 **Find last conversations** fills every card from this Mac's transcripts
 (`GET /api/ui/agents/conversations`) and, in the apps, each online remote host's
 ([Conversations](remote-hosts.md#conversations)). It reads only the files written in the last
-7 days:
+7 days (restart recovery looks back further: [Restart recovery](#restart-recovery)):
 
-- Claude: `~/.claude*/projects/*/<session>.jsonl`;
-- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`;
+- Claude: `~/.claude*/projects/*/<session>.jsonl`, and the `projects` folder of
+  each Claude [account](accounts.md)'s config folder. A shadow's `projects` is a
+  link to its shared tree's, so a transcript counts once, under the first home
+  that has it (`~/.claude` first);
+- Codex: `~/.codex*/sessions/**/rollout-*.jsonl`, and each Codex account's
+  `sessions`. Homes that share one sessions folder count it once, under the
+  first home;
 - Cursor: `~/.cursor/chats/*/<chat>/store.db`.
-
-Homes that share one transcripts folder (a shadow and its account's tree) count
-each transcript once, under the first home.
 
 An agent's conversation is the newest transcript whose first agent name is its own
 and whose folder, when the transcript records one, is in the agent's project. The
@@ -966,13 +1092,56 @@ the Hivemind worker <name>, reserved for one task"), join's answer
 (`{"name":"<name>","describe":…}`, the first answer of a new agent, whose prompt
 names no one), or whoami's or wait's (`"you":{"name":"<name>"…}`). A name merely
 mentioned, `resume=Atlas` in a message about these docs, names no one. A later
-name is one the agent talked about. The card also takes the command of the
-conversation's home, `claude2` for `~/.claude2` or `codex-tw` for `~/.codex-tw`,
-because only that home can continue it. When a Codex or Claude
-[account](accounts.md#resuming-a-conversation) keeps that home, the card runs
-`codex` or `claude` itself under that account instead, so the account's variables
-and command apply. Nothing else of a transcript is read or returned, but the
-file's size ([Conversation size](#conversation-size)).
+name is one the agent talked about. Nothing else of a transcript is read or
+returned, but the file's size ([Conversation size](#conversation-size)).
+
+Each conversation also says the folder it was found in (`~/.claude2`) and the
+accounts whose config folder holds it, and its card follows it
+([Resuming a conversation](accounts.md#resuming-a-conversation)):
+
+- **Host.** The card's **Host** becomes the host whose transcripts hold it
+  (This Mac or a [remote host](remote-hosts.md#conversations)), whatever the
+  sheet's Host says. The sheet's Host is for new launches and for employees
+  whose host is not known; a card with no conversation found keeps the host it
+  last ran on, else the one a restart took its session on
+  ([Restart recovery](#restart-recovery)). Where an employee last ran is kept
+  on its card whatever launched it: every employee Hivemind.app sees running
+  in its own session leaves its host there, a launch from the sheet or a
+  template leaves its host and account, and a new employee's launch is kept
+  under its session's name (this browser's `hivemind-launch-sessions`, for a
+  week at most) until the employee that joined from it reports it.
+  A card's known host stays while the hosts are read (it waits: "Reading the
+  hosts…"), and when that host is no longer configured the card says so and
+  only Human picks another; it never falls back to This Mac by itself.
+- **Account.** When an account's folder holds it, the card's **Account** pins
+  that account (of several, the one it last ran under) and its Software is the
+  driver's own command (`claude`, `codex`), which reaches that folder through
+  the account, so the account's variables and [command](accounts.md#command)
+  apply. In no account's folder, the card takes the command named after
+  the home instead, `claude2` for `~/.claude2` or `codex2` for `~/.codex2`,
+  because only that home can continue it. Either way the command is on the
+  card itself, so changing the sheet's Software later never sends the
+  conversation to another CLI.
+- **Checks.** A card whose Host or Account cannot reach its conversation says
+  so under the card and blocks the launch: "This conversation is on Build Mac:
+  pick that Host, or clear Conversation to start a new one.", "This
+  conversation is in `~/.claude-personal`, which Work does not use: pick
+  Personal, …", and on Auto when only some accounts hold it, "pick the account
+  that holds it (Personal) instead of Auto." The card also keeps the CLI the
+  conversation belongs to ("This is a Claude conversation: set this card's
+  Software to claude, …") and each holder's config folder when it was found:
+  an account whose folder changed since no longer holds it ("Find last
+  conversations again"), checked again when Launch resolves the account. While
+  the account catalog cannot be read, a conversation whose account matters is
+  not launched. A conversation typed by hand, or found by an older Hivemind that
+  did not say where it was, is not checked.
+- **Running.** A card's employee runs when the broker lists a live session
+  recorded for it (its project and name), or recorded for no agent and reported
+  by it: that session is reused and keeps its host and account. A session
+  recorded for another employee is never this one's, whatever it reported.
+
+A fixed agent's **Resume** (its panel) starts from an empty card, but still on
+the host it last ran on.
 
 ## Conversation size
 
@@ -1054,9 +1223,9 @@ a new conversation for an agent by itself.
 
 `GET /api/ui/agents/conversations` and `hivemind conversations` return the same
 `size` with each conversation; the Launch sheet does not use it, nor `homes`.
-`hivemind conversations` reads `{"agents": [{id, name, worktree}], "homes"?:
-[{driver, path}]}` on stdin: up to 32 homes, each `claude` or `codex` and a path
-an account may have.
+`hivemind conversations` reads `{"agents": [{id, name, worktree}], "accounts"?:
+[{id, driver, homePath, shadowPath}], "since"?: ms, "homes"?: [{driver, path}]}`
+on stdin: up to 32 homes, each `claude` or `codex` and a path an account may have.
 
 Tests: `src/server/cli-conversations.test.ts` (the size, the names a
 transcript gives, around the real launch prompt and join answer, and account
@@ -1066,4 +1235,3 @@ lookup, with a fake bundled `node`), `RemoteHostAccountsTests` (a host's),
 `web/agent-conversation.unit.test.ts` (which session is the agent's) and
 `web/agent-panel.unit.test.tsx` (the panel, each change of session, an offline
 host and a broker that lists nothing).
-

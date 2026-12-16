@@ -30,6 +30,18 @@ test("parses every terminal event the app sends", () => {
       errors: [{ session: "hm-acme-bea", code: "no-such-session", message: "hm-acme-bea is not running" }] },
     { type: "terminal-killed", id: null, sessions: [], errors: [] },
     { type: "terminal-error", id: "a", code: "no-such-session", message: "gone", stream: null },
+    // A folder missing on a host carries what a clone would take (docs/remote-hosts.md#launch).
+    { type: "terminal-launched", id: "r2", names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "missing",
+      clone: { host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", bytes: 4096 } }] },
+    { type: "terminal-launched", id: "r3", names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "missing",
+      clone: { host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", bytes: null } }] },
+    { type: "project-cloned", id: "c1", host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme" },
+    { type: "clone-progress", id: "c1", text: "Receiving objects:  45% (556/1234)" },
+    // The sessions a restart took (docs/terminal-broker.md#restart-recovery).
+    { type: "recovery", id: "r", items: [{ name: "hm-acme-atlas", project: "acme", agent: "Atlas", createdAt: 1, lostAt: 2,
+      host: "20000000-0000-4000-8000-000000000001", account: "acc-1", driver: "claude" },
+      { name: "hm-acme-new-1", project: "acme", agent: null, createdAt: 1 }] },
+    { type: "recovery", id: null, items: [] },
   ];
   for (const event of events) assert.deepEqual(parseTerminalEvent(event), event);
   // A field the page does not know (the removed iOS app's platform) is dropped.
@@ -63,6 +75,20 @@ test("drops malformed or unknown terminal events", () => {
     { type: "terminal-killed", id: null, sessions: [], errors: [{ session: "hm-acme-atlas", code: 1, message: "m" }] },
     { type: "terminal-killed", id: null, session: "hm-acme-atlas", sessions: ["hm-acme-atlas"], errors: [] },
     { type: "terminal-error", id: null, code: 1, message: "m", stream: null },
+    { type: "terminal-launched", id: null, names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "m",
+      clone: { host: "Build Mac", cwd: "/Users/me/acme", bytes: 1 } }] },
+    { type: "terminal-launched", id: null, names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "m",
+      clone: { host: "20000000-0000-4000-8000-000000000001", cwd: "acme", bytes: 1 } }] },
+    { type: "terminal-launched", id: null, names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "m",
+      clone: { host: "20000000-0000-4000-8000-000000000001", cwd: "/acme", bytes: -1 } }] },
+    { type: "project-cloned", id: "c1", host: "Build Mac", cwd: "/Users/me/acme" },
+    { type: "clone-progress", id: null, text: "x" },
+    { type: "clone-progress", id: "c1", text: 1 },
+    { type: "recovery", id: null, items: "x" },
+    { type: "recovery", id: null, items: [{ name: "acme", project: "acme", agent: null, createdAt: 1 }] },
+    { type: "recovery", id: null, items: [{ name: "hm-acme-atlas", project: "acme", agent: null, createdAt: "1" }] },
+    { type: "recovery", id: null, items: [{ name: "hm-acme-atlas", project: "acme", agent: null, createdAt: 1, host: "Build Mac" }] },
+    { type: "recovery", id: null, items: [{ name: "hm-acme-atlas", project: "acme", agent: null, createdAt: 1, driver: "cursor" }] },
   ];
   for (const event of bad) assert.equal(parseTerminalEvent(event), null, JSON.stringify(event));
 });

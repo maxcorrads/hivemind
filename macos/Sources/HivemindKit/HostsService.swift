@@ -328,6 +328,15 @@ extension HostsService: BrokerRemoteHosts {
     hosts.first { $0.id == id }.map { deps.transport.terminalSpec($0, command: command) }
   }
 
+  public func stream(onHost id: String, script: String, stdin: Data, timeout: TimeInterval,
+                     line: @escaping @MainActor (String) -> Void) async -> SSHResult {
+    guard let host = hosts.first(where: { $0.id == id }) else {
+      return SSHResult(status: SSHResult.launchFailed, stderr: "This host is not configured")
+    }
+    return await deps.runner.stream(deps.transport.commandSpec(host, command: RemoteRuntime.remote(script)), stdin: stdin,
+                                    timeout: timeout, line: line)
+  }
+
   public func run(onHost id: String, script: String, input: LaunchSpec, timeout: TimeInterval) async -> SSHResult {
     guard let host = hosts.first(where: { $0.id == id }) else {
       return SSHResult(status: SSHResult.launchFailed, stderr: "This host is not configured")

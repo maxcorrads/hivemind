@@ -323,10 +323,12 @@ sheet gives way to the sessions as before. A pin to an account that has been rem
 driver has no account left: the server is asked about every pin, and the Account select still shows it, as "Removed
 account", until it is set back to Auto.
 
-**The catalog first.** The Launch sheet reads the catalog when it opens. Until it has it, a launch of exactly `codex` or
-`claude` waits, with "Loading the accounts…": the sheet could not honour a pin or run an account's command. When the
-catalog cannot load, the sheet says why ("Cannot load the accounts (…): a launch of codex or claude waits for them.")
-with **Retry**, and those launches stay disabled. Software that takes no account launches meanwhile.
+**The catalog first.** The Launch sheet reads the catalog when it opens, for its Account selects and its preview. Until
+it has it, a launch of exactly `codex` or `claude` still honours its pin and its account's command: the server resolves
+every launch's account (each pin, and the driver's policy), and each new session's command is built again under the
+account the server answered. When the catalog cannot load, the sheet says why ("Cannot load the accounts (…): each launch
+of codex or claude takes the account the server picks.") with **Retry**. A Resume card whose conversation's account
+matters waits for the catalog ([Resuming a conversation](#resuming-a-conversation)).
 
 **Policies.** Without a pin, the driver's policy chooses among its accounts that are not used up, in Human's order:
 
@@ -356,32 +358,14 @@ counts as no snapshot.
 that session started with. In the Launch sheet, **Resume same employees** gives an account only to employees whose
 session is not running. A card can choose its own **Software**, so one launch can run both drivers: the sheet then
 shows one select per driver, "Account (Codex)" and "Account (Claude)", resolves each once and gives each new session
-its own driver's account. A card can also choose its own **Account** for its driver; "same as above" follows the
-sheet's select. The sheet asks the server once per driver and pick. While one is running, the sheet says "This session
-keeps the account it started with. Terminate it and launch again to switch." The broker does the same for a reused
-session: it checks no account and writes nothing ([Launch environment](terminal-broker.md#launch-environment)).
-A running employee's launch carries no account, so its command is Software's own, never an account's
-[command](#command): if that session ends before the launch reaches the app, the new session runs as it would without
-accounts, and never runs an account's wrapper without the account's variables and checks.
-
-### Resuming a conversation
-
-**Find last conversations** ([Resuming conversations](terminal-broker.md#resuming-conversations)) finds each employee's
-last conversation in a CLI home, `~/.<name>`, and the name is the command that reaches it: `claude-work` for
-`~/.claude-work`. When an account keeps that home, the card resumes it under the account instead:
-
-- The card's Software becomes the driver itself, `claude` or `codex` (in the panel that resumes one agent, the Software
-  field), and its **Account** the account. The account's variables and its [command](#command) then apply, so a
-  conversation in `~/.claude-work` of an account whose command is `/opt/work` runs `/opt/work --resume <id>`.
-- An account keeps a home when it is its folder (`homePath`, or `shadowPath`) or, for a shadow, its shared tree: the
-  default `~/.codex` or `~/.claude` when `homePath` is empty. Only paths written from `~/` are compared, as the scan
-  names homes that way, here and on a remote host.
-- When several accounts keep it (a home and its shadows), the card's pick or the sheet's stays if it is one of them, and
-  so does Auto when every account of the driver keeps it. Otherwise the card takes the first of them and the sheet says
-  so: "Bea's conversation (~/.claude) continues only under Default or Personal: the card uses Default."
-- When the driver has accounts but none keeps the home, an alias stays the card's Software, without an account, with
-  its hint; for the driver's own home the sheet says "Bea's conversation is in ~/.claude, which no Claude account
-  keeps: pick an account that logs in there."
+its own driver's account. Each Resume card also has its own **Account**: **Same as above** (the sheet's select for its
+driver) or one account, a pin for that employee alone; the sheet resolves each driver and pin once. While one is running,
+the sheet says "This session keeps the account it started with. Terminate it and launch again to switch." The broker does
+the same for a reused session: it checks no account and writes nothing
+([Launch environment](terminal-broker.md#launch-environment)). A running employee's launch carries no account, so its
+command is Software's own, never an account's [command](#command): if that session ends before the launch reaches the
+app, the new session runs as it would without accounts, and never runs an account's wrapper without the account's
+variables and checks.
 
 **A browser.** Only the apps launch, so only they pick an account: in a plain browser the Launch sheet says that
 launching needs the macOS app. An agent you start by hand in your own terminal runs with whatever login that terminal has.
@@ -406,6 +390,56 @@ the policy's pick. The Account select shows it next to the label, "Work (claude-
 | Catalog not loaded | The Launch sheet waits for it, or says why it cannot load, with **Retry** | Not applicable: the server reads its own catalog |
 | Conflict | Launch is disabled and the conflict shows, as in [Variables](#variables) | Stays queued with the conflict message |
 | No accounts | Launches as before | Launches as before |
+
+## Resuming a conversation
+
+A CLI continues a conversation only from the config folder that holds its transcript: Claude's `CLAUDE_CONFIG_DIR`,
+Codex's `CODEX_HOME`. Under an account whose folder does not hold it, `claude --resume <id>` exits with "No conversation
+found". So a resumed conversation brings its account.
+
+**Find last conversations** ([Resuming conversations](terminal-broker.md#resuming-conversations)) is given the catalog's
+accounts, as stored: the server's scan on this Mac, and the broker's on each [remote host](remote-hosts.md#conversations)
+(`conversations.find` with `accounts`), where `~/` expands with that host's home. Besides the `~/.claude*` and `~/.codex*`
+homes it scans each account's config folder (its shadow path, else its home path, else `~/.claude` or `~/.codex`), and
+each conversation says:
+
+- `folder`: the CLI home it was found in, as `~/…`;
+- `accounts`: the ids of the accounts of its driver whose transcripts folder (`projects` for Claude, `sessions` for Codex,
+  links followed) holds it. A shadow's transcripts are its shared tree's, so a conversation in a shared tree is in every
+  account on it.
+
+**The card follows it.** The Resume card pins the first of those accounts (the one the employee last ran under when that
+is one of them, else the card's own pin when it is), and its Software becomes the driver's own command, so the launch
+sets that account's folder. The pin is the card's alone and is remembered with it, and so is the account each launch
+from Hivemind.app started under (a launch from the sheet, a template, or restart recovery; not a pin, only the
+preference among the accounts that hold a conversation). The account's variables and its [command](#command) then
+apply: a conversation in the folder of an account whose command is `/opt/work` runs `/opt/work --resume <id>`, and in the
+panel that resumes one agent the Software field itself takes the driver. With none of those accounts the card launches the home's own
+command (`claude2` for `~/.claude2`), which takes no account, as before. Either way the card keeps that command and the
+CLI the conversation belongs to: changing the sheet's Software later never sends it to another CLI ("This is a Claude
+conversation: set this card's Software to claude, or clear Conversation to start a new one."). The card also keeps each
+holder's config folder as it was when the conversation was found.
+
+**A pick that cannot reach it.** Human can still change the card's Account (or Host). When the chosen account's folder
+does not hold the conversation, the card shows why under it and Launch is disabled until it is fixed:
+
+| Card | Message |
+| --- | --- |
+| An account that does not hold it | This conversation is in `~/.claude-personal`, which Work does not use: pick Personal, or clear Conversation to start a new one. |
+| Auto, while only some accounts hold it | This conversation is in `~/.claude-personal`: pick the account that holds it (Personal) instead of Auto. |
+| No account of its driver holds it (none does any more, or the last one was removed) | This conversation is in `~/.claude`, which no Claude account uses: add an account for that folder, or clear Conversation to start a new one. |
+| The holder's config folder changed since it was found | The config folder of Personal changed since this conversation was found in `~/.claude-personal`: Find last conversations again, or clear Conversation to start a new one. |
+| The catalog cannot be read | Cannot read the accounts (…), so the account that reaches this conversation cannot be checked. |
+
+Auto is fine when every account of the driver holds it (they share one tree). An explicit pin, the card's or the
+sheet's, is always resolved, even while the catalog cannot be read or after the last account of its driver was removed:
+a removed one is refused ("That account was removed; pick another.") rather than skipped, and the card's Account still
+offers **Same as above** to clear it. While the catalog is not read, every launch's account is resolved by the server.
+When Launch resolves the account it is checked again against the conversation, so an account whose folder changed after
+the card was checked is refused too. A conversation typed by hand, or found by an older Hivemind that did not name its
+accounts, is not checked. [Restart recovery](terminal-broker.md#restart-recovery) resumes the same way: the account the
+session started under stays pinned unless the conversation lives in another account's folder, and an employee whose
+account cannot be checked is not started.
 
 ## Codex shadow
 

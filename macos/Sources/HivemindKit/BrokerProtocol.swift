@@ -37,6 +37,10 @@ public enum BrokerLimits {
   /// The most account homes one conversations.find may name: two paths for each of a driver's eight accounts
   /// (src/shared/cli-conversations.ts, CONVERSATION_HOMES_MAX).
   public static let maxConversationHomes = 32
+  /// The most sessions one recovery.dismiss may name (restart recovery; SessionRecord.maxRecoverable).
+  public static let maxRecoverySessions = 64
+  /// Characters of one line of a clone's progress (`clone.progress`).
+  public static let maxCloneProgressCharacters = 300
   /// Launches in one `launch` (the Launch agent sheet's own cap).
   public static let maxLaunches = 24
   public static let maxCommandBytes = 8 * 1024
@@ -89,6 +93,9 @@ public enum BrokerErrorCode: String, Codable, Sendable, CaseIterable {
   case cwdMissing = "cwd-missing"
   /// tmux ran and failed; the message carries its first stderr line.
   case tmuxFailed = "tmux-failed"
+  /// A launch on a remote host whose project folder is missing there while this Mac's copy has an origin: the client
+  /// asks Human, then sends `clone` (docs/remote-hosts.md#launch). The failure carries the offer.
+  case cloneRequired = "clone-required"
   case `internal`
 }
 
@@ -223,10 +230,12 @@ public struct BrokerLaunch: Equatable, Sendable {
   /// project and for this agent or a new one (`reusable(_:)`). Otherwise a
   /// named agent always gets hm-<project>-<agent> (reused when it is
   /// running), and a new agent the first hm-<project>-new-<n> that is neither
-  /// running nor given to an earlier launch of the same batch.
-  public static func sessionNames(for launches: [BrokerLaunch], existing: some Sequence<BrokerSession>) -> [SessionName] {
+  /// running nor given to an earlier launch of the same batch. `reserved` names (SessionRecord.reservedNames) are never
+  /// given to a new agent, and never reused.
+  public static func sessionNames(for launches: [BrokerLaunch], existing: some Sequence<BrokerSession>,
+                                  reserved: Set<SessionName> = []) -> [SessionName] {
     let running = Dictionary(existing.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
-    var taken = Set(running.keys)
+    var taken = Set(running.keys).union(reserved)
     return launches.map { launch in
       if let session = launch.session, let owner = running[session], launch.reusable(owner) { return session }
       let name = launch.agent.map { SessionName(project: launch.project, agent: $0) }
@@ -284,11 +293,30 @@ public struct BrokerLaunchFailure: Equatable, Sendable, Codable {
   public let index: Int
   public let code: BrokerErrorCode
   public let message: String
+  /// With `clone-required`: what a clone would take, for Human to confirm.
+  public let clone: BrokerCloneOffer?
 
-  public init(index: Int, code: BrokerErrorCode, message: String) {
+  public init(index: Int, code: BrokerErrorCode, message: String, clone: BrokerCloneOffer? = nil) {
     self.index = index
     self.code = code
     self.message = message
+    self.clone = clone
+  }
+}
+
+/// A project folder missing on a remote host, which `clone` can fill from this Mac's origin (docs/remote-hosts.md#launch).
+public struct BrokerCloneOffer: Equatable, Sendable, Codable {
+  public let host: String
+  /// The folder the clone would create there: the launch's own, the same path as here.
+  public let cwd: String
+  /// An estimate of what the clone downloads: this Mac's checkout's packed objects (`git count-objects -v`); nil when
+  /// git could not tell.
+  public let bytes: Int64?
+
+  public init(host: String, cwd: String, bytes: Int64?) {
+    self.host = host
+    self.cwd = cwd
+    self.bytes = bytes
   }
 }
 
@@ -330,8 +358,20 @@ public enum BrokerRequest: Equatable, Sendable {
   case accountPrepare(account: LaunchAccount, host: String? = nil)
   /// Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no host on this Mac
   /// (docs/terminal-broker.md#conversation-size); answered with `conversations`. `homes`: account homes the scan reads
-  /// besides `~/.claude*` and `~/.codex*`.
-  case conversationsFind(host: String? = nil, agents: [ConversationAgent], homes: [ConversationHome] = [])
+  /// besides `~/.claude*` and `~/.codex*`. `accounts`: the catalog's, so each conversation names the ones whose folder
+  /// holds it. `since` (Unix ms): how far back to look instead of the scan's default week.
+  case conversationsFind(host: String? = nil, agents: [ConversationAgent], homes: [ConversationHome] = [],
+    accounts: [ConversationAccount] = [], since: Int64? = nil)
+  /// The sessions lost to a restart (docs/terminal-broker.md#restart-recovery); answered with `recovery`.
+  case recoveryList
+  /// Human resumed or dismissed these lost sessions; answered with `recovery`, what is left.
+  case recoveryDismiss(sessions: [SessionName])
+  /// Clone the project folder `cwd` on host `host` from this Mac's origin, after Human confirmed it
+  /// (docs/remote-hosts.md#launch); answered with `cloned`. Its progress is pushed as `clone.progress` with `tag`.
+  case clone(host: String, cwd: String, tag: String)
+  /// Stop the clone of this connection with `tag`: the host stops it and removes what it cloned. No answer; the
+  /// clone's own answers its error.
+  case cloneCancel(tag: String)
 
   public var type: String {
     switch self {
@@ -351,6 +391,10 @@ public enum BrokerRequest: Equatable, Sendable {
     case .secretsDelete: "secrets.delete"
     case .accountPrepare: "account.prepare"
     case .conversationsFind: "conversations.find"
+    case .recoveryList: "recovery.list"
+    case .recoveryDismiss: "recovery.dismiss"
+    case .clone: "clone"
+    case .cloneCancel: "clone.cancel"
     }
   }
 }
@@ -385,7 +429,7 @@ extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
     case project, agent, title, cwd, command, environment
-    case template, account, name, value, host, agents, homes
+    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since
   }
 
   public init(from decoder: any Decoder) throws {
@@ -490,7 +534,37 @@ extension BrokerRequestFrame: Codable {
         }
         homes = decoded
       }
-      request = .conversationsFind(host: host, agents: agents, homes: homes)
+      guard let accounts = try? c.decodeIfPresent([ConversationAccount].self, forKey: .accounts) ?? [],
+            accounts.count <= ConversationAccount.maxCount, accounts.allSatisfy(\.isValid) else {
+        throw BrokerProtocolError.invalid("accounts", "must be up to \(ConversationAccount.maxCount) accounts of id, driver, homePath and shadowPath")
+      }
+      let since = try? c.decodeIfPresent(Int64.self, forKey: .since)
+      guard (since ?? 0) >= 0, since != nil || !c.contains(.since) || (try? c.decodeNil(forKey: .since)) == true else {
+        throw BrokerProtocolError.invalid("since", "must be a Unix time in milliseconds")
+      }
+      request = .conversationsFind(host: host, agents: agents, homes: homes, accounts: accounts, since: since)
+    case "recovery.list":
+      request = .recoveryList
+    case "recovery.dismiss":
+      guard let names = try? c.decode([String].self, forKey: .sessions), (1...BrokerLimits.maxRecoverySessions).contains(names.count) else {
+        throw BrokerProtocolError.invalid("sessions", "must be 1–\(BrokerLimits.maxRecoverySessions) session names")
+      }
+      var sessions: [SessionName] = []
+      for name in names {
+        guard let session = SessionName(name) else { throw BrokerProtocolError.invalid("sessions", "must match \(SessionName.pattern)") }
+        sessions.append(session)
+      }
+      request = .recoveryDismiss(sessions: sessions)
+    case "clone":
+      let host = try BrokerCoding.string(c, .host)
+      guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      let cwd = try BrokerCoding.string(c, .cwd)
+      guard cwd.hasPrefix("/"), cwd.count > 1, cwd.utf8.count <= BrokerLimits.maxCwdBytes, !BrokerText.hasControlCharacters(cwd) else {
+        throw BrokerProtocolError.invalid("cwd", "must be an absolute folder of at most \(BrokerLimits.maxCwdBytes) bytes")
+      }
+      request = .clone(host: host, cwd: cwd, tag: try BrokerCoding.tag(c, .tag))
+    case "clone.cancel":
+      request = .cloneCancel(tag: try BrokerCoding.tag(c, .tag))
     default:
       throw BrokerProtocolError(.unknownType, "unknown message type \(BrokerText.quoted(type))")
     }
@@ -550,10 +624,22 @@ extension BrokerRequestFrame: Codable {
     case .accountPrepare(let account, let host):
       try c.encode(account, forKey: .account)
       try c.encodeIfPresent(host, forKey: .host)
-    case .conversationsFind(let host, let agents, let homes):
+    case .conversationsFind(let host, let agents, let homes, let accounts, let since):
       try c.encodeIfPresent(host, forKey: .host)
       try c.encode(agents, forKey: .agents)
       if !homes.isEmpty { try c.encode(homes, forKey: .homes) }
+      if !accounts.isEmpty { try c.encode(accounts, forKey: .accounts) }
+      try c.encodeIfPresent(since, forKey: .since)
+    case .recoveryList:
+      break
+    case .recoveryDismiss(let sessions):
+      try c.encode(sessions.map(\.rawValue), forKey: .sessions)
+    case .clone(let host, let cwd, let tag):
+      try c.encode(host, forKey: .host)
+      try c.encode(cwd, forKey: .cwd)
+      try c.encode(tag, forKey: .tag)
+    case .cloneCancel(let tag):
+      try c.encode(tag, forKey: .tag)
     }
   }
 }
@@ -588,6 +674,13 @@ public enum BrokerEvent: Equatable, Sendable {
   case accountPrepared(AccountPreparation)
   /// The answer to `conversations.find`: each agent's last conversation on the host or on this Mac, by agent id.
   case conversations([String: BrokerConversation])
+  /// The sessions lost to a restart, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed to
+  /// subscribers whenever it changes (docs/terminal-broker.md#restart-recovery).
+  case recovery([RecordedSession])
+  /// The answer to `clone`: the folder is there now.
+  case cloned(host: String, cwd: String)
+  /// A line of a clone's progress (git's own, one update at a time), pushed with the `tag` of its `clone`.
+  case cloneProgress(tag: String, text: String)
   /// `stream` is set when the error is about one stream.
   case error(code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
@@ -604,6 +697,9 @@ public enum BrokerEvent: Equatable, Sendable {
     case .secrets: "secrets"
     case .accountPrepared: "account.prepared"
     case .conversations: "conversations"
+    case .recovery: "recovery"
+    case .cloned: "cloned"
+    case .cloneProgress: "clone.progress"
     case .error: "error"
     }
   }
@@ -639,7 +735,7 @@ public struct BrokerEventFrame: Equatable, Sendable {
 extension BrokerEventFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, tmuxPath, items, names, created, errors, stream, session, data, status, code, message
-    case template, ok, loggedIn, error, command, conversations
+    case template, ok, loggedIn, error, command, conversations, host, cwd, tag, text
   }
 
   public init(from decoder: any Decoder) throws {
@@ -706,6 +802,16 @@ extension BrokerEventFrame: Codable {
         throw BrokerProtocolError.invalid("conversations", "must map agent ids to conversations")
       }
       event = .conversations(found)
+    case "recovery":
+      guard let items = try? c.decode([RecordedSession].self, forKey: .items), items.count <= SessionRecord.maxRecoverable else {
+        throw BrokerProtocolError.invalid("items", "must be a list of recorded sessions")
+      }
+      event = .recovery(items)
+    case "cloned":
+      event = .cloned(host: try BrokerCoding.string(c, .host), cwd: try BrokerCoding.string(c, .cwd))
+    case "clone.progress":
+      let text = try BrokerCoding.string(c, .text)
+      event = .cloneProgress(tag: try BrokerCoding.tag(c, .tag), text: String(text.prefix(BrokerLimits.maxCloneProgressCharacters)))
     case "error":
       let code: BrokerErrorCode
       do { code = try c.decode(BrokerErrorCode.self, forKey: .code) } catch {
@@ -758,6 +864,14 @@ extension BrokerEventFrame: Codable {
       try c.encodeIfPresent(preparation.error, forKey: .error)
     case .conversations(let found):
       try c.encode(found, forKey: .conversations)
+    case .recovery(let items):
+      try c.encode(items, forKey: .items)
+    case .cloned(let host, let cwd):
+      try c.encode(host, forKey: .host)
+      try c.encode(cwd, forKey: .cwd)
+    case .cloneProgress(let tag, let text):
+      try c.encode(tag, forKey: .tag)
+      try c.encode(text, forKey: .text)
     case .error(let code, let message, let stream):
       try c.encode(code, forKey: .code)
       try c.encode(message, forKey: .message)
@@ -869,6 +983,15 @@ enum BrokerCoding {
     if (try? c.decode(Bool.self, forKey: key)) != nil { throw .invalid(key.stringValue, "must be an integer") }
     guard let value = try? c.decode(Int.self, forKey: key) else { throw .invalid(key.stringValue, "must be an integer") }
     return value
+  }
+
+  /// A clone's tag: what a request id may be, and required.
+  static func tag<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) throws(BrokerProtocolError) -> String {
+    let tag = try string(c, key)
+    guard (1...BrokerLimits.maxRequestIDCharacters).contains(tag.count), !BrokerText.hasControlCharacters(tag) else {
+      throw .invalid(key.stringValue, "must be 1–\(BrokerLimits.maxRequestIDCharacters) characters, no control characters")
+    }
+    return tag
   }
 
   static func requestID<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K) throws(BrokerProtocolError) -> String? {

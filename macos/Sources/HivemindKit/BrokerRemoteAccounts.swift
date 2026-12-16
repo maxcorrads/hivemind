@@ -94,11 +94,11 @@ extension TerminalBroker {
   private func hostFacts(_ host: BrokerRemoteHost, request: RemoteFactsRequest) async -> Result<RemoteFacts, BrokerFiles.Failure> {
     guard let remoteHosts = deps.remoteHosts else { return .failure(.init("no hosts")) }
     let ran = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.prepare(cwd: request.cwd),
-                                    stdin: RemoteHostScripts.prepareInput(origin: nil, request: request), timeout: RemoteHostScripts.stepTimeout)
+                                    stdin: RemoteHostScripts.prepareInput(request: request), timeout: RemoteHostScripts.stepTimeout)
     guard ran.succeeded else { return .failure(.init("\(host.label): \(ran.reason ?? "ssh exited with status \(ran.status)")")) }
     switch RemoteHostScripts.parsePrepare(ran.stdout) {
-    case .facts(let facts, _): return .success(facts)
-    case .cloneFailed(let reason), .failed(let reason): return .failure(.init("\(host.label): \(reason)"))
+    case .facts(let facts): return .success(facts)
+    case .failed(let reason): return .failure(.init("\(host.label): \(reason)"))
     }
   }
 
@@ -158,14 +158,17 @@ extension TerminalBroker {
 
   /// Find last conversations on host `id` (docs/remote-hosts.md#conversations): the server's own scan, run there with
   /// the host's runtime, each conversation carrying the host.
-  func conversationsOnHost(_ id: String, agents: [ConversationAgent], homes: [ConversationHome] = []) async
-    -> Result<[String: BrokerConversation], BrokerProtocolError> {
+  func conversationsOnHost(_ id: String, agents: [ConversationAgent], homes: [ConversationHome] = [],
+                           accounts: [ConversationAccount] = [], since: Int64? = nil)
+    async -> Result<[String: BrokerConversation], BrokerProtocolError> {
     guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else {
       return .failure(BrokerProtocolError(.internal, "That host is not configured in Hivemind Server"))
     }
     guard host.ready, let folder = host.runtimeFolder else { return .failure(BrokerProtocolError(.internal, "\(host.label) is offline")) }
+    // The catalog's accounts, so each conversation names the ones whose folder holds it on the host.
     let ran = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.conversations(runtimeFolder: folder),
-                                    stdin: ConversationScan.input(agents, homes: homes), timeout: RemoteAccountScripts.identityTimeout)
+                                    stdin: ConversationScan.input(agents, homes: homes, accounts: accounts, since: since),
+                                    timeout: RemoteAccountScripts.identityTimeout)
     guard ran.succeeded else { return .failure(BrokerProtocolError(.internal, "\(host.label): \(ran.reason ?? "ssh failed")")) }
     switch RemoteAccountScripts.parseConversations(ran.stdout, host: host.id) {
     case .failure(let error):

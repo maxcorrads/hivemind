@@ -239,8 +239,33 @@ public struct ConversationHome: Codable, Equatable, Sendable {
   public var isValid: Bool { !path.isEmpty && LaunchAccount.pathProblem(path) == nil }
 }
 
+/// An account Find last conversations names when its config folder holds a conversation (docs/accounts.md#resuming-a-conversation):
+/// paths as the catalog stores them, expanded with the home of the Mac the scan runs on (src/shared/cli-conversations.ts).
+public struct ConversationAccount: Codable, Equatable, Sendable {
+  public let id: String
+  public let driver: LaunchAccount.Driver
+  public let homePath: String
+  public let shadowPath: String
+
+  /// The catalog's 8 per driver.
+  public static let maxCount = 16
+
+  public init(id: String, driver: LaunchAccount.Driver, homePath: String, shadowPath: String) {
+    self.id = id
+    self.driver = driver
+    self.homePath = homePath
+    self.shadowPath = shadowPath
+  }
+
+  public var isValid: Bool {
+    (1...LaunchAccount.maxIDBytes).contains(id.utf8.count) && !BrokerText.hasControlCharacters(id)
+      && LaunchAccount.pathProblem(homePath) == nil && LaunchAccount.pathProblem(shadowPath) == nil
+  }
+}
+
 /// An agent's last conversation (src/shared/cli-conversations.ts, CliConversation): on a host with its host, on this
-/// Mac with none (docs/terminal-broker.md#conversation-size).
+/// Mac with none (docs/terminal-broker.md#conversation-size); with the CLI home it was found in and the accounts whose
+/// config folder holds it.
 public struct BrokerConversation: Codable, Equatable, Sendable {
   public let cli: String
   public let software: String
@@ -250,8 +275,13 @@ public struct BrokerConversation: Codable, Equatable, Sendable {
   public let host: String?
   /// The transcript file's size in bytes; nil when the scan gives none (a Cursor chat, or an older runtime's answer).
   public let size: Int64?
+  /// `~/…` on the Mac or host it is on; nil from an older scan.
+  public let folder: String?
+  /// Account ids; nil from an older scan.
+  public let accounts: [String]?
 
-  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?, size: Int64? = nil) {
+  public init(cli: String, software: String, id: String, cwd: String?, at: Int64, host: String?, size: Int64? = nil,
+              folder: String? = nil, accounts: [String]? = nil) {
     self.cli = cli
     self.software = software
     self.id = id
@@ -259,18 +289,24 @@ public struct BrokerConversation: Codable, Equatable, Sendable {
     self.at = at
     self.host = host
     self.size = size
+    self.folder = folder
+    self.accounts = accounts
   }
 
   /// As the page takes it: a CLI it knows and short plain fields.
   public var isValid: Bool {
     ["claude", "codex", "cursor"].contains(cli) && (1...64).contains(software.utf8.count) && (1...128).contains(id.utf8.count)
       && (cwd?.utf8.count ?? 0) <= 4096 && at >= 0 && (size ?? 0) >= 0 && host.map(RemoteHost.isID) != false
-      && ![software, id, cwd ?? ""].contains(where: BrokerText.hasControlCharacters)
+      && (folder?.utf8.count ?? 0) <= 4096 && (accounts?.count ?? 0) <= ConversationAccount.maxCount
+      && (accounts ?? []).allSatisfy { (1...LaunchAccount.maxIDBytes).contains($0.utf8.count) }
+      && ![software, id, cwd ?? "", folder ?? ""].contains(where: BrokerText.hasControlCharacters)
+      && !(accounts ?? []).contains(where: BrokerText.hasControlCharacters)
   }
 
   /// The same conversation on host `id`, or on this Mac with nil.
   func on(host id: String?) -> BrokerConversation {
-    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id, size: size)
+    BrokerConversation(cli: cli, software: software, id: self.id, cwd: cwd, at: at, host: id, size: size, folder: folder,
+                       accounts: accounts)
   }
 }
 

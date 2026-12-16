@@ -33,10 +33,12 @@ type Options = {
   saved?: Record<string, unknown>;
   /** Employees beyond the project's own, built from Human's record. */
   extraAgents?: (human: Agent) => Agent[];
-  /** What the conversations endpoint answers, instead of reading this machine's transcripts. */
-  conversations?: Record<string, unknown>;
+  /** What the conversations endpoint answers, instead of reading this machine's transcripts; given the created accounts. */
+  conversations?: Record<string, unknown> | ((accounts: { id: string }[]) => Record<string, unknown>);
   /** How the catalog request goes before the server answers it: never answered, or failing the first `fail` times. */
   catalog?: { pending: true } | { fail: number };
+  /** The catalog cannot be read. */
+  accountsFail?: boolean;
   /** The fixed-agent panel: resume exactly this agent. */
   resumeAgentId?: string;
 };
@@ -59,7 +61,11 @@ async function fixture(t: TestContext, native: boolean, options: Options = {}) {
       if (options.catalog && "pending" in options.catalog) return new Promise<Response>(() => undefined);
       if (catalogFailures > 0) { catalogFailures--; return Response.json({ error: "database is locked" }, { status: 503 }); }
     }
-    if (url === "/api/ui/agents/conversations") return Response.json({ conversations: options.conversations ?? {} });
+    if (url === "/api/ui/agents/conversations") {
+      const conversations = typeof options.conversations === "function" ? options.conversations(accounts) : options.conversations;
+      return Response.json({ conversations: conversations ?? {} });
+    }
+    if (url === "/api/ui/accounts" && options.accountsFail) return Response.json({ error: "the catalog is busy" }, { status: 503 });
     if (url === "/api/ui/accounts/resolve") {
       resolves.push(JSON.parse(String(init?.body)));
       if (options.resolution) return Response.json({ selection: options.resolution });
@@ -130,7 +136,8 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
 test("in a browser the sheet offers no account and resolves none: launching needs the macOS app", async t => {
   const f = await fixture(t, false, { accounts: [spec(), personal] });
   assert.match(f.host.textContent!, /Launching needs the Hivemind macOS app\./);
-  assert.equal(f.labelled("Account"), undefined);
+  assert.equal(Array.from(f.host.querySelectorAll("label")).some(item => !item.closest("article.launch-card") &&
+    item.firstChild?.textContent?.trim() === "Account"), false, "no single Account select above the cards");
   assert.equal(f.button("Start in background"), undefined);
   assert.deepEqual(f.resolves(), []);
   assert.deepEqual(f.posted, []);
@@ -239,7 +246,8 @@ test("a variable the account controls disables Launch and names the account", as
 test("software without accounts launches as before, with no account attached", async t => {
   const f = await fixture(t, true);
   await f.setInput("Software", "claude");
-  assert.equal(f.labelled("Account"), undefined);
+  assert.equal(Array.from(f.host.querySelectorAll("label")).some(item => !item.closest("article.launch-card") &&
+    item.firstChild?.textContent?.trim() === "Account"), false, "no single Account select above the cards");
   await f.click("Start in background");
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
@@ -409,6 +417,10 @@ test("Find last conversations fills each card with its conversation and CLI, and
   await f.click("Find last conversations");
   assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 employees\./);
   assert.match(card(f.host, "Atlas").textContent!, /codex -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
+  // The card keeps its conversation's CLI: the Software field changing later never sends it to another CLI.
+  await f.setInput("Software", "claude");
+  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926 '/);
+  await f.setInput("Software", "codex");
   const bea = card(f.host, "Bea").textContent!;
   assert.match(bea, /HIVEMIND_ROLE='worker' claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 /, "Claude 2's home holds it");
   assert.doesNotMatch(bea, /gpt-6-sol/, "a Codex model does not follow the card to Claude");
@@ -417,6 +429,64 @@ test("Find last conversations fills each card with its conversation and CLI, and
   assert.ok(launch && "launches" in launch);
   assert.match(launch.launches[0]!.command, /resume 01a13757-5872-7e90-8bde-22d6bdb43926/);
   assert.match(launch.launches[1]!.command, /claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
+});
+
+test("Find last conversations pins the account whose folder holds each conversation; another account is refused", async t => {
+  // docs/accounts.md#resuming-a-conversation
+  const f = await fixture(t, true, { accounts: [spec(), personal], extraAgents: workers, saved: { resume: true, software: "codex" },
+    conversations: ([work, own]) => ({
+      atlas: { cli: "codex", software: "codex-personal", id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme", at: 2,
+        folder: "~/.codex-personal", accounts: [own!.id] },
+      bea: { cli: "codex", software: "codex", id: "01a16003-cd9d-7fa0-9b9e-652b67e9aa1b", cwd: "/Users/me/acme", at: 1,
+        folder: "~/.codex", accounts: [work!.id] },
+    }) });
+  const [work, own] = f.accounts;
+  const cardAccount = (name: string) => Array.from(card(f.host, name).querySelectorAll("label"))
+    .find(item => item.firstChild?.textContent?.trim() === "Account")!.querySelector("select")!;
+  await f.click("Find last conversations");
+  assert.equal(cardAccount("Atlas").value, own!.id, "Atlas's conversation is in Personal's folder");
+  assert.equal(cardAccount("Bea").value, work!.id);
+  assert.match(card(f.host, "Atlas").textContent!, /Last conversation on This Mac, in ~\/\.codex-personal \(Personal\)\./);
+  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex .*resume 01a13757-5872-7e90-8bde-22d6bdb43926/,
+    "reached with the account, so with codex itself, not the folder's alias");
+  await f.click("Start 2 in background");
+  const launch = f.launched();
+  assert.ok(launch && launch.type === "terminal-launch");
+  assert.deepEqual(launch.launches.map(item => item.account?.label), ["Personal", "Work"]);
+  assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: own!.id, record: true }, { driver: "codex", accountId: work!.id, record: true }]);
+  assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Atlas.account, own!.id, "the pin is remembered");
+  await f.answer(launch.id!, ["hm-acme-atlas", "hm-acme-bea"], ["hm-acme-atlas", "hm-acme-bea"]);
+
+  // Another account cannot continue it: the card says so and nothing launches.
+  const pick = async (value: string) => {
+    const select = cardAccount("Atlas");
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(select, value);
+      select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    });
+    await f.settle();
+  };
+  await pick(work!.id);
+  assert.match(card(f.host, "Atlas").textContent!,
+    /This conversation is in `~\/\.codex-personal`, which Work does not use: pick Personal, or clear Conversation to start a new one\./);
+  // The background launch button (it reads "Started" for a moment after a launch).
+  const start = () => Array.from(f.host.querySelectorAll("button")).find(item => /in background|^Started$/.test(item.textContent ?? ""))!;
+  assert.equal(start().disabled, true);
+  await pick("");
+  assert.match(card(f.host, "Atlas").textContent!, /pick the account that holds it \(Personal\) instead of Auto\./);
+  assert.equal(start().disabled, true);
+  await pick(own!.id);
+  assert.equal(start().disabled, false);
+});
+
+test("a conversation in a folder no account uses names that folder and launches nothing", async t => {
+  const f = await fixture(t, true, { accounts: [personal], extraAgents: human => workers(human).slice(0, 1), saved: { resume: true, software: "codex" },
+    conversations: { atlas: { cli: "codex", software: "codex", id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme", at: 2,
+      folder: "~/.codex", accounts: [] } } });
+  await f.click("Find last conversations");
+  assert.match(card(f.host, "Atlas").textContent!,
+    /This conversation is in `~\/\.codex`, which no Codex account uses: add an account for that folder, or clear Conversation to start a new one\./);
+  assert.equal(Array.from(f.host.querySelectorAll("button")).find(item => item.textContent?.includes("in background"))!.disabled, true);
 });
 
 test("Resume same employees leaves out employees archived since the last snapshot", async t => {
@@ -439,21 +509,22 @@ const beaConversation = "d82369bf-ae2a-4505-9cf8-a007d0ede585";
 const cardAccount = (host: Element, name: string) => Array.from(card(host, name).querySelectorAll("label"))
   .find(item => item.firstChild?.textContent?.trim() === "Account")?.querySelector("select");
 
-test("Find last conversations resumes a conversation of an account's home under that account, running its command", async t => {
+test("Find last conversations resumes a conversation in an account's folder under that account, running its command", async t => {
+  // docs/accounts.md#command and #resuming-a-conversation: the scan names the account whose folder holds it.
   const f = await fixture(t, true, { accounts: [claudeDefault, claudeOwn], extraAgents: workers, saved: { resume: true, software: "claude" },
-    conversations: { bea: { cli: "claude", software: "claude-work", id: beaConversation, cwd: "/Users/me/acme", at: 2 } } });
+    conversations: ([, own]) => ({ bea: { cli: "claude", software: "claude-work", id: beaConversation, cwd: "/Users/me/acme", at: 2,
+      folder: "~/.claude-work", accounts: [own!.id] } }) });
   await f.click("Find last conversations");
   assert.match(f.host.textContent!, /Found the last conversation of 1 of 2 employees\./);
   // Not the home's own name as Software: Claude itself, under the account that keeps ~/.claude-work.
   const software = Array.from(card(f.host, "Bea").querySelectorAll("label")).find(item => item.firstChild?.textContent?.trim() === "Software")!
     .querySelector("input")!;
-  assert.equal(software.value, "", "same as above: claude");
+  assert.equal(software.value, "claude");
   assert.equal(cardAccount(f.host, "Bea")!.value, f.accounts[1]!.id);
   assert.equal(cardAccount(f.host, "Atlas")!.value, "", "Atlas follows the sheet's Account");
   assert.match(card(f.host, "Bea").textContent!, new RegExp(`HIVEMIND_ROLE='worker' /opt/work .* --resume ${beaConversation} `));
   assert.doesNotMatch(card(f.host, "Bea").textContent!, /launches without a Claude account/);
-  assert.deepEqual(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea,
-    { software: "", model: "", effort: "", conversation: beaConversation, accounts: { claude: f.accounts[1]!.id } });
+  assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea.account, f.accounts[1]!.id);
 
   await f.click("Start 2 in background");
   const launch = f.launched();
@@ -469,40 +540,10 @@ test("Find last conversations resumes a conversation of an account's home under 
   assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: null, record: true }, { driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
 
-test("a conversation only some accounts reach gets one of them on its card, and the sheet says which can continue it", async t => {
-  const personal = spec({ driver: "claude", label: "Claude personal", shadowPath: "~/.claude-personal" });
-  const f = await fixture(t, true, { accounts: [claudeOwn, claudeDefault, personal], extraAgents: workers, saved: { resume: true, software: "claude" },
-    conversations: {
-      atlas: { cli: "claude", software: "claude-other", id: "4a1f3c2e-0b6d-4e8a-9f7c-2d5b8e1a6c30", cwd: "/Users/me/acme", at: 1 },
-      bea: { cli: "claude", software: "claude", id: beaConversation, cwd: "/Users/me/acme", at: 2 },
-    } });
-  await f.click("Find last conversations");
-  // ~/.claude is the default's home and the personal shadow's tree, not Claude work's: on Auto that one could be picked.
-  assert.equal(cardAccount(f.host, "Bea")!.value, f.accounts[1]!.id);
-  assert.match(f.host.textContent!, /Bea's conversation \(~\/\.claude\) continues only under Claude default or Claude personal: the card uses Claude default\./);
-  // No account keeps ~/.claude-other: the card keeps that command, without an account, and its hint says so.
-  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' claude-other --resume 4a1f3c2e-/);
-  assert.match(card(f.host, "Atlas").textContent!, /claude-other launches without a Claude account/);
-  assert.equal(cardAccount(f.host, "Atlas"), undefined, "an alias has no account to choose");
-  await f.click("Start 2 in background");
-  const launch = f.launched();
-  assert.ok(launch && "launches" in launch);
-  assert.equal("account" in launch.launches[0]!, false);
-  assert.equal(launch.launches[1]!.account?.label, "Claude default");
-  assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
-});
-
-test("a conversation in a home no account keeps is said, and its card follows the sheet", async t => {
-  const f = await fixture(t, true, { accounts: [claudeOwn], extraAgents: workers, saved: { resume: true, software: "claude" },
-    conversations: { bea: { cli: "claude", software: "claude", id: beaConversation, cwd: "/Users/me/acme", at: 2 } } });
-  await f.click("Find last conversations");
-  assert.match(f.host.textContent!, /Bea's conversation is in ~\/\.claude, which no Claude account keeps: pick an account that logs in there\./);
-  assert.equal(cardAccount(f.host, "Bea")!.value, "");
-});
-
 test("in the fixed-agent panel Find last conversations sets the Software field and the account the conversation needs", async t => {
   const f = await fixture(t, true, { accounts: [claudeDefault, claudeOwn], extraAgents: workers, resumeAgentId: "bea",
-    conversations: { bea: { cli: "claude", software: "claude-work", id: beaConversation, cwd: "/Users/me/acme", at: 2 } } });
+    conversations: ([, own]) => ({ bea: { cli: "claude", software: "claude-work", id: beaConversation, cwd: "/Users/me/acme", at: 2,
+      folder: "~/.claude-work", accounts: [own!.id] } }) });
   assert.match(f.host.textContent!, /Choose software to build this launch\./);
   await f.click("Find last conversations");
   // The card's own Software is hidden here: the one Software field shown is what runs.
@@ -518,10 +559,10 @@ test("in the fixed-agent panel Find last conversations sets the Software field a
   assert.deepEqual(f.resolves(), [{ driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
 
-test("a card's own account wins over the sheet's for its driver, and follows the sheet again on same as above", async t => {
+test("a card's own account wins over the sheet's for its driver, and follows the sheet again on Same as above", async t => {
   const f = await fixture(t, true, { accounts: [claudeDefault, claudeOwn], extraAgents: workers, saved: { resume: true, software: "claude" } });
   const select = cardAccount(f.host, "Bea")!;
-  assert.deepEqual(Array.from(select.options).map(option => option.textContent), ["same as above", "Claude default", "Claude work (/opt/work)"]);
+  assert.deepEqual(Array.from(select.options).map(option => option.textContent), ["Same as above", "Claude default", "Claude work (/opt/work)"]);
   await act(async () => {
     Object.getOwnPropertyDescriptor(window.HTMLSelectElement.prototype, "value")!.set!.call(select, f.accounts[1]!.id);
     select.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
@@ -534,33 +575,26 @@ test("a card's own account wins over the sheet's for its driver, and follows the
     cardAccount(f.host, "Bea")!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
   await f.settle();
-  assert.deepEqual(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea, { software: "", model: "", effort: "", conversation: "" },
-    "no account of its own is stored as none");
+  assert.equal("account" in JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Bea, false, "no account of its own is stored as none");
   await f.choose("Account", f.accounts[1]!.id);
-  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /, "same as above: the sheet's pin");
+  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' \/opt\/work /, "Same as above: the sheet's pin");
 });
 
-test("until the catalog loads, a launch of codex or claude waits, and other software launches", async t => {
-  const f = await fixture(t, true, { catalog: { pending: true }, saved: { accountPins: { codex: "a-saved-pin" } } });
-  assert.match(f.host.textContent!, /Loading the accounts…/);
-  assert.equal(f.button("Start in background")!.disabled, true, "a saved pin cannot be honoured yet");
+test("while the catalog loads, a launch resolves its account on the server and runs that account's command", async t => {
+  const f = await fixture(t, true, { accounts: [spec({ command: "codex-work" })], catalog: { pending: true } });
   assert.equal(f.labelled("Account") === undefined, true, "no select before the catalog");
-  await f.setInput("Software", "gemini");
-  assert.doesNotMatch(f.host.textContent!, /Loading the accounts/);
-  assert.equal(f.button("Start in background")!.disabled, false, "a launch that takes no account does not wait");
   await f.click("Start in background");
+  assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: null, record: true }]);
   const launch = f.launched();
   assert.ok(launch && "launches" in launch);
-  assert.equal("account" in launch.launches[0]!, false);
-  assert.deepEqual(f.resolves(), []);
+  assert.match(launch.launches[0]!.command, /^HIVEMIND_ROLE='\w+' codex-work /, "the server's pick decides the command");
+  assert.equal(launch.launches[0]!.account?.command, "codex-work");
 });
 
-test("a catalog that cannot load blocks a launch of codex or claude until Retry loads it, and then the pin is honoured", async t => {
+test("a catalog that cannot load says so with Retry, and once loaded the pin is honoured", async t => {
   const f = await fixture(t, true, { accounts: [spec(), personal], catalog: { fail: 1 } });
   assert.match(f.host.querySelector('[role="alert"]')!.textContent!,
-    /Cannot load the accounts \(database is locked\): a launch of codex or claude waits for them\./);
-  assert.equal(f.button("Start in background")!.disabled, true);
-  assert.equal(f.button("Open in Terminal")!.disabled, true);
+    /Cannot load the accounts \(database is locked\): each launch of codex or claude takes the account the server picks\./);
   await f.click("Retry");
   assert.doesNotMatch(f.host.textContent!, /Cannot load the accounts/);
   await f.choose("Account", f.accounts[1]!.id);
@@ -608,4 +642,42 @@ test("a running employee's launch never names a pinned account's command, so a s
   assert.equal("account" in atlas!, false);
   assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' /opt/work "));
   assert.equal(bea!.account?.command, "/opt/work");
+});
+
+test("an explicit pin is always resolved: without the catalog, or after the last account of its driver was removed", async t => {
+  for (const options of [{ accountsFail: true }, { accounts: [] }]) {
+    const f = await fixture(t, true, { ...options, extraAgents: human => workers(human).slice(0, 1), saved: { resume: true, software: "codex",
+      tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", account: "acc-removed" } } } });
+    await f.click("Start in background");
+    assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: "acc-removed", record: true }], "the pin is never skipped");
+    assert.match(f.host.textContent!, /That account was removed; pick another\./);
+    assert.equal(f.launched(), undefined, "nothing launches without the account it was pinned to");
+    if (!options.accountsFail) {
+      const select = Array.from(card(f.host, "Atlas").querySelectorAll("label"))
+        .find(item => item.firstChild?.textContent?.trim() === "Account")?.querySelector("select");
+      assert.deepEqual(Array.from(select?.options ?? []).map(option => option.textContent), ["Same as above", "Removed account"],
+        "the card can still clear its pin");
+    }
+  }
+});
+
+test("a conversation whose account cannot be checked launches nothing: no catalog, or its account's folder changed", async t => {
+  const conversations = (accounts: { id: string }[]) => ({ atlas: { cli: "codex", software: "codex-personal",
+    id: "01a13757-5872-7e90-8bde-22d6bdb43926", cwd: "/Users/me/acme", at: 2, folder: "~/.codex-personal", accounts: [accounts[0]?.id ?? "acc-1"] } });
+  const unread = await fixture(t, true, { accounts: [personal], accountsFail: true, extraAgents: human => workers(human).slice(0, 1),
+    saved: { resume: true, software: "codex" }, conversations });
+  await unread.click("Find last conversations");
+  assert.match(card(unread.host, "Atlas").textContent!,
+    /Cannot read the accounts \(.*\), so the account that reaches this conversation cannot be checked\./);
+  assert.equal(Array.from(unread.host.querySelectorAll("button")).find(item => item.textContent?.includes("in background"))!.disabled, true);
+
+  // Found in Personal's folder; Personal's folder then changes: checked again when Launch resolves the account.
+  const f = await fixture(t, true, { accounts: [personal], extraAgents: human => workers(human).slice(0, 1),
+    saved: { resume: true, software: "codex" }, conversations });
+  await f.click("Find last conversations");
+  const [own] = f.accounts;
+  f.hive.accounts.update(f.hive.identity.getAgent("human"), own!.id, { expectedRevision: own!.revision, homePath: "~/.different" });
+  await f.click("Start in background");
+  assert.match(f.host.textContent!, /Atlas: The config folder of Personal changed since this conversation was found: Find last conversations again/);
+  assert.equal(f.launched(), undefined);
 });

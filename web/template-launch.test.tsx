@@ -40,12 +40,15 @@ type Options = {
   pin?: boolean;
   /** What the resolve endpoint answers instead of the server's own choice (the server has no usage yet). */
   resolution?: AccountSelection;
+  /** Remote hosts Hivemind Server reports. */
+  hosts?: { id: string; label: string; online: boolean }[];
 };
 
 /** The sheet as the apps show it: only they open it (LaunchSheet), and only they launch. */
 async function fixture(t: TestContext, options: Options = {}) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "template-launch-ui-"));
   const hive = new Hive(path.join(dir, "hive.db"));
+  if (options.hosts) hive.hosts.replace({ hosts: options.hosts });
   const app = createApp(hive);
   const human = hive.identity.getAgent("human");
   const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
@@ -271,4 +274,51 @@ test("each resolved account reads as the launch's line or as the reason it canno
     { ok: false, text: "Every Claude account is used up." });
   assert.deepEqual(accountOutcome({ kind: "unknown-pin", pin: "gone" }, "codex", now),
     { ok: false, text: "That account was removed; pick another." });
+});
+
+test("a project folder missing on the template's host: the reservation is given back while Human decides, and made again to launch", async t => {
+  const buildMac = { id: "20000000-0000-4000-8000-000000000001", label: "Build Mac", online: true };
+  const event = (detail: Record<string, unknown>) => act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
+  const offer = (index: number) => ({ index, code: "clone-required", message: "missing", clone: { host: buildMac.id, cwd: "/Users/me/acme", bytes: 1000 } });
+  for (const answer of ["Clone and launch", "Don't clone"] as const) {
+    const f = await fixture(t, { hosts: [buildMac], patch: { hostId: buildMac.id, secretNames: [] } });
+    await event({ type: "terminal-status", tmux: "available", broker: "connected" });
+    await f.settle();
+    await f.click("Start in background");
+    const first = f.posted.find(message => message.type === "terminal-launch");
+    assert.ok(first && first.type === "terminal-launch");
+    const reserved = () => f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id);
+    const [worker] = reserved();
+    await event({ type: "terminal-launched", id: first.id, names: [null], created: [], errors: [offer(0)] });
+    await f.settle();
+    assert.ok(f.host.querySelector("[aria-label='Clone the project']"), "Human is asked");
+    assert.equal(f.hive.identity.getAgent(worker!.id).removedAt !== undefined, true, "the reservation is given back meanwhile");
+    await f.click(answer);
+    if (answer === "Don't clone") {
+      assert.match(f.host.textContent!, /Not launched: \/Users\/me\/acme is missing there and was not cloned\./);
+      assert.doesNotMatch(f.host.textContent!, /gives up after 30 minutes/, "no reservation is left behind");
+      assert.equal(reserved().filter(agent => agent.removedAt === undefined).length, 0);
+      continue;
+    }
+    const clone = f.posted.find(message => message.type === "project-clone");
+    assert.ok(clone && clone.type === "project-clone");
+    await event({ type: "project-cloned", id: clone.id, host: buildMac.id, cwd: "/Users/me/acme" });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 1_200)); });
+    const launches = f.posted.filter(message => message.type === "terminal-launch");
+    assert.equal(launches.length, 2, "launched again once cloned");
+    const second = launches[1]!;
+    assert.ok(second.type === "terminal-launch");
+    const live = reserved().filter(agent => agent.removedAt === undefined);
+    assert.equal(live.length, 1, "one worker reserved, made right before the launch again");
+    assert.notEqual(live[0]!.id, worker!.id);
+    assert.equal(second.launches[0]!.agent, live[0]!.name);
+    const ticket = (command: string) => /claim=(hmc_[0-9a-f]{48})/.exec(command)?.[1];
+    assert.notEqual(ticket(second.launches[0]!.command), ticket(first.launches[0]!.command), "with a ticket of its own");
+    await event({ type: "terminal-launched", id: second.id, names: [`hm-acme-${live[0]!.name.toLowerCase()}`],
+      created: [`hm-acme-${live[0]!.name.toLowerCase()}`], errors: [] });
+    await f.settle();
+    assert.match(f.host.textContent!, new RegExp(`Started ${live[0]!.name}\\.`));
+    const stored = JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes;
+    assert.equal(stored[live[0]!.name].host, buildMac.id, "its card remembers where it runs");
+  }
 });

@@ -10,6 +10,8 @@ import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { permissionProfileSummary, templatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, ApiError } from "./api.ts";
+import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
+import { rememberPlaces } from "./launch-settings.ts";
 import { Modal } from "./Modal.tsx";
 import { terminalSessionLaunchProblem } from "./native-bridge.ts";
 import { relativeTime } from "./RelativeTime.tsx";
@@ -87,6 +89,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   const [notice, setNotice] = useState("");
   const [catalog, setCatalog] = useState<AgentAccount[]>([]);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
+  const cloneFlow = useCloneFlow(hosts);
 
   useEffect(() => {
     let active = true;
@@ -153,32 +156,51 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   const accountConflict = template && accountForConflict
     ? accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(accountForConflict)) : null;
 
-  /** Reserves the worker, then starts it in tmux. */
+  /**
+   * Reserves the worker, then starts it in tmux. A project folder missing on the template's host is cloned once Human
+   * agrees (docs/remote-hosts.md#launch): the reservation is given back while Human decides and the clone runs (it
+   * would count against the template's limit, and its ticket can expire meanwhile), and a new one is made right before
+   * the launch again.
+   */
   const go = async (openInTerminal: boolean) => {
     if (!template || !project) return;
     setBusy(true);
     setError("");
     setNotice("");
-    // Only a failure from the reservation on can leave a reserved worker behind.
-    let reserving = false;
+    // The worker reserved now, if any: a failure while it is reserved says when it gives up.
+    const held: { worker: Agent | null } = { worker: null };
     try {
       // Before the reservation, so an account that cannot run the worker leaves no reserved worker behind.
       const account = await resolveTemplateAccount(template);
       if (!account.ok) throw new Error(account.text);
-      reserving = true;
-      // Against the revision the command below is built from: a template edited since (its permissions included) is refused.
-      const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null, template.revision);
-      const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
-      const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
       const hub = terminalHub();
-      const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
-        ...(environment ? { environment } : {}), template: template.id, ...(account.account ? { account: account.account } : {}),
-        ...(hostId ? { host: hostId } : {}) };
-      const problem = terminalSessionLaunchProblem([item]);
-      if (!hub || problem) throw new Error(problem ?? "Terminals are available only in Hivemind.app");
-      const result = await hub.launch([item], openInTerminal);
+      if (!hub) throw new Error("Terminals are available only in Hivemind.app");
+      const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
+      const reserve = async () => {
+        // Against the revision the command below is built from: a template edited since (its permissions included) is refused.
+        const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null, template.revision);
+        held.worker = agent;
+        const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
+        const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
+          ...(environment ? { environment } : {}), template: template.id, ...(account.account ? { account: account.account } : {}),
+          ...(hostId ? { host: hostId } : {}) };
+        const problem = terminalSessionLaunchProblem([item]);
+        if (problem) throw new Error(problem);
+        return item;
+      };
+      const first = await reserve();
+      const result = await launchWithClone(hub, [first], openInTerminal, cloneFlow.ui, {
+        release: async () => {
+          const waiting = held.worker;
+          held.worker = null;
+          if (waiting) await api.removeAgent(waiting.name).catch(() => undefined);
+        },
+        rebuild: async () => [await reserve()],
+      });
       if (result.errors.length) throw new Error(result.errors.map(item => item.message).join("\n"));
-      setNotice([`Started ${agent.name}.`, account.text].filter(Boolean).join(" "));
+      const started = held.worker;
+      if (started) rememberPlaces({ [started.name]: { host: hostId ?? "", ...(account.account ? { account: account.account.id } : {}) } });
+      setNotice([`Started ${started?.name ?? "the worker"}.`, account.text].filter(Boolean).join(" "));
     } catch (failure) {
       const message = String((failure as Error).message || failure);
       // Edited since the sheet loaded it (docs/worker-templates.md#statistics): nothing was reserved. Show the template
@@ -193,13 +215,14 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
         }
         return;
       }
-      setError(`${message}${reserving ? " A worker already reserved gives up after 30 minutes." : ""}`);
+      setError(`${message}${held.worker ? " A worker already reserved gives up after 30 minutes." : ""}`);
     } finally {
       setBusy(false);
     }
   };
 
   return (
+    <>
     <Modal onClose={() => { if (!busy) onClose(); }}>
       <div className="sheet sheet-wide launch-sheet" role="dialog" aria-modal="true" aria-label="Launch from a template"
         onClick={event => event.stopPropagation()}>
@@ -278,5 +301,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
         </div>
       </div>
     </Modal>
+    {cloneFlow.element}
+    </>
   );
 }

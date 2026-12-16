@@ -18,6 +18,7 @@ import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
+import { RestartRecovery } from "./RestartRecovery.tsx";
 import { SearchDesk } from "./SearchDesk.tsx";
 import { hashFor, type Sel } from "./selection.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -437,6 +438,9 @@ export function App() {
         onClose={() => setSwitcher(null)} />}
 
       {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} onLaunch={() => openLaunch()} />}
+
+      {/* After a restart, the agents that were running (docs/terminal-broker.md#restart-recovery); the apps only. */}
+      <RestartRecovery projects={projects} agents={snap.agents} />
     </div>
   );
 }

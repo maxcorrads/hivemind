@@ -273,10 +273,12 @@ const seat = (id: string, name: string, role: "brain" | "worker"): Agent => ({ i
   focus: role === "brain" ? "coord" : "frontend", online: false, lastSeenAt: 0, createdAt: 0, projectId: "p1", project: "acme" });
 
 async function mountLaunchSheet(agents: Agent[] = []) {
-  const original = { launchContext: api.launchContext, accounts: api.accounts };
+  const original = { launchContext: api.launchContext, accounts: api.accounts, hosts: api.hosts };
   api.launchContext = async () => launchContext;
-  // A loaded catalog with no account: a launch of codex or claude waits for the catalog, then runs as before accounts.
+  // A loaded catalog with no account and no hosts: a launch of codex or claude waits for the catalog, then runs as before
+  // accounts, on this Mac.
   api.accounts = async () => ({ accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] });
+  api.hosts = async () => ({ hosts: [] });
   const view = await mount(() => createElement(LaunchSheet, { projects: [project], agents, defaultProject: "acme", onClose() {} }));
   await act(async () => {});
   unmounts.push(() => { Object.assign(api, original); });
@@ -709,6 +711,55 @@ test("on a host, Prepare names it, and Find last conversations asks it and takes
     { atlas: { ...conversation, size: "12" } },
   ]) assert.equal(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: bad }), null, JSON.stringify(bad));
   assert.equal(parseTerminalEvent({ type: "conversations-found", id: "c1", conversations: [] }), null);
+
+  // Restart recovery looks back further than the week: `since`, whole milliseconds.
+  void hub.findConversations(host, agents, { since: 1_700_000_000_000.7 }).catch(() => undefined);
+  const back = finds().at(-1)!;
+  assert.equal(back.since, 1_700_000_000_000);
+});
+
+test("restart recovery and a clone on a host go through the hub: lists, dismissals, git's progress and a cancel", async () => {
+  // docs/terminal-broker.md#restart-recovery and docs/remote-hosts.md#launch.
+  installBridge();
+  const hub = createTerminalHub(window as never, { request: 40 });
+  unmounts.push(() => hub.dispose());
+  const of = <T extends NativeMessage["type"]>(type: T) => posted.filter((m): m is Extract<NativeMessage, { type: T }> => m.type === type);
+  const item = { name: "hm-acme-atlas", project: "acme", agent: "Atlas", createdAt: 1 };
+  const listed = hub.recovery();
+  const list = of("recovery-list")[0]!;
+  await fromApp({ type: "recovery", id: list.id, items: [item] });
+  assert.deepEqual(await listed, [item]);
+  assert.deepEqual(hub.state.recovery, [item], "kept for every view");
+  // A push (no id) replaces it too.
+  await fromApp({ type: "recovery", id: null, items: [] });
+  assert.deepEqual(hub.state.recovery, []);
+
+  const left = hub.dismissRecovery(["hm-acme-atlas", "hm-acme-atlas", "not a session"]);
+  const dismiss = of("recovery-dismiss")[0]!;
+  assert.deepEqual(dismiss.sessions, ["hm-acme-atlas"], "each valid name once");
+  await fromApp({ type: "recovery", id: dismiss.id, items: [] });
+  assert.deepEqual(await left, []);
+  assert.deepEqual(await hub.dismissRecovery([]), [], "nothing to dismiss asks nothing");
+  assert.equal(of("recovery-dismiss").length, 1);
+
+  const host = "20000000-0000-4000-8000-000000000001";
+  const lines: string[] = [];
+  const run = hub.clone(host, "/Users/me/acme", text => lines.push(text));
+  const clone = of("project-clone")[0]!;
+  assert.deepEqual(clone, { type: "project-clone", id: clone.id, host, cwd: "/Users/me/acme" });
+  await fromApp({ type: "clone-progress", id: clone.id, text: "Receiving objects:  45%" });
+  await fromApp({ type: "clone-progress", id: "other", text: "not ours" });
+  assert.deepEqual(lines, ["Receiving objects:  45%"]);
+  run.cancel();
+  assert.deepEqual(of("project-clone-cancel"), [{ type: "project-clone-cancel", id: clone.id }]);
+  const refused = assert.rejects(run.done, /The clone was cancelled/);
+  await fromApp({ type: "terminal-error", id: clone.id, code: "internal", message: "The clone was cancelled", stream: null });
+  await refused;
+
+  const second = hub.clone(host, "/Users/me/other", () => undefined);
+  const again = of("project-clone")[1]!;
+  await fromApp({ type: "project-cloned", id: again.id, host, cwd: "/Users/me/other" });
+  await second.done;
 });
 
 test("with no host, Find last conversations asks this Mac, and a conversation carries its transcript's size", async () => {
@@ -746,7 +797,7 @@ test("with no host, Find last conversations asks this Mac, and a conversation ca
 
   // Account homes go along as the catalog stores them, and no key at all when there is none.
   const homes = [{ driver: "claude" as const, path: "~/accounts/claude" }];
-  const withHomes = hub.findConversations(null, agents, homes);
+  const withHomes = hub.findConversations(null, agents, { homes });
   assert.deepEqual(finds().at(-1), { type: "conversations-find", id: finds().at(-1)!.id, agents, homes });
   await fromApp({ type: "conversations-found", id: finds().at(-1)!.id, conversations: {} });
   assert.deepEqual(await withHomes, {});
