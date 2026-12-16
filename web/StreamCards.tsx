@@ -1,4 +1,4 @@
-import { BLOCK_REASON_LABELS, LEGACY_CLAIM_ACTIONS, type StoredTaskEnvelope } from "../src/shared/tasks.ts";
+import { BLOCK_REASON_LABELS, blockReasonLabel, LEGACY_CLAIM_ACTIONS, type StoredTaskEnvelope } from "../src/shared/tasks.ts";
 
 /** The claim labels serve old threads only: advisory claims were removed and nothing writes these events any more. */
 const TASK_LABELS: Record<string, string> = {
@@ -21,7 +21,7 @@ export function taskEventHeadline(envelope: StoredTaskEnvelope): string {
   if ("contract" in action && action.contract) return action.contract.objective;
   switch (action.type) {
     case "reject": return action.reason;
-    case "block": return `Needs: ${action.needed}`;
+    case "block": return action.reason ? `Needs (${blockReasonLabel(action.reason)}): ${action.needed}` : `Needs: ${action.needed}`;
     case "result": return action.result.summary;
     case "review": return action.summary;
     case "checkpoint": return `Next: ${action.checkpoint.nextAction}`;

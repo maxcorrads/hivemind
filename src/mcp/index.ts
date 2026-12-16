@@ -6,7 +6,6 @@ import { requestIdSchema } from "../shared/mutation.ts";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { agentDownloadToFile, agentRequest } from "../client/http.ts";
@@ -18,9 +17,10 @@ import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSessi
   startCursorIdleServer } from "./cursor-idle.ts";
 import { digestExpansionSchema } from "../shared/digest.ts";
 import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
-import { requestWorkerSchema, releaseWorkerSchema } from '../shared/worker-orchestration.ts';
+import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from '../shared/worker-orchestration.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
+import { inboxFolder } from "./inbox-folder.ts";
 import { leanToolList } from "./lean-schema.ts";
 import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
@@ -300,6 +300,8 @@ export async function startMcp() {
     async () => text(await agentRequest('GET', '/api/agent/worker-templates', undefined, token()))));
   brainTools.push(server.registerTool("request_worker", { ...declared("request_worker"), inputSchema: requestWorkerSchema.shape },
     async args => text(await agentRequest('POST', '/api/agent/workers/request', requestWorkerSchema.parse(args), token()))));
+  brainTools.push(server.registerTool("relaunch_worker", { ...declared("relaunch_worker"), inputSchema: relaunchWorkerSchema.shape },
+    async args => text(await agentRequest('POST', '/api/agent/workers/relaunch', args, token()))));
   brainTools.push(server.registerTool("release_worker", { ...declared("release_worker"), inputSchema: releaseWorkerSchema.shape },
     async args => text(await agentRequest('POST', '/api/agent/workers/release', args, token()))));
   server.registerTool("get_handoffs",
@@ -466,8 +468,9 @@ export async function startMcp() {
         if (!att) throw new Error("No attachment at that seq/index");
         fileId = att.id;
       }
-      const dir = path.join(process.cwd(), ".hivemind-inbox");
-      mkdirSync(dir, { recursive: true });
+      // A Read-only worker's download stays out of its workspace (docs/worker-templates.md#permissions).
+      const me = await agentRequest<{ you: { permissionProfile?: string } }>("GET", "/api/agent/me", undefined, token(), undefined, extra.signal);
+      const dir = inboxFolder(me.you.permissionProfile, process.cwd());
       const file = await agentDownloadToFile(
         `/api/agent/files/${encodeURIComponent(fileId)}`,
         token(),

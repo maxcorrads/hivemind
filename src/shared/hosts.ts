@@ -60,3 +60,15 @@ export function remoteHivemindMcp(version: string): { command: string; args: str
     env: { HIVEMIND_URL: `http://127.0.0.1:${REMOTE_AGENT_PORT}`, HIVEMIND_TOKEN: "" },
   };
 }
+
+/**
+ * Shell words that run the remote runtime's CLI on a host, for a subcommand appended to them (LaunchContext.hivemindCli):
+ * the same Node.js and `server/bin/hivemind.mjs` as `remoteHivemindMcp`, with its files in the host's `clients` folder.
+ * The session's shell expands each `~/`, so the words need no double quotes: a launch puts them inside `"$(…)"`, and
+ * Hivemind Server.app reads the command's words without running a shell (ClaudeLiveSessions.shellWords).
+ */
+export function remoteHivemindCli(version: string): string {
+  if (!RUNTIME_VERSION.test(version)) throw new Error("This server's version cannot name a remote runtime");
+  const under = (relative: string) => `~/'${REMOTE_SUPPORT_FOLDER}/${relative}'`;
+  return `HIVEMIND_HOME=${under("clients")} ${under(`remote/${version}/node`)} ${under(`remote/${version}/server/bin/hivemind.mjs`)}`;
+}

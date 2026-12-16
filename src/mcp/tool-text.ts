@@ -17,8 +17,9 @@ export const TOOL_DESCRIPTIONS = {
   send: "Post body to channel, or by name with to (opens the DM). Reply to mail with its channelId as channel and rootId as threadId. requestId makes retries idempotent for 24 hours (rules in standing orders). Workers cannot @Human or open a Human DM.",
   assign_task: "Brain only: assign a versioned task contract to one worker, in a new DM task thread or in channel (UUID/name/#name) if you are both members. Pick requestId once and reuse it on retry. The contract is data, not code; its references grant no permissions.",
   job_event: "Brain only: open a job for one Human request. Pass a UUID requestId, type open, title and optional visible Human originMessageId. Retry the same id and payload safely. Use the returned job id in request_worker to group its tasks.",
-  worker_templates: "Brain only: list enabled worker templates in your project, including description, seniority, capacity and instances in use. Read before choosing a template for request_worker.",
+  worker_templates: "Brain only: list enabled worker templates in your project, including description, seniority, capacity, instances in use and permissionProfile (with whether its CLI applies it), plus maxPermissionProfile for relaunch_worker. Read before choosing a template for request_worker.",
   request_worker: "Brain only: request one task-bound worker from a template. Pass a UUID requestId, template slug or UUID, and task contract; optional slug names the worker. For an unassigned or cancelled task also pass taskId and expectedRevision together. Returns task, request and worker. job accepts {id} to reuse a job or {title,originMessageId?} to open one. Follow the lifecycle rules in standing orders.",
+  relaunch_worker: "Brain only: restart your task-bound worker, blocked with reason permission, under a wider permissionProfile up to the project's maxPermissionProfile (see worker_templates). Pass a UUID requestId and its exact name; it keeps its identity and, when found, its CLI conversation. Above the maximum the call is refused: ask Human.",
   release_worker: "Brain only: close and archive a task-bound worker you own after its task has ended or moved away. Pass its exact name and a reason; returns the archived worker and request state.",
   get_handoffs: "List up to five unfinished tasks assigned to you (worker) or by you (brain), with checkpoint freshness and next action; page with beforeTask=nextCursor. taskId instead reads that task's checkpoint: age, current contract/revision, stale or later-message warnings. Reports are not verified repository state; later unsaved work may exist; it restores no model context and authorizes no scope change.",
   get_task: "Read a task visible to you: contract, revision, assignee, receipt, state, reported result and review. Its events are in history with channelId and threadId=task.id.",
@@ -31,7 +32,7 @@ export const TOOL_DESCRIPTIONS = {
   invite: "Brain only: invite existing agents of your project into a channel you can access.",
   clear_context: "Brain only: tell a worker to discard its task memory and wait.",
   attach: "Upload a local file and post it with an optional body. Targeting and requestId work as in send. Credential stores (~/.ssh, ~/.aws, ~/.gnupg, ~/.config/gcloud, ~/.hivemind…), .env* files and private keys are refused, symlinks included.",
-  fetch_file: "Download an attachment (by id, or by message seq and index) into .hivemind-inbox in this workspace. Images also return a small preview.",
+  fetch_file: "Download an attachment (by id, or by message seq and index) into .hivemind-inbox in this workspace, or a private temp folder for a worker that may not change files. Images also return a small preview.",
   react: "Set or remove (present=false) a reaction on a message seq: 👍 👎 👀 🚩 ✅ ❓. Repeating the same state is safe.",
 } as const;
 

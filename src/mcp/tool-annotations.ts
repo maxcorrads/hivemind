@@ -33,6 +33,8 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
   job_event: writes({ repeatable: true }),
   worker_templates: READS,
   request_worker: writes({ repeatable: true }),
+  // Closes the worker's terminal and starts it again.
+  relaunch_worker: writes({ destructive: true, repeatable: true }),
   // Archives the worker and closes its terminal.
   release_worker: writes({ destructive: true, repeatable: true }),
   get_handoffs: READS,

@@ -1,5 +1,6 @@
 import { HiveError, HUMAN_ID, type Agent, type Project } from "../../shared/types.ts";
 import { canonicalWorktree, parseProjectSlug } from "../../shared/project.ts";
+import { DEFAULT_PROJECT_MAXIMUM, isPermissionProfile } from "../../shared/permission-profiles.ts";
 import type { Core } from "./ports.ts";
 import { now, type ProjectRow } from "./rows.ts";
 
@@ -19,6 +20,7 @@ function mapProject(row: ProjectRow): Project {
     name: row.name,
     worktree: row.worktree,
     createdAt: row.created_at,
+    maxPermissionProfile: isPermissionProfile(row.max_permission_profile) ? row.max_permission_profile : DEFAULT_PROJECT_MAXIMUM,
   };
 }
 
@@ -123,17 +125,28 @@ export class ProjectService {
     });
   }
 
+  /**
+   * `maxPermissionProfile` is how far a brain may widen a worker's permission profile without asking Human
+   * (docs/worker-templates.md#permissions); only Human sets it, here. `expectedMaxPermissionProfile`, when given, is the
+   * maximum the change was made against: another value now refuses it.
+   */
   updateProject(
     actor: Agent,
     slug: string,
-    input: { name?: string; worktree?: string | null },
+    input: { name?: string; worktree?: string | null; maxPermissionProfile?: unknown; expectedMaxPermissionProfile?: unknown },
   ): Project {
     if (actor.role !== "human") throw new HiveError(403, "Only Human can edit projects");
     const project = this.getProjectBySlug(slug);
+    // A sheet opened before another one changed the maximum must not put the old value back.
+    if (input.expectedMaxPermissionProfile !== undefined && input.expectedMaxPermissionProfile !== project.maxPermissionProfile)
+      throw new HiveError(409, "The permission maximum was changed elsewhere; open Project settings again");
     const name = input.name != null ? input.name.trim().slice(0, 80) : project.name;
     if (!name) throw new HiveError(400, "Project name required");
     const worktree = input.worktree === undefined ? project.worktree : canonicalWorktree(input.worktree);
-    this.db.prepare("UPDATE projects SET name = ?, worktree = ? WHERE id = ?").run(name, worktree, project.id);
+    const maximum = input.maxPermissionProfile === undefined ? project.maxPermissionProfile : input.maxPermissionProfile;
+    if (!isPermissionProfile(maximum)) throw new HiveError(400, "The permission maximum is read-only, development or full");
+    this.db.prepare("UPDATE projects SET name = ?, worktree = ?, max_permission_profile = ? WHERE id = ?")
+      .run(name, worktree, maximum, project.id);
     return this.getProject(project.id);
   }
 

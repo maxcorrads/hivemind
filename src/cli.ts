@@ -55,6 +55,7 @@ function help() {
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind cursor-stop-hook
   hivemind conversations < agents.json
+  hivemind claude-settings read-only|development|full
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
@@ -147,6 +148,14 @@ export async function runCli(argv: string[]): Promise<void> {
     let input = "";
     for await (const chunk of process.stdin) input += String(chunk);
     console.log(JSON.stringify(await conversationsAnswer(input, process.env.HIVEMIND_CLI_HOME || os.homedir())));
+    return;
+  }
+
+  if (cmd === "claude-settings") {
+    // A Claude launch with a permission profile (docs/worker-templates.md#permissions): its command runs this before
+    // Claude starts and passes the printed file to `--settings`.
+    const { writeClaudeProfileSettings } = await import("./client/claude-settings.ts");
+    console.log(writeClaudeProfileSettings(argv[1]));
     return;
   }
 

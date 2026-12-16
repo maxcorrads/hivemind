@@ -1,7 +1,15 @@
 import type { Agent } from "../src/shared/types.ts";
+import { PERMISSION_PROFILES, PERMISSION_PROFILE_LABELS, type PermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import type { ProjectSheets } from "./use-sheets.ts";
+
+/** What each maximum lets a brain do when a worker blocks on a permission (docs/worker-templates.md#permissions). */
+const PERMISSION_MAXIMUM_HELP: Record<PermissionProfile, string> = {
+  "read-only": "When a worker blocks on a permission, its brain asks you. A worker template's own profile is not limited by this.",
+  development: "When a worker blocks on a permission, its brain may relaunch it with the Development profile without asking you. For Full it asks.",
+  full: "When a worker blocks on a permission, its brain may relaunch it with any wider profile, Full included, without asking you.",
+};
 
 export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates, refreshSnap, setErr }: {
   form: ProjectSheets;
@@ -13,7 +21,7 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
   setErr: (error: string) => void;
 }) {
   const { setEditingProject, newProjectName, setNewProjectName, newProjectTree, setNewProjectTree,
-    projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject } = form;
+    projectMaximum, setProjectMaximum, projectMaximumRead, projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject } = form;
   const editingBusy = agents.filter((a) => a.role !== "human" && a.project === project && a.online);
   const canDeleteProject =
     !deletingProject &&
@@ -35,6 +43,10 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
             .updateProject(project, {
               name: newProjectName.trim(),
               worktree: newProjectTree.trim() || null,
+              // Sent only when changed, against the value the sheet read: a sheet opened before another one lowered
+              // the maximum cannot put it back.
+              ...(projectMaximum !== projectMaximumRead
+                ? { maxPermissionProfile: projectMaximum, expectedMaxPermissionProfile: projectMaximumRead } : {}),
             })
             .then(async () => {
               close();
@@ -54,6 +66,18 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
           <input value={newProjectTree} onChange={(e) => setNewProjectTree(e.target.value)} placeholder="absolute path" />
         </label>
         <p className="help-p">Join from this path, or pass project={project}. Agents cannot see other projects.</p>
+        <label>
+          Permission maximum
+          <select value={projectMaximum} aria-describedby="project-permission-help"
+            onChange={(e) => setProjectMaximum(e.target.value as PermissionProfile)}>
+            {PERMISSION_PROFILES.map((profile) => (
+              <option key={profile} value={profile}>
+                {PERMISSION_PROFILE_LABELS[profile]}{profile === PERMISSION_PROFILES[0] ? " (brains widen nothing)" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
+        <p className="help-p" id="project-permission-help">{PERMISSION_MAXIMUM_HELP[projectMaximum]}</p>
         <div className="row">
           <button type="button" onClick={close}>
             Cancel

@@ -1,5 +1,6 @@
 import type { StoredTaskEnvelope } from './tasks.ts';
 import type { AgentActivity } from './agent-activity.ts';
+import type { PermissionProfile } from './permission-profiles.ts';
 
 export const PROTOCOL_VERSION = 3;
 export const DEFAULT_PORT = 7420;
@@ -58,6 +59,11 @@ export type Project = {
   name: string;
   worktree: string | null;
   createdAt: number;
+  /**
+   * How far a brain may widen a worker's permission profile without asking Human
+   * (docs/worker-templates.md#permissions). The server always sends it; `read-only`, the default, widens nothing.
+   */
+  maxPermissionProfile?: PermissionProfile;
 };
 
 export type Agent = {

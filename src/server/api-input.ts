@@ -7,8 +7,9 @@ import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
   joinInputSchema, memberNamesSchema, nameSchema, reactionInputSchema, referenceSchema, sendInputSchema,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
-import { requestWorkerSchema, releaseWorkerSchema } from "../shared/worker-orchestration.ts";
+import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
+import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
 
 const empty = z.object({}).strict();
@@ -50,6 +51,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;
   if (path === "/api/agent/workers/request" && method === "POST") return requestWorkerSchema;
   if (path === "/api/agent/workers/release" && method === "POST") return releaseWorkerSchema;
+  if (path === "/api/agent/workers/relaunch" && method === "POST") return relaunchWorkerSchema;
   if (/^\/api\/launcher\/[^/]+\/result$/.test(path) && method === "POST") return launcherResult;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;
@@ -59,7 +61,9 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/\/channels\/[^/]+\/invite$/.test(path)) return invite;
   if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
-  if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH') return project.pick({ name: true, worktree: true }).partial();
+  if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH')
+    return project.pick({ name: true, worktree: true }).partial().extend({ maxPermissionProfile: z.enum(PERMISSION_PROFILES).optional(),
+      expectedMaxPermissionProfile: z.enum(PERMISSION_PROFILES).optional() });
   if (path === '/api/ui/read') return read;
   if (path === '/api/ui/unread') return unread;
   if (path === '/api/ui/mentions/seen') return z.object({ project: z.string().min(1).max(32).optional() }).strict();

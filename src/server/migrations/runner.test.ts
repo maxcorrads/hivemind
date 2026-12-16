@@ -131,7 +131,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
     "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
     "worker_capabilities", "bot_events", "bot_credentials", "bot_access"];
-  const rewritten = ["agents", "task_records"];
+  // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
+  const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
   // worker_templates (#276) adds an empty table.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
@@ -147,6 +148,8 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
       identity_revision: 1, seniority_overridden: 0, focus_overridden: 0, template_snapshot: null })),
     "every agent is kept, none removed, reserved or labelled with a terminal session");
   assert.deepEqual(after.rows.task_records, before.rows.task_records!.map(row => ({ ...(row as object), job_id: null })));
+  assert.deepEqual(after.rows.projects, before.rows.projects!.map(row => ({ ...(row as object), max_permission_profile: "read-only" })),
+    "every project is kept, with the narrowest permission maximum");
   assert.equal(after.rows.agent_name_aliases, undefined, "the resume aliases of the removed agent rename are dropped");
   assert.deepEqual(after.rows.retired_agent_names, []);
   assert.deepEqual(after.rows.agent_lifecycle_events, []);
@@ -430,8 +433,12 @@ test("agent_account_command upgrades a hive with accounts: each keeps its paths 
   assert.deepEqual(after.agent_accounts!.map(row => (row as { command: string }).command), ["", "", "claude-work"]);
   const { agent_accounts: _accounts, ...rest } = after, { agent_accounts: _before, ...restBefore } = before;
   // The human row is seeded and the launcher key and escrow rows may appear at first open; nothing else changes.
+  // Later migrations may add columns of their own (permission_profiles: projects.max_permission_profile): compare those that were there.
   for (const table of ["agent_account_policies", "agent_account_usage", "projects", "worker_templates"]) {
-    assert.deepEqual(rest[table], restBefore[table], table);
+    const columns = Object.keys((restBefore[table]?.[0] ?? {}) as object);
+    const kept = (rows: unknown[] | undefined) => rows?.map(row => Object.fromEntries(columns.map(column => [column, (row as Record<string, unknown>)[column]])));
+    assert.deepEqual(kept(rest[table]), kept(restBefore[table]), table);
+    assert.equal(rest[table]?.length, restBefore[table]?.length, table);
   }
 });
 

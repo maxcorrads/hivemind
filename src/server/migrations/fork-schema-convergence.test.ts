@@ -52,7 +52,12 @@ function assertPreviousRowsPreserved(db: DatabaseSync, before: Record<string, un
     if (!kept.length) continue;
     const columns = Object.keys(kept[0] as object).filter(column => !DROPPED_COLUMNS[table]?.includes(column));
     const values = (row: unknown) => Object.fromEntries(columns.map(column => [column, (row as Record<string, unknown>)[column]]));
-    assert.deepEqual(current!.map(values), kept.map(values), `${table}: existing values preserved`);
+    // permission_profiles gives a template saved before profiles the unmanaged one, and changes nothing else of it.
+    const expected = table !== "worker_templates" ? kept.map(values) : kept.map(row => {
+      const template = values(row);
+      return { ...template, spec: JSON.stringify({ ...JSON.parse(String(template.spec)), permissionProfile: "unmanaged" }) };
+    });
+    assert.deepEqual(current!.map(values), expected, `${table}: existing values preserved`);
   }
   const bot = db.prepare("SELECT removed_at, token_hash FROM agents WHERE id = 'fixture-bot'").get()!;
   assert.notEqual(bot.removed_at, null, "the bot identity is a tombstone");

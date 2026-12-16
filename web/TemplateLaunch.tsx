@@ -1,12 +1,14 @@
 import { ArrowLeft, Play, SquareTerminal, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
-import { buildLaunchCommand, codexSessionTitle, launchBlockText, projectLaunchTools, type LaunchContext } from "../src/shared/launch-prompt.ts";
+import { buildLaunchCommand, codexSessionTitle, effectiveSoftware, launchBlockText, projectLaunchTools, softwareFamily,
+  type LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { WorkerTemplate } from "../src/shared/worker-templates.ts";
 import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
+import { permissionProfileSummary, templatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, ApiError } from "./api.ts";
 import { Modal } from "./Modal.tsx";
 import { terminalSessionLaunchProblem } from "./native-bridge.ts";
@@ -57,7 +59,7 @@ export function templateLaunch(template: WorkerTemplate, project: Project, conte
     software: template.spec.software, model: template.spec.model, effort: template.spec.effort, extraFlags: template.spec.extraFlags,
     ...projectLaunchTools(context, project), workspacePath, cdWorktree: Boolean(workspacePath.trim()), projectSlug: project.slug,
     hiveName: project.name, passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
-    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name, account,
+    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name, account, permissionProfile: template.spec.permissionProfile,
   });
 }
 
@@ -164,6 +166,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       const account = await resolveTemplateAccount(template);
       if (!account.ok) throw new Error(account.text);
       reserving = true;
+      // Against the revision the command below is built from: a template edited since (its permissions included) is refused.
       const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null, template.revision);
       const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
       const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
@@ -235,6 +238,8 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
               {template.spec.description} {running} of at most {template.spec.maxConcurrent} running.
               {full ? " Wait for one to finish, or raise the limit in the template." : ""}
               {host ? ` Runs on ${host.label}.` : ""}
+              {` ${permissionProfileSummary(effectiveSoftware(template.spec.software), softwareFamily(template.spec.software),
+                templatePermissionProfile(template.spec))}.`}
             </p>
           )}
           {hostProblem && <p className="err" role="alert">{hostProblem}</p>}

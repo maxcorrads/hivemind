@@ -53,7 +53,8 @@ export const taskCheckpointInputSchema = z.object({
 export type TaskCheckpointInput = z.infer<typeof taskCheckpointInputSchema>;
 /**
  * Why a worker is blocked (docs/worker-templates.md#statistics): Human must allow an action (`authorization`), the
- * worker's CLI or sandbox refused one (`permission`), tools, network or credentials fail (`environment`), a choice is
+ * worker's CLI or sandbox refused one (`permission`: the brain may then relaunch it with a wider profile,
+ * docs/worker-templates.md#permissions), tools, network or credentials fail (`environment`), a choice is
  * needed (`decision`), or anything else. Optional: older blocks have none.
  */
 export const BLOCK_REASONS = ['authorization', 'permission', 'environment', 'decision', 'other'] as const;
@@ -67,6 +68,8 @@ export type TaskCheckpoint = {
   savedAt: number; state: TaskState; messageId: string; messageSeq: number;
   data: TaskCheckpointInput;
 };
+/** A block reason inline, as in `Needs (permission): …`: `human authorization`, `permission`, `environment`… */
+export const blockReasonLabel = (reason: BlockReason): string => reason === 'authorization' ? 'human authorization' : reason;
 export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('checkpoint'), checkpoint: taskCheckpointInputSchema }).strict(),
   z.object({ type: z.literal('accept') }).strict(),
@@ -142,7 +145,9 @@ export type TaskSnapshot = {
 /** What an agent is doing right now, for the Human roster status line. */
 export type AgentWork = {
   /** The most recently updated unfinished task this agent works on, if any. */
-  task: { id: string; channelId: string; state: TaskState; objective: string; needed: string | null } | null;
+  task: { id: string; channelId: string; state: TaskState; objective: string; needed: string | null;
+    /** Why it is blocked, when the worker said (BLOCK_REASONS). */
+    blockReason?: BlockReason | null } | null;
   /** Unfinished tasks assigned to this agent. */
   assigned: number;
   /** Unfinished tasks this agent assigned to others. */

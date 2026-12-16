@@ -163,6 +163,26 @@ struct ClaudeLiveSessionsTests {
     #expect(ClaudeLiveSessions.resumed(in: "claude-work -- '--resume \(session)'", account: work) == nil)
   }
 
+  /// A worker template's permission profile (docs/worker-templates.md#permissions) puts Hivemind's own CLI before Claude,
+  /// to write the settings file: its words, `claude-settings` included, are one quoted word, so Claude is still found.
+  @Test func aPermissionProfileSettingsStepBeforeClaudeIsSkipped() {
+    let local = "hivemind_claude_settings=\"$(HIVEMIND_HOME='/Users/me/.hivemind/clients' '/opt/node' '/opt/hivemind/bin/hivemind.mjs' "
+      + "claude-settings development)\" && HIVEMIND_ROLE='worker' claude --settings \"$hivemind_claude_settings\" --resume \(session) "
+      + "--mcp-config '{\"a\":\"b c\"}' -- 'prompt'"
+    #expect(ClaudeLiveSessions.resumed(in: local) == .session(session))
+    let remote = "hivemind_claude_settings=\"$(HIVEMIND_HOME=~/'Library/Application Support/Hivemind/clients' "
+      + "~/'Library/Application Support/Hivemind/remote/1.2.3/node' "
+      + "~/'Library/Application Support/Hivemind/remote/1.2.3/server/bin/hivemind.mjs' claude-settings full)\" && "
+      + "HIVEMIND_ROLE='worker' claude-work --settings \"$hivemind_claude_settings\" -- 'prompt'"
+    #expect(ClaudeLiveSessions.resumed(in: remote) == nil, "an alias is not Claude, and a new session is not checked")
+    let fresh = local.replacingOccurrences(of: "--resume \(session) ", with: "")
+    #expect(ClaudeLiveSessions.resumed(in: fresh) == nil)
+    // An account's command after the settings step is found the same way.
+    let work = LaunchAccount(id: "a1", driver: .claude, label: "Work", homePath: "", shadowPath: "", command: "claude-work")
+    let wrapped = local.replacingOccurrences(of: "HIVEMIND_ROLE='worker' claude ", with: "HIVEMIND_ROLE='worker' claude-work ")
+    #expect(ClaudeLiveSessions.resumed(in: wrapped, account: work) == .session(session))
+  }
+
   @Test func newSessionsPickersForksAndOtherCommandsAreNotChecked() {
     for command in [
       "claude", "claude --model opus", "claude --resume", "claude --resume --model opus", "claude -r",

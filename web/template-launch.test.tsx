@@ -11,6 +11,7 @@ import type { NativeMessage } from "./native-bridge.ts";
 import type { WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import { autoCommandNote, type AccountSpec } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
+import { permissionProfileFlags } from "../src/shared/permission-profiles.ts";
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, localStorage: window.localStorage, CustomEvent: window.CustomEvent,
@@ -26,6 +27,9 @@ const spec = (patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   environment: { TOOL_DISABLE_CACHE: "1" }, secretNames: ["GITHUB_TOKEN"], seniority: "mid", focus: "frontend",
   maxConcurrent: 2, enabled: true, ...patch,
 });
+
+/** The flags of the Development profile a template saved without one gets (docs/worker-templates.md#permissions). */
+const DEVELOPMENT = permissionProfileFlags("codex", "development").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 const account = (patch: Partial<AccountSpec> = {}): AccountSpec => ({ driver: "codex", label: "Work", homePath: "", shadowPath: "", ...patch });
 
@@ -92,8 +96,9 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
 test("the preview stands in for the name and the ticket, and only launching is offered", async t => {
   const f = await fixture(t);
   const preview = f.host.querySelector(".launch-pre")!.textContent!;
-  assert.match(preview, /^cd -- '\/Users\/me\/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && TOOL_DISABLE_CACHE='1' HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} --auto '`));
   assert.match(preview, /claim=hmc_0{48}/, "the preview stands in for the ticket");
+  assert.match(f.host.textContent!, /running\. Development permissions\./, "the template's profile is named");
   assert.deepEqual(Array.from(f.host.querySelectorAll(".launch-footer button")).map(button => button.textContent?.trim()),
     ["Close", "Start in background", "Open in Terminal"]);
   assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "nothing is reserved until Start");
@@ -114,7 +119,7 @@ test("Start launches the reserved worker, named after the task, in tmux with its
   assert.equal(item.template, f.template.id);
   assert.deepEqual(item.environment, { TOOL_DISABLE_CACHE: "1" });
   assert.equal(item.cwd, "/Users/me/acme");
-  assert.match(item.command, /^HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(item.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} --auto '`), "the template's permission profile");
   assert.match(item.command, new RegExp(`the Hivemind worker ${worker.name}, reserved for one task`));
   assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
   assert.doesNotMatch(item.command, /claim=hmc_0{48}/);
@@ -123,6 +128,23 @@ test("Start launches the reserved worker, named after the task, in tmux with its
     names: [`hm-acme-${worker!.name.toLowerCase()}`], created: [`hm-acme-${worker!.name.toLowerCase()}`], errors: [] } })); });
   await f.settle();
   assert.match(f.host.textContent!, new RegExp(`Started ${worker!.name}\\.`));
+});
+
+test("a template edited after the sheet read it is not launched from the old copy: Start reserves nothing and says so", async t => {
+  const f = await fixture(t);
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  // Another window narrows the template's permissions after this sheet loaded it.
+  f.hive.workerTemplates.update(f.hive.identity.getAgent("human"), f.template.id, { expectedRevision: f.template.revision,
+    spec: { ...f.template.spec, permissionProfile: "read-only" } });
+  await f.click("Start in background");
+  assert.match(f.host.textContent!, /The template changed since this sheet loaded it, so nothing was started\./);
+  assert.equal(f.posted.find(message => message.type === "terminal-launch"), undefined, "nothing is launched");
+  assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "and nothing is reserved");
+});
+
+test("a profile the template's CLI does not get is named as not applied", async t => {
+  const f = await fixture(t, { patch: { software: "agent", permissionProfile: "read-only" } });
+  assert.match(f.host.textContent!, /Read-only permissions \(not applied to agent\)\./);
 });
 
 test("Start under the template's pinned account attaches it, and the notice says which", async t => {
@@ -145,14 +167,14 @@ test("a pinned account's command shows in the preview and is what Start runs, wi
     patch: { software: "codex", model: "gpt-6-sol", effort: "high", environment: {}, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
   const preview = f.host.querySelector(".launch-pre")!.textContent!;
-  assert.match(preview, /^cd -- '\/Users\/me\/acme' && HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high --auto '/);
+  assert.match(preview, new RegExp(`^cd -- '/Users/me/acme' && HIVEMIND_ROLE='worker' codex-work ${DEVELOPMENT} -m gpt-6-sol -c model_reasoning_effort=high --auto '`));
   assert.doesNotMatch(f.host.textContent!, /The account chosen at launch decides the command/, "a pin leaves nothing to choose");
   await f.type("Task", "api");
   await f.click("Start in background");
   const launch = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(launch && "launches" in launch);
   const item = launch.launches[0]!;
-  assert.match(item.command, /^HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high --auto '/);
+  assert.match(item.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-work ${DEVELOPMENT} -m gpt-6-sol -c model_reasoning_effort=high --auto '`));
   assert.match(item.command, /claim=hmc_[0-9a-f]{48}/);
   assert.deepEqual(item.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-launched", id: launch.id,
@@ -165,14 +187,14 @@ test("without a pin the policy's account decides the command at Start, and the p
   const f = await fixture(t, { accounts: [account({ label: "Plain", homePath: "~/.codex-plain" }), account({ command: "/opt/tools/codex-work" })],
     patch: { software: "codex", environment: {}, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /HIVEMIND_ROLE='worker' codex --auto '/, "Software's own until the pick is known");
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, new RegExp(`HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} --auto '`), "Software's own until the pick is known");
   assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs \/opt\/tools\/codex-work\./);
   // Sequential takes the first account, which names no command: the launch is Software's, as before the field.
   await f.type("Task", "api");
   await f.click("Start in background");
   const first = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(first && "launches" in first);
-  assert.match(first.launches[0]!.command, /^HIVEMIND_ROLE='worker' codex --auto '/);
+  assert.match(first.launches[0]!.command, new RegExp(`^HIVEMIND_ROLE='worker' codex ${DEVELOPMENT} --auto '`));
   assert.deepEqual(first.launches[0]!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Plain", homePath: "~/.codex-plain", shadowPath: "" });
 });
 
@@ -184,7 +206,7 @@ test("a template whose Software is an alias takes no account and runs the alias 
   await f.click("Start in background");
   const launch = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(launch && "launches" in launch);
-  assert.match(launch.launches[0]!.command, /^HIVEMIND_ROLE='worker' codex-hm --auto '/);
+  assert.match(launch.launches[0]!.command, new RegExp(`^HIVEMIND_ROLE='worker' codex-hm ${DEVELOPMENT} --auto '`));
   assert.equal("account" in launch.launches[0]!, false);
   assert.deepEqual(f.resolves(), []);
 });
@@ -212,11 +234,11 @@ test("a template edited after the sheet loaded it reserves nothing; the sheet re
   assert.deepEqual(workers(), [], "the stale launch reserved nothing");
   assert.equal(f.posted.some(message => message.type === "terminal-launch"), false);
   assert.match(f.host.textContent!, /The template changed since this sheet loaded it, so nothing was started\./);
-  assert.match(f.host.querySelector(".launch-pre")!.textContent!, /codex-hm --fast '/, "the preview shows the current settings");
+  assert.match(f.host.querySelector(".launch-pre")!.textContent!, new RegExp(`codex-hm ${DEVELOPMENT} --fast '`), "the preview shows the current settings");
   await f.click("Start in background");
   const launch = f.posted.find(message => message.type === "terminal-launch");
   assert.ok(launch && "launches" in launch);
-  assert.match(launch.launches[0]!.command, /codex-hm --fast '/);
+  assert.match(launch.launches[0]!.command, new RegExp(`codex-hm ${DEVELOPMENT} --fast '`));
   assert.equal(workers().length, 1);
 });
 

@@ -36,7 +36,8 @@ test("the command preview uses the launch builder and reports what it refuses", 
 
 test("the command preview runs the pinned account's command with Software's flags", () => {
   const project = { slug: "acme", worktree: "/work/acme" };
-  const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const };
+  // Unmanaged keeps the status-line tap's own flag; a profile's settings file carries the tap instead (below).
+  const spec = { ...emptyTemplateSpec(), software: "claude", model: "opus", effort: "high" as const, permissionProfile: "unmanaged" as const };
   const plain = templateCommandPreview(spec, project);
   const pinned = templateCommandPreview(spec, project, { driver: "claude", command: "claude-work" });
   assert.ok(plain.ok && pinned.ok);
@@ -304,14 +305,15 @@ test("a template pinned to an account that names its command previews that comma
   await until(() => accountSelect() !== null);
   assert.deepEqual(Array.from(accountSelect()!.options).map(option => option.textContent),
     ["Follow the Sequential policy", "Claude work (claude-work)", "Claude plain"]);
-  assert.match(preview(), /HIVEMIND_ROLE='worker' claude \$\{HIVEMIND_CLAUDE_SETTINGS/);
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings"/);
   assert.ok(f.host.textContent!.includes(note), "the policy picks at launch");
 
   await act(async () => {
     accountSelect()!.value = wrapped.id;
     accountSelect()!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
   });
-  assert.match(preview(), /HIVEMIND_ROLE='worker' claude-work \$\{HIVEMIND_CLAUDE_SETTINGS/, "Software stays claude: the tap flag is still there");
+  assert.match(preview(), /HIVEMIND_ROLE='worker' claude-work --settings "\$hivemind_claude_settings"/,
+    "Software stays claude: its profile's settings file, which carries the tap, is still there");
   assert.equal(f.host.textContent!.includes(note), false, "a pin leaves nothing to choose");
   await f.type("Name", "Claude pinned");
   await f.type("Slug", "claude-pinned");
@@ -458,4 +460,92 @@ test("each template shows its statistics in the list and, per revision, in the e
   await f.click("Cancel");
   await chooseWindow("all");
   await until(() => (f.host.querySelector(".template-stats-line")?.textContent ?? "").startsWith("2 tasks · 1 accepted"));
+});
+
+test("the Permissions select starts new templates at Development, describes each profile for the CLI, and saves the choice", async t => {
+  // A template saved before profiles has none in its spec: the upgrade gives it Unmanaged, which the editor keeps.
+  const f = await fixture(t, (hive, projectId) => insertRow(hive, "worker_templates", { id: "t-before", project_id: projectId,
+    slug: "before", revision: 1, created_at: 1, updated_at: 1, spec: JSON.stringify({ ...emptyTemplateSpec(), permissionProfile: undefined,
+      label: "Before profiles", description: "Saved earlier.", software: "codex", extraFlags: "--dangerously-bypass-approvals-and-sandbox" }) }));
+  const select = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Permissions")!.querySelector("select")!;
+  const help = () => f.host.querySelector("#template-permission-help")!.textContent!;
+  const preview = () => f.host.querySelector('[aria-label="Command preview"] .launch-pre')!.textContent!;
+  const choose = async (value: string) => {
+    const control = select();
+    await act(async () => {
+      control.value = value;
+      control.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+    });
+  };
+  assert.match(f.host.textContent!, /Before profiles.*Unmanaged permissions/);
+
+  await f.click("New template");
+  assert.deepEqual(Array.from(select().options).map(option => [option.value, option.textContent]),
+    [["read-only", "Read-only"], ["development", "Development"], ["full", "Full"], ["unmanaged", "Unmanaged"]]);
+  assert.equal(select().value, "development", "a new template starts at Development");
+  assert.equal(select().getAttribute("aria-describedby"), "template-permission-help");
+  assert.match(help(), /^Changes files and runs commands without asking/);
+  assert.match(help(), /Codex runs in its workspace-write sandbox, with the network and the project's \.git folder writable, and never asks\.$/);
+  assert.match(preview(), /codex -s workspace-write .* -a never /);
+  await choose("read-only");
+  assert.match(help(), /^Reads and searches the workspace.* Codex runs in its read-only sandbox and never asks\.$/);
+  assert.match(preview(), /codex -s read-only -a never /);
+  assert.equal(f.host.querySelector('[aria-label="Claude\'s permission rules"]'), null, "only Claude gets a settings file");
+
+  // Claude: the rules the settings file will hold.
+  await f.type("Software", "claude");
+  assert.match(help(), /Claude gets a settings file on top of your own settings: the read tools and Hivemind's, no Bash and no file edits, in the dontAsk mode\.$/);
+  const rules = f.host.querySelector('[aria-label="Claude\'s permission rules"] .launch-pre')!.textContent!;
+  assert.match(rules, /"defaultMode": "dontAsk"/);
+  assert.match(rules, /"Edit",/);
+  assert.match(rules, /"deny": \[\s*"Bash",/, "Read-only has no shell");
+  assert.match(preview(), /hivemind_claude_settings="\$\(hivemind claude-settings read-only\)" && HIVEMIND_ROLE='worker' claude --settings/);
+
+  // A flag that sets permissions itself goes only with Unmanaged.
+  await f.type("CLI flags", "--dangerously-skip-permissions");
+  assert.match(f.host.querySelector('[aria-label="Command preview"] .err')!.textContent!, /CLI flags set permissions themselves \(--dangerously-skip-permissions\)/);
+  assert.equal(f.button("Save template")!.disabled, true);
+  await f.type("CLI flags", "");
+  await f.type("Name", "Claude reviewer");
+  await f.type("Slug", "claude-reviewer");
+  await f.type("When to use it", "Reviews without changing files.");
+  await f.submit();
+  assert.equal(f.hive.workerTemplates.list(f.project.id).find(item => item.slug === "claude-reviewer")!.spec.permissionProfile, "read-only");
+  assert.match(f.host.textContent!, /Claude reviewer.*Read-only permissions/);
+
+  await f.click("Edit Before profiles");
+  assert.equal(select().value, "unmanaged");
+  assert.match(help(), /^Hivemind passes nothing: .* Nothing is passed to the CLI\.$/);
+  assert.match(preview(), /codex --dangerously-bypass-approvals-and-sandbox '/);
+  await f.type("Focus", "backend");
+  await f.submit();
+  assert.deepEqual([f.hive.workerTemplates.get("t-before").spec.permissionProfile, f.hive.workerTemplates.get("t-before").spec.focus],
+    ["unmanaged", "backend"], "an edit keeps the template's flags working");
+});
+
+test("a profile its CLI does not get is shown as not applied, in the editor and in the list", async t => {
+  const f = await fixture(t);
+  const select = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Permissions")!.querySelector("select")!;
+  const help = () => f.host.querySelector("#template-permission-help")!.textContent!;
+  await f.click("New template");
+  await f.type("Software", "agent");
+  await act(async () => {
+    const control = select();
+    control.value = "read-only";
+    control.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  // No promise that files cannot change: only what the CLI gets, which is nothing.
+  assert.equal(help(), "Not applied: Cursor's CLI has no read-only sandbox, so nothing is passed and the worker can change files.");
+  await f.type("Name", "Cursor reader");
+  await f.type("Slug", "cursor-reader");
+  await f.type("When to use it", "Reads code.");
+  await f.submit();
+  assert.match(f.host.textContent!, /Cursor reader.*Read-only permissions \(not applied to agent\)/);
+
+  // Development on Claude says what its rules do not guard.
+  await f.click("New template");
+  await f.type("Software", "claude");
+  assert.match(help(), /Bash is not sandboxed: a command reaches every file you can\.$/);
 });
