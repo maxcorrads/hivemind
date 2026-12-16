@@ -160,7 +160,7 @@ test("mcp-config launcher uses plain node and the compiled CLI for an installed 
 });
 
 const joined = (created: boolean, standingOrders?: string) => ({
-  agent: { name: "Ada" }, token: "new-token", created, describe: "worker · senior", standingOrders,
+  agent: { name: "Ada" }, token: "new-token", created, describe: "worker · senior", standingOrders, authorizationRevision: 3,
 });
 
 test("join as a worker sends role, seniority, focus and project with the env token", async (t) => {
@@ -174,12 +174,13 @@ test("join as a worker sends role, seniority, focus and project with the env tok
   assert.deepEqual(out, ["Joined as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token", "", "ORDERS"]);
 });
 
-test("join --resume sends no stored credential and reports unchanged orders", async (t) => {
+test("join --resume sends no stored credential and names the authorization rules revision its orders should show", async (t) => {
   const { calls, out } = harness(t, joined(false));
   await runCli(["join", "--as", "brain", "--resume", "Ada"]);
   assert.equal(calls[0]!.auth, null);
   assert.deepEqual(calls[0]!.body, { role: "brain", seniority: null, focus: null, resume: "Ada", project: null, cwd: process.cwd() });
-  assert.deepEqual(out, ["Back as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token", "orders unchanged — hivemind standing-orders"]);
+  assert.deepEqual(out, ["Back as Ada · worker · senior", "export HIVEMIND_TOKEN=new-token",
+    "orders not resent (authorization rules revision 3) — hivemind standing-orders"]);
 });
 
 test("join inside a Hivemind tmux session reports it; any other value is not sent", async (t) => {
@@ -319,6 +320,14 @@ test("ask posts a validated question set with a retry key, and refuses a bad one
   await assert.rejects(runCli(["ask", "--input", inputFile("ask-bad.json", { questions: [{ ...question, header: "A header too long" }] })]),
     /Invalid request field: questions\.0\.header/);
   assert.equal(calls.length, 2);
+  // An authorization request takes the place of the questions, never both (docs/authorization-rules.md).
+  const authorization = { action: "merge_pull_request", request: "Merge pull request 12 into main" };
+  await runCli(["ask", "--input", inputFile("ask-authorization.json", { authorization, channel: "work", requestId: "ask-2" })]);
+  assert.deepEqual(calls[2]!.body, { authorization, channel: "work", requestId: "ask-2" });
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-both.json", { questions: [question], authorization })]),
+    /Invalid request field: questions/);
+  await assert.rejects(runCli(["ask", "--input", inputFile("ask-none.json", { channel: "work" })]), /Invalid request field: questions/);
+  assert.equal(calls.length, 3);
 });
 
 const sent = { ok: true, id: "m1", seq: 7 };

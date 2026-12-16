@@ -83,11 +83,21 @@ Unknown types/fields, forged authors, forbidden transitions and
 unauthorized participants fail without creating a message or changing a task.
 No pre-commit notifications escape a failed assignment, including a new DM.
 
+Assignments and revisions also carry the project's [authorization rules](docs/authorization-rules.md) in force when
+they were sent: `authorization: {revision, rules}` on the envelope, and the same rules as sentences at the end of the
+readable message, under a heading only the server writes. The server copies them from the project settings; they do
+not count toward the envelope bound below (the stored envelope reserves 8,000 more bytes for them, and wait reads
+every stored envelope whole), and other events carry none. In the readable message of an assignment or revision,
+every line after the first of the brain's text (objective, scope, non-goals, acceptance criteria, reason) is indented
+and marked `  > `, so it cannot pass for a line the server wrote.
+
 Each envelope is bounded to 16,000 UTF-8 bytes and its readable message to 20,000
 UTF-16 units (the shared message `BODY_MAX`); in practice the byte-bounded envelope
 and per-field caps are the binding limits. Contracts/results have bounded strings/lists;
 use evidence references for larger material. The largest envelope, even with 3-byte
-UTF-8 text, still fits one 64 KiB wait page together with its readable message. Structured messages carry `taskEvent` in history and wait, are never
+UTF-8 text and the largest authorization rules, still fits one 64 KiB wait page together with its readable message;
+only text made mostly of characters that JSON escapes (quotes, backslashes) in both the contract and the rules can
+pass it, and then wait gives the explicit history recovery below. Structured messages carry `taskEvent` in history and wait, are never
 digested, and retain canonical task/root IDs. In compact mail their `body` is only the
 header line, because the envelope already holds the whole action. The existing aggregate
 64 KiB wait budget still applies; an oversized legacy envelope has explicit history

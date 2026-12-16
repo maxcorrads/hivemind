@@ -1,6 +1,7 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/template-stats.ts";
+import type { AuthorizationRule, AuthorizationRules } from "../src/shared/authorization.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
@@ -113,6 +114,13 @@ export const api = {
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
+  /** The project's authorization rules (docs/authorization-rules.md): revision 0 and none before the first save. */
+  authorizationRules: (project: string) =>
+    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`),
+  /** Replaces the whole list; 409 when it changed since `expectedRevision`. */
+  updateAuthorizationRules: (project: string, body: { expectedRevision: number; rules: AuthorizationRule[] }) =>
+    req<{ rules: AuthorizationRules }>(`/api/ui/projects/${encodeURIComponent(project)}/authorization-rules`,
+      { method: "PUT", body: JSON.stringify(body) }),
   workerTemplates: (project: string) =>
     req<{ templates: WorkerTemplate[] }>(`/api/ui/projects/${encodeURIComponent(project)}/worker-templates`),
   /** Statistics per template over a window (docs/worker-templates.md#statistics). */

@@ -102,7 +102,7 @@ Measured with `node --experimental-transform-types` on the source (script in [Me
 
 | Item | Size | Paid |
 | --- | --- | --- |
-| Standing orders, worker | 6,584 chars | once per new session (resume returns `ordersRef: "unchanged"`) |
+| Standing orders, worker | 6,584 chars | once per new session (resume returns only `authorizationRevision`) |
 | Standing orders, brain | 7,671 chars | once per new session |
 | MCP tool descriptions | 31 tools, 8,163 chars, plus JSON schemas | in every turn's tool list (usually cached) |
 | Of which brain-only tools | 1,675 chars (`assign_task`, `worker_match_*`, `preview_task_claim`, `create_channel`, `invite`, `clear_context`) | also shown to workers, who cannot use them |

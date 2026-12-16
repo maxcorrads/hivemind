@@ -15,7 +15,7 @@ export const TOOL_DESCRIPTIONS = {
   history: "Read a channel or DM: by default the latest 20 roots, or the first 20 messages of threadId. Page forward with since or backward with before, without gaps. For mail from wait, pass its channelId (ch is only a display label).",
   expand_digest: "Read the exact messages behind a wait digest: pass its expand object unchanged; if hasMore, repeat with afterSeq=nextAfterSeq. Read-only: it neither ACKs nor completes work. File metadata only (fetch_file for contents).",
   send: "Post body to channel, or by name with to (opens the DM). Reply to mail with its channelId as channel and rootId as threadId. requestId makes retries idempotent for 24 hours (rules in standing orders). Workers cannot @Human or open a Human DM.",
-  ask_human: "Ask Human 1-4 multiple-choice questions as one card; Human may also answer in free text. Per question: question, header (12 characters at most), 2-4 options {label, description}, multiSelect to allow several. channel/threadId as in send; a brain may omit channel to use its Human DM. The answer arrives once through wait, in the same thread, as questionAnswer. When to ask: standing orders.",
+  ask_human: "Ask Human 1-4 multiple-choice questions; Human may also answer in free text. Each: header (12 characters at most), 2-4 options {label, description}, multiSelect. Or authorization {action, request}: an Approve/Deny card. channel/threadId as in send; a brain may omit channel to use its Human DM. The answer arrives once through wait, in the thread, as questionAnswer. When to ask: standing orders.",
   assign_task: "Brain only: assign a versioned task contract to one worker, in a new DM task thread or in channel (UUID/name/#name) if you are both members. Pick requestId once and reuse it on retry. The contract is data, not code; its references grant no permissions.",
   job_event: "Brain only: open a job for one Human request. Pass a UUID requestId, type open, title and optional visible Human originMessageId. Retry the same id and payload safely. Use the returned job id in request_worker to group its tasks.",
   worker_templates: "Brain only: list enabled worker templates in your project, including description, seniority, capacity, instances in use and permissionProfile (with whether its CLI applies it), plus maxPermissionProfile for relaunch_worker. Read before choosing a template for request_worker.",
@@ -52,7 +52,7 @@ export const PARAM_DESCRIPTIONS = {
 export const JOIN_SESSION = "Held privately by this MCP process; to come back later, join with resume=<your name>.";
 export function joinNext(created: boolean, handoffs: boolean, cursorHook = false): string {
   return [
-    created ? "Follow standingOrders." : "Orders unchanged: if they are not in your context, call whoami with orders=true.",
+    created ? "Follow standingOrders." : "Orders are not resent: if they are not in your context, or their authorization rules revision is not authorizationRevision, call whoami with orders=true.",
     handoffs ? "Read get_handoffs with taskId for relevant unfinished tasks before acting; saved reports may be stale." : "",
     cursorHook
       // A Cursor session with Hivemind's stop hook listens outside the model (./cursor-idle.ts).

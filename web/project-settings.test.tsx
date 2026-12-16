@@ -24,7 +24,7 @@ function Harness({ project, onClosed, onError }: { project: Project; onClosed: (
   useEffect(() => form.editProject(project), []);
   useEffect(() => { if (form.editingProject === null) onClosed(); }, [form.editingProject]);
   return form.editingProject
-    ? <ProjectSettingsSheet form={form} project={form.editingProject} agents={[]} onWorkerTemplates={() => {}}
+    ? <ProjectSettingsSheet form={form} project={form.editingProject} agents={[]} onWorkerTemplates={() => {}} onAuthorizationRules={() => {}}
       refreshSnap={async () => {}} setErr={onError} />
     : null;
 }

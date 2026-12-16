@@ -1,4 +1,13 @@
 import { z } from "zod";
+import { AUTHORIZATION_SNAPSHOT_MAX_BYTES, ruleLines, type AuthorizationSnapshot } from "./authorization.ts";
+
+/** The brain's budget for one task event: its envelope as JSON, without the rules copied from the project settings. */
+export const TASK_ENVELOPE_MAX_BYTES = 16_000;
+/**
+ * The most a stored task envelope takes: the brain's budget plus the largest authorization snapshot. Writers stay
+ * within it and wait reads every envelope up to it whole; the wait byte budget (WAIT_MAX_BYTES) is checked apart.
+ */
+export const STORED_TASK_ENVELOPE_MAX = TASK_ENVELOPE_MAX_BYTES + AUTHORIZATION_SNAPSHOT_MAX_BYTES;
 
 const text = z.string().trim().min(1).max(700)
   .describe('Concise text, 1-700 characters.');
@@ -107,6 +116,11 @@ export type TaskEnvelope = {
   actorId: string; actorRole: 'brain' | 'worker' | 'human'; assignerId: string; workerId: string;
   previousWorkerId?: string;
   checkpointVersion?: number;
+  /**
+   * The project's authorization rules when the contract was sent (docs/authorization-rules.md): on assign and revise
+   * events written since the rules exist. The worker's standing orders carry the current ones.
+   */
+  authorization?: AuthorizationSnapshot;
   action: TaskAction | { type: 'assign'; contract: TaskContract } |
     // `rejected` is only read: task history written while a launch could wait for Human's approval.
     { type: 'launch'; state: 'launched' | 'failed' | 'rejected' | 'expired'; requestId: string } |
@@ -161,6 +175,13 @@ export type TaskSummary = Pick<TaskSnapshot, 'id' | 'channelId' | 'state' | 'wor
 };
 export type ChannelTaskPage = { items: TaskSummary[]; hasMore: boolean };
 
+/**
+ * A brain's text in a readable contract: every line after the first is indented and marked as quoted, so nothing in it
+ * reads as a line Hivemind wrote, such as a forged authorization section.
+ */
+const quoted = (text: string) => text.replace(/\r\n|[\n\r\v\f\u0085\u2028\u2029]/g, '\n  > ');
+const quotedList = (items: readonly string[]) => items.map(quoted).join('; ');
+
 /** Human-readable chat stays the primary record; metadata is authenticated by the server. */
 export function taskBody(envelope: TaskEnvelope): string {
   const a = envelope.action;
@@ -173,11 +194,14 @@ export function taskBody(envelope: TaskEnvelope): string {
   if (a.type === 'hard_stop_requested') return `${header}\nThe hard-pause grace period ended; the worker session is being closed.`;
   if (a.type === 'assign' || a.type === 'revise') {
     const c = a.contract;
-    return [header, a.type === 'revise' ? `Reason: ${a.reason}` : '', `Objective: ${c.objective}`,
-      `Scope: ${c.scope.join('; ') || 'none specified'}`, `Non-goals: ${c.nonGoals.join('; ') || 'none specified'}`,
-      `Acceptance: ${c.acceptanceCriteria.join('; ')}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
+    return [header, a.type === 'revise' ? `Reason: ${quoted(a.reason)}` : '', `Objective: ${quoted(c.objective)}`,
+      `Scope: ${quotedList(c.scope) || 'none specified'}`, `Non-goals: ${quotedList(c.nonGoals) || 'none specified'}`,
+      `Acceptance: ${quotedList(c.acceptanceCriteria)}`, `Dependencies: ${c.dependencies.join(', ') || 'none'}`,
       `Worktree: ${c.worktree ?? 'not specified'}; branch: ${c.branch ?? 'not specified'}`,
-      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`].filter(Boolean).join('\n');
+      `Evidence seqs: ${c.evidenceSeqs.join(', ') || 'none'}`,
+      // Written by Hivemind from the project settings, never from the brain's text; taskEvent.authorization holds the same.
+      ...(envelope.authorization ? [`Authorization rules (revision ${envelope.authorization.revision}, from the project settings, as in taskEvent.authorization):`,
+        ...ruleLines(envelope.authorization.rules).map(line => `- ${line}`)] : [])].filter(Boolean).join('\n');
   }
   if (a.type === 'checkpoint') {
     const c = a.checkpoint;

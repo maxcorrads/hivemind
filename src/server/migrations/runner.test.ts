@@ -134,10 +134,11 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   // permission_profiles adds projects.max_permission_profile: every project starts at read-only.
   const rewritten = ["agents", "task_records", "projects"];
   // #217 (performance_retention) adds the per-message receipt index, backfilled from the delivery ledger;
-  // worker_templates (#276) adds an empty table, question_sets (#424) another, and needs_you_policy (#423) a third.
+  // worker_templates (#276) adds an empty table, question_sets (#424) another, needs_you_policy (#423) a third and
+  // authorization_rules (#425) a fourth.
   const added = ["inbox_receipts", "worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events",
     "retired_agent_names", "agent_lifecycle_events", "channel_archives", "archive_policy", "agent_accounts", "agent_account_policies",
-    "agent_account_usage", "question_sets", "needs_you_policy"];
+    "agent_account_usage", "question_sets", "needs_you_policy", "authorization_rules"];
   type AgentRow = { id: string; token_hash: string; removed_at?: number | null; terminal_session?: string | null };
   const beforeAgents = before.rows.agents as AgentRow[], afterAgents = after.rows.agents as AgentRow[];
   // agent_reservations adds pending_until, claim_hash and template_id, all empty for agents that already joined, and
@@ -159,6 +160,7 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
   assert.deepEqual(after.rows.agent_account_usage, []);
   assert.deepEqual(after.rows.question_sets, [], "no message of an older hive is a question set");
   assert.deepEqual(after.rows.needs_you_policy, [], "Needs you starts with its default threshold");
+  assert.deepEqual(after.rows.authorization_rules, [], "no project has authorization rules: nothing is allowed");
   for (const [i, row] of afterAgents.entries()) {
     if (row.id === "human") assert.match(row.token_hash, /^[0-9a-f]{64}$/);
     if (row.id === "human") assert.notEqual(row.token_hash, beforeAgents[i]!.token_hash, "the constant Human hash is replaced");
@@ -552,6 +554,43 @@ test("needs_you_policy adds an empty one-row table: the default threshold holds 
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 3_600_000 });
+});
+
+test("authorization_rules adds an empty per-project table and marks no existing question set as an authorization request", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "authorization_rules")!.version;
+  assert.equal(version, 56);
+  inspect(file, db => {
+    db.exec("PRAGMA foreign_keys = ON");
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1),('q','q','Q',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p');
+      INSERT INTO channels(id,name,type,created_by,created_at,project_id) VALUES('c','work','private','b',1,'p');
+      INSERT INTO messages(id,channel_id,author_id,body,kind,mentions,created_at) VALUES('m1','c','b','Which one?','chat','[]',1);
+      INSERT INTO question_sets(message_id,asker_id,request_id,request_hash,questions,created_at) VALUES('m1','b','r1','h','[]',1);`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["authorization_rules"]);
+    assert.deepEqual(rowsOf(db), { ...before, authorization_rules: [],
+      question_sets: before.question_sets!.map(row => ({ ...(row as object), authorization: null })) },
+      "it adds no rule, and an existing question set stays an ordinary one");
+
+    const save = db.prepare("INSERT INTO authorization_rules(project_id, revision, rules, updated_at) VALUES (?, ?, '[]', 1)");
+    save.run("p", 1);
+    assert.throws(() => save.run("p", 2), /UNIQUE constraint failed: authorization_rules\.project_id/, "one list per project");
+    assert.throws(() => save.run("q", 0), /CHECK constraint failed/, "a saved list has a revision");
+    assert.throws(() => save.run("missing", 1), /FOREIGN KEY constraint failed/, "a list needs its project");
+    save.run("q", 1);
+    db.exec("DELETE FROM projects WHERE id = 'q'");
+    assert.deepEqual(db.prepare("SELECT project_id FROM authorization_rules").all().map(row => row.project_id), ["p"], "the list goes with its project");
+    rerunMigration(db, "authorization_rules");
+    assert.deepEqual(db.prepare("SELECT project_id, revision FROM authorization_rules").all().map(row => ({ ...row })),
+      [{ project_id: "p", revision: 1 }], "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.authorization.get("p"), { projectId: "p", revision: 1, updatedAt: 1, rules: [] });
+  assert.equal(hive.messageQueries.getMessageById("m1").questionSet?.authorization, undefined);
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

@@ -9,6 +9,7 @@ import { TerminalSessionCatalog } from "./session-catalog.ts";
 import { WorkerTemplateStore } from "./worker-templates.ts";
 import { LauncherQueue } from "./launcher-queue.ts";
 import { AgentActivityService } from './services/agent-activity.ts';
+import { AuthorizationRuleService } from './services/authorization.ts';
 import { AgentLifecycleLog } from './services/agent-lifecycle-log.ts';
 import { AgentManagement } from './services/agent-management.ts';
 import { TaskViews } from './services/task-views.ts';
@@ -69,6 +70,7 @@ type ServiceRegistry = Core & {
   hosts: HostCatalog;
   terminalSessions: TerminalSessionCatalog;
   needsYou: NeedsYouService;
+  authorization: AuthorizationRuleService;
   workerOrchestration: WorkerOrchestration;
   jobs: JobStore;
   taskViews: TaskViews;
@@ -138,6 +140,8 @@ export class Hive {
   readonly questions!: QuestionService;
   /** What waits for Human, per project (docs/needs-you.md). */
   readonly needsYou!: NeedsYouService;
+  /** What each project's agents may do without asking Human (docs/authorization-rules.md). */
+  readonly authorization!: AuthorizationRuleService;
 
   readonly uploads!: UploadBudget;
   readonly inbox!: InboxDeliveryStore;
@@ -198,6 +202,7 @@ export class Hive {
       this.lifecycleLog = services.lifecycleLog = new AgentLifecycleLog(services);
       this.launcherQueue = services.launcherQueue = new LauncherQueue(services);
       this.projects = services.projects = new ProjectService(services);
+      this.authorization = services.authorization = new AuthorizationRuleService(services);
       this.identity = services.identity = new IdentityService(services);
       this.lifecycle = services.lifecycle = new AgentLifecycle(services);
       this.channels = services.channels = new ChannelService(services);

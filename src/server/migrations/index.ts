@@ -32,6 +32,7 @@ import { templateStatistics } from './template-statistics.ts';
 import { permissionProfiles } from './permission-profiles.ts';
 import { questionSets } from './question-sets.ts';
 import { needsYouPolicy } from './needs-you-policy.ts';
+import { authorizationRules } from './authorization-rules.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -119,6 +120,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 53, name: "permission_profiles", up: permissionProfiles },
   { version: 54, name: "question_sets", up: questionSets },
   { version: 55, name: "needs_you_policy", up: needsYouPolicy },
+  { version: 56, name: "authorization_rules", up: authorizationRules },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

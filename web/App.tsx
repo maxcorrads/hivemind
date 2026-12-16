@@ -16,6 +16,7 @@ import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
+import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
 import { CreateProjectSheet, ProjectSettingsSheet } from "./ProjectSheets.tsx";
 import { QuickSwitcher } from "./QuickSwitcher.tsx";
@@ -128,6 +129,8 @@ export function App() {
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
+  /** The id (never the slug, which a new project may take) of the project whose authorization rules are open. */
+  const [rulesProject, setRulesProject] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
   const [launchOpen, setLaunchOpen] = useState(false);
@@ -411,7 +414,15 @@ export function App() {
 
       {projectSheets.editingProject && (
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
-          onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)} refreshSnap={refreshSnap} setErr={setErr} />
+          onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
+          onAuthorizationRules={() => setRulesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
+          refreshSnap={refreshSnap} setErr={setErr} />
+      )}
+
+      {/* A deleted project takes its open sheet and unsaved rules with it, even if a new project takes its slug. */}
+      {rulesProject && projects.some((p) => p.id === rulesProject) && (
+        <AuthorizationRulesSheet key={rulesProject} project={projects.find((p) => p.id === rulesProject)!}
+          onClose={() => setRulesProject(null)} />
       )}
 
       {templatesProject && projects.some((p) => p.slug === templatesProject) && (

@@ -147,7 +147,7 @@ export async function startMcp() {
         token: string;
         created: boolean;
         standingOrders?: string;
-        ordersRef?: string; handoffs?: HandoffList;
+        authorizationRevision?: number; handoffs?: HandoffList;
         describe: string;
       }>(
         "POST",
@@ -175,7 +175,7 @@ export async function startMcp() {
         created: result.created,
         session: JOIN_SESSION,
         standingOrders: result.standingOrders,
-        ordersRef: result.ordersRef,
+        authorizationRevision: result.authorizationRevision,
         handoffs: result.handoffs,
         next: joinNext(result.created, Boolean(result.handoffs?.items.length), cursorHookMode()),
       });
@@ -293,16 +293,16 @@ export async function startMcp() {
   // dropped with the card posted without it.
   server.registerTool("ask_human",
     { ...declared("ask_human"), inputSchema: askHumanSchema },
-    async ({ questions, channel, threadId, requestId }) => {
+    async ({ questions, authorization, channel, threadId, requestId }) => {
       // The key is chosen here, so a call whose response never arrived can be repeated without posting a second card.
       const key = requestId ?? randomUUID();
       try {
         return text(await agentRequest('POST', '/api/agent/questions',
-          { questions, channel: channel ? normalizeChannelReference(channel) : undefined, threadId, requestId: key }, token()));
+          { questions, authorization, channel: channel ? normalizeChannelReference(channel) : undefined, threadId, requestId: key }, token()));
       } catch (error) {
         // A refusal (4xx) posted nothing. Anything else may follow a commit: only the same key is a safe retry.
         if (error instanceof HttpError && error.status < 500) throw error;
-        throw new Error(`ask_human ${key} failed: ${error instanceof Error ? error.message : "unknown outcome"}. Retry the same questions with requestId ${key}; do not choose a new key.`, { cause: error });
+        throw new Error(`ask_human ${key} failed: ${error instanceof Error ? error.message : "unknown outcome"}. Retry the same request with requestId ${key}; do not choose a new key.`, { cause: error });
       }
     });
 
