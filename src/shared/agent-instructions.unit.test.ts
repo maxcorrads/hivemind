@@ -145,7 +145,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "msg.worktrees": [{ where: "orders", phrase: "Write code in a worktree on its own branch." }],
   "retry.validation": [{ where: "orders", phrase: "A validation rejection did not commit: correct it (e.g. a rejected reference) before a new operation." }],
   "retry.unknown-outcome": [{ where: "orders", phrase: "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history or get_task first." }],
-  "retry.send-request-id": [{ where: "orders", phrase: "Retry send/attach only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first." },
+  "retry.send-request-id": [{ where: "orders", phrase: "Retry send only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first." },
     { where: "send", phrase: "requestId makes retries idempotent for 24 hours (rules in standing orders)" }],
   "retry.task": [{ where: "orders", phrase: "Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event." },
     { where: "param", phrase: "Idempotency key: reuse the same key and payload on retry." }],
@@ -228,11 +228,12 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "param", phrase: "Current task.revision from get_task or the latest task event." }],
   "task.receipt-vs-done": [{ where: "orders", phrase: "Receipt is not acceptance, and a submitted result is not accepted-complete until the assigning brain reviews it." }],
   "task.checks-unverified": [{ where: "orders", phrase: "Reported checks are claims Hivemind does not verify." },
-    { where: "param", phrase: "0-8 checks you actually ran; Hivemind does not verify them." }],
-  "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" }, { where: "param", phrase: "never omit type or put JSON inside it." }],
+    { where: "param", phrase: "Checks you actually ran; Hivemind does not verify them." }],
+  "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" },
+    { where: "task_event", phrase: "action is ALWAYS an object with a literal type field; never omit type or put JSON inside it." }],
   "task.dependencies": [{ where: "task_event", phrase: "accept, result and accepted review need immediate dependencies accepted-complete." }],
   "task.evidence-visible": [{ where: "param", phrase: "Evidence seqs both assigner and worker can already read; [] if unsure." }],
-  "task.contract-shape": [{ where: "param", phrase: "Max 700 characters; split longer material into scope items." },
+  "task.contract-shape": [{ where: "param", phrase: "Put longer material in scope items." },
     { where: "param", phrase: "omit when unused, never send an empty string." }, { where: "param", phrase: "Contract object, never a string." }],
   "channel.archive": [{ where: "orders", phrase: "Only Human archives or unarchives a channel. Archiving cancels its open tasks; until it is unarchived, no new task or root message starts there." }],
 };
@@ -380,6 +381,10 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   // Jev advice was removed: brains decide the plan from the task.
   for (const text of texts) assert.doesNotMatch(text, /\bJev\b|jevAdvice/);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:standing_orders|get_handoff|export_task_timeline|get_task_decisions|set_subscription|reset_subscription|suggest_workers|record_routing_\w+)\b/);
+  // attach was merged into send, which takes a local file as `hivemind send --file` does (#471).
+  assert.ok(!names.includes("attach"), "attach should be merged into send");
+  assert.match(TOOL_DESCRIPTIONS.send, /local file/);
+  assert.match(PARAM_DESCRIPTIONS.file, /private keys are refused, symlinks included/);
   // The Human decision queue was removed: brains ask Human in chat, or with ask_human, whose question set is a message.
   for (const gone of ["request_human_decision", "get_decisions", "decision_event"]) assert.ok(!names.includes(gone), `${gone} was removed`);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:request_human_decision|get_decisions|decision_event)\b/);

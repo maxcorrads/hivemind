@@ -38,6 +38,35 @@ test("a lean schema drops the dialect and a pattern next to a format, and keeps 
   assert.deepEqual(schema, before, "the input is not changed");
 });
 
+test("a lean schema drops the safe-integer bounds zod adds to every integer, and keeps every other bound", () => {
+  const MAX = Number.MAX_SAFE_INTEGER, MIN = Number.MIN_SAFE_INTEGER;
+  const schema = {
+    type: "object",
+    properties: {
+      seq: { type: "integer", exclusiveMinimum: 0, maximum: MAX },
+      offset: { type: "integer", minimum: MIN, maximum: MAX },
+      cursor: { type: "integer", minimum: 0, maximum: MAX },
+      page: { type: "integer", minimum: 1, maximum: 200 },
+      seqs: { type: "array", maxItems: 12, items: { type: "integer", exclusiveMinimum: 0, maximum: MAX } },
+      // A field named maximum is a field, and a safe-integer value in data is data.
+      maximum: { type: "integer", maximum: MAX },
+      level: { enum: [MAX], const: MIN, default: MAX },
+    },
+  };
+  assert.deepEqual(leanSchema(schema), {
+    type: "object",
+    properties: {
+      seq: { type: "integer", exclusiveMinimum: 0 },
+      offset: { type: "integer" },
+      cursor: { type: "integer", minimum: 0 },
+      page: { type: "integer", minimum: 1, maximum: 200 },
+      seqs: { type: "array", maxItems: 12, items: { type: "integer", exclusiveMinimum: 0 } },
+      maximum: { type: "integer" },
+      level: { enum: [MAX], const: MIN, default: MAX },
+    },
+  });
+});
+
 test("fields named like a keyword stay, and data is never read as a schema", () => {
   const schema = {
     type: "object",

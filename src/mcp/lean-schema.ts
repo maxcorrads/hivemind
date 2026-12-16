@@ -5,11 +5,16 @@ const NAME_MAPS = new Set(["properties", "patternProperties", "definitions", "$d
 /** Keywords whose value is data, not a schema. */
 const DATA = new Set(["enum", "const", "default", "examples"]);
 
+/** A bound that only says "a safe integer": zod adds it to every `.int()`, and it limits nothing a model would send. */
+const safeBound = (key: string, value: unknown) =>
+  (key === "maximum" && value === Number.MAX_SAFE_INTEGER) || (key === "minimum" && value === Number.MIN_SAFE_INTEGER);
+
 /**
- * A JSON Schema without two keywords that tell a model nothing it needs to form a call (docs/agent-connection.md,
- * "Size of the tool list"): `$schema`, the dialect, and a `pattern` next to a `format`, since zod spells the regex of
- * every UUID out beside `format: "uuid"`. Everything else stays, `additionalProperties` and a `pattern` on its own
- * included. The input is not changed. Validation is not affected: the server's zod schemas check every call.
+ * A JSON Schema without the keywords that tell a model nothing it needs to form a call (docs/agent-connection.md,
+ * "Size of the tool list"): `$schema`, the dialect; a `pattern` next to a `format`, since zod spells the regex of
+ * every UUID out beside `format: "uuid"`; and the safe-integer bounds (±2^53 - 1) zod puts on every integer. Everything
+ * else stays, `additionalProperties`, a `pattern` on its own and any other bound included. The input is not changed.
+ * Validation is not affected: the server's zod schemas check every call.
  */
 export function leanSchema(node: unknown, nameMap = false): unknown {
   if (Array.isArray(node)) return node.map(item => leanSchema(item));
@@ -17,7 +22,7 @@ export function leanSchema(node: unknown, nameMap = false): unknown {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(node)) {
     if (nameMap) { out[key] = leanSchema(value); continue; }
-    if (key === "$schema" || (key === "pattern" && "format" in node)) continue;
+    if (key === "$schema" || (key === "pattern" && "format" in node) || safeBound(key, value)) continue;
     out[key] = DATA.has(key) ? value : leanSchema(value, NAME_MAPS.has(key));
   }
   return out;

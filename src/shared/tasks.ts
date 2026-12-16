@@ -9,13 +9,11 @@ export const TASK_ENVELOPE_MAX_BYTES = 16_000;
  */
 export const STORED_TASK_ENVELOPE_MAX = TASK_ENVELOPE_MAX_BYTES + AUTHORIZATION_SNAPSHOT_MAX_BYTES;
 
-const text = z.string().trim().min(1).max(700)
-  .describe('Concise text, 1-700 characters.');
+const text = z.string().trim().min(1).max(700);
 const line = z.string().trim().min(1).max(240);
 const lines = z.array(line).max(8)
-  .describe('Up to 8 items; [] when none.');
-const ids = z.array(z.string().uuid()).max(12).refine(v => new Set(v).size === v.length, "Duplicate IDs")
-  .describe('Existing task UUIDs; [] when none.');
+  .describe('[] when none.');
+const ids = z.array(z.string().uuid()).max(12).refine(v => new Set(v).size === v.length, "Duplicate IDs");
 const seqs = z.array(z.number().int().positive().safe()).max(12).refine(v => new Set(v).size === v.length, "Duplicate sequences")
   .describe('Visible message seqs; [] when none.');
 const hasControl = (value: string) => [...value].some(char => {
@@ -31,10 +29,11 @@ const artifact = z.string().min(1).max(500).refine(v => {
 }, "Use a relative artifact reference or HTTP(S) URL without credentials");
 
 export const taskContractSchema = z.object({
-  objective: text.describe('Max 700 characters; split longer material into scope items.'),
+  objective: text.describe('Put longer material in scope items.'),
   scope: lines,
   nonGoals: lines,
-  acceptanceCriteria: lines.min(1),
+  // At least one, so not the "[] when none" of the other lists.
+  acceptanceCriteria: z.array(line).min(1).max(8),
   dependencies: ids.describe('Task UUIDs this depends on (not seqs or prose); [] when none.'),
   worktree: relative.optional().describe('Relative worktree; omit when unused, never send an empty string.'),
   branch: z.string().trim().min(1).max(200).refine(v => !/\s/.test(v) && !hasControl(v), 'Use a branch reference without whitespace or control characters').optional()
@@ -42,13 +41,13 @@ export const taskContractSchema = z.object({
   evidenceSeqs: seqs.describe('Evidence seqs both assigner and worker can already read; [] if unsure. References never grant access.'),
 }).strict();
 export const taskResultSchema = z.object({
-  summary: text.describe('Result summary, 1-700 characters.'),
-  artifacts: z.array(artifact).max(8).describe('0-8 relative paths or HTTP(S) URLs.'),
+  summary: text,
+  artifacts: z.array(artifact).max(8).describe('Relative paths or HTTP(S) URLs.'),
   checks: z.array(z.object({ name: z.string().trim().min(1).max(240),
     outcome: z.enum(['passed', 'failed', 'not_run']), evidenceSeqs: seqs }).strict()).max(8)
-    .describe('0-8 checks you actually ran; Hivemind does not verify them.'),
+    .describe('Checks you actually ran; Hivemind does not verify them.'),
   gaps: lines.describe('Known gaps; [] when none.'),
-  evidenceSeqs: seqs.describe('Visible evidence seqs for the result; [] when none.'),
+  evidenceSeqs: seqs,
 }).strict();
 /** A checkpoint is a report about work, not a new contract or a completion. */
 export const taskCheckpointInputSchema = z.object({
@@ -89,12 +88,12 @@ export const taskActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('review'), decision: z.enum(['accepted', 'changes_requested']),
     summary: text, evidenceSeqs: seqs }).strict(),
   z.object({ type: z.literal('revise'), reason: text, worker: z.string().min(1).max(100), contract: taskContractSchema }).strict(),
-]).describe('Object with a literal type, e.g. {type:"accept"} or {type:"result",result:{summary,artifacts,checks,gaps,evidenceSeqs}}; never omit type or put JSON inside it.');
+]).describe('Object with a literal type, e.g. {type:"accept"}.');
 const requestId = z.string().min(1).max(100).regex(/^[A-Za-z0-9._-]+$/);
 export const assignTaskSchema = z.object({
   requestId: requestId.describe('Idempotency key: reuse the same key and payload on retry.'),
   worker: z.string().min(1).max(100).describe('Exact worker name in this project.'),
-  channel: z.string().min(1).max(200).optional().describe('Existing channel UUID or name; omit for the default task DM.'),
+  channel: z.string().min(1).max(200).optional(),
   contract: taskContractSchema.describe('Contract object, never a string.'),
 }).strict();
 export const taskEventSchema = z.object({

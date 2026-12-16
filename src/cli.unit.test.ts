@@ -358,7 +358,7 @@ test("send --to opens the DM first; a legacy --execution-id is accepted and not 
   assert.match(err[0]!, new RegExp(`^Send requestId: ${body.requestId}$`));
 });
 
-/** A project folder outside HIVEMIND_HOME, whose files `attach` may upload. */
+/** A project folder outside HIVEMIND_HOME, whose files `send --file` may upload. */
 function workDir(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-work-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -392,7 +392,7 @@ test("send validates its flags before contacting the hive", async (t) => {
   await assert.rejects(runCli(["send", "--body", "x"]), /send --channel NAME {2}or {2}--to NAME/);
   await assert.rejects(runCli(["send", "--channel", "general", "--body", "x", "--thread", "not-a-uuid"]));
   await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(work, "missing.bin")]), /File not found/);
-  // The same sensitive-file refusal as MCP attach, now that any type uploads.
+  // The same sensitive-file refusal as MCP send's file, now that any type uploads.
   await assert.rejects(runCli(["send", "--to", "Ada", "--file", path.join(work, ".env")]), /attach refused .*looks like a secret/);
   await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(home, "inside.txt")]), /Hivemind data directory/);
   assert.equal(calls.length, 0);

@@ -245,7 +245,7 @@ behavior. This is not exactly-once execution of an agent's external work.
 Use one key per intended operation and repeat it on ambiguous failures. Do not
 choose another key just because an HTTP reply was lost. A later intentional send
 of the same text uses a new key. CLI: `send --request-id KEY ... --body TEXT`.
-MCP `send` and `attach` expose the same field; generated keys appear in the result
+MCP `send` exposes the same field, with or without a `file`; generated keys appear in the result
 or error. No automatic network resend is enabled.
 
 CLI/MCP retain uploaded attachment IDs in a private SQLite journal under

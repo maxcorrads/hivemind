@@ -276,10 +276,12 @@ export async function startMcp() {
       { ...args, channel: normalizeChannelReference(args.channel) }, token())),
   );
 
+  // One tool posts text, a local file or both, as `hivemind send --body/--file` does (attach was merged in, #471).
   server.registerTool(
     "send",
     { ...declared("send"), inputSchema: {
-      body: messageBodySchema,
+      body: messageBodySchema.optional(),
+      file: z.string().optional().describe(PARAM_DESCRIPTIONS.file),
       requestId: requestIdSchema.optional(),
       channel: referenceSchema.optional(),
       to: nameSchema.optional(),
@@ -290,14 +292,18 @@ export async function startMcp() {
       traceId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.traceId),
       causeMessageId: z.string().uuid().optional().describe(PARAM_DESCRIPTIONS.causeMessageId),
     } },
-    async ({ body, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+    async ({ body, file, channel, to, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId, requestId }) => {
+      if (body === undefined && !file) throw new Error("Provide body or file");
+      // Refuses credential stores, dotenv files and private keys, following symlinks (#218), before contacting the hive.
+      const upload = file ? { path: attachablePath(file), name: path.basename(path.resolve(file)) } : undefined;
       let channelId = channel ? normalizeChannelReference(channel) : channel;
       if (to) {
         const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());
         channelId = dm.channel.id;
       }
       if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body, threadId, attachmentIds, eventType, recipients, traceId, causeMessageId }, token(), requestId));
+      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, attachmentIds, eventType, recipients, traceId,
+        causeMessageId, ...(upload ? { file: { ...upload, mime: guessMime(upload.name) } } : {}) }, token(), requestId));
     },
   );
 
@@ -447,37 +453,6 @@ export async function startMcp() {
       return text(await agentRequest("POST", "/api/agent/clear-context", { name: agent }, token()));
     },
   ));
-
-  server.registerTool(
-    "attach",
-    { ...declared("attach"), inputSchema: {
-      path: z.string(),
-      requestId: requestIdSchema.optional(),
-      body: messageBodySchema.optional(),
-      channel: referenceSchema.optional(),
-      to: nameSchema.optional(),
-      threadId: z.string().uuid().optional(),
-      mime: z.string().optional(),
-      eventType: z.enum(MESSAGE_EVENT_TYPES).optional(),
-      recipients: memberNamesSchema.min(1).optional(),
-      traceId: z.string().uuid().optional(),
-      causeMessageId: z.string().uuid().optional(),
-    } },
-    async ({ path: filePath, body, channel, to, threadId, mime, eventType, recipients, traceId, causeMessageId, requestId }) => {
-      // Refuses credential stores, dotenv files and private keys, following symlinks (#218).
-      const resolved = attachablePath(filePath);
-      const name = path.basename(path.resolve(filePath));
-      const guessed = mime ?? guessMime(name);
-      let channelId = channel ? normalizeChannelReference(channel) : channel;
-      if (to) {
-        const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token());
-        channelId = dm.channel.id;
-      }
-      if (!channelId) throw new Error("Provide channel or to");
-      return text(await sendOperation({ channel: channelId, body: body ?? "", threadId, eventType, recipients, traceId, causeMessageId,
-        file: { path: resolved, name, mime: guessed } }, token(), requestId));
-    },
-  );
 
   server.registerTool(
     "fetch_file",

@@ -12,8 +12,8 @@ import { startServer } from '../server/serve.ts';
 import { countRows } from '../server/test-fixtures.ts';
 import { childEnv } from '../test-support/child-process.ts';
 
-// Real stdio MCP against a real server: merged tools, #name references and the attach denylist (#218).
-test('real MCP: merged timeline, #name on invite/attach, legacy executionId and the attach denylist', { timeout: 20_000 }, async t => {
+// Real stdio MCP against a real server: merged tools, #name references and the file denylist of send (#218, #471).
+test('real MCP: merged timeline, #name on invite/send, legacy executionId and the file denylist', { timeout: 20_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'mcp-merged-'))), hive = new Hive(path.join(dir, 'hive.db'));
   const server = startServer({ hive, port: 0 });
@@ -37,7 +37,7 @@ test('real MCP: merged timeline, #name on invite/attach, legacy executionId and 
       const item = result.content[0]; assert.ok(item?.type === 'text'); return JSON.parse(item.text);
     };
     const refused = async (args: Record<string, unknown>, pattern: RegExp) => {
-      const result = await raw('attach', { channel: '#merged-room', ...args });
+      const result = await raw('send', { channel: '#merged-room', ...args });
       assert.equal(result.isError, true, JSON.stringify(result)); assert.match(JSON.stringify(result.content), pattern);
     };
 
@@ -45,21 +45,25 @@ test('real MCP: merged timeline, #name on invite/attach, legacy executionId and 
     assert.ok(hive.channels.getChannel(room.id).memberIds.includes(worker.agent.id));
 
     const report = path.join(work, 'report.txt'); writeFileSync(report, 'findings');
-    const posted = await call('attach', { channel: '#merged-room', path: report, body: 'report' });
+    const posted = await call('send', { channel: '#merged-room', file: report, body: 'report' });
     assert.equal(hive.messageQueries.getMessageById(posted.id).channelId, room.id);
+    assert.equal(hive.messageQueries.getMessageById(posted.id).attachments?.[0]?.name, 'report.txt');
+    // A file alone is a message too.
+    const fileOnly = await call('send', { channel: '#merged-room', file: report });
+    assert.equal(hive.messageQueries.getMessageById(fileOnly.id).attachments?.length, 1);
     const messagesBefore = countRows(hive, 'messages', { channel_id: room.id });
 
     writeFileSync(path.join(home, '.ssh', 'config'), 'Host *');
     writeFileSync(path.join(work, '.env'), 'TOKEN=secret');
     symlinkSync(path.join(home, '.ssh', 'config'), path.join(work, 'notes.txt'));
     symlinkSync(path.join(home, '.ssh'), path.join(work, 'keys'));
-    await refused({ path: path.join(home, '.ssh', 'config') }, /attach refused .*inside ~\/\.ssh/);
-    await refused({ path: '.env' }, /attach refused .*looks like a secret/);
-    await refused({ path: 'notes.txt' }, /attach refused .*inside ~\/\.ssh/);
-    await refused({ path: path.join('keys', 'config') }, /attach refused .*inside ~\/\.ssh/);
+    await refused({ file: path.join(home, '.ssh', 'config') }, /attach refused .*inside ~\/\.ssh/);
+    await refused({ file: '.env' }, /attach refused .*looks like a secret/);
+    await refused({ file: 'notes.txt' }, /attach refused .*inside ~\/\.ssh/);
+    await refused({ file: path.join('keys', 'config') }, /attach refused .*inside ~\/\.ssh/);
     mkdirSync(path.join(dir, 'client'), { recursive: true }); writeFileSync(path.join(dir, 'client', 'journal.db'), 'state');
-    await refused({ path: path.join(dir, 'client', 'journal.db') }, /attach refused .*Hivemind data directory/);
-    await refused({ path: 'missing.txt' }, /File not found/);
+    await refused({ file: path.join(dir, 'client', 'journal.db') }, /attach refused .*Hivemind data directory/);
+    await refused({ file: 'missing.txt' }, /File not found/);
     assert.equal(countRows(hive, 'messages', { channel_id: room.id }), messagesBefore, 'nothing was posted');
 
     // Older clients may still pass executionId: the tool schema no longer has it and the call still succeeds.

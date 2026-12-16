@@ -78,8 +78,8 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await call("react", { seq: a.seq, emoji: "👍", present: false });
   await call("react", { seq: a.seq, emoji: "👍", present: false });
   assert.equal(countRows(hive, "reactions", { message_id: a.id }), 0);
-  const attached = { channel: dm.id, path: file, body: "MCP file", requestId: "mcp-attachment" };
-  const af = await call("attach", attached), bf = await call("attach", attached);
+  const attached = { channel: dm.id, file, body: "MCP file", requestId: "mcp-attachment" };
+  const af = await call("send", attached), bf = await call("send", attached);
   assert.equal(af.id, bf.id); assert.equal(uploads, 2); assert.equal(messages.length, 3);
 
   // A BODY_MAX body (UTF-8 worst case) passes the MCP send schema end-to-end; one more unit does not.

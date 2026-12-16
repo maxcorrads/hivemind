@@ -71,12 +71,11 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       channels: [[], { unread: "boolean" }],
       search: [["q"], { q: "string", channel: "string", limit: "integer", before: "integer" }],
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
-      send: [["body"], { requestId: "string", body: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
+      send: [[], { requestId: "string", body: "string", file: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       create_channel: [["name"], { name: "string", type: "string", topic: "string", members: "array" }],
       set_thread_status: [["threadId", "status"], { threadId: "string", status: "string" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
       clear_context: [["agent"], { agent: "string" }],
-      attach: [["path"], { requestId: "string", path: "string", body: "string", channel: "string", to: "string", threadId: "string", mime: "string", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       fetch_file: [[], { id: "string", seq: "integer", index: "integer" }],
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
@@ -120,7 +119,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["create_channel", "type", ["public", "private"]],
       ["set_thread_status", "status", ["open", "in_progress", "blocked", "done"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
-      ["attach", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
     const authorization = (tools.find(entry => entry.name === "ask_human")!.inputSchema.properties!.authorization as
       { properties: Record<string, Record<string, unknown>>; required: string[] });
@@ -167,6 +165,10 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     const requiredChoice = await call("send", { body: "no destination" });
     assert.equal(requiredChoice.isError, true);
     assert.match(JSON.stringify(requiredChoice.content), /Provide channel or to/);
+    // body and file are each optional, but a message needs one of them.
+    const empty = await call("send", { channel: "schema-room" });
+    assert.equal(empty.isError, true);
+    assert.match(JSON.stringify(empty.content), /Provide body or file/);
   });
 
   await t.test("existing-task request requires taskId and expectedRevision together", async () => {
@@ -199,7 +201,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["create_channel", { name: "x", members: [42] }],
     ["set_thread_status", { threadId: "x", status: "unknown" }], ["set_thread_status", { status: "open" }],
     ["invite", { channel: "general", members: "Atlas" }], ["clear_context", { agent: null }],
-    ["attach", { path: null }], ["attach", { path: "not-read", body: 0 }],
+    ["send", { channel: "general", file: null }], ["send", { channel: "general", file: "not-read", body: 0 }],
     ["fetch_file", { id: null }], ["fetch_file", { seq: "1" }], ["fetch_file", { index: null }],
     ["react", { seq: "1", emoji: "✅" }], ["react", { seq: 1, emoji: [] }],
     ["ack_delivery", {}], ["ack_delivery", { deliveryId: "not-a-delivery-uuid" }],

@@ -4,9 +4,9 @@ import path from "node:path";
 import { hiveHome } from "../server/paths.ts";
 
 /**
- * Credential stores under the home directory that `attach` never uploads (#218). A prompt-injected agent
- * could otherwise post them to a channel, and from there they may leave the machine.
- * Everything outside this denylist stays attachable.
+ * Credential stores under the home directory that a file sent with MCP `send` or `hivemind send --file` never comes
+ * from (#218). A prompt-injected agent could otherwise post them to a channel, and from there they may leave the
+ * machine. Everything outside this denylist stays attachable.
  */
 const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".config/gcloud", ".hivemind", ".kube", ".docker", ".azure",
   ".config/gh", ".password-store"];
