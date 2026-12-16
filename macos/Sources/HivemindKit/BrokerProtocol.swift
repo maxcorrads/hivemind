@@ -288,8 +288,13 @@ public struct BrokerSession: Equatable, Sendable, Codable {
   /// The remote host it runs on (docs/remote-hosts.md#sessions-and-terminals), a host id; nil (and absent on the wire)
   /// on this Mac.
   public let host: String?
+  /// True (and only then on the wire) for a session the broker just started on a host and has not listed there yet:
+  /// `createdAt` is its own estimate, not tmux's, so nothing may act on this session's exact identity until a list has
+  /// it. Absent otherwise.
+  public let provisional: Bool?
 
-  public init(name: SessionName, project: String?, agent: String?, alive: Bool, attached: Int, createdAt: Int64, host: String? = nil) {
+  public init(name: SessionName, project: String?, agent: String?, alive: Bool, attached: Int, createdAt: Int64, host: String? = nil,
+              provisional: Bool = false) {
     self.name = name
     self.project = project
     self.agent = agent
@@ -297,11 +302,16 @@ public struct BrokerSession: Equatable, Sendable, Codable {
     self.attached = attached
     self.createdAt = createdAt
     self.host = host
+    self.provisional = provisional ? true : nil
   }
+
+  /// Whether `createdAt` is only the broker's estimate (`provisional`).
+  public var isProvisional: Bool { provisional == true }
 
   /// This session as listed on the host `id`.
   func on(host id: String) -> BrokerSession {
-    BrokerSession(name: name, project: project, agent: agent, alive: alive, attached: attached, createdAt: createdAt, host: id)
+    BrokerSession(name: name, project: project, agent: agent, alive: alive, attached: attached, createdAt: createdAt, host: id,
+                  provisional: isProvisional)
   }
 }
 
@@ -358,9 +368,12 @@ public enum BrokerRequest: Equatable, Sendable {
   case resize(stream: BrokerStreamID, size: TerminalSize)
   /// Close a stream; the session keeps running. Answered with `exit`.
   case detach(stream: BrokerStreamID)
-  /// Kill a session and everything in it; answered with `killed`. With `expect`, only that exact session (its host and
-  /// tmux creation time, as listed): one replaced meanwhile under the same name is refused with no-such-session.
-  case kill(session: SessionName, expect: BrokerSessionExpectation? = nil)
+  /// Kill a session and everything in it, whichever session holds the name now; answered with `killed`.
+  case kill(session: SessionName)
+  /// Kill exactly the session the client saw (its host and tmux creation time, as listed): answered with `killed`, or
+  /// with no-such-session, killing nothing, when it ended or another session took its name (ExactKillProcedure). A type
+  /// of its own, so a broker that does not know it refuses it (unknown-type) instead of killing by name.
+  case killExact(session: SessionName, expect: BrokerSessionExpectation)
   /// Needs you's Retry for one remote host (docs/needs-you.md): a ready host whose list failed is listed again over its
   /// connection, which stays up; a host that cannot be reached or whose runtime failed reconnects. Answered with
   /// `host.retried`.
@@ -413,6 +426,7 @@ public enum BrokerRequest: Equatable, Sendable {
     case .resize: "resize"
     case .detach: "detach"
     case .kill: "kill"
+    case .killExact: "kill.exact"
     case .attachCommand: "attach.command"
     case .secretsList: "secrets.list"
     case .secretsSet: "secrets.set"
@@ -525,20 +539,21 @@ extension BrokerRequestFrame: Codable {
     case "detach":
       request = .detach(stream: try BrokerCoding.stream(c, .stream))
     case "kill":
+      // A kill that names a creation time or a host means one exact session: refused, never taken as a kill by name.
+      guard !c.contains(.createdAt), !c.contains(.host) else {
+        throw BrokerProtocolError.invalid("createdAt", "names one exact session: send kill.exact")
+      }
+      request = .kill(session: try BrokerCoding.session(c, .session))
+    case "kill.exact":
       let session = try BrokerCoding.session(c, .session)
-      let host = try BrokerCoding.optionalString(c, .host)
-      let createdAt: Int64?
-      do { createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) } catch {
+      let createdAt: Int64
+      do { createdAt = try c.decode(Int64.self, forKey: .createdAt) } catch {
         throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")
       }
-      if let createdAt {
-        guard createdAt >= 0 else { throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds") }
-        if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
-        request = .kill(session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
-      } else {
-        guard host == nil else { throw BrokerProtocolError.invalid("host", "is only set with createdAt") }
-        request = .kill(session: session)
-      }
+      guard createdAt >= 0 else { throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds") }
+      let host = try BrokerCoding.optionalString(c, .host)
+      if let host, !RemoteHost.isID(host) { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
+      request = .killExact(session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
     case "attach.command":
       request = .attachCommand(session: try BrokerCoding.session(c, .session))
     case "secrets.list":
@@ -673,10 +688,12 @@ extension BrokerRequestFrame: Codable {
       try c.encode(size.rows, forKey: .rows)
     case .detach(let stream):
       try c.encode(stream, forKey: .stream)
-    case .kill(let session, let expect):
+    case .kill(let session):
       try c.encode(session, forKey: .session)
-      try c.encodeIfPresent(expect?.createdAt, forKey: .createdAt)
-      try c.encodeIfPresent(expect?.host, forKey: .host)
+    case .killExact(let session, let expect):
+      try c.encode(session, forKey: .session)
+      try c.encode(expect.createdAt, forKey: .createdAt)
+      try c.encodeIfPresent(expect.host, forKey: .host)
     case .attachCommand(let session):
       try c.encode(session, forKey: .session)
     case .secretsList(let template):
@@ -733,9 +750,9 @@ public struct BrokerSessionExpectation: Equatable, Sendable {
     self.createdAt = createdAt
   }
 
-  /// Whether `session` is the expected one.
+  /// Whether `session` is the expected one: its creation time as tmux listed it, not a launch's estimate.
   public func matches(_ session: BrokerSession) -> Bool {
-    session.host == host && session.createdAt == createdAt
+    session.host == host && session.createdAt == createdAt && !session.isProvisional
   }
 }
 

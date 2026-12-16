@@ -73,8 +73,17 @@ or on a remote host. It is information only: nothing warns or acts on a size. Se
 [Conversation size](terminal-broker.md#conversation-size). Current template settings are labelled separately from the running process;
 they may have changed since launch. A deleted template retains only its saved label. Fixed agents have no persisted software/model profile: Resume asks
 Human to choose the launch settings. Stop is an explicit native broker action, available only for a verified running
-session. A missing broker connection means unknown, not stopped. Resume/Stop do not change an identity's role or
-silently launch a task-bound worker outside its task controls.
+session whose creation time tmux has listed (not one just started on a host), and it ends only the exact session Human
+confirmed: its host, name and the time tmux created it. If that session ends, another takes its name (a relaunch or a
+resume), or the broker can no longer list it while Human is asked, the confirmation is withdrawn with a notice of its
+own, apart from what any action came to. A removal confirmed with **Stop verified session … before removal** is
+withdrawn with it, so it never goes on without its Stop: Human reviews it again. The panel checks the session on the
+broker's latest list before anything is logged and again right before the kill; the broker lists it afresh and kills
+it in one tmux call bound to its pane, its name and its creation time (`kill.exact`, see
+[Terminal broker](terminal-broker.md)), so a later session of the same name is never killed. After the Stop before a
+removal, a session of the agent that started meanwhile keeps the agent: nothing is removed. A missing broker connection
+means unknown, not stopped. Resume/Stop do not change an identity's role or silently launch a task-bound worker outside
+its task controls.
 
 Removal previews the unfinished tasks that will be cancelled and those that will lose their reviewer. Its confirmation
 is bound to that impact; changes require a fresh preview. Native Stop and identity removal are separate outcomes. A

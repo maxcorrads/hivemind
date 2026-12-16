@@ -410,11 +410,12 @@ extension TerminalBroker {
     }
     if started.status != 0 { deps.log("[broker] \(name) on \(host.label): \(started.said ?? "status \(started.status)")") }
     deps.log("[broker] \(name): started on \(host.label)")
-    // In the host's last list until its next one, so a launch on this Mac meanwhile does not take the name.
+    // In the host's last list until its next one, so a launch on this Mac meanwhile does not take the name. Its creation
+    // time is this Mac's estimate, so it is provisional: nothing acts on its exact identity until a list has it.
     if remoteListings[host.id]?.sessions.contains(where: { $0.name == name }) == false {
       remoteListings[host.id]?.sessions.append(BrokerSession(
         name: name, project: launch.project, agent: launch.agent, alive: true, attached: 0,
-        createdAt: Int64(deps.scheduler.now().timeIntervalSince1970 * 1000), host: host.id))
+        createdAt: Int64(deps.scheduler.now().timeIntervalSince1970 * 1000), host: host.id, provisional: true))
     }
     return RemoteLaunchOutcome(started: true, created: !started.duplicate)
   }

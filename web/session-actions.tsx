@@ -102,8 +102,12 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
   const terminalBlocker = ended ?? (!session ? SESSION_REASONS.noSession(agent.name) : brokerReason(terminals)
     ?? (!listedExact ? SESSION_REASONS.notListed(`${session.name}${where}`)
       : namesakes > 1 ? SESSION_REASONS.namesake(session.name) : null));
+  /** Listed with only the broker's estimate of its creation time: nothing may act on its exact identity yet (#481). */
+  const provisional = Boolean(expected && sessions.some(entry => entry.name === expected.name &&
+    (entry.host ?? null) === expected.host && entry.createdAt === expected.createdAt && entry.alive && entry.provisional));
   /** Why the session cannot be acted on (woken, or stopped by anyone), or null when the broker lists it as the agent's. */
-  const blocker = terminalBlocker ?? (!target ? SESSION_REASONS.notOwned(agent.name) : null);
+  const blocker = terminalBlocker ?? (!target ? provisional ? SESSION_REASONS.starting(`${session!.name}${where}`)
+    : SESSION_REASONS.notOwned(agent.name) : null);
   /** Why it cannot be stopped from here: a task-bound worker's session ends with the worker, never alone; else `blocker`. */
   const stopBlocker = ended ?? (isTaskBound(agent) ? SESSION_REASONS.taskBound : blocker);
   /**
@@ -131,7 +135,8 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     const reason = stillWaiting ? await stillWaiting() : null;
     if (reason) throw new Error(`${reason}; nothing was stopped`);
     recheck(hub, confirmed, "stopped");
-    await hub.kill(session.name, { host: expected.host, createdAt: expected.createdAt });
+    // Exactly the session confirmed (#481): the broker kills it in one guarded call only while it is still that one.
+    await hub.kill(expected);
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
   };
   /** Runs the confirmed action. Resolves true when it was done. */

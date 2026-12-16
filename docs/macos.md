@@ -337,7 +337,10 @@ join; the UI maps agents to sessions by that label
   **Copy attach command** (`tmux -L hivemind attach -t <name>`) and
   **Terminate**, which ends the session and everything in it after a
   confirmation. **Terminate all** ends every session of the current project
-  after one confirmation (other projects' sessions are not touched), and
+  after one confirmation (other projects' sessions are not touched). Both end
+  each session exactly as it was listed when you confirmed: one that another
+  session replaced under its name meanwhile is not ended, and a session just
+  started on a remote host waits until that host's list has it. And
   **Launch agent** opens the Launch agent sheet. A session belongs to the
   project its launch recorded (`@hivemind_project`), else to its agent's; the
   footer counts the other projects' sessions, and **Show all projects** lists
@@ -406,10 +409,11 @@ trusted as the UI itself is. What limits this:
   characters, 32 KiB in all); anything else drops the message. No value
   reaches a command line or a log.
 - The app takes at most one `terminal-launch`, one `terminal-open` and one
-  `terminal-kill` per second per window, each counted on its own, and answers a
-  refused one with an error. **Terminate all** is one `terminal-kill` naming up
-  to 24 sessions (each checked), which the app kills one after another and
-  counts once, so none is refused or dropped by the throttle.
+  kill (`terminal-kill` or `terminal-kill-exact`) per second per window, each
+  counted on its own, and answers a refused one with an error. **Terminate all**
+  is one `terminal-kill-exact` naming up to 24 sessions (each checked, with its
+  host and creation time), which the app kills one after another and counts
+  once, so none is refused or dropped by the throttle.
 - Streams belong to the page that attached them: another page load in the
   window detaches them, and input goes only to a stream the page attached.
 - `.command` scripts are created exclusively in a folder only you can read, and
