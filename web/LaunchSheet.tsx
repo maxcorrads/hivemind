@@ -29,9 +29,12 @@ import {
   MAX_ENVIRONMENTS, emptyTune, environmentKey, keptEnvironment, loadLaunchSettings, saveLaunchSettings, type LaunchSettings, type Tune,
 } from "./launch-settings.ts";
 import {
-  conversationProblem, findLastConversations, ranSettings, resolvedAccountProblem, resumeSeat, templateShared, unpinnedAccount, withConversation,
+  conversationProblem, findLastConversations, resolvedAccountProblem, resumedSettings, resumeSeat, templateShared, unpinnedAccount, withConversation,
+  type SeatSettings,
 } from "./resume-launch.ts";
-import { templateResume, type RanSettings, type RecordedLaunchesView, type TemplateResume } from "../src/shared/recorded-launch.ts";
+import {
+  recordKey, templateResume, type RecordedLaunchesView, type TemplateLaunchSettings, type TemplateResume,
+} from "../src/shared/recorded-launch.ts";
 import { TemplateResumeNote } from "./TemplateResumeNote.tsx";
 import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
 import { recordedHost } from "./restart-recovery.ts";
@@ -44,7 +47,35 @@ const contextKey = (slug: string, host: string) => `${slug}|${host}`;
  * What a worker started from a template resumes with (docs/worker-templates.md#resuming-a-template-worker): read from
  * the server, or why it cannot be yet. Null for any other employee, and one whose template and record are both gone.
  */
-type TemplatePlan = { state: "reading" } | { state: "failed"; error: string } | { state: "ready"; plan: TemplateResume; templateId: string };
+type TemplatePlan = { state: "reading" } | { state: "failed"; error: string } | { state: "ready"; plan: TemplateResume; key: string };
+
+const isTemplateWorker = (agent: Agent) => agent.role === "worker" && Boolean(agent.templateId);
+
+/** The Account select's choice of the driver's policy on a template worker's card, over its template's pin. */
+const AUTO_ACCOUNT = "\u0000auto";
+
+const CLI_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", cursor: "Cursor" };
+
+/**
+ * Why a template worker's card cannot launch with what it shows (docs/worker-templates.md#resuming-a-template-worker),
+ * or null: its settings are not read, cannot be rebuilt, or the card's CLI is not its template settings' CLI. Never
+ * the sheet's settings in their place.
+ */
+function templateProblem(plan: TemplatePlan | null, software: string, fixed: boolean): string | null {
+  if (!plan) return null;
+  if (plan.state === "reading") return "Reading the settings it was running with…";
+  if (plan.state === "failed") return `${plan.error}: Retry.`;
+  const { settings } = plan.plan;
+  if (!settings) {
+    return plan.plan.currentRevision === null
+      ? "Its launch did not record every setting it ran with, and its template was deleted: it cannot resume from here."
+      : "Its launch did not record every setting it ran with: choose Use the template's current settings to resume it.";
+  }
+  if (softwareFamily(software) !== softwareFamily(settings.software)) {
+    return `It resumes with its template settings' CLI, ${settings.software}: ${fixed ? "set Software above to it" : "clear this card's Software"}.`;
+  }
+  return null;
+}
 
 /** An account as the Account selects list it: its label, and the command it runs when it names one (docs/accounts.md#command). */
 const accountOption = (account: AgentAccount) => account.command === account.driver ? account.label : `${account.label} (${account.command})`;
@@ -145,11 +176,14 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const [accountsError, setAccountsError] = useState<string | null>(null);
   const [accountNote, setAccountNote] = useState<string | null>(null);
   const mounted = useRef(true);
-  // What each worker started from a template ran, read once Resume lists one; until then its card waits.
-  const [recordedLaunches, setRecordedLaunches] = useState<{ view: RecordedLaunchesView | null; error: string | null }>(
-    { view: null, error: null });
-  // The template workers Human switched to their template's current settings.
-  const [useCurrent, setUseCurrent] = useState<ReadonlySet<string>>(() => new Set());
+  // What each worker started from a template ran: read once Resume lists one, and again for one listed since (`asked`:
+  // the workers the last read was for). Until it is read its card waits.
+  const [recordedLaunches, setRecordedLaunches] = useState<{ view: RecordedLaunchesView | null; error: string | null; loading: boolean;
+    asked: readonly string[] }>({ view: null, error: null, loading: false, asked: [] });
+  // The template workers Human switched to their template's current settings, each with the record it was chosen for.
+  const [useCurrent, setUseCurrent] = useState<Readonly<Record<string, string>>>({});
+  // Bumped when the settings a card resumes with change: a conversation lookup started before is not taken.
+  const settingsEpoch = useRef(0);
   // The remote hosts Hivemind Server reported (docs/remote-hosts.md#launch). With none the sheet shows no Host field and
   // launches on this Mac, as before hosts. Until they are read, a launch whose host is a remote one waits.
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
@@ -340,52 +374,99 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   }, [neededContexts.join(" "), projects.map((p) => p.id + ":" + p.slug).join("|")]);
 
   // Resume cards of workers started from a template start from what each ran (docs/worker-templates.md#resuming-a-template-worker).
-  const resumesTemplateWorkers = resume && roster.some((agent) => agent.role === "worker" && agent.templateId);
-  const recordedAsked = useRef(false);
-  const loadRecordedLaunches = () => {
-    setRecordedLaunches({ view: null, error: null });
+  const templateWorkerIds = resume ? roster.filter(isTemplateWorker).map((agent) => agent.id).sort() : [];
+  const loadRecordedLaunches = (ids: readonly string[] = templateWorkerIds) => {
+    setRecordedLaunches((old) => ({ ...old, error: null, loading: true }));
     api.recordedLaunches()
-      .then((view) => { if (mounted.current) setRecordedLaunches({ view, error: null }); })
-      .catch((error: Error) => { if (mounted.current) setRecordedLaunches({ view: null, error: String(error.message || error) }); });
+      .then((view) => { if (mounted.current) setRecordedLaunches({ view, error: null, loading: false, asked: ids }); })
+      .catch((error: Error) => {
+        if (mounted.current) setRecordedLaunches((old) => ({ ...old, error: String(error.message || error), loading: false, asked: ids }));
+      });
   };
   useEffect(() => {
-    if (!resumesTemplateWorkers || recordedAsked.current) return;
-    recordedAsked.current = true;
-    loadRecordedLaunches();
-  }, [resumesTemplateWorkers]);
+    if (recordedLaunches.loading || recordedLaunches.error) return;
+    if (templateWorkerIds.some((id) => !recordedLaunches.asked.includes(id))) loadRecordedLaunches();
+  }, [templateWorkerIds.join(" "), recordedLaunches]);
   const templatePlan = (agent: Agent): TemplatePlan | null => {
-    if (agent.role !== "worker" || !agent.templateId) return null;
-    if (recordedLaunches.error) return { state: "failed", error: recordedLaunches.error };
-    if (!recordedLaunches.view) return { state: "reading" };
-    const entry = recordedLaunches.view.workers[agent.id];
-    // A fixed agent's Resume starts from an empty card: the template settings its last resume used stay stored.
-    const ran = tunes[agent.name]?.ran ?? initial.tunes[agent.name]?.ran;
-    const plan = entry ? templateResume(entry, { ran, useCurrent: useCurrent.has(agent.id) }) : null;
-    return plan && entry ? { state: "ready", plan, templateId: entry.templateId } : null;
+    if (!isTemplateWorker(agent)) return null;
+    const entry = recordedLaunches.view?.workers[agent.id];
+    if (entry) {
+      const key = recordKey(entry);
+      return { state: "ready", key, plan: templateResume(entry, { useCurrent: useCurrent[agent.id] === key }) };
+    }
+    if (recordedLaunches.error) return { state: "failed", error: `Cannot read the settings it was running with (${recordedLaunches.error})` };
+    if (recordedLaunches.loading || !recordedLaunches.asked.includes(agent.id)) return { state: "reading" };
+    return { state: "failed", error: "Hivemind has no record of the settings it was running with" };
   };
+  const planSettings = (plan: TemplatePlan | null): TemplateLaunchSettings | null => plan?.state === "ready" ? plan.plan.settings : null;
   /**
    * The settings above a card: the sheet's, or a template worker's template settings. A fixed agent's Resume shows them
-   * in the Software, model and effort fields above, which start from them; its CLI flags then go only with their CLI.
+   * in the Software, model, effort and extra flags fields above, which start from them.
    */
   const sharedFor = (plan: TemplatePlan | null): typeof shared => {
-    if (plan?.state !== "ready") return shared;
-    const settings = plan.plan.settings;
-    if (!resumeAgentId) return templateShared(shared, settings);
-    return { ...shared, extraFlags: softwareFamily(software) === softwareFamily(settings.software) ? settings.extraFlags : "" };
+    const settings = planSettings(plan);
+    return settings && !resumeAgentId ? templateShared(shared, settings) : shared;
   };
-  /** The account a card launches with: its own pin, else its template's for a template worker, else the sheet's Account. */
+  /** The account a card launches with: its own pin ("" Auto), else its template's for a template worker, else the sheet's Account. */
   const pinFor = (name: string, driver: AccountDriver, plan: TemplatePlan | null) =>
-    tunes[name]?.account ?? unpinnedAccount(driver, plan?.state === "ready" ? plan.plan.settings : null, accountPins);
+    tunes[name]?.account ?? unpinnedAccount(driver, planSettings(plan), accountPins);
 
-  // A fixed agent's Resume of a template worker: the fields above start from the settings it resumes with.
-  const fixedPlan = resumeAgentId && roster[0] ? templatePlan(roster[0]) : null;
-  const fixedPrefill = fixedPlan?.state === "ready" ? fixedPlan.plan.settings : null;
+  // A fixed agent's Resume of a template worker: the fields above start from the settings it resumes with, and are not
+  // kept as the sheet's own (remember).
+  const fixedTemplate = Boolean(resumeAgentId && roster[0] && isTemplateWorker(roster[0]));
+  const fixedPlan = fixedTemplate ? templatePlan(roster[0]!) : null;
+  const fixedPrefill = planSettings(fixedPlan);
+  const fixedKey = fixedPrefill ? JSON.stringify(fixedPrefill) : "";
   useEffect(() => {
     if (!fixedPrefill) return;
+    settingsEpoch.current++;
     setSoftware(fixedPrefill.software);
     setModel(fixedPrefill.model);
     setEffort(fixedPrefill.effort);
-  }, [fixedPrefill && `${fixedPrefill.revision}|${fixedPrefill.software}|${fixedPrefill.model}|${fixedPrefill.effort}`]);
+    setExtraFlags(fixedPrefill.extraFlags);
+  }, [fixedKey]);
+  // A card's own CLI of another kind than the settings it resumes with is left over from before: it is cleared once.
+  const fitted = useRef(new Set<string>());
+  useEffect(() => {
+    if (resumeAgentId) return;
+    const stale: string[] = [];
+    for (const agent of roster) {
+      const plan = templatePlan(agent);
+      const settings = planSettings(plan);
+      if (!settings || plan?.state !== "ready" || fitted.current.has(`${agent.id}|${plan.key}|${plan.plan.current}`)) continue;
+      fitted.current.add(`${agent.id}|${plan.key}|${plan.plan.current}`);
+      const own = tunes[agent.name]?.software.trim();
+      if (own && softwareFamily(own) !== softwareFamily(settings.software)) stale.push(agent.name);
+    }
+    if (stale.length === 0) return;
+    const next = { ...tunes };
+    for (const name of stale) next[name] = { ...next[name]!, software: "", model: "", effort: "" };
+    setTunes(next);
+    remember({ tunes: next });
+  }, [recordedLaunches, useCurrent, roster]);
+  /**
+   * Human switches a template worker to its template's current settings, or back: a card's own CLI of another kind is
+   * cleared, and so is a pin to a holder of its conversation once the chosen settings' own account holds it.
+   */
+  const chooseSettings = (agent: Agent, current: boolean) => {
+    const entry = recordedLaunches.view?.workers[agent.id];
+    if (!entry) return;
+    settingsEpoch.current++;
+    setUseCurrent((old) => {
+      const next = { ...old };
+      if (current) next[agent.id] = recordKey(entry); else delete next[agent.id];
+      return next;
+    });
+    const settings = templateResume(entry, { useCurrent: current }).settings;
+    const card = tunes[agent.name];
+    if (!settings || !card) return;
+    const patch: Partial<Tune> = {};
+    if (card.software.trim() && softwareFamily(card.software) !== softwareFamily(settings.software)) Object.assign(patch, { software: "", model: "", effort: "" });
+    if (card.account && settings.accountId && card.found?.id === card.conversation.trim() && card.found.accounts?.includes(settings.accountId)) {
+      patch.account = undefined;
+    }
+    if (Object.keys(patch).length) setTune(agent.name, patch);
+  };
 
   const resumeBlocks = useMemo(() => {
     return roster.map((agent) => {
@@ -408,7 +489,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       const seat = resumeSeat({
         agent, hive, projectSlug, shared: above, tune: tunes[agent.name], context: contexts[key], contextError: contextErrors[key],
         workspacePath: path, account: kept ? null : pinnedAccount(seatSoftware, pin),
-        permissionProfile: plan?.state === "ready" ? plan.plan.settings.permissionProfile : null,
+        permissionProfile: planSettings(plan)?.permissionProfile ?? null,
         environmentFor: (seatKey) => seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey),
       });
       return { ...seat, agent, hive, host: onHost, text: seat.ok ? seat.text : "", plan, above };
@@ -425,18 +506,22 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     if (!resumeAgentId) return { ...stored, ...next };
     const out = { ...stored };
     for (const [name, card] of Object.entries(next)) {
-      if (card.host !== undefined) out[name] = { ...emptyTune(), ...stored[name], host: card.host, ...(card.ran ? { ran: card.ran } : {}) };
+      if (card.host !== undefined) {
+        out[name] = { ...emptyTune(), ...stored[name], host: card.host, ...(card.lastAccount ? { lastAccount: card.lastAccount } : {}) };
+      }
     }
     return out;
   };
 
   const remember = (patch: Partial<LaunchSettings> = {}) => {
+    // A template worker's own settings, filled in above for its Resume, never become the sheet's.
+    const kept = fixedTemplate ? loadLaunchSettings() : null;
     const next: LaunchSettings = {
-      software: (patch.software ?? software).trim() || "codex",
-      extraFlags: patch.extraFlags ?? extraFlags,
-      softwareUsed: patch.softwareUsed ?? softwareUsed,
-      model: patch.model ?? model,
-      effort: patch.effort ?? effort,
+      software: kept ? kept.software : (patch.software ?? software).trim() || "codex",
+      extraFlags: kept ? kept.extraFlags : patch.extraFlags ?? extraFlags,
+      softwareUsed: kept ? kept.softwareUsed : patch.softwareUsed ?? softwareUsed,
+      model: kept ? kept.model : patch.model ?? model,
+      effort: kept ? kept.effort : patch.effort ?? effort,
       cdWorktree: patch.cdWorktree ?? cdWorktree,
       passProject: patch.passProject ?? passProject,
       adoptUntrusted: patch.adoptUntrusted ?? adoptUntrusted,
@@ -466,8 +551,8 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
 
   const setTune = (name: string, patch: Partial<Tune>) => {
     const card: Tune = { ...emptyTune(), ...tunes[name], ...patch };
-    // An account pin of "" follows the sheet's Account again.
-    if (!card.account) delete card.account;
+    // No pin follows the sheet's Account (a template worker's: its template's) again; "" is Auto, chosen on the card.
+    if (card.account === undefined) delete card.account;
     const next = { ...tunes, [name]: card };
     setTunes(next);
     remember({ tunes: next });
@@ -477,26 +562,46 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // (docs/remote-hosts.md#conversations). The newest wins; its card follows it: the host whose transcripts hold it,
   // the account whose config folder holds it (docs/accounts.md#resuming-a-conversation) and the command that reaches it.
   const [conversationNote, setConversationNote] = useState<string | null>(null);
+  // Each lookup's number: an answer to one that a later one replaced is not taken.
+  const lookups = useRef(0);
   const findConversations = () => {
+    const run = ++lookups.current;
+    const epoch = settingsEpoch.current;
     setConversationNote("Looking for the last conversations…");
     const scanned = roster.map((agent) => ({ id: agent.id, name: agent.name,
       worktree: projects.find((p) => p.slug === agent.project)?.worktree ?? null }));
     findLastConversations({ agents: scanned, local: true, hosts, hub: terminalHub(), accounts: accounts?.accounts ?? [] })
       .then(({ conversations, missed }) => {
+        if (run !== lookups.current || !mounted.current) return;
+        // A template worker's settings changed while it looked (read, or switched): its card would follow other ones.
+        if (epoch !== settingsEpoch.current) {
+          setConversationNote("The settings changed while looking: Find last conversations again.");
+          return;
+        }
         let above = software.trim() || "codex";
         const next = { ...tunes };
         // The fixed-agent panel hides the card's own Software: there the Software field itself takes what the
         // conversation needs, so the one field shown is what runs.
         const top: Partial<LaunchSettings> = {};
         let filled = 0;
+        const skipped: string[] = [];
         for (const agent of roster) {
           const found = conversations[agent.id];
           if (!found) continue;
           const card = next[agent.name] ?? emptyTune();
-          // A template worker's card follows its template settings, not the sheet's.
-          const cardAbove = resumeAgentId ? above : resumeBlocks.find((block) => block.agent.id === agent.id)?.above.software || above;
+          // A template worker's card follows the settings it resumes with, not the sheet's, and only its own CLI's
+          // conversation; with its template's account when that account holds it.
+          const plan = templatePlan(agent);
+          const settings = planSettings(plan);
+          if (plan && !settings) { skipped.push(`${agent.name} (its settings are not known yet)`); continue; }
+          const cardAbove = settings && !resumeAgentId ? settings.software : above;
+          if (settings && found.cli && found.cli !== softwareFamily(cardAbove)) {
+            skipped.push(`${agent.name} (a ${CLI_NAMES[found.cli]} conversation, and it resumes with ${cardAbove})`);
+            continue;
+          }
           // Of the accounts that hold it, the one it last ran under.
-          const followed = withConversation(card, found, cardAbove, { preferred: card.lastAccount, catalog: accounts?.accounts });
+          const followed = withConversation(card, found, cardAbove, { preferred: card.lastAccount, catalog: accounts?.accounts,
+            ...(settings && card.account === undefined ? { selected: settings.accountId } : {}) });
           if (resumeAgentId && followed.software && followed.software !== above) {
             if (softwareFamily(followed.software) !== softwareFamily(above)) Object.assign(top, { model: "", effort: "" });
             top.software = above = followed.software;
@@ -509,10 +614,11 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         setTunes(next);
         remember({ tunes: next, ...top });
         const notes = [`Found the last conversation of ${filled} of ${roster.length} employees.`];
+        if (skipped.length) notes.push(`Not filled in: ${skipped.join(", ")}.`);
         if (missed.length) notes.push(`Could not look on ${missed.join(", ")}.`);
         setConversationNote(notes.join(" "));
       })
-      .catch((error: Error) => setConversationNote(`Cannot look for conversations: ${error.message}`));
+      .catch((error: Error) => { if (run === lookups.current && mounted.current) setConversationNote(`Cannot look for conversations: ${error.message}`); });
   };
 
   // Resumed from Needs you (its stopped session's host given): the agent's last conversation, the account that holds it
@@ -521,11 +627,15 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const foundOnOpen = useRef(false);
   useEffect(() => {
     if (!resumeAgentId || resumeHost === undefined || foundOnOpen.current || !hostsRead.done || (!accounts && !accountsError)) return;
+    // A template worker's: once the fields above hold the settings it resumes with, so the answer is compared with them.
+    if (fixedTemplate && (fixedPlan?.state === "reading" || (fixedPrefill !== null && software !== fixedPrefill.software))) return;
     foundOnOpen.current = true;
     findConversations();
-  }, [resumeAgentId, resumeHost, hostsRead.done, accounts, accountsError]);
+  }, [resumeAgentId, resumeHost, hostsRead.done, accounts, accountsError, fixedPlan?.state, fixedKey, software]);
 
   const rememberSoftware = () => {
+    // A template worker's Resume keeps the sheet's own Software (remember).
+    if (fixedTemplate) return;
     const name = software.trim() || "codex";
     // The cards' own software is offered next time too, after the Software field's.
     const cards = resume ? resumeBlocks.map((b) => b.software.trim()).filter((s) => s && s !== name) : [];
@@ -588,12 +698,20 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const cardProblems = new Map<string, string>();
   if (resume) {
     for (const block of resumeBlocks) {
+      // A template worker never resumes with the sheet's settings in place of the ones it ran with, nor with no profile:
+      // a running one too, whose launch starts it again if its session ends before the app takes the launch.
+      const planProblem = templateProblem(block.plan, block.software, Boolean(resumeAgentId));
+      if (planProblem) { cardProblems.set(block.agent.id, planProblem); continue; }
       if (running.has(block.agent.id)) continue;
       const driver = accountDriverForSoftware(block.software);
-      // A template worker never resumes with the sheet's settings in place of the ones it ran with.
-      const planProblem = block.plan?.state === "reading" ? "Reading the settings it was running with…"
-        : block.plan?.state === "failed" ? `Cannot read the settings it was running with (${block.plan.error}): Retry.` : null;
-      const problem = planProblem ?? hostAvailability(block.host)
+      const settings = planSettings(block.plan);
+      const tune = tunes[block.agent.name];
+      // Its conversation must be its own CLI's: another CLI's goes with other settings.
+      const otherCli = settings && tune?.found?.cli && tune.found.id === tune.conversation.trim() &&
+        tune.found.cli !== softwareFamily(settings.software)
+        ? `This is a ${CLI_NAMES[tune.found.cli]} conversation, and it resumes with ${settings.software}: clear Conversation to start a new one.`
+        : null;
+      const problem = otherCli ?? hostAvailability(block.host)
         ?? conversationProblem({ tune: tunes[block.agent.name], software: block.software, host: block.host,
             pin: driver ? cardPin(block.agent.name, driver) : "", catalog: accounts?.accounts ?? null, hostLabel, catalogProblem });
       if (problem) cardProblems.set(block.agent.id, problem);
@@ -606,13 +724,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // optionally with a Terminal window attached. Each keeps the software it runs and the account pin it resolves, for its
   // account, its card's employee, and whether it reuses a running session, which keeps the account it started with.
   type Seat = { launch: TerminalSessionLaunch; software: string; kept: boolean; pin: string; name: string | null;
-    build: (account: LaunchAccount | null) => LaunchCommand; ran?: RanSettings };
+    build: (account: LaunchAccount | null) => LaunchCommand;
+    /** A template worker's: the settings it resumes with, and what its command runs of them, for the server to record. */
+    resumed?: { agentId: string; settings: TemplateLaunchSettings; seat: SeatSettings } };
   const seats: Seat[] = resume
     ? (canLaunchAll ? resumeBlocks.flatMap((b) => {
         if (!b.ok) return [];
         const driver = accountDriverForSoftware(b.software);
         return [{ software: b.software, kept: running.has(b.agent.id), name: b.agent.name, pin: driver ? cardPin(b.agent.name, driver) : "",
-          build: b.build, ...(b.plan?.state === "ready" ? { ran: ranSettings(b.plan.templateId, b.plan.plan.settings) } : {}), launch: {
+          build: b.build, ...(planSettings(b.plan) ? { resumed: { agentId: b.agent.id, settings: planSettings(b.plan)!, seat: b.settings } } : {}),
+          launch: {
             project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
             title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
             // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
@@ -724,17 +845,18 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         setAccountNote(outcome.text);
         // A project folder missing on a host is cloned once Human agrees, then those employees launch again.
         return launchWithClone(hub, launches, openInTerminal, cloneFlow.ui)
-          .then((result) => {
-            // Each employee started resumes there next time too, whatever the sheet's Host says then, and with the
-            // account it started under when its conversation is in several accounts' folders.
+          .then(async (result) => {
+            // Each employee started resumes there next time too, whatever the sheet's Host says then, and, when its
+            // session was created (not one found running), with the account it started under when its conversation is
+            // in several accounts' folders.
             const started = seats.flatMap((seat, index) => !seat.kept && result.names[index]
-              ? [{ seat, session: result.names[index]!, account: launches[index]!.account?.id }] : []);
+              ? [{ seat, session: result.names[index]!, created: result.created.includes(result.names[index]!),
+                  account: result.created.includes(result.names[index]!) ? launches[index]!.account?.id : undefined }] : []);
             const named = started.filter(({ seat }) => seat.name);
             if (named.length) {
               const next = { ...tunes };
               for (const { seat, account } of named) {
-                next[seat.name!] = { ...emptyTune(), ...next[seat.name!], host: seat.launch.host ?? "", ...(account ? { lastAccount: account } : {}),
-                  ...(seat.ran ? { ran: seat.ran } : {}) };
+                next[seat.name!] = { ...emptyTune(), ...next[seat.name!], host: seat.launch.host ?? "", ...(account ? { lastAccount: account } : {}) };
               }
               setTunes(next);
               remember({ tunes: next });
@@ -742,7 +864,20 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             // A new employee has no name yet: its place waits under its session's until it joins and reports it.
             rememberSessionPlaces(Object.fromEntries(started.filter(({ seat }) => !seat.name).map(({ seat, session, account }) =>
               [session, { host: seat.launch.host ?? "", ...(account ? { account } : {}) }])));
+            // What a template worker's resume started, once its session was created, is the server's record of it.
+            const unrecorded: string[] = [];
+            const recorded = started.filter(({ seat, created }) => created && seat.resumed);
+            await Promise.all(recorded.map(({ seat }) => api.recordResumedLaunch(seat.resumed!.agentId,
+              resumedSettings(seat.resumed!.settings, seat.resumed!.seat, seat.pin))
+              .catch((error: Error) => { unrecorded.push(`${seat.name}: ${error.message}`); })));
+            if (!mounted.current) return;
+            if (recorded.length) loadRecordedLaunches();
             const note = describeLaunch(launches, result);
+            if (unrecorded.length) {
+              setLaunchNote({ error: true, text: [note?.text, `Started, but the settings it runs with could not be recorded (${unrecorded.join("; ")}): ` +
+                "its next resume may offer other ones."].filter(Boolean).join("\n") });
+              return;
+            }
             setLaunchNote(note);
             if (note?.error) return;
             markDone(openInTerminal ? terminalKey : backgroundKey);
@@ -1104,10 +1239,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
               <>
                 <p className="help-p">
                   {resumeAgentId
-                    ? fixedPlan ? `Resume ${roster[0]?.name} only. Software, model and effort above start from the settings it resumes with.`
+                    ? fixedPlan ? `Resume ${roster[0]?.name} only. Software, model, effort and the extra flags above start from the settings it resumes with.`
                       : `Resume ${roster[0]?.name} only. Choose software above; this agent's last CLI and model are not known.`
                     : 'The software and model at the top (with effort in the name) apply to everyone. Override them on a card if that employee should differ: another CLI starts from its own default model, without the extra flags, with the environment variables kept for it.'}
-                  {!resumeAgentId && resumesTemplateWorkers && " A worker started from a template resumes instead with the settings it was running with: its template's software, model, CLI flags, permissions and account."}
+                  {!resumeAgentId && templateWorkerIds.length > 0 && " A worker started from a template resumes instead with the settings it was running with: its template's software, model, CLI flags, permissions and account."}
                   {" "}Conversation continues that employee's last CLI conversation; empty starts a new one.
                   {" "}Each employee starts in its own tmux session (title Hive - Name); an employee whose session still runs keeps it.
                 </p>
@@ -1127,6 +1262,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                   const { above } = block;
                   const planned = block.plan?.state === "ready" ? block.plan.plan : null;
                   const aboveName = planned ? (planned.current ? "template's current" : "as it ran") : "same as above";
+                  // A template worker's own account then: its card follows it unless it pins another, or Auto.
+                  const plannedSettings = planned?.settings ?? null;
+                  const templatePin = plannedSettings && accountDriverForSoftware(plannedSettings.software) === cardDriver ? plannedSettings : null;
                   return (
                   <article key={block.agent.id} className="launch-card">
                     <div className="launch-card-h">
@@ -1138,16 +1276,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         {block.hive?.name ? ` · ${block.hive.name}` : ""}
                       </span>
                     </div>
-                    {!kept && planned && (
-                      <TemplateResumeNote plan={planned}
-                        onChoose={(current) => setUseCurrent((old) => {
-                          const next = new Set(old);
-                          if (current) next.add(block.agent.id); else next.delete(block.agent.id);
-                          return next;
-                        })} />
-                    )}
-                    {!kept && block.plan?.state === "failed" && (
-                      <button type="button" className="btn" onClick={loadRecordedLaunches}>Retry</button>
+                    {planned && <TemplateResumeNote plan={planned} onChoose={(current) => chooseSettings(block.agent, current)} />}
+                    {block.plan?.state === "failed" && (
+                      <button type="button" className="btn" disabled={recordedLaunches.loading} onClick={() => loadRecordedLaunches()}>Retry</button>
                     )}
                     {!resumeAgentId && (
                       <label>
@@ -1197,16 +1328,19 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         </select>
                       </label>
                     )}
-                    {cardDriver && (cardAccounts.length > 0 || tune?.account) && !kept && (
+                    {cardDriver && (cardAccounts.length > 0 || tune?.account !== undefined || templatePin?.accountId) && !kept && (
                       <label>
                         Account
-                        <select value={tune?.account ?? ""} onChange={(e) => setTune(block.agent.name, { account: e.target.value })}>
+                        <select value={tune?.account === "" ? AUTO_ACCOUNT : tune?.account ?? ""}
+                          onChange={(e) => setTune(block.agent.name, { account: e.target.value === AUTO_ACCOUNT ? "" : e.target.value || undefined })}>
                           <option value="">
-                            {planned && accountDriverForSoftware(planned.settings.software) === cardDriver
-                              ? `${planned.current ? "Template's current" : "As it ran"} (${planned.settings.accountId
-                                ? accounts?.accounts.find((account) => account.id === planned.settings.accountId)?.label ?? "Removed account" : "Auto"})`
+                            {templatePin
+                              ? `${planned!.current ? "Template's current" : "As it ran"} (${templatePin.accountId
+                                ? accounts?.accounts.find((account) => account.id === templatePin.accountId)?.label ?? "Removed account" : "Auto"})`
                               : "Same as above"}
                           </option>
+                          {/* Its template's pin can be set aside for the driver's policy, a removed one too. */}
+                          {templatePin?.accountId && <option value={AUTO_ACCOUNT}>Auto</option>}
                           {cardAccounts.map((account) => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}
                           {tune?.account && !cardAccounts.some((account) => account.id === tune.account) && (
                             <option value={tune.account}>Removed account</option>

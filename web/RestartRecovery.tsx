@@ -1,5 +1,5 @@
 import { RotateCcw, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api, type AccountsView } from "./api.ts";
@@ -9,7 +9,7 @@ import { loadLaunchSettings, rememberPlaces, rememberTunes, type Place } from ".
 import { Modal } from "./Modal.tsx";
 import { inNativeApp } from "./native-bridge.ts";
 import { recoveredAgents, resumeRecovered } from "./restart-recovery.ts";
-import { templateResume, type RecordedLaunchesView } from "../src/shared/recorded-launch.ts";
+import { recordKey, templateResume, type RecordedLaunchesView, type TemplateResume } from "../src/shared/recorded-launch.ts";
 import { TemplateResumeNote } from "./TemplateResumeNote.tsx";
 import { terminalHub, useTerminalState } from "./use-terminal.ts";
 
@@ -44,13 +44,24 @@ function RecoveryOffer({ projects, agents }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
-  // What each worker started from a template ran (docs/worker-templates.md#resuming-a-template-worker), and the ones
-  // Human switched to their template's current settings. Resume selected reads the record again.
-  const [recorded, setRecorded] = useState<RecordedLaunchesView | null>(null);
-  const [useCurrent, setUseCurrent] = useState<ReadonlySet<string>>(() => new Set());
+  // What each worker started from a template ran (docs/worker-templates.md#resuming-a-template-worker), read for each
+  // offer, and the ones Human switched to their template's current settings, each with the record it was chosen for:
+  // Resume selected launches exactly the plans shown.
+  const [recorded, setRecorded] = useState<{ view: RecordedLaunchesView | null; error: string | null; loading: boolean }>(
+    { view: null, error: null, loading: false });
+  const [useCurrent, setUseCurrent] = useState<Readonly<Record<string, string>>>({});
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const cloneFlow = useCloneFlow(hosts);
   const showing = offered.length > 0;
-  const templateWorkers = offered.some(({ agent }) => agent.templateId);
+  const templateWorkers = offered.some(({ agent }) => agent.role === "worker" && agent.templateId);
+  // Each read's number: only the latest one's answer is shown.
+  const reads = useRef(0);
+  const readRecorded = () => {
+    const read = ++reads.current;
+    setRecorded(old => ({ ...old, error: null, loading: true }));
+    return api.recordedLaunches().then(view => { if (read === reads.current) setRecorded({ view, error: null, loading: false }); },
+      (reason: Error) => { if (read === reads.current) setRecorded({ view: null, error: String(reason.message || reason), loading: false }); });
+  };
   useEffect(() => {
     if (!showing) return;
     let active = true;
@@ -58,12 +69,13 @@ function RecoveryOffer({ projects, agents }: Props) {
     api.accounts().then(view => { if (active) setAccounts(view); }).catch(() => undefined);
     return () => { active = false; };
   }, [showing]);
-  useEffect(() => {
-    if (!templateWorkers) return;
-    let active = true;
-    api.recordedLaunches().then(view => { if (active) setRecorded(view); }).catch(() => undefined);
-    return () => { active = false; };
-  }, [templateWorkers, offerKey]);
+  // A new offer (each lost session as it was lost) starts from the recorded settings again, read for it.
+  const offerId = offered.map(entry => `${entry.session.name}@${entry.session.lostAt}`).join(" ");
+  const startOver = () => {
+    setUseCurrent({});
+    if (templateWorkers) void readRecorded();
+  };
+  useEffect(startOver, [templateWorkers, offerId]);
 
   if (!showing || (notNow === offerKey && !busy)) return <>{cloneFlow.element}</>;
 
@@ -71,6 +83,12 @@ function RecoveryOffer({ projects, agents }: Props) {
   const accountLabel = (id: string | undefined) => id ? accounts?.accounts.find(account => account.id === id)?.label : undefined;
   const picked = offered.filter(entry => !unchecked.has(entry.session.name));
   const count = offered.length;
+  /** What a template worker resumes with, as shown; undefined while its record is not read or it has none. */
+  const planOf = (agent: Agent): TemplateResume | undefined => {
+    const entry = agent.role === "worker" && agent.templateId ? recorded.view?.workers[agent.id] : undefined;
+    return entry ? templateResume(entry, { useCurrent: useCurrent[agent.id] === recordKey(entry) }) : undefined;
+  };
+  const reading = recorded.loading && picked.some(({ agent }) => agent.role === "worker" && agent.templateId);
 
   /**
    * The broker stops offering `keep`'s complement: what was resumed, left unchecked, or not anyone's any more. Each
@@ -98,20 +116,30 @@ function RecoveryOffer({ projects, agents }: Props) {
     if (!hub || picked.length === 0) return;
     setError(null);
     setFailed({});
+    setNotes({});
     setBusy("Resuming…");
+    const plans = Object.fromEntries(picked.flatMap(({ agent }) => {
+      const plan = planOf(agent);
+      return plan ? [[agent.id, plan]] : [];
+    }));
     // The hosts' state and the catalog as they are now, not as the offer first found them.
     Promise.all([api.hosts().then(view => view.hosts, () => hosts), api.accounts().then((view): AccountsView | null => view, () => accounts)])
       .then(([nowHosts, nowAccounts]) => resumeRecovered({ picked, projects, hub, hosts: nowHosts, accounts: nowAccounts,
-        settings: loadLaunchSettings(), clone: cloneFlow.ui, useCurrent, progress: setBusy }))
+        settings: loadLaunchSettings(), clone: cloneFlow.ui, plans, progress: setBusy }))
       .then(async (result) => {
         rememberTunes(result.tunes);
         setFailed(result.failed);
+        setNotes(result.notes);
         // The ones that could not start stay offered, still selected, to try again.
         const keep = new Set(picked.filter(entry => result.failed[entry.agent.id]).map(entry => entry.session.name));
         await dismissAllBut(keep, new Set(result.started));
       })
       .catch((reason: Error) => setError(reason.message))
-      .finally(() => setBusy(null));
+      .finally(() => {
+        setBusy(null);
+        // What is still offered is offered afresh: what started is recorded now.
+        startOver();
+      });
   };
 
   return (
@@ -136,9 +164,8 @@ function RecoveryOffer({ projects, agents }: Props) {
                 const account = accountLabel(session.account);
                 const where = [project?.name ?? agent.project, hosts.length > 0 || session.host ? hostLabel(session.host) : null, account]
                   .filter(Boolean).join(" · ");
-                const entry = agent.templateId ? recorded?.workers[agent.id] : undefined;
-                const plan = entry ? templateResume(entry, { ran: loadLaunchSettings().tunes[agent.name]?.ran,
-                  useCurrent: useCurrent.has(agent.id) }) : null;
+                const template = agent.role === "worker" && Boolean(agent.templateId);
+                const plan = planOf(agent);
                 return (
                   <li key={session.name}>
                     <label className="check">
@@ -153,12 +180,23 @@ function RecoveryOffer({ projects, agents }: Props) {
                     {plan && (
                       <TemplateResumeNote plan={plan} disabled={Boolean(busy)}
                         onChoose={current => setUseCurrent(old => {
-                          const next = new Set(old);
-                          if (current) next.add(agent.id); else next.delete(agent.id);
+                          const next = { ...old };
+                          const entry = recorded.view?.workers[agent.id];
+                          if (current && entry) next[agent.id] = recordKey(entry); else delete next[agent.id];
                           return next;
                         })} />
                     )}
+                    {template && !plan && (recorded.loading
+                      ? <p className="help-p" role="status">Reading the settings it was running with…</p>
+                      : recorded.view || recorded.error ? (
+                        <p className="err" role="alert">
+                          {recorded.error ? `Cannot read the settings it was running with (${recorded.error}). `
+                            : "Hivemind has no record of the settings it was running with. "}
+                          <button type="button" className="btn" disabled={Boolean(busy)} onClick={() => void readRecorded()}>Retry</button>
+                        </p>
+                      ) : null)}
                     {failed[agent.id] && <p className="err" role="alert">{agent.name}: {failed[agent.id]}</p>}
+                    {notes[agent.id] && <p className="err" role="alert">{agent.name}: {notes[agent.id]}</p>}
                   </li>
                 );
               })}
@@ -169,7 +207,8 @@ function RecoveryOffer({ projects, agents }: Props) {
           </div>
           <div className="row sheet-footer">
             <button type="button" className="launch-close" disabled={Boolean(busy)} onClick={dismiss}>Dismiss</button>
-            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={resume}>
+            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0 || reading}
+              title={reading ? "Reading the settings it was running with…" : undefined} onClick={resume}>
               Resume selected
             </button>
           </div>

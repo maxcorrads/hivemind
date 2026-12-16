@@ -140,6 +140,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.identity.getAgent("human");
     return c.json(hive.workerOrchestration.recordedLaunches());
   });
+  // What Human's resume from the apps started a template worker with, once its session was created.
+  ui.post("/agents/:id/resumed-launch", async c => c.json(hive.workerOrchestration.recordResume(hive.identity.getAgent("human"),
+    c.req.param("id"), await requestJson(c.req.raw))));
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));
   ui.get("/read-state", c => c.json(hive.reads.readSnapshot(hive.identity.getAgent("human"))));

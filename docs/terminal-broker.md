@@ -505,12 +505,16 @@ Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
   software, model, effort and environment variables are its Resume card's,
   else the Launch sheet's. A worker started from a template resumes with the
   settings it was running with (its template's Software, model, effort, CLI
-  flags and account at that revision, and its session's permission profile):
-  the list says so, and when the template changed since it offers **Use the
-  template's current settings**
+  flags and account as its latest launch ran them, and its session's
+  permission profile), never its card's or the sheet's: the list says so,
+  offers **Use the template's current settings** when the template changed
+  since, keeps **Resume selected** off while it reads them, and launches
+  exactly what it showed; once its session is created the app records what
+  it started with
   ([Resuming a template worker](worker-templates.md#resuming-a-template-worker)).
-  One whose recorded settings cannot be read does not start with the sheet's
-  in their place. They start in the background, each in its own
+  One whose recorded settings cannot be read or rebuilt, or whose last
+  conversation is another CLI's, does not start, and says why. Only a session
+  the resume created updates its Resume card. They start in the background, each in its own
   session on its host, in batches the app takes at once (at most 24, one batch
   a second), a missing project folder on a host cloned once Human agrees
   ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now

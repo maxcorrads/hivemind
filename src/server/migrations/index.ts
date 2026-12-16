@@ -34,6 +34,7 @@ import { questionSets } from './question-sets.ts';
 import { needsYouPolicy } from './needs-you-policy.ts';
 import { authorizationRules } from './authorization-rules.ts';
 import { needsYouStalled } from './needs-you-stalled.ts';
+import { agentResumedLaunch } from "./agent-resumed-launch.ts";
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -123,6 +124,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 55, name: "needs_you_policy", up: needsYouPolicy },
   { version: 56, name: "authorization_rules", up: authorizationRules },
   { version: 57, name: "needs_you_stalled", up: needsYouStalled },
+  { version: 58, name: "agent_resumed_launch", up: agentResumedLaunch },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

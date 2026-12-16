@@ -8,7 +8,10 @@ import { accountDriverForSoftware } from "../../shared/accounts.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS, UNMANAGED_PROFILE, permissionProfileApplication, permissionProfileApplied,
   permissionProfileRank, templatePermissionProfile, type PermissionProfile, type TemplatePermissionProfile } from "../../shared/permission-profiles.ts";
 import type { WorkerTemplate } from "../../shared/worker-templates.ts";
-import { recordedSettings, templateSettings, type RecordedLaunchesView, type RecordedTemplateLaunch } from "../../shared/recorded-launch.ts";
+import {
+  newestRecord, recordedSettings, resumedLaunchSchema, resumedRecord, resumedRecordJson, templateSettings, type RecordedLaunchesView,
+  type RecordedSettings, type RecordedTemplateLaunch,
+} from "../../shared/recorded-launch.ts";
 import type { CliConversation } from "../../shared/cli-conversations.ts";
 import { lastConversations } from "../cli-conversations.ts";
 import type { LauncherQueue, RelaunchConversation } from "../launcher-queue.ts";
@@ -73,14 +76,64 @@ export class WorkerOrchestration {
   }
 
   /**
-   * The permission profile a task-bound worker's session runs with, or null for any other agent: what its launch was
-   * handed out with, else (a launch from the apps' From a template…) its template's.
+   * The permission profile a task-bound worker's session runs with, or null for any other agent: the one its latest
+   * launch recorded (latestLaunch: a launch from the queue, a resume from the apps, else its reservation), else its
+   * template's as it is now.
    */
   sessionProfile(agent: Agent): TemplatePermissionProfile | null {
     if (agent.role !== "worker" || !agent.templateId) return null;
-    const running = this.deps.launcherQueue.runningProfile(agent.id);
-    if (running) return running;
-    try { return templatePermissionProfile(this.deps.workerTemplates.get(agent.templateId).spec); } catch { return null; }
+    let template: WorkerTemplate | null = null;
+    try { template = this.deps.workerTemplates.get(agent.templateId); } catch { /* deleted */ }
+    const row = this.db.prepare("SELECT template_snapshot, created_at FROM agents WHERE id = ?").get(agent.id) as
+      { template_snapshot: string | null; created_at: number } | undefined;
+    const recorded = row ? this.latestLaunch(agent.id, template, row.template_snapshot, row.created_at) : null;
+    return recorded?.permissionProfile ?? (template ? templatePermissionProfile(template.spec) : null);
+  }
+
+  /**
+   * What a template worker's latest launch recorded (docs/worker-templates.md#resuming-a-template-worker), field by
+   * field: the newest of its latest launch from the queue that started (with the profile its session was handed out
+   * with), its latest resume from the apps, and its reservation (`snapshot`, made at `reservedAt`).
+   */
+  private latestLaunch(agentId: string, template: WorkerTemplate | null, snapshot: string | null, reservedAt: number): RecordedSettings | null {
+    const started = this.deps.launcherQueue.startedLaunch(agentId);
+    return newestRecord([
+      started ? recordedSettings({ raw: started.snapshot, session: started.profile, template, at: started.at, source: "launch" }) : null,
+      this.resumedLaunch(agentId),
+      recordedSettings({ raw: snapshot, template, at: reservedAt, source: "reservation" }),
+    ]);
+  }
+
+  /** What Human's latest resume from the apps started the worker with (`agents.resumed_launch`), or null. */
+  private resumedLaunch(agentId: string): RecordedSettings | null {
+    const row = this.db.prepare("SELECT resumed_launch FROM agents WHERE id = ?").get(agentId) as { resumed_launch: string | null } | undefined;
+    return resumedRecord(row?.resumed_launch ?? null);
+  }
+
+  /**
+   * The profile of the session a worker runs (or blocked in, `exceptBlock` leaving out the relaunches answering it): the
+   * newest of its latest launch from the queue that started and its latest resume from the apps; null when neither.
+   */
+  private currentProfile(agentId: string, exceptBlock: string | null = null): TemplatePermissionProfile | null {
+    const launch = this.deps.launcherQueue.startedLaunch(agentId, exceptBlock);
+    const resumed = this.resumedLaunch(agentId);
+    if (resumed?.permissionProfile && (!launch || resumed.at > launch.at)) return resumed.permissionProfile;
+    return launch?.profile ?? null;
+  }
+
+  /**
+   * Records what Human's resume from the apps started a template worker with (`POST /api/ui/agents/:id/resumed-launch`,
+   * once Hivemind Server.app created its session): its next resume, `whoami` and its standing orders read it.
+   */
+  recordResume(actor: Agent, agentId: string, raw: unknown): { recorded: RecordedSettings | null } {
+    if (actor.role !== "human") throw new HiveError(403, "Only Human records a resume");
+    const parsed = resumedLaunchSchema.safeParse(raw);
+    if (!parsed.success) throw new HiveError(400, `Invalid resumed launch: ${parsed.error.message}`);
+    const agent = this.deps.identity.getAgent(agentId);
+    if (agent.role !== "worker" || !agent.templateId || agent.removedAt !== undefined || agent.archivedAt !== undefined)
+      throw new HiveError(404, "Worker started from a template not found");
+    this.db.prepare("UPDATE agents SET resumed_launch = ? WHERE id = ?").run(resumedRecordJson(parsed.data, Date.now()), agent.id);
+    return { recorded: this.resumedLaunch(agent.id) };
   }
 
   roster(brain: Agent): Agent[] {
@@ -167,13 +220,12 @@ export class WorkerOrchestration {
 
   /**
    * What each worker started from a template last ran (docs/worker-templates.md#resuming-a-template-worker), for the
-   * apps' resumes: the snapshot its latest launch that started a session recorded, with that session's profile, else
-   * the one its reservation recorded; and its template now. Read-only.
+   * apps' resumes: what its latest launch recorded (latestLaunch), and its template now. Read-only.
    */
   recordedLaunches(): RecordedLaunchesView {
-    const rows = this.db.prepare(`SELECT id, template_id, project_id, template_snapshot FROM agents WHERE role='worker'
+    const rows = this.db.prepare(`SELECT id, template_id, project_id, template_snapshot, created_at FROM agents WHERE role='worker'
       AND template_id IS NOT NULL AND removed_at IS NULL AND archived_at IS NULL`).all() as
-      { id: string; template_id: string; project_id: string | null; template_snapshot: string | null }[];
+      { id: string; template_id: string; project_id: string | null; template_snapshot: string | null; created_at: number }[];
     const templates = new Map<string, WorkerTemplate | null>();
     const templateOf = (id: string) => {
       if (!templates.has(id)) {
@@ -185,11 +237,10 @@ export class WorkerOrchestration {
     for (const row of rows) {
       if (!row.project_id) continue;
       const template = templateOf(row.template_id);
-      const started = this.deps.launcherQueue.startedLaunch(row.id);
-      const raw = started?.snapshot ?? row.template_snapshot;
-      const recorded = recordedSettings(raw, started?.profile ?? null, template);
-      workers[row.id] = { templateId: row.template_id, label: template?.spec.label ?? snapshotLabel(raw) ?? "A deleted template", recorded,
-        current: template ? templateSettings(template) : null };
+      const recorded = this.latestLaunch(row.id, template, row.template_snapshot, row.created_at);
+      const label = template?.spec.label ?? snapshotLabel(this.deps.launcherQueue.startedLaunch(row.id)?.snapshot ?? null) ??
+        snapshotLabel(row.template_snapshot) ?? "A deleted template";
+      workers[row.id] = { templateId: row.template_id, label, recorded, current: template ? templateSettings(template) : null };
     }
     return { workers };
   }
@@ -221,7 +272,7 @@ export class WorkerOrchestration {
     if ((template.spec.hostId ?? null) !== row.host_id)
       throw new HiveError(409, `${worker.name}'s template now runs on another host: a relaunch would move it there. Ask Human.`);
     // What the session it blocked in runs with; Human may have edited the template since it started.
-    const current = this.deps.launcherQueue.runningProfile(worker.id, block.messageId) ?? UNMANAGED_PROFILE;
+    const current = this.currentProfile(worker.id, block.messageId) ?? UNMANAGED_PROFILE;
     const wanted = PERMISSION_PROFILE_LABELS[input.permissionProfile];
     if (current === UNMANAGED_PROFILE || templatePermissionProfile(template.spec) === UNMANAGED_PROFILE)
       throw new HiveError(409, `${worker.name} has the ${PERMISSION_PROFILE_LABELS.unmanaged} permission profile: Hivemind passes it no permissions to widen. Ask Human.`);

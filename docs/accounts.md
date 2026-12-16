@@ -359,7 +359,9 @@ that session started with. In the Launch sheet, **Resume same employees** gives 
 session is not running. A card can choose its own **Software**, so one launch can run both drivers: the sheet then
 shows one select per driver, "Account (Codex)" and "Account (Claude)", resolves each once and gives each new session
 its own driver's account. Each Resume card also has its own **Account**: **Same as above** (the sheet's select for its
-driver) or one account, a pin for that employee alone; the sheet resolves each driver and pin once. While one is running,
+driver) or one account, a pin for that employee alone; the sheet resolves each driver and pin once. A worker started
+from a template follows the account it ran with instead of the sheet's ("As it ran", **Auto** for none, and **Auto** to set
+a pin aside; [Resuming a template worker](worker-templates.md#resuming-a-template-worker)). While one is running,
 the sheet says "This session keeps the account it started with. Terminate it and launch again to switch." The broker does
 the same for a reused session: it checks no account and writes nothing
 ([Launch environment](terminal-broker.md#launch-environment)). A running employee's launch carries no account, so its

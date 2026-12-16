@@ -10,7 +10,7 @@ import { createApp } from "../src/server/app.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { Agent } from "../src/shared/types.ts";
 import type { NativeMessage, RecoveredSession } from "./native-bridge.ts";
-import type { RecordedLaunchesView } from "../src/shared/recorded-launch.ts";
+import type { RecordedLaunchesView, TemplateLaunchSettings } from "../src/shared/recorded-launch.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind.app offers the agents whose sessions a restart
 // took, all selected, and resumes the ones Human keeps where they ran, with their account and last conversation.
@@ -33,8 +33,8 @@ const ATLAS_CONVERSATION = "d82369bf-ae2a-4505-9cf8-a007d0ede585";
 const BEA_CONVERSATION = "01a16003-cd9d-7fa0-9b9e-652b67e9aa1b";
 
 type Options = { native?: boolean; hosts?: HostCatalogEntry[]; saved?: Record<string, unknown>; accountsFail?: boolean;
-  /** Each agent's own fields (a template, say), and what the server recorded of each template worker's launch. */
-  patch?: Record<string, Partial<Agent>>; recorded?: RecordedLaunchesView };
+  /** Each agent's own fields (a template, say), and the server's answer to each read of the template workers' records. */
+  patch?: Record<string, Partial<Agent>>; recorded?: () => Response | Promise<Response> };
 
 async function fixture(t: TestContext, options: Options = {}) {
   window.localStorage.clear();
@@ -51,11 +51,17 @@ async function fixture(t: TestContext, options: Options = {}) {
   const agents = [human, agent("Atlas"), agent("Bea"), agent("Cy", { role: "brain", seniority: null, focus: "coord" }),
     agent("Dee", { archivedAt: 1 }), agent("Eve", { terminalSession: "hm-acme-new-3" })];
   const requested: string[] = [];
+  const resumed: { agent: string; body: Record<string, unknown> }[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     requested.push(url);
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
     if (url === "/api/ui/accounts" && options.accountsFail) return Response.json({ error: "the catalog is busy" }, { status: 503 });
-    if (url === "/api/ui/agents/recorded-launches" && options.recorded) return Response.json(options.recorded);
+    if (url === "/api/ui/agents/recorded-launches" && options.recorded) return options.recorded();
+    // What a template worker's resume started: kept here, never sent on.
+    if (/^\/api\/ui\/agents\/[^/]+\/resumed-launch$/.test(url)) {
+      resumed.push({ agent: url.split("/")[4]!, body: JSON.parse(String(init?.body)) });
+      return Response.json({ recorded: null });
+    }
     if (url.startsWith("/api/ui/agents/conversations")) return Response.json({ conversations: {
       atlas: { cli: "claude", software: "claude", id: ATLAS_CONVERSATION, cwd: "/Users/me/acme", at: 5, folder: "~/.claude-work",
         accounts: [claudeWork.id] },
@@ -98,7 +104,7 @@ async function fixture(t: TestContext, options: Options = {}) {
   const checkbox = (name: string) => Array.from(host.querySelectorAll(".recovery-list li"))
     .find(item => item.querySelector("strong")?.textContent === name)?.querySelector("input[type=checkbox]") as HTMLInputElement | undefined;
   const of = <T extends NativeMessage["type"]>(type: T) => posted.filter((message): message is Extract<NativeMessage, { type: T }> => message.type === type);
-  return { hive, host, project, posted, requested, claudeWork, event, dialog, button, click, checkbox, of, until, settle };
+  return { hive, host, project, posted, requested, resumed, claudeWork, event, dialog, button, click, checkbox, of, until, settle };
 }
 
 /** The sessions a restart took, as the app relays them. */
@@ -339,58 +345,98 @@ test("the lost sessions reach the page whichever answer comes first, and it asks
   await f.until(() => /Bea/.test(f.dialog()?.textContent ?? ""), "Bea is offered");
 });
 
-test("a worker started from a template resumes with the settings it was running with, or its template's current ones", async t => {
-  const settings = (revision: number, patch: Record<string, unknown> = {}) => ({ revision, software: "claude", model: "opus", effort: "high",
-    extraFlags: "--verbose", permissionProfile: "development" as const, accountId: null, ...patch });
-  const recorded: RecordedLaunchesView = { workers: {
-    // A relaunch widened Atlas to Full; its template changed since.
-    atlas: { templateId: "tpl", label: "Claude worker", recorded: { ...settings(2, { permissionProfile: "full" }), templateProfile: "development" },
-      current: settings(3, { model: "sonnet", extraFlags: "" }) },
-  } };
-  const f = await fixture(t, { patch: { Atlas: { templateId: "tpl" } }, recorded });
-  await offer(f, [lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" })]);
-  await f.until(() => /Resumes with the settings it was running with/.test(f.dialog()?.textContent ?? ""), "the offer says what it runs");
+/** A template worker's settings at `revision`. */
+const settings = (revision: number, patch: Partial<TemplateLaunchSettings> = {}): TemplateLaunchSettings => ({ revision, software: "claude",
+  model: "opus", effort: "high", extraFlags: "--verbose", permissionProfile: "development", accountId: null, ...patch });
+/** The server's record of Atlas, started from a template: a relaunch widened it to Full; its template changed since. */
+const atlasRecord = (current = settings(3, { model: "sonnet", extraFlags: "" })): RecordedLaunchesView => ({ workers: {
+  atlas: { templateId: "tpl", label: "Claude worker", recorded: { ...settings(2, { permissionProfile: "full" }), at: 1, source: "launch" }, current },
+} });
+
+test("a template worker resumes with exactly the settings the offer shows, and the server records what started", async t => {
+  let answer = () => undefined as void;
+  let gate = new Promise<void>(resolve => { answer = resolve; });
+  let view = atlasRecord();
+  const f = await fixture(t, { patch: { Atlas: { templateId: "tpl" } }, recorded: async () => { await gate; return Response.json(view); } });
+  const atlas = () => lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" });
+  await offer(f, [atlas()]);
+  await f.until(() => f.dialog(), "the offer shows");
+  // Until its settings are read it cannot be resumed.
+  await f.until(() => /Reading the settings it was running with…/.test(f.dialog()!.textContent!), "it says it is reading");
+  assert.equal(f.button("Resume selected")?.disabled, true);
+  answer();
+  await f.until(() => /Resumes with the settings it was running with/.test(f.dialog()!.textContent!), "the offer says what it runs");
   const text = f.dialog()!.textContent!;
-  assert.match(text, /Resumes with the settings it was running with: Claude worker, revision 2, Full permissions\./);
+  assert.match(text, /Resumes with the settings it was running with: Claude worker, revision 2, claude, Full permissions\./);
   assert.match(text, /Claude worker changed since it started \(revision 2, now 3\)\./);
   assert.doesNotMatch(text, /maximum/, "Human's resume is not capped by the project's maximum");
 
+  // The server's record changes meanwhile: what launches is what was shown, read once.
+  view = atlasRecord(settings(4, { model: "haiku" }));
+  const reads = f.requested.filter(url => url === "/api/ui/agents/recorded-launches").length;
   await f.click("Resume selected");
   await f.until(() => f.of("terminal-launch").length === 1, "Atlas starts");
+  assert.equal(f.requested.filter(url => url === "/api/ui/agents/recorded-launches").length, reads, "no second read");
   const command = f.of("terminal-launch")[0]!.launches[0]!.command;
   assert.match(command, /claude-settings full/, "the profile its session ran with");
   assert.match(command, /--model opus/);
   assert.match(command, /--verbose/, "its template's CLI flags as they were");
   assert.match(command, new RegExp(`--resume ${ATLAS_CONVERSATION}`));
-  await f.event({ type: "terminal-launched", id: f.of("terminal-launch")[0]!.id, names: ["hm-acme-atlas"], created: ["hm-acme-atlas"], errors: [] });
+  // A session found running (another window resumed it) was not started by this: nothing is recorded.
+  await f.event({ type: "terminal-launched", id: f.of("terminal-launch")[0]!.id, names: ["hm-acme-atlas"], created: [], errors: [] });
   await f.until(() => f.of("recovery-dismiss").length === 1, "the offer is dismissed");
-  assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Atlas.ran.revision, 2);
+  assert.deepEqual(f.resumed, []);
+  assert.equal(JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes?.Atlas, undefined, "nor its card");
 
-  // Lost again: Human switches to the template's current settings.
-  await f.event({ type: "recovery", id: f.of("recovery-dismiss")[0]!.id, items: [lost("hm-acme-atlas", "Atlas",
-    { account: f.claudeWork.id, driver: "claude" })] });
+  // Lost again, with a new offer: it starts from the recorded settings, and Human switches to the template's current ones.
+  gate = Promise.resolve();
+  await f.event({ type: "recovery", id: f.of("recovery-dismiss")[0]!.id, items: [atlas()] });
   await f.until(() => f.button("Use the template's current settings"), "the switch is offered");
+  assert.match(f.dialog()!.textContent!, /revision 2, claude, Full permissions/, "the switch does not carry over between offers");
   await f.click("Use the template's current settings");
-  assert.match(f.dialog()!.textContent!, /Resumes with Claude worker's current settings \(revision 3\), Development permissions\./);
+  assert.match(f.dialog()!.textContent!, /Resumes with Claude worker's current settings \(revision 4\): claude, Development permissions\./);
   await f.click("Resume selected");
   await f.until(() => f.of("terminal-launch").length === 2, "Atlas starts again");
   const current = f.of("terminal-launch")[1]!.launches[0]!.command;
-  assert.match(current, /--model sonnet/);
-  assert.doesNotMatch(current, /--verbose/);
+  assert.match(current, /--model haiku/);
+  assert.match(current, /claude-settings development/);
   await f.event({ type: "terminal-launched", id: f.of("terminal-launch")[1]!.id, names: ["hm-acme-atlas"], created: ["hm-acme-atlas"], errors: [] });
-  await f.until(() => JSON.parse(window.localStorage.getItem("hivemind-launch")!).tunes.Atlas.ran?.revision === 3,
-    "its card remembers that it runs revision 3 now");
+  await f.until(() => f.resumed.length === 1, "the server records what started");
+  assert.deepEqual(f.resumed[0], { agent: "atlas", body: { ...settings(4, { model: "haiku" }), accountId: f.claudeWork.id } },
+    "with the account its conversation needs, as it launched");
 });
 
-test("a template worker whose recorded settings cannot be read is not started with the sheet's settings: it says why", async t => {
-  const f = await fixture(t, { patch: { Atlas: { templateId: "tpl" } } });
-  t.mock.method(globalThis, "fetch", async (url: string) => url === "/api/ui/agents/recorded-launches"
-    ? Response.json({ error: "busy" }, { status: 503 }) : Response.json({ conversations: {} }));
-  const { resumeRecovered: resume } = await import("./restart-recovery.ts");
-  const result = await resume({ picked: [{ agent: { ...f.hive.identity.getAgent("human"), id: "atlas", name: "Atlas", role: "worker",
-    seniority: "mid", focus: null, project: f.project.slug, templateId: "tpl" }, session: lost("hm-acme-atlas", "Atlas") }],
+test("a template worker whose settings cannot be read, or whose conversation is another CLI's, does not start; Retry reads them again", async t => {
+  let fail = true;
+  const f = await fixture(t, { patch: { Atlas: { templateId: "tpl" }, Bea: { templateId: "tpl" } }, recorded: () => fail
+    ? Response.json({ error: "busy" }, { status: 503 })
+    : Response.json({ workers: { ...atlasRecord().workers,
+      bea: { templateId: "tpl", label: "Claude worker", recorded: { ...settings(2), at: 1, source: "launch" }, current: settings(2) } } }) });
+  // Atlas's conversation is found and launchable: only its settings keep it from starting.
+  await offer(f, [lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" })]);
+  await f.until(() => /Cannot read the settings it was running with \(busy\)/.test(f.dialog()?.textContent ?? ""), "it says why");
+  await f.click("Resume selected");
+  await f.until(() => /Atlas: The settings it was running with could not be read\. Try again\./.test(f.dialog()!.textContent!), "Atlas fails");
+  assert.equal(f.of("terminal-launch").length, 0, "nothing starts with the sheet's settings in their place");
+  assert.equal(f.of("recovery-dismiss").length, 0, "it stays offered");
+  fail = false;
+  await f.click("Retry");
+  await f.until(() => /Resumes with the settings it was running with/.test(f.dialog()!.textContent!), "read again");
+  await f.click("Resume selected");
+  await f.until(() => f.of("terminal-launch").length === 1, "Atlas starts");
+
+  // Bea's template runs Claude, but her last conversation is a Codex one: it is not continued with Claude.
+  const result = await resumeRecovered({ picked: [{ agent: { ...f.hive.identity.getAgent("human"), id: "bea", name: "Bea", role: "worker",
+    seniority: "mid", focus: null, project: f.project.slug, templateId: "tpl" }, session: lost("hm-acme-bea", "Bea") }],
     projects: [f.project], hub: { findConversations: async () => ({}) } as never, hosts: [], accounts: { accounts: [] } as never,
-    settings: launchDefaults, clone: {} as never });
-  assert.match(result.failed.atlas ?? "", /Cannot read the settings it was running with: busy\. Try again\./);
-  assert.deepEqual(result.started, []);
+    settings: launchDefaults, clone: {} as never, plans: { bea: { label: "Claude worker", settings: settings(2), partial: false, changed: null,
+      current: false, currentRevision: 2, recordedProfile: "development" } } });
+  assert.match(result.failed.bea ?? "", /Its last conversation is a Codex one, and it resumes with claude\./);
+  // A partial record waits for Human's choice.
+  const partial = await resumeRecovered({ picked: [{ agent: { ...f.hive.identity.getAgent("human"), id: "bea", name: "Bea", role: "worker",
+    seniority: "mid", focus: null, project: f.project.slug, templateId: "tpl" }, session: lost("hm-acme-bea", "Bea") }],
+    projects: [f.project], hub: { findConversations: async () => ({}) } as never, hosts: [], accounts: { accounts: [] } as never,
+    settings: launchDefaults, clone: {} as never, plans: { bea: { label: "Claude worker", settings: null, partial: true, changed: null,
+      current: false, currentRevision: 2, recordedProfile: null } } });
+  assert.match(partial.failed.bea ?? "", /Its launch did not record every setting it ran with: choose Use the template's current settings/);
 });

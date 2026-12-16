@@ -4,7 +4,6 @@ import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { ACCOUNT_DRIVERS, type AccountDriver } from "../src/shared/accounts.ts";
 import { MAX_CONVERSATION_ACCOUNTS } from "../src/shared/cli-conversations.ts";
-import { readRanSettings, type RanSettings } from "../src/shared/recorded-launch.ts";
 
 // The Launch sheet's settings, kept in this browser (never sent anywhere but with a launch). Resume same employees and
 // restart recovery (docs/terminal-broker.md#restart-recovery) read the same ones, so a resumed employee starts the way
@@ -32,9 +31,11 @@ export type FoundConversation = {
 };
 
 /**
- * One employee's Resume card: its software, model and effort, each empty to follow the sheet's, the CLI conversation
- * to continue (empty starts a new one), and where it resumes: its Host (a host id, "" for this Mac; absent: the sheet's
- * Host) and its Account pin (absent: the sheet's Account), which default to where its last conversation lives.
+ * One employee's Resume card: its software, model and effort, each empty to follow the sheet's (a worker started from a
+ * template: the template settings it resumes with), the CLI conversation to continue (empty starts a new one), and where
+ * it resumes: its Host (a host id, "" for this Mac; absent: the sheet's Host) and its Account pin (absent: the sheet's
+ * Account, or a template worker's template pin; "": the driver's policy), which default to where its last conversation
+ * lives.
  */
 export type Tune = {
   software: string;
@@ -44,12 +45,6 @@ export type Tune = {
   host?: string;
   account?: string;
   found?: FoundConversation;
-  /**
-   * A worker started from a template: the template settings the last resume from this Mac started it with
-   * (docs/worker-templates.md#resuming-a-template-worker). Newer than the server's record only after a switch to the
-   * template's current settings, which the server does not see.
-   */
-  ran?: RanSettings;
   /**
    * The account its last launch from Hivemind.app started under (not a pin): of the accounts whose folder holds its
    * conversation, Find last conversations and restart recovery pick this one.
@@ -131,6 +126,8 @@ function readTune(raw: Record<string, unknown>): Tune {
   };
   if (raw.host === "" || (typeof raw.host === "string" && HOST_ID_PATTERN.test(raw.host))) tune.host = raw.host;
   if (typeof raw.account === "string" && raw.account.trim() && raw.account.length <= 64) tune.account = raw.account.trim();
+  // A template worker's card may choose Auto over its template's pin (docs/worker-templates.md#resuming-a-template-worker).
+  else if (raw.account === "") tune.account = "";
   if (typeof raw.lastAccount === "string" && raw.lastAccount.trim() && raw.lastAccount.length <= 64) tune.lastAccount = raw.lastAccount.trim();
   const found = raw.found as Record<string, unknown> | undefined;
   if (found && typeof found === "object" && typeof found.id === "string" && found.id &&
@@ -147,8 +144,6 @@ function readTune(raw: Record<string, unknown>): Tune {
       cli: found.cli === "claude" || found.cli === "codex" || found.cli === "cursor" ? found.cli : null,
       paths };
   }
-  const ran = readRanSettings(raw.ran);
-  if (ran) tune.ran = ran;
   return tune;
 }
 

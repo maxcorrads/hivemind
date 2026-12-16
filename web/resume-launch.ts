@@ -7,7 +7,7 @@ import {
 } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
-import type { RanSettings, TemplateLaunchSettings } from "../src/shared/recorded-launch.ts";
+import type { TemplateLaunchSettings } from "../src/shared/recorded-launch.ts";
 import { api } from "./api.ts";
 import { environmentKey, type FoundConversation, type LaunchSettings, type Tune } from "./launch-settings.ts";
 import type { TerminalHub } from "./use-terminal.ts";
@@ -66,10 +66,11 @@ export function accountFolder(account: Pick<AgentAccount, "driver" | "homePath" 
  * account pinned (`preferred`, the account it last ran under, when it is one of them, else the card's own pin when it
  * is, else the first), with each holder's folder as `catalog` has it now (none without it). A conversation in an account's folder is
  * reached with that account, and so with the driver's own command; any other with the command named after its home
- * (claude2, codex2, agent…). `above` is the sheet's Software.
+ * (claude2, codex2, agent…). `above` is the sheet's Software (a template worker's, its template settings'). `selected`: a
+ * template worker's account pin; when that account holds the conversation the card pins none, so the pin applies.
  */
 export function withConversation(tune: Tune, found: CliConversation, above: string,
-  options: { preferred?: string; catalog?: readonly AgentAccount[] } = {}): Tune {
+  options: { preferred?: string; catalog?: readonly AgentAccount[]; selected?: string | null } = {}): Tune {
   const current = tune.software.trim() || above;
   // An older scan does not say which accounts hold it: the card then follows its home's command, and is not checked.
   const accounts = found.accounts ?? [];
@@ -77,8 +78,8 @@ export function withConversation(tune: Tune, found: CliConversation, above: stri
   const command = driver && accounts.length ? driver : found.software;
   // Another kind of CLI has other models: the card's model starts again from that CLI's default.
   const sameKind = softwareFamily(command) === softwareFamily(current);
-  const { preferred } = options;
-  const pin = preferred && accounts.includes(preferred) ? preferred
+  const { preferred, selected } = options;
+  const pin = selected && accounts.includes(selected) ? undefined : preferred && accounts.includes(preferred) ? preferred
     : tune.account && accounts.includes(tune.account) ? tune.account : accounts[0];
   // Without the catalog, each holder's folder is not known: its id alone then says it holds the conversation.
   const { catalog } = options;
@@ -175,8 +176,11 @@ export function resolvedAccountProblem(tune: Tune | undefined, account: LaunchAc
 /** The fields of the sheet a resume reads. */
 export type ResumeShared = Pick<LaunchSettings, "software" | "extraFlags" | "model" | "effort" | "cdWorktree" | "passProject" | "adoptUntrusted">;
 
+/** What a seat's command runs: its software, and the model, effort and CLI flags that go with it. */
+export type SeatSettings = { software: string; model: string; effort: string; extraFlags: string };
+
 export type ResumeSeat =
-  | { ok: true; software: string; environment: Record<string, string> | null; launch: LaunchCommand; text: string;
+  | { ok: true; software: string; environment: Record<string, string> | null; launch: LaunchCommand; text: string; settings: SeatSettings;
       /** The same command under `account`, whose own command runs in Software's place (docs/accounts.md#command). */
       build: (account: LaunchAccount | null) => LaunchCommand }
   | { ok: false; software: string; environment: Record<string, string> | null; error: string };
@@ -225,7 +229,8 @@ export function resumeSeat(input: {
     const build = (account: LaunchAccount | null): LaunchCommand => buildLaunchCommand({ ...command, account });
     const launch = build(input.account ?? null);
     if (seatEnv.error) throw new Error(seatEnv.error);
-    return { ...base, ok: true, launch, build, text: launchBlockText(launch, seatEnv.environment) };
+    return { ...base, ok: true, launch, build, text: launchBlockText(launch, seatEnv.environment),
+      settings: { software, model: seat.model, effort: seat.effort, extraFlags: command.extraFlags ?? "" } };
   } catch (e) {
     return { ...base, ok: false, error: String((e as Error).message || e) };
   }
@@ -249,9 +254,13 @@ export function unpinnedAccount(driver: AccountDriver, settings: TemplateLaunchS
   return sheetPins[driver] ?? "";
 }
 
-/** What a card remembers of the template settings a resume started its worker with. */
-export function ranSettings(templateId: string, settings: TemplateLaunchSettings): RanSettings {
-  return { templateId, ...settings };
+/**
+ * What a template worker's resume actually started (docs/worker-templates.md#resuming-a-template-worker), for the
+ * server to record: the template settings it resumed from, with the seat's software, model, effort and CLI flags and the
+ * account pin it launched with ("" for the driver's policy).
+ */
+export function resumedSettings(settings: TemplateLaunchSettings, seat: SeatSettings, pin: string): TemplateLaunchSettings {
+  return { ...settings, ...seat, accountId: pin || null };
 }
 
 /** "about 12 MB", for a clone's size. */
