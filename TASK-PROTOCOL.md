@@ -169,6 +169,11 @@ Raw HTTP clients send the same JSON (without `taskId`, which is a path segment) 
 `GET /api/agent/tasks/TASK_ID` and `POST /api/agent/tasks/TASK_ID/events`. The CLI has no task commands: it keeps
 only a minimal fallback without MCP ([CLI fallback](docs/agent-connection.md#cli-fallback)).
 
+A pull request of the task is watched with `watch_pr` (HTTP `POST /api/agent/tasks/:id/pull-requests`), by its worker
+or assigning brain. What changes
+(checks finished, a conflict, a review, a merge or a close) is a system notice in the task thread to both, and changes
+no task state: see [Pull request watches](docs/pull-requests.md).
+
 ## Older clients
 
 No schema lists `executionId` (#218), and no response carries `jevAdvice`: the Jev

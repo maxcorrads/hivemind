@@ -155,15 +155,18 @@ export class MessageService implements MessagePoster {
 
   /**
    * Inserts the message of a coordination record (a task event) inside the caller's
-   * transaction and returns its seq; the caller publishes it after commit.
+   * transaction and returns its seq; the caller publishes it after commit. `system`: a notice of the hive itself, by
+   * Human (a pull request watch's report).
    */
   insertCoordinationMessage(input: {
     id: string; channelId: string; threadId: string | null; authorId: string; body: string;
     eventType: NonNullable<Message["eventType"]>; mentions: string; recipients: string; createdAt: number;
+    kind?: "chat" | "system";
   }): number {
     this.db.prepare(`INSERT INTO messages(id, channel_id, thread_id, author_id, body, kind, event_type, mentions, created_at, recipients)
-      VALUES (?, ?, ?, ?, ?, 'chat', ?, ?, ?, ?)`)
-      .run(input.id, input.channelId, input.threadId, input.authorId, input.body, input.eventType, input.mentions, input.createdAt, input.recipients);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(input.id, input.channelId, input.threadId, input.authorId, input.body, input.kind ?? "chat", input.eventType, input.mentions,
+        input.createdAt, input.recipients);
     return Number((this.db.prepare("SELECT seq FROM messages WHERE id = ?").get(input.id) as { seq: number }).seq);
   }
 

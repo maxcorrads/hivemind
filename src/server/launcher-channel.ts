@@ -17,15 +17,17 @@ const SESSIONS_PATH = "/api/launcher/sessions";
 const NEEDS_YOU_PATH = "/api/launcher/needs-you";
 const PROMPT_CHECKS_PATH = "/api/launcher/prompt-checks";
 const PROMPTS_PATH = "/api/launcher/prompts";
+const PULL_REQUESTS_PATH = "/api/launcher/pull-requests";
 /**
- * Only the usage post, the host catalog, the session list and the prompt checks' results may be larger: up to 16
- * snapshots, each a few kilobytes at most, 16 hosts, 512 sessions with their labels, and 32 results with a prompt's
- * words each.
+ * Only the usage post, the host catalog, the session list, the prompt checks' results and a pull request's read may be
+ * larger: up to 16 snapshots, each a few kilobytes at most, 16 hosts, 512 sessions with their labels, 32 results with a
+ * prompt's words each, and 20 check names with 30 reviews.
  */
 const USAGE_BODY = 64 * 1024;
 const HOSTS_BODY = 32 * 1024;
 const SESSIONS_BODY = 256 * 1024;
 const PROMPTS_BODY = 128 * 1024;
+const PULL_REQUEST_BODY = 16 * 1024;
 const SKEW_SECONDS = 60;
 const usageInput = z.object({ snapshots: z.array(usageSnapshotSchema).max(16) }).strict();
 
@@ -86,7 +88,8 @@ export class LauncherVerifier {
     const url = new URL(request.url), pathAndQuery = url.pathname + url.search;
     const body = await boundedBody(request.clone(), url.pathname === USAGE_PATH ? USAGE_BODY
       : url.pathname === HOSTS_PATH ? HOSTS_BODY : url.pathname === SESSIONS_PATH ? SESSIONS_BODY
-      : url.pathname === PROMPTS_PATH ? PROMPTS_BODY : MAX_BODY);
+      : url.pathname === PROMPTS_PATH ? PROMPTS_BODY
+        : url.pathname.startsWith(`${PULL_REQUESTS_PATH}/`) ? PULL_REQUEST_BODY : MAX_BODY);
     if (request.method === "GET" && body.byteLength !== 0) throw new HiveError(400, "GET launcher request has a body");
     const expected = launcherSignature(this.secret, request.method, pathAndQuery, timestamp, nonce, body);
     if (!timingSafeEqual(Buffer.from(signature, "hex"), Buffer.from(expected, "hex")))
@@ -188,6 +191,10 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
     });
     return c.json(hive.needsYou.notices());
   });
+  // Pull request watches (docs/pull-requests.md): the ones to read now, then one read of each, as `gh` gave it.
+  app.get(PULL_REQUESTS_PATH, c => c.json(hive.pullRequests.active()));
+  app.post(`${PULL_REQUESTS_PATH}/:id`, async c =>
+    c.json(hive.pullRequests.report(c.req.param("id"), await readLimitedJson(c.req.raw, PULL_REQUEST_BODY))));
   app.post("/api/launcher/:id/result", async c => {
     hive.launcherQueue.result(c.req.param("id"), await requestJson(c.req.raw) as { status: "launched" | "failed" | "killed"; session?: string; error?: string });
     return c.json({ ok: true });

@@ -187,6 +187,12 @@
  },
  {
   "type": "index",
+  "name": "idx_pull_request_watches_active",
+  "tbl": "pull_request_watches",
+  "sql": "CREATE INDEX idx_pull_request_watches_active ON pull_request_watches(checked_at) WHERE ended_at IS NULL"
+ },
+ {
+  "type": "index",
   "name": "idx_question_sets_answer",
   "tbl": "question_sets",
   "sql": "CREATE UNIQUE INDEX idx_question_sets_answer ON question_sets(answer_message_id) WHERE answer_message_id IS NOT NULL"
@@ -523,6 +529,18 @@
  },
  {
   "type": "table",
+  "name": "pull_request_events",
+  "tbl": "pull_request_events",
+  "sql": "CREATE TABLE pull_request_events ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, event TEXT NOT NULL )"
+ },
+ {
+  "type": "table",
+  "name": "pull_request_watches",
+  "tbl": "pull_request_watches",
+  "sql": "CREATE TABLE pull_request_watches ( id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES task_records(id) ON DELETE CASCADE, repo TEXT NOT NULL COLLATE NOCASE, number INTEGER NOT NULL, watcher_id TEXT NOT NULL, since INTEGER NOT NULL, observed TEXT, checked_at INTEGER, error TEXT, failures INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, end_reason TEXT, UNIQUE (task_id, repo, number) )"
+ },
+ {
+  "type": "table",
   "name": "question_sets",
   "tbl": "question_sets",
   "sql": "CREATE TABLE question_sets ( message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, asker_id TEXT NOT NULL, request_id TEXT NOT NULL, request_hash TEXT NOT NULL, questions TEXT NOT NULL, created_at INTEGER NOT NULL, answered_at INTEGER, answer TEXT, answer_message_id TEXT, authorization TEXT, rule_state TEXT, UNIQUE (asker_id, request_id) )"
@@ -622,6 +640,12 @@
   "name": "inbox_receipts_offer",
   "tbl": "inbox_deliveries",
   "sql": "CREATE TRIGGER inbox_receipts_offer AFTER INSERT ON inbox_deliveries BEGIN INSERT OR IGNORE INTO inbox_receipts(agent_id, seq, acknowledged_at) SELECT NEW.agent_id, CAST(value AS INTEGER), NEW.acknowledged_at FROM json_each(NEW.seqs); UPDATE inbox_receipts SET acknowledged_at = NEW.acknowledged_at WHERE NEW.acknowledged_at IS NOT NULL AND agent_id = NEW.agent_id AND acknowledged_at IS NULL AND seq IN (SELECT CAST(value AS INTEGER) FROM json_each(NEW.seqs)); END"
+ },
+ {
+  "type": "trigger",
+  "name": "pull_request_watches_task_ended",
+  "tbl": "task_records",
+  "sql": "CREATE TRIGGER pull_request_watches_task_ended AFTER UPDATE OF snapshot ON task_records WHEN json_extract(NEW.snapshot, '$.state') IN ('accepted_complete', 'rejected', 'cancelled') BEGIN UPDATE pull_request_watches SET ended_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), end_reason = 'task_ended' WHERE task_id = NEW.id AND ended_at IS NULL; END"
  },
  {
   "type": "trigger",

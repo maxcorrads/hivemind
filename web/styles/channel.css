@@ -80,6 +80,12 @@
 .msg.sys { padding: 6px 20px; }
 .msg.sys p { font-size: 12.5px; }
 .msg.sys time { font-size: 11.5px; }
+/* A watched pull request's report (docs/pull-requests.md): an icon in its tone, the line, then a link to the pull request. */
+.msg.sys .pr-icon { margin-right: 5px; vertical-align: -2px; }
+.msg.sys .pr-icon.tone-ok { color: var(--ok-ink); }
+.msg.sys .pr-icon.tone-bad { color: var(--bad-ink); }
+.msg.sys .pr-icon.tone-warn { color: var(--warn-ink); }
+.msg.sys .pr-link { margin-left: 0.45rem; color: var(--accent); text-decoration: underline; }
 
 .stream-divider { gap: 10px; margin: 12px 20px 6px; font-size: 11.5px; font-weight: 600; color: var(--mute); }
 .stream-divider.unread { color: var(--bad-ink); }

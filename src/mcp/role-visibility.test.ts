@@ -28,10 +28,10 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
  * 27 450 and 18 950 before it) at 24 850, 24 850 and 17 000; ask_human's file fields of #457 brought the lists to
  * 24 429, 24 429 and 16 792. Since then the budgets keep the margin they had (421, 421 and 208 bytes) over the lists:
  * 24 008, 24 008 and 16 371 without set_thread_status (#472); 19 577, 19 577 and 15 283 without assign_task,
- * expand_digest, get_task_timeline, job_event, clear_context and create_channel (#473). A new tool or a longer
- * definition raises them on purpose, not unnoticed.
+ * expand_digest, get_task_timeline, job_event, clear_context and create_channel (#473); 20 169, 20 169 and 15 875 with
+ * watch_pr (#466, 592 bytes). A new tool or a longer definition raises them on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 19_998, brain: 19_998, worker: 15_491 } as const;
+const BUDGET = { 'no role': 20_590, brain: 20_590, worker: 16_083 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

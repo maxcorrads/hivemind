@@ -106,6 +106,7 @@ export function standingOrders(agent: Agent,
       "Tasks are optional; free-form chat never changes task state. get_task is authoritative: pass its revision as expectedRevision.",
       "Receipt is not acceptance, and a submitted result is not accepted-complete until the assigning brain reviews it. Reported checks are claims Hivemind does not verify.",
       "A task event wakes the participant it is for: the assigned worker or the assigning brain.",
+      "Waiting for a pull request's checks or reviews? Call watch_pr and keep waiting for mail: never block your turn on gh pr checks --watch or poll CI, and send no check-again-later messages.",
       "Only Human archives or unarchives a channel. Archiving cancels its open tasks; until it is unarchived, no new task or root message starts there.",
     ]),
   ];

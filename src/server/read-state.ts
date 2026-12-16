@@ -113,11 +113,13 @@ export class ReadState {
    * never For you. In a thread the reader took part in (started it or replied before),
    * only a question, blocker, decision or action_required is For you (`thread`); with
    * `updates`, Activity also lists the thread's other replies as `update`, which no
-   * count includes. Participation is probed once per reply.
+   * count includes. Participation is probed once per reply. A system notice (a pull request report, by Human) is
+   * nobody's part in a thread.
    */
   private reason(actorId: string, updates = false) {
-    const followed = sql`(EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ${actorId})
-      OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ${actorId} AND p.seq < m.seq))`;
+    const followed = sql`(EXISTS (SELECT 1 FROM messages p WHERE p.id = m.thread_id AND p.author_id = ${actorId} AND p.kind != 'system')
+      OR EXISTS (SELECT 1 FROM messages p WHERE p.thread_id = m.thread_id AND p.author_id = ${actorId} AND p.seq < m.seq
+        AND p.kind != 'system'))`;
     return sql`CASE
       WHEN m.author_id = ${actorId} THEN NULL
       WHEN m.recipients != '[]' AND EXISTS (SELECT 1 FROM json_each(m.recipients) WHERE value = ${actorId})
