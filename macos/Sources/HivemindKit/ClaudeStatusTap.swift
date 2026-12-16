@@ -2,11 +2,12 @@ import Foundation
 
 // The Claude status-line tap (docs/accounts.md, "Claude status-line tap"). Before each created Claude launch with an
 // account, the broker writes the account's settings file and the tap script, and sets HIVEMIND_CLAUDE_SETTINGS to the
-// file, which the launch command passes to `--settings`. Its `statusLine` runs the tap: it saves Claude's status-line
-// input (which carries `rate_limits`, ClaudeUsage.parseStatusLine) as `<id>/statusline.json`, then runs the account's own
-// `statusLine.command` on the same input and prints its output. Its `StopFailure` hook (matcher `rate_limit`) writes the
-// time to `<id>/limit-error`. Nothing here reads a login or `.claude.json`; the tap reads only `statusLine.command` of
-// the account's `settings.json`, each time it runs.
+// file. Every Claude launch first runs `hivemind claude-settings`, which copies that file's settings into the one file
+// Claude gets with `--settings` (src/client/claude-settings.ts). Its `statusLine` runs the tap: it saves Claude's
+// status-line input (which carries `rate_limits`, ClaudeUsage.parseStatusLine) as `<id>/statusline.json`, then runs the
+// account's own `statusLine.command` on the same input and prints its output. Its `StopFailure` hook (matcher
+// `rate_limit`) writes the time to `<id>/limit-error`. Nothing here reads a login or `.claude.json`; the tap reads only
+// `statusLine.command` of the account's `settings.json`, each time it runs.
 
 extension HivemindPaths {
   /// A folder per account for its usage files, and the Claude status-line tap (ClaudeStatusTap).
@@ -15,8 +16,9 @@ extension HivemindPaths {
 
 /// The tap's files under `folder` (HivemindPaths.accounts): the script, and a folder per account named by its id.
 public struct ClaudeStatusTap: Equatable, Sendable {
-  /// What the broker sets to the settings file. The launch command of exactly `claude` passes it to `--settings` only
-  /// when it is set (CLAUDE_SETTINGS_FLAG in src/shared/launch-prompt.ts). HIVEMIND_-named, so no launch can set it.
+  /// What the broker sets to the settings file. `hivemind claude-settings`, which every Claude launch runs first,
+  /// merges that file into the one it writes for `--settings` only when it is set (src/client/claude-settings.ts).
+  /// HIVEMIND_-named, so no launch can set it.
   public static let variable = "HIVEMIND_CLAUDE_SETTINGS"
 
   public let folder: URL
