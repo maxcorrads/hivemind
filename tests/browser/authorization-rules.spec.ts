@@ -109,7 +109,7 @@ test("a save refused from the bottom of the rules shows why beside Save, with Re
   await page.setViewportSize({ width: 1280, height: 560 });
   await page.goto("/#/c/room");
   await page.getByRole("button", { name: "Settings for Alpha" }).first().click();
-  await page.getByRole("button", { name: "Authorization rules…" }).click();
+  await page.getByRole("button", { name: /^Authorization rules/ }).click();
   const sheet = page.getByRole("dialog", { name: "Authorization rules for Alpha" });
   for (const index of [1, 2, 3, 4]) {
     await sheet.getByRole("button", { name: "Add custom rule" }).click();

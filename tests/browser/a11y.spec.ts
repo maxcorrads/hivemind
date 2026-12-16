@@ -262,7 +262,7 @@ test("a template save refused from the top of the editor shows why beside Save, 
   await page.goto("/#/c/general");
   await expect(page.getByText("Starting the worker")).toBeVisible();
   await page.getByRole("button", { name: "Settings for Alpha Hive" }).first().click();
-  await page.getByRole("button", { name: "Worker templates…" }).click();
+  await page.getByRole("button", { name: /^Worker templates/ }).click();
   const sheet = page.getByRole("dialog", { name: "Worker templates for Alpha Hive" });
   await sheet.getByRole("button", { name: "Edit Codex" }).click();
   await expect(sheet.getByRole("textbox", { name: "Name", exact: true })).toBeInViewport();
