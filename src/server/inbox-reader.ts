@@ -70,22 +70,20 @@ export class InboxReader {
   }
 
   /**
-   * The agent's addressed mail after its cursor, its deliveries under way left out. One scan window by default (the
-   * queue estimate the UI shows); with a larger `maxRows`, window after window until the end or that many rows: mail
-   * behind a window of others' chatter still counts (what a stall is told from, ADDRESSED_SCAN_MAX). `exact` once the
-   * scan reached the end.
+   * The agent's addressed mail after its cursor, its deliveries under way left out. Only the messages of its member
+   * channels are read: mail is addressed to an agent only in a channel it can see, which takes membership. One scan
+   * window of them by default (the queue estimate the UI shows); with a larger `maxRows`, up to that many: mail behind a
+   * window of others' chatter still counts (what a stall is told from, ADDRESSED_SCAN_MAX). `exact` once the scan
+   * reached the end. Their seqs are picked from the channel index alone, so only the rows counted are read.
    */
   estimate(actor: Agent, maxRows = WAIT_SCAN_MAX): QueueEstimate {
     const pending = this.receipts.pending(actor.id);
     const reserved = new Set<number>(pending ? JSON.parse(pending.seqs) : []);
-    let cursor = this.cursor(actor), atLeast = 0, scanned = 0;
-    for (;;) {
-      const window = this.scan(actor, cursor);
-      atLeast += window.rows.filter(r => r.addressed && !reserved.has(r.seq)).length;
-      scanned += window.rows.length;
-      if (window.end || window.rows.length === 0 || scanned >= maxRows) return { atLeast, exact: window.end };
-      cursor = window.through;
-    }
+    const rows = this.headers(actor, `SELECT ${HEADER_COLUMNS} FROM messages WHERE seq IN (SELECT seq FROM messages
+      WHERE seq > ? AND channel_id IN (SELECT channel_id FROM channel_members WHERE agent_id = ?) ORDER BY seq LIMIT ?)
+      ORDER BY seq`, [this.cursor(actor), actor.id, maxRows]);
+    return { atLeast: rows.filter(r => r.addressed && !reserved.has(r.seq)).length,
+      exact: rows.length < maxRows || rows.at(-1)!.seq >= this.highwater() };
   }
 
   private label(id: string): string {

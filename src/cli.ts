@@ -25,7 +25,7 @@ function help() {
   hivemind mcp
   hivemind mcp-config [--codex | --cursor | --cursor-hooks]
   hivemind doctor
-  hivemind gc
+  hivemind gc [--compact]
   hivemind backup [--to FOLDER] [--keep 7] [--quiet MINUTES] [--json]
   hivemind restore BACKUP_FOLDER [--json]
   hivemind usage [--days ${UI_USAGE_DEFAULT_DAYS}] [--json]
@@ -281,6 +281,18 @@ export async function runCli(argv: string[]): Promise<void> {
     const { restoreCommand } = await import("./server/restore.ts");
     const { hiveHome } = await import("./server/paths.ts");
     process.exitCode = restoreCommand(argv.slice(1), { home: hiveHome(), out: line => console.log(line) });
+    return;
+  }
+
+  if (cmd === "gc" && argv.includes("--compact")) {
+    // Offline, so no agent token: it refuses while a server runs (docs/storage-and-backup.md, "Compacting the database").
+    const { compactHive } = await import("./server/compact.ts");
+    const result = compactHive();
+    const size = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MiB`;
+    console.log(`compact ${size(result.before.bytes)} -> ${size(result.after.bytes)}, page size ${result.before.pageSize} -> ` +
+      `${result.after.pageSize}, VACUUM ${(result.vacuumMs / 1000).toFixed(1)} s`);
+    console.log(`gc attachments=${result.gc.attachments} blobs=${result.gc.blobs}`);
+    console.log(`backup ${result.backup} (the database before compacting; delete it once Hivemind runs well)`);
     return;
   }
 

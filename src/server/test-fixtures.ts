@@ -412,3 +412,61 @@ export function dropTable(owner: DbOwner, table: string): void {
   dbOf(owner).exec(`DROP TABLE ${ident(table)}`);
   markLegacyStorage(owner);
 }
+
+// ---------------------------------------------------------------------------
+// Connection settings and planner statistics
+// ---------------------------------------------------------------------------
+
+/** The value of a pragma that returns a single value, such as `mmap_size` or `wal_autocheckpoint`. */
+export function pragmaValue(owner: DbOwner, name: string): SQLOutputValue | undefined {
+  const row = dbOf(owner).prepare(`PRAGMA ${ident(name)}`).get();
+  return row === undefined ? undefined : Object.values(row)[0];
+}
+
+/** The planner statistics (`sqlite_stat1`) of `table`, by index name ("" for the table itself); empty before any ANALYZE. */
+export function plannerStatistics(owner: DbOwner, table: string): Record<string, string> {
+  const db = dbOf(owner);
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'").get()) return {};
+  return Object.fromEntries(db.prepare("SELECT idx, stat FROM sqlite_stat1 WHERE tbl = ? ORDER BY idx").all(ident(table))
+    .map(row => [String(row.idx ?? ""), String(row.stat)]));
+}
+
+/** The tables `PRAGMA optimize` would analyze now, as its debugging mode lists them (it analyzes nothing). */
+export function optimizePlan(owner: DbOwner): string[] {
+  return dbOf(owner).prepare("PRAGMA optimize(0xffff)").all()
+    .map(row => String(Object.values(row)[0]).replace(/^ANALYZE "main"\."(.*)"$/, "$1"));
+}
+
+/** A planner statistic: table, index (null for the table itself) and the `sqlite_stat1` stat text. */
+export type PlannerStatistic = readonly [table: string, index: string | null, stat: string];
+
+/** Replaces the planner statistics of the tables in `rows` with them, and has the connection plan with them from now on. */
+export function seedPlannerStatistics(owner: DbOwner, rows: readonly PlannerStatistic[]): void {
+  const db = dbOf(owner);
+  // Creates sqlite_stat1 when no ANALYZE ran yet; sqlite_schema itself has no index, so it adds no row.
+  db.exec("ANALYZE sqlite_schema");
+  const remove = db.prepare("DELETE FROM sqlite_stat1 WHERE tbl = ?"), insert = db.prepare("INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES (?, ?, ?)");
+  Storage.for(db).transaction(() => {
+    for (const table of new Set(rows.map(([table]) => table))) remove.run(ident(table));
+    for (const [table, index, stat] of rows) insert.run(table, index, stat);
+  });
+  // Reloads the statistics: prepared statements plan with the new ones.
+  db.exec("ANALYZE sqlite_schema");
+}
+
+/** The SQL text of every statement `run` prepares or executes on the connection, in order. */
+export function recordStatements(owner: DbOwner, run: () => void): string[] {
+  const db = dbOf(owner);
+  const statements: string[] = [];
+  const { prepare, exec } = db;
+  const spy = db as { prepare: typeof prepare; exec: typeof exec };
+  spy.prepare = ((sql: string, ...rest: unknown[]) => { statements.push(sql); return (prepare as (...args: unknown[]) => StatementSync).call(db, sql, ...rest); }) as typeof prepare;
+  spy.exec = (sql: string) => { statements.push(sql); exec.call(db, sql); };
+  try {
+    run();
+  } finally {
+    delete (spy as Partial<typeof spy>).prepare;
+    delete (spy as Partial<typeof spy>).exec;
+  }
+  return statements;
+}
