@@ -333,7 +333,7 @@ A launch is:
 | `command` | not blank, at most 8 KiB (8192 bytes), no NUL |
 | `session` | optional session name: the session this agent last reported (`agent.terminalSession`). When it is running and was launched for the same project and for no agent or this one, the launch reuses it, so an agent first launched as `hm-<project>-new-<n>` keeps that session on resume. Otherwise it is ignored: the broker never creates a session under a name the client picked. |
 | `environment` | optional object of 1–32 environment variables for the agent, `{"NAME": "value", …}`: the Launch agent sheet's **Environment variables**. Each name matches `^[A-Za-z_][A-Za-z0-9_]{0,63}$` and is not on the [denylist](#launch-environment); each value is at most 8 KiB with no control character but tab (so no NUL, CR or LF), 32 KiB of `NAME=value` in all. Anything else refuses the whole frame with `bad-message`; the error names the field and, for a denied name, the variable, never a value. See [Launch environment](#launch-environment). |
-| `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
+| `account` | optional object `{id, driver, label, homePath, shadowPath, command?}`: the account the server resolved for this launch ([accounts](accounts.md)), every field a string. `driver` is `codex` or `claude`, `id` 1–64 bytes, `label` 1–80 characters and not blank; each path is `""` or follows the [path rules](accounts.md#an-account), and a `shadowPath` is not the shared tree. Paths travel as stored: the client never expands their `~/`. `command` is there only when the account names the [command](accounts.md#command) it runs: one name or an absolute path under the command rule, at most 200 characters. The launch's `command` already runs it (the page or the server built it so); the broker never rewrites a launch's command, and uses the account's only to recognize a resume and for its login hints, the usage probe and the same-account check. Anything else refuses the whole frame with `bad-message`, naming the field (`launches[0].account.homePath`). |
 | `host` | optional [remote host](remote-hosts.md#launch) id, a lowercase UUID from Server.app's hosts: the session starts on that host, over its connection. Absent or null: this Mac, as before hosts. Anything else refuses the whole frame with `bad-message` (`launches[0].host`). A host that is not configured or not ready fails that item alone (`internal`, `launches[i].host: … is offline`). |
 
 ### Broker → client
@@ -968,8 +968,11 @@ names no one), or whoami's or wait's (`"you":{"name":"<name>"…}`). A name mere
 mentioned, `resume=Atlas` in a message about these docs, names no one. A later
 name is one the agent talked about. The card also takes the command of the
 conversation's home, `claude2` for `~/.claude2` or `codex-tw` for `~/.codex-tw`,
-because only that home can continue it. Nothing else of a transcript is read or
-returned, but the file's size ([Conversation size](#conversation-size)).
+because only that home can continue it. When a Codex or Claude
+[account](accounts.md#resuming-a-conversation) keeps that home, the card runs
+`codex` or `claude` itself under that account instead, so the account's variables
+and command apply. Nothing else of a transcript is read or returned, but the
+file's size ([Conversation size](#conversation-size)).
 
 ## Conversation size
 

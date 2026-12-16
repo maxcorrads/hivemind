@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { childEnv } from "../test-support/child-process.ts";
 import {
   ACCOUNT_CONTROLLED_ENV, ACCOUNT_DRIVERS, ACCOUNT_ENV, ACCOUNT_ERRORS, ACCOUNT_LIMITS, ACCOUNT_POLICIES, USAGE_STALE_MS,
-  accountCommand, accountCommandProblem, accountDriverForSoftware, accountEnvironment, accountEnvironmentConflict, accountLoginCommand,
+  accountCommand, accountCommandProblem, accountDriverForSoftware, accountsForConversationHome, accountEnvironment, accountEnvironmentConflict, accountLoginCommand,
   accountPathProblem, accountSpecSchema, softwareAliasWarning, toLaunchAccount, usageSnapshotSchema, usageWindowSchema,
   type AccountDriver, type AgentAccount, type LaunchAccount, type UsageSnapshot,
 } from "./accounts.ts";
@@ -101,6 +101,24 @@ test("an account runs the command it names, else its driver's own", () => {
   assert.equal(accountCommand({ driver: "codex", command: "" }), "codex");
   assert.equal(accountCommand({ driver: "codex", command: null }), "codex");
   assert.equal(accountCommand({ driver: "claude", command: "claude-work" }), "claude-work");
+});
+
+test("a conversation's CLI home is reached by the account whose folder it is and by the shadows on it", () => {
+  const make = (id: string, driver: AccountDriver, homePath: string, shadowPath: string): AgentAccount => ({ id, driver, label: id,
+    homePath, shadowPath, command: driver, order: 0, revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 });
+  const accounts = [
+    make("default", "claude", "", ""), make("personal", "claude", "", "~/.claude-personal"), make("work", "claude", "~/.claude-work", ""),
+    make("work-2", "claude", "~/.claude-work", "~/.claude-work-2"), make("absolute", "claude", "/Users/me/.claude-abs", ""),
+    make("codex", "codex", "", ""),
+  ];
+  const ids = (driver: AccountDriver, home: string) => accountsForConversationHome(accounts, driver, home).map(account => account.id);
+  assert.deepEqual(ids("claude", "~/.claude"), ["default", "personal"], "the default home and the shadow that shares it");
+  assert.deepEqual(ids("claude", "~/.claude-work"), ["work", "work-2"]);
+  assert.deepEqual(ids("claude", "~/.claude-personal"), ["personal"], "a shadow's own folder");
+  assert.deepEqual(ids("claude", "~/.claude-abs"), [], "a path stored from / is not compared");
+  assert.deepEqual(ids("claude", "~/.claude2"), []);
+  assert.deepEqual(ids("codex", "~/.codex"), ["codex"], "only the driver's own accounts");
+  assert.deepEqual(ids("codex", "~/.claude"), []);
 });
 
 test("a path is at most 1024 UTF-8 bytes", () => {

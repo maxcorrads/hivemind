@@ -1,5 +1,5 @@
 {
-  "comment": "Account path and command rules and variables both sides check: src/shared/accounts.test.ts and macos/Tests/HivemindKitTests/LaunchAccountTests.swift read this file. Keep src/shared/accounts.ts and HivemindKit's LaunchAccount in step with it. Values in environments are as stored; the broker expands a leading ~/ with the user's home. A command is checked as given: the catalog trims it first.",
+  "comment": "Account path and command rules and variables both sides check: src/shared/accounts.test.ts and macos/Tests/HivemindKitTests/LaunchAccountTests.swift read this file. Keep src/shared/accounts.ts and HivemindKit's LaunchAccount in step with it. Values in environments are as stored; the broker expands a leading ~/ with the user's home. A command is checked as given: the catalog trims it first. A command is one name or an absolute path, never a relative one.",
   "limits": { "label": 80, "path": 1024, "perDriver": 8, "command": 200 },
   "controlledEnv": {
     "codex": ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
@@ -42,8 +42,8 @@
     { "path": "/a/..", "problem": "a path cannot hold a . or .. segment" }
   ],
   "validCommands": [
-    "", "codex", "claude", "claude-work", "codex2", "Claude_Work.sh", "c", "tools/claude-work", "bin/-x", "...",
-    "/usr/local/bin/claude-work", "/opt/tools+x/c.d", "/-x", "claude-opencode-router", "codex-opencode"
+    "", "codex", "claude", "claude-work", "codex2", "Claude_Work.sh", "c", "...", "x.y-z+w",
+    "/usr/local/bin/claude-work", "/opt/tools+x/c.d", "/-x", "/c", "claude-opencode-router", "codex-opencode"
   ],
   "invalidCommands": [
     { "command": " claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
@@ -78,8 +78,12 @@
     { "command": "/usr//bin/claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
     { "command": "claude/", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
     { "command": "/usr/bin/", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "tools/claude-work", "problem": "a command is a name or an absolute path, not a relative path" },
+    { "command": "bin/-x", "problem": "a command is a name or an absolute path, not a relative path" },
+    { "command": "a/b/c", "problem": "a command is a name or an absolute path, not a relative path" },
+    { "command": "tools/opencode", "problem": "a command is a name or an absolute path, not a relative path" },
     { "command": "opencode", "problem": "OpenCode is no longer supported" },
-    { "command": "tools/OpenCode", "problem": "OpenCode is no longer supported" },
+    { "command": "/opt/tools/OpenCode", "problem": "OpenCode is no longer supported" },
     { "command": "/usr/local/bin/opencode-work", "problem": "OpenCode is no longer supported" }
   ],
   "environments": [

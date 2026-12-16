@@ -14,8 +14,8 @@ import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { HOST_ID_PATTERN, type HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import {
-  ACCOUNT_DRIVERS, accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, softwareAliasWarning, toLaunchAccount,
-  type AccountDriver, type LaunchAccount,
+  ACCOUNT_DRIVERS, accountDriverForSoftware, accountEnvironmentConflict, accountsForConversationHome, autoCommandNote,
+  softwareAliasWarning, toLaunchAccount, type AccountDriver, type AgentAccount, type LaunchAccount,
 } from "../src/shared/accounts.ts";
 import {
   EFFORTS,
@@ -31,11 +31,14 @@ import {
 
 const STORE = "hivemind-launch";
 
+/** An account id per driver; a driver left out follows the policy, or for a Resume card the sheet's own pick. */
+type AccountPins = Partial<Record<AccountDriver, string>>;
+
 /**
- * One employee's Resume card: its software, model and effort, each empty to follow the sheet's, and the CLI
- * conversation to continue (empty starts a new one).
+ * One employee's Resume card: its software, model and effort, each empty to follow the sheet's, the CLI
+ * conversation to continue (empty starts a new one), and its own account per driver, absent to follow the sheet's.
  */
-type Tune = { software: string; model: string; effort: string; conversation: string };
+type Tune = { software: string; model: string; effort: string; conversation: string; accounts?: AccountPins };
 
 type Saved = {
   software: string;
@@ -57,7 +60,7 @@ type Saved = {
   /** The Environment variables field's text per software (the Software field, trimmed). */
   environments: Record<string, string>;
   /** The Account select's pick per driver: an account id; absent follows the driver's policy. */
-  accountPins: Partial<Record<AccountDriver, string>>;
+  accountPins: AccountPins;
   /** The Host select's pick (docs/remote-hosts.md#launch): a host id, or "" for this Mac. */
   host: string;
 };
@@ -97,6 +100,17 @@ function keptEnvironment(environments: Record<string, string>, key: string): { e
   return { environment: Object.keys(parsed.environment).length ? parsed.environment : null, error: null };
 }
 
+/** Stored account picks, one trimmed id per known driver; anything else is dropped. */
+function loadPins(raw: unknown): AccountPins {
+  const pins: AccountPins = {};
+  if (!raw || typeof raw !== "object") return pins;
+  for (const driver of ACCOUNT_DRIVERS) {
+    const id = (raw as Record<string, unknown>)[driver];
+    if (typeof id === "string" && id.trim()) pins[driver] = id.trim();
+  }
+  return pins;
+}
+
 function loadSaved(): Saved {
   try {
     const raw = localStorage.getItem(STORE);
@@ -127,7 +141,8 @@ function loadSaved(): Saved {
           typeof raw.effort === "string" && (EFFORTS as readonly string[]).includes(raw.effort) ? raw.effort : "";
         const seatSoftware = typeof raw.software === "string" ? raw.software.trim() : "";
         const conversation = typeof raw.conversation === "string" ? raw.conversation.trim() : "";
-        tunes[name] = { software: seatSoftware, model, effort: seatEffort, conversation };
+        const accounts = loadPins(raw.accounts);
+        tunes[name] = { software: seatSoftware, model, effort: seatEffort, conversation, ...(Object.keys(accounts).length ? { accounts } : {}) };
       }
     }
     const environments: Record<string, string> = {};
@@ -139,13 +154,7 @@ function loadSaved(): Saved {
         }
       }
     }
-    const accountPins: Partial<Record<AccountDriver, string>> = {};
-    if (parsed.accountPins && typeof parsed.accountPins === "object") {
-      for (const driver of ACCOUNT_DRIVERS) {
-        const id = parsed.accountPins[driver];
-        if (typeof id === "string" && id.trim()) accountPins[driver] = id.trim();
-      }
-    }
+    const accountPins = loadPins(parsed.accountPins);
     return {
       ...defaults,
       software: typeof parsed.software === "string" && parsed.software.trim() ? parsed.software.trim() : "codex",
@@ -170,6 +179,17 @@ function loadSaved(): Saved {
   } catch {
     return defaults;
   }
+}
+
+/** An account as the Account selects list it: its label, and the command it runs when it names one. */
+const accountOption = (account: AgentAccount) => account.command === account.driver ? account.label : `${account.label} (${account.command})`;
+
+/** A card's tune with `patch` applied: fields it never had are empty, its accounts stay unless patched, and none left drops them. */
+function patchTune(old: Tune | undefined, patch: Partial<Tune>): Tune {
+  const tune: Tune = { software: old?.software ?? "", model: old?.model ?? "", effort: old?.effort ?? "", conversation: old?.conversation ?? "",
+    ...(old?.accounts ? { accounts: old.accounts } : {}), ...patch };
+  if (!tune.accounts || Object.keys(tune.accounts).length === 0) delete tune.accounts;
+  return tune;
 }
 
 function persist(next: Saved) {
@@ -257,9 +277,13 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const envCount = Object.keys(parsedEnv.environment).length;
   const envError = parsedEnv.errors.length ? "Fix the environment variables first" : null;
   const environment = !envError && envCount ? parsedEnv.environment : null;
-  const [accountPins, setAccountPins] = useState<Partial<Record<AccountDriver, string>>>(initial.accountPins);
+  const [accountPins, setAccountPins] = useState<AccountPins>(initial.accountPins);
+  // The catalog: null until it loads. Until then, or when it cannot load (accountsError), a launch of exactly codex or
+  // claude does not start: it could not honour a pin or run the account's command (docs/accounts.md#choosing-an-account).
   const [accounts, setAccounts] = useState<AccountsView | null>(null);
+  const [accountsError, setAccountsError] = useState<string | null>(null);
   const [accountNote, setAccountNote] = useState<string | null>(null);
+  const mounted = useRef(true);
   // The remote hosts Hivemind Server reported (docs/remote-hosts.md#launch). With none the sheet shows no Host field and
   // launches on this Mac, as before hosts.
   const [hosts, setHosts] = useState<HostCatalogEntry[]>([]);
@@ -293,17 +317,20 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     return () => { active = false; };
   }, [projects.map((p) => p.id + ":" + p.slug).join("|"), hostId]);
 
-  useEffect(() => {
-    let active = true;
-    // Without the list the sheet shows no Account select and launches as before, with no account.
+  const loadAccounts = () => {
+    setAccountsError(null);
     api.accounts()
-      .then((view) => { if (active) setAccounts(view); })
-      .catch(() => undefined);
+      .then((view) => { if (mounted.current) setAccounts(view); })
+      .catch((error: Error) => { if (mounted.current) setAccountsError(String(error.message || error)); });
+  };
+  useEffect(() => {
+    mounted.current = true;
+    loadAccounts();
     // Without it, no Host field: every launch is this Mac's.
     api.hosts()
-      .then((view) => { if (active) setHosts(view.hosts); })
+      .then((view) => { if (mounted.current) setHosts(view.hosts); })
       .catch(() => undefined);
-    return () => { active = false; };
+    return () => { mounted.current = false; };
   }, []);
 
   useEffect(() => () => {
@@ -348,11 +375,21 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     passProject,
     adoptUntrusted,
   };
-  // The account the sheet pins for a Software, as the preview runs under it: its command, when it names one, runs in
-  // place of Software's (docs/accounts.md#command). With Auto the server picks at Launch, so the preview has none.
-  const pinnedAccount = (name: string): LaunchAccount | null => {
+  // Employees whose session still runs: Resume reuses it, and it keeps the account it started with.
+  const runningAgents = resume ? roster.filter((agent) => agentRuntime(agent, { agents }, terminals).sessionState === "running") : [];
+  const running = new Set(runningAgents.map((agent) => agent.id));
+  const runningKey = runningAgents.map((agent) => agent.id).join("|");
+  // The account pin a launch of `name` runs under: a Resume card's own for that driver, else the sheet's; "" leaves the
+  // pick to the driver's policy at Launch. Only exactly codex or claude takes one.
+  const pinFor = (name: string, card?: Tune): string => {
     const driver = accountDriverForSoftware(name);
-    const pinned = driver ? accounts?.accounts.find((account) => account.driver === driver && account.id === accountPins[driver]) : undefined;
+    return driver ? card?.accounts?.[driver] || accountPins[driver] || "" : "";
+  };
+  // The pinned account as the preview runs under it: its command, when it names one, runs in place of Software's
+  // (docs/accounts.md#command). With Auto the server picks at Launch, so the preview has none.
+  const pinnedAccount = (name: string, pin: string): LaunchAccount | null => {
+    const driver = accountDriverForSoftware(name);
+    const pinned = driver && pin ? accounts?.accounts.find((account) => account.driver === driver && account.id === pin) : undefined;
     return pinned ? toLaunchAccount(pinned) : null;
   };
 
@@ -372,7 +409,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       };
       // Built again at Launch under the account the server picks, which decides the command.
       const build = (account: LaunchAccount | null) => buildLaunchCommand({ ...input, account });
-      const launch = build(pinnedAccount(software));
+      const launch = build(pinnedAccount(software, pinFor(software)));
       if (envError) throw new Error(envError);
       return { ok: true as const, launch, build, text: launchBlockText(launch, environment) };
     } catch (e) {
@@ -394,7 +431,11 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       const seat = resolveLaunchTune(sameFamily ? { model, effort } : { model: "", effort: "" }, tunes[agent.name]);
       const seatKey = environmentKey(seatSoftware);
       const seatEnv = seatKey === envKey ? { environment, error: envError } : keptEnvironment(environments, seatKey);
-      const base = { agent, hive, software: seatSoftware, environment: seatEnv.environment };
+      // A running employee's session is reused and keeps its account, so its launch has none: if that session ended
+      // before the launch reaches the app, what starts is Software's own command, never an account's without it.
+      const kept = running.has(agent.id);
+      const pin = kept ? "" : pinFor(seatSoftware, tunes[agent.name]);
+      const base = { agent, hive, software: seatSoftware, environment: seatEnv.environment, kept, pin };
       try {
         if (agent.role !== "brain" && agent.role !== "worker") {
           return { ...base, ok: false as const, error: "not an agent", text: "" };
@@ -418,14 +459,14 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           resumeName: agent.name,
         };
         const build = (account: LaunchAccount | null) => buildLaunchCommand({ ...input, account });
-        const launch = build(pinnedAccount(seatSoftware));
+        const launch = build(kept ? null : pinnedAccount(seatSoftware, pin));
         if (seatEnv.error) throw new Error(seatEnv.error);
         return { ...base, ok: true as const, launch, build, text: launchBlockText(launch, seatEnv.environment) };
       } catch (e) {
         return { ...base, ok: false as const, error: String((e as Error).message || e), text: "" };
       }
     });
-  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, accounts, accountPins]);
+  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, accounts, accountPins, runningKey]);
 
   const remember = (patch: Partial<Saved> = {}) => {
     const next: Saved = {
@@ -462,13 +503,37 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   };
 
   const setTune = (name: string, patch: Partial<Tune>) => {
-    const next = {
-      ...tunes,
-      [name]: { software: tunes[name]?.software ?? "", model: tunes[name]?.model ?? "", effort: tunes[name]?.effort ?? "",
-        conversation: tunes[name]?.conversation ?? "", ...patch },
-    };
+    const next = { ...tunes, [name]: patchTune(tunes[name], patch) };
     setTunes(next);
     remember({ tunes: next });
+  };
+
+  /**
+   * How a found conversation resumes (docs/accounts.md#resuming-a-conversation). Its CLI home names the command that
+   * reaches it (`claude-work` for `~/.claude-work`); when an account of that driver keeps the home, the card runs the
+   * driver itself under that account instead, so its variables and its command apply. `pin` is the card's own account
+   * for `driver` ("" follows the sheet's), and `note` says when only some of the driver's accounts can continue it.
+   */
+  const conversationAccount = (found: CliConversation, tune: Tune | undefined, who: string):
+    { software: string; driver: AccountDriver | null; pin: string; note: string | null } => {
+    const driver = found.cli === "codex" || found.cli === "claude" ? found.cli : null;
+    const pool = driver ? accountsOf(driver) : [];
+    if (!driver || pool.length === 0) return { software: found.software, driver: null, pin: "", note: null };
+    const home = `~/.${found.software}`;
+    const name = driver === "codex" ? "Codex" : "Claude";
+    const reach = accountsForConversationHome(pool, driver, home);
+    if (reach.length === 0) {
+      // An alias keeps its own command and the hint on its card; the driver's own home without an account is said here.
+      return { software: found.software, driver, pin: "",
+        note: found.software === driver ? `${who}'s conversation is in ${home}, which no ${name} account keeps: pick an account that logs in there.` : null };
+    }
+    if (reach.length === 1) return { software: driver, driver, pin: reach[0]!.id, note: null };
+    const cardPin = tune?.accounts?.[driver] ?? "";
+    const effective = cardPin || accountPins[driver] || "";
+    // A home and its shadows: any of them continues it, so a pick among them, or a policy over only them, stays.
+    if (effective ? reach.some((account) => account.id === effective) : reach.length === pool.length) return { software: driver, driver, pin: cardPin, note: null };
+    return { software: driver, driver, pin: reach[0]!.id,
+      note: `${who}'s conversation (${home}) continues only under ${reach.map(accountOption).join(" or ")}: the card uses ${reach[0]!.label}.` };
   };
 
   // Resume cards: each employee's last CLI conversation, found in this Mac's transcripts and in each online host's
@@ -491,30 +556,46 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             if (!conversations[id] || found.at > conversations[id]!.at) conversations[id] = found;
           }
         }
-        const above = software.trim() || "codex";
+        let above = software.trim() || "codex";
         const next = { ...tunes };
+        // The fixed-agent panel hides the card's own Software: there the Software field itself takes what the
+        // conversation needs, so the one field shown is what runs.
+        const top: Partial<Saved> = {};
         let filled = 0;
         // Employees whose conversation is on another host than the Host field's: resuming them here needs its files.
         const elsewhere = new Map<string, string[]>();
+        const accountNotes: string[] = [];
         for (const agent of roster) {
           const found = conversations[agent.id];
-          const tune = next[agent.name] ?? { software: "", model: "", effort: "", conversation: "" };
+          const tune = next[agent.name];
           if (!found) continue;
-          // A conversation lives in one CLI home, which its own command reaches (claude2, codex-tw, agent…).
-          const current = tune.software.trim() || above;
-          const seat = found.software === current ? tune.software.trim() : found.software === above ? "" : found.software;
+          // A conversation lives in one CLI home, which its own command reaches (claude2, codex-tw, agent…), or which an
+          // account keeps: then the driver runs under that account.
+          const match = conversationAccount(found, tune, agent.name);
+          const current = tune?.software.trim() || above;
           // Another kind of CLI has other models: the card's model starts again from that CLI's default.
-          const sameKind = softwareFamily(found.software) === softwareFamily(current);
-          next[agent.name] = { ...tune, software: seat, conversation: found.id, ...(sameKind ? {} : { model: "", effort: "" }) };
+          const sameKind = softwareFamily(match.software) === softwareFamily(current);
+          if (resumeAgentId && match.software !== above) {
+            if (softwareFamily(match.software) !== softwareFamily(above)) Object.assign(top, { model: "", effort: "" });
+            top.software = above = match.software;
+          }
+          const seat = resumeAgentId ? "" : match.software === current ? tune?.software.trim() ?? "" : match.software === above ? "" : match.software;
+          const accounts: AccountPins = { ...tune?.accounts };
+          if (match.driver) delete accounts[match.driver];
+          if (match.driver && match.pin) accounts[match.driver] = match.pin;
+          next[agent.name] = patchTune(tune, { software: seat, conversation: found.id, accounts, ...(sameKind ? {} : { model: "", effort: "" }) });
+          if (match.note) accountNotes.push(match.note);
           filled++;
           if ((found.host ?? null) !== hostId) {
             const where = found.host ? hosts.find((entry) => entry.id === found.host)?.label ?? "another Mac" : "This Mac";
             elsewhere.set(where, [...elsewhere.get(where) ?? [], agent.name]);
           }
         }
+        if (top.software !== undefined) setSoftware(top.software);
+        if (top.model !== undefined) { setModel(""); setEffort(""); }
         setTunes(next);
-        remember({ tunes: next });
-        const notes = [`Found the last conversation of ${filled} of ${roster.length} employees.`];
+        remember({ tunes: next, ...top });
+        const notes = [`Found the last conversation of ${filled} of ${roster.length} employees.`, ...accountNotes];
         for (const [where, names] of elsewhere) {
           notes.push(`${names.join(", ")} last talked on ${where}: pick that Host to resume there, or copy the conversation's files first.`);
         }
@@ -561,13 +642,13 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   // Every launch of the sheet goes to the Host field's host; none for this Mac, so the launch is as before hosts.
   const onHost: { host?: string } = hostId ? { host: hostId } : {};
   const hostProblem = host && !host.online ? `${host.label} is offline. Launch when Hivemind Server is connected to it again.` : null;
-  const runningAgents = resume ? roster.filter((agent) => agentRuntime(agent, { agents }, terminals).sessionState === "running") : [];
-  const running = new Set(runningAgents.map((agent) => agent.id));
   // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
-  // optionally with a Terminal window attached. Each keeps the software it runs, for its account, whether it
-  // reuses a running session, which keeps the account it started with, and how to build its command under an account.
-  const seats: { launch: TerminalSessionLaunch; software: string; kept: boolean; build: (account: LaunchAccount | null) => LaunchCommand }[] = resume
-    ? (canLaunchAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), build: b.build, launch: {
+  // optionally with a Terminal window attached. Each keeps the software it runs and its account pin, for its account,
+  // whether it reuses a running session, which keeps the account it started with, and how to build its command under
+  // an account.
+  type Seat = { launch: TerminalSessionLaunch; software: string; pin: string; kept: boolean; build: (account: LaunchAccount | null) => LaunchCommand };
+  const seats: Seat[] = resume
+    ? (canLaunchAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, pin: b.pin, kept: b.kept, build: b.build, launch: {
         project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
         title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
         // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
@@ -577,52 +658,63 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         ...onHost,
       } }] : []) : [])
     : (canLaunchOne && built.ok
-      ? [{ software, kept: false, build: built.build, launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
-          ...built.launch, ...launchEnv, ...onHost } }] : []);
+      ? [{ software, pin: pinFor(software), kept: false, build: built.build, launch: { project: project?.slug ?? projectSlug, agent: null,
+          title: seatTitle(hiveName, `new ${role}`), ...built.launch, ...launchEnv, ...onHost } }] : []);
   const terminalLaunches = seats.map((seat) => seat.launch);
   const driversWithAccounts = new Set<AccountDriver>(accounts?.accounts.map((account) => account.driver) ?? []);
   // A hint only: an alias such as codex2 still launches, without an account (docs/accounts.md).
   const aliasWarning = softwareAliasWarning(software, driversWithAccounts);
   const accountsOf = (driver: AccountDriver) => accounts?.accounts.filter((account) => account.driver === driver) ?? [];
-  // One Account select per driver the launches run, the Software field's first. An employee whose session still runs
-  // keeps its account, so a driver is resolved only for the launches that start a session.
-  const accountDrivers = [...new Set(launchSoftware.map(accountDriverForSoftware))]
-    .filter((driver): driver is AccountDriver => driver !== null && driversWithAccounts.has(driver));
+  // One Account select per driver the launches run, the Software field's first: a driver with accounts, or one the sheet
+  // pins, so a pin whose account is gone shows as removed and can be cleared. Only once the catalog is loaded.
+  const accountDrivers = accounts ? [...new Set(launchSoftware.map(accountDriverForSoftware))]
+    .filter((driver): driver is AccountDriver => driver !== null && (driversWithAccounts.has(driver) || Boolean(accountPins[driver]))) : [];
   const accountKept = runningAgents.length > 0;
-  const startingSoftware = resume ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => b.software) : [software];
-  const neededDrivers = accountDrivers.filter((driver) => startingSoftware.some((name) => accountDriverForSoftware(name) === driver));
+  // The launches that start a session, each with its environment and pin; an employee whose session still runs keeps its
+  // account, so only these are resolved.
+  const starting = resume
+    ? resumeBlocks.filter((b) => !b.kept).map((b) => ({ software: b.software, pin: b.pin, environment: b.environment }))
+    : [{ software, pin: pinFor(software), environment }];
+  // A pick to ask the server for, once per driver and pin: a driver with accounts, and any explicit pin, even one whose
+  // driver has no account left (it then refuses the launch, as a removed pin does).
+  const pickKey = (driver: AccountDriver, pin: string) => `${driver}:${pin}`;
+  const picks = [...new Map(starting.flatMap((seat) => {
+    const driver = accountDriverForSoftware(seat.software);
+    return driver && (driversWithAccounts.has(driver) || seat.pin) ? [[pickKey(driver, seat.pin), { driver, pin: seat.pin }] as const] : [];
+  })).values()];
+  // Without the catalog a launch of exactly codex or claude cannot honour its pin or its account's command: it waits.
+  const catalogProblem = accounts || !starting.some((seat) => accountDriverForSoftware(seat.software)) ? null
+    : accountsError ? `Cannot load the accounts (${accountsError}): a launch of codex or claude waits for them.` : "Loading the accounts…";
   // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
-  const standIn = (driver: AccountDriver) => accountsOf(driver).find((account) => account.id === accountPins[driver]) ?? accountsOf(driver)[0];
-  const accountConflict = (resume
-    ? resumeBlocks.filter((b) => !running.has(b.agent.id)).map((b) => ({ software: b.software, environment: b.environment }))
-    : [{ software, environment }])
+  const standIn = (driver: AccountDriver, pin: string) => accountsOf(driver).find((account) => account.id === pin) ?? accountsOf(driver)[0];
+  const accountConflict = starting
     .map((seat) => {
       const driver = accountDriverForSoftware(seat.software);
-      const account = driver && neededDrivers.includes(driver) ? standIn(driver) : undefined;
+      const account = driver && picks.some((pick) => pick.driver === driver && pick.pin === seat.pin) ? standIn(driver, seat.pin) : undefined;
       return account ? accountEnvironmentConflict(seat.environment ?? {}, [], toLaunchAccount(account)) : null;
     })
     .find(Boolean) ?? null;
   // With Auto the policy picks at Launch, so the preview shows Software's own command: say which accounts run another.
-  const autoCommandNotes = neededDrivers.filter((driver) => !accountPins[driver])
+  const autoCommandNotes = [...new Set(picks.filter((pick) => !pick.pin).map((pick) => pick.driver))]
     .map((driver) => autoCommandNote(accountsOf(driver), driver)).filter((note): note is string => note !== null);
-  /** On Launch: the account each driver's new sessions start under (docs/accounts.md). A driver without accounts launches as before. */
+  /** On Launch: the account each new session starts under, per driver and pin (docs/accounts.md). A driver without accounts launches as before. */
   const resolveLaunchAccounts = async (): Promise<
-    { ok: true; accounts: Partial<Record<AccountDriver, LaunchAccount>>; text: string | null } | { ok: false; text: string }
+    { ok: true; accounts: Map<string, LaunchAccount>; text: string | null } | { ok: false; text: string }
   > => {
-    const picked: Partial<Record<AccountDriver, LaunchAccount>> = {};
+    const picked = new Map<string, LaunchAccount>();
     const notes: string[] = [];
-    for (const driver of neededDrivers) {
-      const { selection } = await api.resolveAccount({ driver, accountId: accountPins[driver] || null, record: true });
+    for (const { driver, pin } of picks) {
+      const { selection } = await api.resolveAccount({ driver, accountId: pin || null, record: true });
       const outcome = accountOutcome(selection, driver, Date.now());
       if (!outcome.ok) return outcome;
-      if (outcome.account) picked[driver] = outcome.account;
-      if (outcome.text) notes.push(outcome.text);
+      if (outcome.account) picked.set(pickKey(driver, pin), outcome.account);
+      if (outcome.text && !notes.includes(outcome.text)) notes.push(outcome.text);
     }
     return { ok: true, accounts: picked, text: notes.join("\n") || null };
   };
 
   const terminalBlock = terminalBlocker(terminals);
-  const terminalProblem = terminalBlock?.message ?? hostProblem ??
+  const terminalProblem = terminalBlock?.message ?? hostProblem ?? catalogProblem ??
     (terminalLaunches.length ? terminalSessionLaunchProblem(terminalLaunches) : null);
   const canLaunchTerminal = terminalLaunches.length > 0 && !terminalProblem && !accountConflict && !launching;
   const many = terminalLaunches.length > 1;
@@ -653,12 +745,15 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           setLaunchNote({ error: true, text: outcome.text });
           return;
         }
-        // Only new sessions take an account, their own driver's: a running employee's session keeps the one it started
-        // with. The command is built again under that account, which decides what runs (docs/accounts.md#command).
+        // Only new sessions take an account, their own driver's and pin's: a running employee's session keeps the one it
+        // started with, and its launch carries none. A new session's command is built again under the account the
+        // server answered, which decides what runs (docs/accounts.md#command), so the command never names an account's
+        // own command without that account.
         const launches = seats.map((seat) => {
+          if (seat.kept) return seat.launch;
           const driver = accountDriverForSoftware(seat.software);
-          const account = driver ? outcome.accounts[driver] : undefined;
-          return account && !seat.kept ? { ...seat.launch, ...seat.build(account), account } : seat.launch;
+          const account = driver ? outcome.accounts.get(pickKey(driver, seat.pin)) : undefined;
+          return account ? { ...seat.launch, ...seat.build(account), account } : { ...seat.launch, ...seat.build(null) };
         });
         setAccountNote(outcome.text);
         return hub.launch(launches, openInTerminal)
@@ -693,6 +788,34 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     envCount > 0 && (envCount === 1 ? "1 env variable" : `${envCount} env variables`),
     parsedEnv.errors.length > 0 && "env variables to fix",
   ].filter(Boolean).join(" · ") || "defaults off";
+
+  // A Resume card's own account for its driver (docs/accounts.md#choosing-an-account): "same as above" follows the
+  // sheet's Account select. Not for a running employee, which keeps its account, nor for a driver without accounts.
+  const cardAccount = (block: { agent: Agent; software: string; kept: boolean }) => {
+    const driver = accountDriverForSoftware(block.software);
+    const pins = tunes[block.agent.name]?.accounts ?? {};
+    const pin = driver ? pins[driver] ?? "" : "";
+    if (!driver || block.kept || !accounts || !(driversWithAccounts.has(driver) || pin)) return null;
+    const pool = accountsOf(driver);
+    return (
+      <label>
+        Account
+        <select
+          value={pin}
+          onChange={(e) => {
+            const next: AccountPins = { ...pins };
+            delete next[driver];
+            if (e.target.value) next[driver] = e.target.value;
+            setTune(block.agent.name, { accounts: next });
+          }}
+        >
+          <option value="">same as above</option>
+          {pool.map((account) => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}
+          {pin && !pool.some((account) => account.id === pin) && <option value={pin}>Removed account</option>}
+        </select>
+      </label>
+    );
+  };
 
   if (fromTemplate) {
     return <TemplateLaunchSheet projects={projects} agents={agents} defaultProject={project?.slug ?? projectSlug}
@@ -791,6 +914,12 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             ))}
           </datalist>
           {aliasWarning && <p className="help-p" role="status">{aliasWarning}</p>}
+          {catalogProblem && (accountsError ? (
+            <p className="err" role="alert">
+              {catalogProblem}{" "}
+              <button type="button" className="btn" onClick={loadAccounts}>Retry</button>
+            </p>
+          ) : <p className="help-p" role="status">{catalogProblem}</p>)}
           {accountDrivers.length > 0 && (
             <>
               {accountDrivers.map((driver) => {
@@ -808,11 +937,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                       }}
                     >
                       <option value="">Auto ({accounts?.policies[driver] === "balanced" ? "Balanced" : "Sequential"})</option>
-                      {pool.map((account) => (
-                        <option key={account.id} value={account.id}>
-                          {account.command === driver ? account.label : `${account.label} (${account.command})`}
-                        </option>
-                      ))}
+                      {pool.map((account) => <option key={account.id} value={account.id}>{accountOption(account)}</option>)}
                       {pin && !pool.some((account) => account.id === pin) && (
                         <option value={pin}>Removed account</option>
                       )}
@@ -1072,6 +1197,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                         spellCheck={false}
                       />
                     </label>
+                    {cardAccount(block)}
                     {block.software !== software && softwareAliasWarning(block.software, driversWithAccounts) && (
                       <p className="help-p" role="status">{softwareAliasWarning(block.software, driversWithAccounts)}</p>
                     )}

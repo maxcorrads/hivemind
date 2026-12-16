@@ -264,9 +264,17 @@ test("an account runs only its own driver's Software, and only a command that is
   assert.equal(commandWordProblem("bin/claude"), null);
   assert.equal(commandWordProblem("/usr/local/bin/claude"), "shape", "Software takes no absolute path");
   assert.equal(commandWordProblem("/usr/local/bin/claude", true), null, "an account's command may");
+  // An account's command is a name or an absolute path: a relative one would name another program in each folder the
+  // command runs from (the project's worktree for a launch, the home folder for the usage probe).
+  assert.equal(commandWordProblem("claude-work", true), null);
+  for (const command of ["tools/claude-work", "bin/claude", "a/b/c", "tools/opencode"]) {
+    assert.equal(commandWordProblem(command, true), "relative", command);
+    assert.throws(() => buildLaunchCommand({ ...claude, account: { driver: "claude", command } }),
+      /The account's command must be a name or an absolute path, not a relative path/, command);
+  }
   assert.equal(commandWordProblem("//claude", true), "shape");
   assert.equal(commandWordProblem("/", true), "shape");
-  assert.equal(commandWordProblem("tools/opencode", true), "opencode");
+  assert.equal(commandWordProblem("/opt/tools/opencode", true), "opencode");
   assert.throws(() => sanitizeSoftware("/usr/local/bin/codex"), /one command/);
 });
 

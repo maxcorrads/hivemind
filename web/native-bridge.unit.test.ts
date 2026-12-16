@@ -273,11 +273,13 @@ const seat = (id: string, name: string, role: "brain" | "worker"): Agent => ({ i
   focus: role === "brain" ? "coord" : "frontend", online: false, lastSeenAt: 0, createdAt: 0, projectId: "p1", project: "acme" });
 
 async function mountLaunchSheet(agents: Agent[] = []) {
-  const original = api.launchContext;
+  const original = { launchContext: api.launchContext, accounts: api.accounts };
   api.launchContext = async () => launchContext;
+  // A loaded catalog with no account: a launch of codex or claude waits for the catalog, then runs as before accounts.
+  api.accounts = async () => ({ accounts: [], policies: { codex: "sequential", claude: "sequential" }, usage: [] });
   const view = await mount(() => createElement(LaunchSheet, { projects: [project], agents, defaultProject: "acme", onClose() {} }));
   await act(async () => {});
-  unmounts.push(() => { api.launchContext = original; });
+  unmounts.push(() => { Object.assign(api, original); });
   const buttons = () => Array.from(view.host.querySelectorAll(".launch-footer button")) as unknown as HTMLButtonElement[];
   const button = (label: RegExp) => buttons().find(b => label.test(b.textContent ?? ""));
   const blocks = () => Array.from(view.host.querySelectorAll(".launch-pre")).map(pre => pre.textContent ?? "");
@@ -570,7 +572,7 @@ test("a launch's account is checked as the app checks it and goes beside the com
   const account: LaunchAccount = { id: "a1", driver: "claude", label: "Claude work", homePath: "", shadowPath: "~/.claude-work" };
   const accounts: LaunchAccount[] = [account, { ...account, driver: "codex", homePath: "/Volumes/x/.codex", shadowPath: "" },
     { ...account, label: "é".repeat(ACCOUNT_LIMITS.label), shadowPath: "" }, { ...account, id: "i".repeat(64) },
-    // The command the account names (docs/accounts.md#command): one plain word, or a path of them; "" is the driver's own.
+    // The command the account names (docs/accounts.md#command): one plain word, or an absolute path; "" is the driver's own.
     { ...account, command: "claude-work" }, { ...account, command: "/opt/tools/claude-work" }, { ...account, command: "" },
     { ...account, command: "c".repeat(ACCOUNT_LIMITS.command) }];
   for (const item of accounts) assert.equal(terminalSessionLaunchProblem([launch, { ...launch, account: item }]), null, JSON.stringify(item));
@@ -598,6 +600,7 @@ test("a launch's account is checked as the app checks it and goes beside the com
     [{ ...account, command: " claude-work" }, /a command is one name or path/],
     [{ ...account, command: "c".repeat(ACCOUNT_LIMITS.command + 1) }, /^The account Claude work: a command is at most 200 characters$/],
     [{ ...account, command: "opencode" }, /^The account Claude work: OpenCode is no longer supported$/],
+    [{ ...account, command: "tools/claude-work" }, /^The account Claude work: a command is a name or an absolute path, not a relative path$/],
   ];
   for (const [item, problem] of refused) {
     assert.match(terminalSessionLaunchProblem([launch, { ...launch, account: item as LaunchAccount }]) ?? "", problem, JSON.stringify(item));

@@ -105,12 +105,14 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
   /// Why `command` cannot be the command an account runs, or nil; the
   /// page's accountCommandProblem, message for message. "" is the driver's
   /// own. Otherwise one command as Software is: names of ASCII letters,
-  /// digits and `. _ + -` joined by `/`, with an optional leading `/`, never
-  /// starting with `-` and with no `.` or `..` part, at most 200 characters.
-  /// It goes into shell text as written (the launch's command, the usage
-  /// probe's script, the login hint), so nothing else may be in it. A
-  /// command named for OpenCode is refused unless it is a Claude or Codex
-  /// alias, as Software refuses it.
+  /// digits and `. _ + -` joined by `/`, never starting with `-` and with no
+  /// `.` or `..` part, at most 200 characters. It is one name or an absolute
+  /// path, never a relative one: a launch runs in the project's folder and
+  /// the usage probe in the home folder, so a relative path would name
+  /// another program in each. It goes into shell text as written (the
+  /// launch's command, the usage probe's script, the login hint), so nothing
+  /// else may be in it. A command named for OpenCode is refused unless it is
+  /// a Claude or Codex alias, as Software refuses it.
   public static func commandProblem(_ command: String) -> String? {
     guard !command.isEmpty else { return nil }
     guard command.utf16.count <= maxCommandLength else { return "a command is at most \(maxCommandLength) characters" }
@@ -124,6 +126,7 @@ public struct LaunchAccount: Codable, Equatable, Sendable {
     guard !parts.contains(where: { part in
       part.isEmpty || !part.allSatisfy(plain.contains) || part.elementsEqual([dot]) || part.elementsEqual([dot, dot])
     }) else { return shape }
+    if bytes[0] != slash, parts.count > 1 { return "a command is a name or an absolute path, not a relative path" }
     let lowered = command.lowercased()
     if lowered.contains("opencode"), !lowered.contains("claude"), !lowered.contains("codex") { return "OpenCode is no longer supported" }
     return nil

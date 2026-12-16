@@ -74,14 +74,17 @@ const accountPath = z.string().superRefine((path, ctx) => {
 /**
  * Why `command` cannot be the command an account runs, or null. "" means the driver's own (`codex`, `claude`).
  * Otherwise it is one command as Software is (commandWordProblem): a name the login shell finds, such as a wrapper
- * script or an alias (`claude-work`), or a path of such names, which may start with `/`. At most 200 characters. It
- * goes into the launch's shell text as written, so it holds no space, quote or other shell syntax.
+ * script or an alias (`claude-work`), or an absolute path. Never a relative path such as `tools/claude-work`: a launch
+ * runs in the project's folder and the usage probe in the home folder, so it would name another program in each, one
+ * the project could provide. At most 200 characters. It goes into the launch's shell text as written, so it holds no
+ * space, quote or other shell syntax.
  */
 export function accountCommandProblem(command: string): string | null {
   if (command === "") return null;
   if (command.length > ACCOUNT_LIMITS.command) return `a command is at most ${ACCOUNT_LIMITS.command} characters`;
   const problem = commandWordProblem(command, true);
   if (problem === "opencode") return "OpenCode is no longer supported";
+  if (problem === "relative") return "a command is a name or an absolute path, not a relative path";
   return problem ? "a command is one name or path (letters, digits, . _ + - /)" : null;
 }
 
@@ -192,6 +195,17 @@ export function softwareAliasWarning(software: string, driversWithAccounts: Read
   const alias = effectiveSoftware(software);
   return `${alias} launches without a ${name} account: accounts apply only when Software is exactly ${family}. ` +
     `To run ${alias} under an account, set Software to ${family} and put ${alias} in an account's Command (Settings → Accounts).`;
+}
+
+/**
+ * The accounts of `driver` that can continue a conversation kept in the CLI home `home`, written `~/.<name>` as
+ * Find last conversations names it (src/server/cli-conversations.ts, here and on a remote host): the account whose
+ * own folder it is, and the shadows that share it as their tree. A path stored from `/` is not compared, since the
+ * home it would expand from is not known here.
+ */
+export function accountsForConversationHome(accounts: readonly AgentAccount[], driver: AccountDriver, home: string): AgentAccount[] {
+  return accounts.filter((account) => account.driver === driver &&
+    (account.shadowPath === home || (account.homePath || DEFAULT_HOME[driver]) === home));
 }
 
 /**

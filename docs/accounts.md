@@ -122,18 +122,22 @@ An empty Command is the driver's own, and so is the driver's name typed out: bot
 account launches, and travels to the broker, exactly as before the field.
 
 **The rule.** A command is one word, checked like Software (`accountCommandProblem`, `LaunchAccount.commandProblem`):
-names of letters, digits and `. _ + -`, joined by `/`. It may start with `/` (an absolute path), but not with `-`, and
-no part is `.` or `..`. It is at most 200 characters, and a command named for OpenCode is refused as it is for
-Software. A space, a quote, `$`, `~` or any other shell syntax is refused: the command goes into the launch's shell
-text as written, so it cannot carry arguments or expand to anything. Put arguments in the wrapper, or in the
+either one name of letters, digits and `. _ + -`, or an absolute path of such names joined by `/`. It does not start
+with `-`, and no part is `.` or `..`. It is at most 200 characters, and a command named for OpenCode is refused as it
+is for Software. A space, a quote, `$`, `~` or any other shell syntax is refused: the command goes into the launch's
+shell text as written, so it cannot carry arguments or expand to anything. Put arguments in the wrapper, or in the
 template's CLI flags.
+
+A relative path such as `tools/claude-work` is refused ("a command is a name or an absolute path, not a relative
+path"). A launch starts in the project's worktree, while the usage probe and Prepare run from the home folder, so a
+relative path would run a different program in each, and a script inside a project could receive the account's login.
+Write the whole path, or put the folder on the login shell's `PATH` and give the name.
 
 | Command | Runs |
 | --- | --- |
 | *(empty)*, `claude`, `codex` | the driver's own |
 | `claude-work` | a script on the login shell's `PATH`, or an alias or function of `~/.zshrc` |
 | `/opt/tools/claude-work` | that file |
-| `tools/claude-work` | that path from the launch's folder |
 
 Sessions run in a login, interactive `zsh` ([Launch environment](terminal-broker.md#launch-environment)), so a name
 resolves as it does in a new terminal window.
@@ -315,7 +319,14 @@ a Software that is not exactly `codex` or `claude` (see Aliases below).
 **Pins.** A launch can pin one account: the Launch sheet's **Account** (anything but Auto) or a template's **Account**.
 A pin skips the policy and wins even when its account is used up. The launch then runs and, on the Mac, the sheet
 shows "<label> is used up until <ISO time>", or "<label> is used up" when no reset time is known; off the Mac the
-sheet gives way to the sessions as before. A pin to an account that has been removed does not launch.
+sheet gives way to the sessions as before. A pin to an account that has been removed does not launch, even when its
+driver has no account left: the server is asked about every pin, and the Account select still shows it, as "Removed
+account", until it is set back to Auto.
+
+**The catalog first.** The Launch sheet reads the catalog when it opens. Until it has it, a launch of exactly `codex` or
+`claude` waits, with "Loading the accounts…": the sheet could not honour a pin or run an account's command. When the
+catalog cannot load, the sheet says why ("Cannot load the accounts (…): a launch of codex or claude waits for them.")
+with **Retry**, and those launches stay disabled. Software that takes no account launches meanwhile.
 
 **Policies.** Without a pin, the driver's policy chooses among its accounts that are not used up, in Human's order:
 
@@ -345,9 +356,32 @@ counts as no snapshot.
 that session started with. In the Launch sheet, **Resume same employees** gives an account only to employees whose
 session is not running. A card can choose its own **Software**, so one launch can run both drivers: the sheet then
 shows one select per driver, "Account (Codex)" and "Account (Claude)", resolves each once and gives each new session
-its own driver's account. While one is running, the sheet says "This session keeps the account it started with. Terminate
-it and launch again to switch." The broker does the same for a reused session: it checks no account and writes nothing
-([Launch environment](terminal-broker.md#launch-environment)).
+its own driver's account. A card can also choose its own **Account** for its driver; "same as above" follows the
+sheet's select. The sheet asks the server once per driver and pick. While one is running, the sheet says "This session
+keeps the account it started with. Terminate it and launch again to switch." The broker does the same for a reused
+session: it checks no account and writes nothing ([Launch environment](terminal-broker.md#launch-environment)).
+A running employee's launch carries no account, so its command is Software's own, never an account's
+[command](#command): if that session ends before the launch reaches the app, the new session runs as it would without
+accounts, and never runs an account's wrapper without the account's variables and checks.
+
+### Resuming a conversation
+
+**Find last conversations** ([Resuming conversations](terminal-broker.md#resuming-conversations)) finds each employee's
+last conversation in a CLI home, `~/.<name>`, and the name is the command that reaches it: `claude-work` for
+`~/.claude-work`. When an account keeps that home, the card resumes it under the account instead:
+
+- The card's Software becomes the driver itself, `claude` or `codex` (in the panel that resumes one agent, the Software
+  field), and its **Account** the account. The account's variables and its [command](#command) then apply, so a
+  conversation in `~/.claude-work` of an account whose command is `/opt/work` runs `/opt/work --resume <id>`.
+- An account keeps a home when it is its folder (`homePath`, or `shadowPath`) or, for a shadow, its shared tree: the
+  default `~/.codex` or `~/.claude` when `homePath` is empty. Only paths written from `~/` are compared, as the scan
+  names homes that way, here and on a remote host.
+- When several accounts keep it (a home and its shadows), the card's pick or the sheet's stays if it is one of them, and
+  so does Auto when every account of the driver keeps it. Otherwise the card takes the first of them and the sheet says
+  so: "Bea's conversation (~/.claude) continues only under Default or Personal: the card uses Default."
+- When the driver has accounts but none keeps the home, an alias stays the card's Software, without an account, with
+  its hint; for the driver's own home the sheet says "Bea's conversation is in ~/.claude, which no Claude account
+  keeps: pick an account that logs in there."
 
 **A browser.** Only the apps launch, so only they pick an account: in a plain browser the Launch sheet says that
 launching needs the macOS app. An agent you start by hand in your own terminal runs with whatever login that terminal has.
@@ -369,6 +403,7 @@ the policy's pick. The Account select shows it next to the label, "Work (claude-
 | An account | Launches, running the account's [command](#command). On the Mac the sheet shows "Account: <label>", "runs <command>" when the account names one, the pin's warning, and "usage unknown" when stale | Launches under it, running its command |
 | Used up | Does not launch, with the message above. **Start** reserves no worker | Stays queued with "Every Codex account is used up until <local time>", as a launch without a worktree does, and is tried again on each poll |
 | Pin removed | Does not launch: "That account was removed; pick another." | Stays queued: "The pinned account no longer exists" |
+| Catalog not loaded | The Launch sheet waits for it, or says why it cannot load, with **Retry** | Not applicable: the server reads its own catalog |
 | Conflict | Launch is disabled and the conflict shows, as in [Variables](#variables) | Stays queued with the conflict message |
 | No accounts | Launches as before | Launches as before |
 
@@ -825,6 +860,8 @@ runners), so none needs a login.
 | Launch wiring: every path runs the account's command | `src/shared/launch-prompt.test.ts`: "an account's command runs in place of Software…", "an account runs only its own driver's Software…"; `src/server/launcher-channel.test.ts`: "a queued launch runs the command its account names, for a template, a brain's request, a resume and a host"; `web/launch-sheet-accounts.test.tsx`: "on Auto the account the server picks decides the command…", "a pinned account's command shows in the preview…", "Resume gives each new session its own driver's account and command…"; `web/template-launch.test.tsx`: "a pinned account's command shows in the preview and is what Start runs…" |
 | The broker's checks and reads | `ClaudeLiveSessionsTests`, `CodexThreadLockTests` (a resume through the account's command is checked); `CodexAppServerProbeTests.anAliasOrAWrapperTheAccountNamesIsWhatTheLoginShellRuns`; `UsageProbeServiceTests.anAccountIsReadThroughTheCommandItNames`; `RemoteHostLaunchTests.anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs`; `ShadowHomeTests.theLoginHintsRunTheAccountsOwnCommand`; `LauncherServiceTests.anAccountsCommandGoesToTheBrokerAndIntoTheDigestOnlyWhenItNamesOne` |
 | The editor and the hint | `web/accounts-sheet.test.tsx`: "an account's Command is checked as typed, saved, shown on its row and run by its login command"; `web/worker-templates.test.tsx`: "an alias of a driver with accounts shows a hint…", "a template pinned to an account that names its command previews that command…" |
+| A name or an absolute path, never a relative one | the `invalidCommands` vectors; `src/shared/launch-prompt.test.ts`: "an account runs only its own driver's Software…"; `src/server/accounts-http.test.ts`; `web/accounts-sheet.test.tsx`; `LaunchAccountTests.followsTheSameCommandRulesAsThePage` |
+| Resume and the catalog | `src/shared/accounts.test.ts`: "a conversation's CLI home is reached by the account whose folder it is…"; `web/launch-sheet-accounts.test.tsx`: "Find last conversations resumes a conversation of an account's home under that account…", "a conversation only some accounts reach…", "in the fixed-agent panel Find last conversations sets the Software field…", "a card's own account wins over the sheet's…", "until the catalog loads…", "a catalog that cannot load blocks a launch…", "a pin whose driver has no account left…", "a running employee's launch never names a pinned account's command…" |
 
 Manual checks, on the Mac with real logins, after the apps are installed; the fakes cannot prove what the CLIs do:
 

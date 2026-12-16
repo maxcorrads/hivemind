@@ -157,6 +157,11 @@ test("an account's command is added, edited and listed over HTTP, and a bad one 
     assert.equal(badEdit.status, 400, command);
     assert.doesNotMatch(badEdit.json.error, /never.echo.this/);
   }
+  // A relative path would run another program from each folder: the project's for a launch, the home for the probe.
+  const relative = await call("POST", url, spec({ label: "Relative", homePath: "~/.codex-relative", command: "never-echo/codex-work" }));
+  assert.equal(relative.status, 400);
+  assert.match(relative.json.error, /command: a command is a name or an absolute path, not a relative path/);
+  assert.doesNotMatch(relative.json.error, /never-echo/);
   assert.equal((await call("POST", url, spec({ label: "Typed", homePath: "~/.codex-typed", command: 7 as unknown as string }))).status, 400);
   assert.equal((await call("GET", url)).json.accounts.length, 2);
   assert.equal(events.length, 4, "two adds and two edits; a refused command publishes nothing");

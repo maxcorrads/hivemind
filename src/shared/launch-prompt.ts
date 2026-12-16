@@ -85,16 +85,20 @@ export function effectiveSoftware(raw: string): string {
 
 /**
  * Why `command` cannot be the one word a launch runs, or null: names of letters, digits and `. _ + -` joined by `/`,
- * never starting with `-` and with no `.` or `..` part, so the shell reads it as written. `absolute` also takes a
- * leading `/`, for an account's command (docs/accounts.md#command). OpenCode was a supported CLI with its own flags and
- * prompt form; as any other command it would start without joining, so a command named for it is refused, unless it is
- * a Claude or Codex alias: the rule its flags followed.
+ * never starting with `-` and with no `.` or `..` part, so the shell reads it as written. With `account`, the rule of
+ * an account's command (docs/accounts.md#command): one name, which the login shell looks up on its `PATH`, or an
+ * absolute path. A relative path is "relative": it would name another program in each folder it runs from (the
+ * project's worktree for a launch, the home folder for the usage probe), so a project's own script could run with the
+ * account's login. OpenCode was a supported CLI with its own flags and prompt form; as any other command it would start
+ * without joining, so a command named for it is refused, unless it is a Claude or Codex alias: the rule its flags
+ * followed.
  */
-export function commandWordProblem(command: string, absolute = false): "shape" | "opencode" | null {
+export function commandWordProblem(command: string, account = false): "shape" | "relative" | "opencode" | null {
   if (command.startsWith("-")) return "shape";
-  const names = absolute && command.startsWith("/") ? command.slice(1) : command;
+  const names = account && command.startsWith("/") ? command.slice(1) : command;
   if (!/^[A-Za-z0-9._+-]+(?:\/[A-Za-z0-9._+-]+)*$/.test(names)) return "shape";
   if (names.split("/").some((part) => part === "." || part === "..")) return "shape";
+  if (account && names === command && command.includes("/")) return "relative";
   if (/opencode/i.test(command) && !/claude|codex/i.test(command)) return "opencode";
   return null;
 }
@@ -117,7 +121,9 @@ function launchExecutable(software: string, account: LaunchInput["account"]): st
   if (account.driver !== software) throw new Error(`A ${account.driver} account runs only when Software is exactly ${account.driver}`);
   const command = account.command ?? "";
   if (!command) return software;
-  if (commandWordProblem(command, true)) throw new Error("The account's command must be one command (letters, digits, . _ + - /)");
+  const problem = commandWordProblem(command, true);
+  if (problem === "relative") throw new Error("The account's command must be a name or an absolute path, not a relative path");
+  if (problem) throw new Error("The account's command must be one command (letters, digits, . _ + - /)");
   return command;
 }
 

@@ -128,6 +128,10 @@ struct LaunchAccountTests {
     #expect(LaunchAccount.commandProblem(String(repeating: "c", count: max + 1)) == "a command is at most 200 characters")
     // Counted as the page counts: 150 two-byte characters are within the length, so the shape is what is wrong.
     #expect(LaunchAccount.commandProblem(String(repeating: "é", count: 150)) == "a command is one name or path (letters, digits, . _ + - /)")
+    // A launch runs in the project's folder and the usage probe in the home folder: a relative path would name another
+    // program in each, so only a name or an absolute path is taken.
+    #expect(LaunchAccount.commandProblem("tools/codex-work") == "a command is a name or an absolute path, not a relative path")
+    #expect(LaunchAccount.commandProblem("/opt/tools/codex-work") == nil)
   }
 
   @Test func runsTheCommandItNamesElseItsDriversOwn() {

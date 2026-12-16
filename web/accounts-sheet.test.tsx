@@ -205,6 +205,10 @@ test("an account's Command is checked as typed, saved, shown on its row and run 
     assert.equal(save().disabled, true, bad);
     assert.equal(f.host.querySelector(".launch-pre"), null, "no login command for a command that cannot run");
   }
+  // A relative path would name another program in each folder it runs from: the sheet asks for the whole path.
+  await f.type("Command", "tools/claude-work");
+  assert.match(f.host.textContent!, /Command: a command is a name or an absolute path, not a relative path/);
+  assert.equal(save().disabled, true);
   await f.submit();
   assert.deepEqual(f.changes, [], "a bad command is never sent");
 
