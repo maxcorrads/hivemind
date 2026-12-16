@@ -1,6 +1,13 @@
-import type { Agent, Channel, ThreadStatus } from "../src/shared/types.ts";
+import type { Agent, Channel, Seniority, ThreadStatus } from "../src/shared/types.ts";
 
 export const STATUSES: ThreadStatus[] = ["open", "in_progress", "blocked", "done"];
+
+const SENIORITY_LABELS: Record<Seniority, string> = { senior: "Senior", mid: "Mid", junior: "Junior" };
+
+/** A worker's seniority as every screen writes it: "Senior", "Mid", "Junior" (the sidebar's mono role tag aside). */
+export function seniorityLabel(seniority: Seniority): string {
+  return SENIORITY_LABELS[seniority];
+}
 
 export function seniorityBars(agent: Agent): number {
   if (agent.role !== "worker") return 0;

@@ -102,7 +102,8 @@ export type TemplateStatsView = {
   templates: TemplateStats[];
 };
 
-export const ACCOUNT_USAGE_UNAVAILABLE = "Not available: Hivemind keeps only the latest usage reading of each account, not a " +
+/** Why: a sentence of its own, which the editor shows after "Account usage is not shown per template." */
+export const ACCOUNT_USAGE_UNAVAILABLE = "Hivemind keeps only the latest usage reading of each account, not a " +
   "history, and an account's usage is shared by every agent that runs under it, so the part a template's tasks consumed " +
   "cannot be told apart.";
 

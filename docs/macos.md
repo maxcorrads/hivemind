@@ -149,7 +149,7 @@ handler exists, so a normal browser behaves exactly as before. The contract is
 - The page starts Hivemind Server (for **Start Hivemind Server** on a terminal
   notice) by opening `hivemind-server://start` in its main frame. The app
   cancels that navigation and does what the connect screen's button does; it is
-  not a bridge message. Needs you's **Show Hosts Log** opens
+  not a bridge message. Needs you's **Show host log** opens
   `hivemind-server://hosts-log` the same way, which the app forwards to
   Hivemind Server. Needs you's **Retry** of a host is a bridge message
   (`host-retry`), which goes to the broker over its authenticated socket, and
@@ -223,9 +223,9 @@ there that launching needs the macOS app.
 - **Start in background** starts the session without a window. Open it later
   from **Terminal sessions** or the agent's **Terminal** tab.
 
-With **Resume same employees** on, they read **Open N terminals** and **Start
-N in background** and launch one session per employee of the project (or of all
-hives). An employee whose session is still running keeps it, even one first
+With **Resume same agents** on, they read **Open N terminals** and **Start
+N in background** and launch one session per agent of the project (or of all
+projects). An agent whose session is still running keeps it, even one first
 launched as a new agent: the sheet says "already running" and nothing is
 started again. Both buttons are disabled with
 a notice while the app connects to the broker, with **Start Hivemind Server to
@@ -235,9 +235,9 @@ There is no launch outside tmux.
 
 Once Hivemind Server has a [remote host](remote-hosts.md#launch), the sheet has a
 **Host** field: **This Mac** (the default) or a host. A new agent starts on that
-host, with its MCP; with **Resume same employees** each card has its own **Host**,
-where that employee last ran ([Resume where it ran](remote-hosts.md#resume-where-it-ran)),
-and the sheet's is for employees whose host is not known. **Open in Terminal** then
+host, with its MCP; with **Resume same agents** each card has its own **Host**,
+where that agent last ran ([Resume where it ran](remote-hosts.md#resume-where-it-ran)),
+and the sheet's is for agents whose host is not known. **Open in Terminal** then
 opens a Terminal.app window attached to a host's session over SSH, and the
 Terminals sheet lists it "on <host>" and opens it in the app like this Mac's
 ([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). A launch on a
@@ -271,7 +271,7 @@ command, and the broker hands them to the new session through a
 private file, loaded before the `cd`, never on a command line or in
 tmux's environment
 ([Launch environment](terminal-broker.md#launch-environment)). **Resume same
-employees** gives each employee the variables kept for its software: the field's
+agents** gives each agent the variables kept for its software: the field's
 for the Software field's, and for a card that chooses its own **Software**, the
 ones last entered with that software. One whose session is still running keeps
 the environment it started with.

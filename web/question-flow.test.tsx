@@ -122,7 +122,8 @@ test("mounted app: a question set arrives live, Human answers on the card, and t
   assert.deepEqual([stored.status, stored.answers], ["answered", [{ selected: ["Hold"] }, { selected: ["Support", "Sales"] }]]);
   assert.match(card().querySelector(".tone-chip")!.textContent!, /Answered/);
   assert.equal(card().querySelector("button[type=submit]"), null);
-  assert.deepEqual(Array.from(card().querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Hold", "Support", "Sales"]);
+  assert.deepEqual(Array.from(card().querySelectorAll(".answer-grid > div")).map(item => item.textContent), ["ReleaseHold", "NotifySupportSales"],
+    "a compact summary of the choices");
   assert.equal(posted.filter(message => message.type === "notify").length, 0, "Human's own answer is not a notice");
 
   // The answer is a reply in the set's thread: the root counts it, and the thread shows both cards.
@@ -136,8 +137,9 @@ test("mounted app: a question set arrives live, Human answers on the card, and t
   assert.match(thread.querySelector(".question-card .tone-chip")!.textContent!, /Answered/);
   const answer = thread.querySelector("section.question-answer")!;
   assert.ok(answer, "the answer is drawn as a summary");
-  assert.equal(answer.querySelector(".card-id")!.textContent, `to #${asked.seq}`);
-  assert.deepEqual(Array.from(answer.querySelectorAll("dl > div")).map(item => item.textContent), ["ReleaseHold", "NotifySupportSales"]);
+  assert.equal(answer.querySelector(".card-id"), null, "no internal number");
+  assert.equal(answer.textContent!.includes(`#${asked.seq}`), false);
+  assert.deepEqual(Array.from(answer.querySelectorAll("dl.answer-grid > div")).map(item => item.textContent), ["ReleaseHold", "NotifySupportSales"]);
 
   // The asking agent's wait has it; nothing waits for Human any more.
   const session = hive.delivery.openInboxSession(brain.agent, crypto.randomUUID());
@@ -175,8 +177,8 @@ test("mounted app: a set answered in another window turns read-only on an older 
   assert.equal(row(), null);
   assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Answered/, "the loaded older page takes the answered set");
   assert.equal(card()!.querySelector("button[type=submit]"), null);
-  assert.deepEqual(Array.from(card()!.querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Hold"]);
-  assert.ok((Array.from(card()!.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
+  assert.deepEqual(Array.from(card()!.querySelectorAll(".answer-grid > div")).map(item => item.textContent), ["ReleaseHold"]);
+  assert.equal(card()!.querySelector("input"), null, "nothing left to choose");
 });
 
 test("mounted app: For you lists an open authorization request in one line that leads to Needs you", async t => {

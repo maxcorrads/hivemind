@@ -37,7 +37,7 @@ test("blocks by reason, largest first, name the estimated ones", () => {
   const blocks = { ...emptyBlockStats(), total: 3, perTask: 1, estimated: 2 };
   blocks.byReason.environment = 2;
   blocks.byReason.authorization = 1;
-  assert.equal(blockSummary(metrics({ tasks: 3, blocks })), "Environment 2 · Human authorization 1 (2 estimated from their text).");
+  assert.equal(blockSummary(metrics({ tasks: 3, blocks })), "Blocks: Environment 2 · Human authorization 1 (2 estimated from their text).");
 });
 
 test("a revision row names its settings, the current revision, and the launches that recorded none", () => {

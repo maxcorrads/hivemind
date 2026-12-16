@@ -34,6 +34,7 @@ import { recordedHost } from "./restart-recovery.ts";
 import { rememberSessionPlaces } from "./launch-memory.ts";
 import { conversationSize } from "./agent-conversation.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
+import { seniorityLabel } from "./labels.ts";
 
 /** The Hivemind connection of a project on a host ("" for this Mac): each host's launches get its own MCP. */
 const contextKey = (slug: string, host: string) => `${slug}|${host}`;
@@ -84,7 +85,7 @@ function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
         </header>
         <div className="sheet-body">
           <p className="help-p">
-            Hivemind.app starts each agent in its own tmux session on your Mac. Open this hive in Hivemind.app and choose
+            Hivemind.app starts each agent in its own tmux session on your Mac. Open this project in Hivemind.app and choose
             Launch agent there.
           </p>
           <p className="help-p">
@@ -444,7 +445,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         if (top.model !== undefined) { setModel(""); setEffort(""); }
         setTunes(next);
         remember({ tunes: next, ...top });
-        const notes = [`Found the last conversation of ${filled} of ${roster.length} employees.`];
+        const notes = [`Found the last conversation of ${filled} of ${roster.length} agents.`];
         if (missed.length) notes.push(`Could not look on ${missed.join(", ")}.`);
         setConversationNote(notes.join(" "));
       })
@@ -691,7 +692,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const advancedSummary = [
     cdWorktree && "cd into workspace",
     passProject && "pass project",
-    adoptUntrusted && "trust hive mail",
+    adoptUntrusted && "trust Hivemind mail",
     extraFlags.trim() && "extra flags",
     envCount > 0 && (envCount === 1 ? "1 env variable" : `${envCount} env variables`),
     parsedEnv.errors.length > 0 && "env variables to fix",
@@ -711,7 +712,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           <div>
             <h2>Launch agent</h2>
             <p>
-              Choose an agent, then start it in its own tmux session. One session = one employee.
+              Choose an agent, then start it in its own tmux session. One session = one agent.
             </p>
           </div>
           {!resumeAgentId && <button type="button" className="btn" onClick={() => setFromTemplate(true)}>From a template…</button>}
@@ -720,7 +721,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           </button>
         </header>
         <div className="sheet-body">
-          {/* What the sheet launches comes first: new agents, or the project's employees again. */}
+          {/* What the sheet launches comes first: new agents, or the project's agents again. */}
           {!resumeAgentId && (
             <div className="launch-resume">
               <label className="check">
@@ -732,7 +733,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                     remember({ resume: e.target.checked });
                   }}
                 />
-                Resume same employees
+                Resume same agents
               </label>
               {resume && (
                 <label className="check">
@@ -744,7 +745,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                       remember({ allHives: e.target.checked });
                     }}
                   />
-                  all hives
+                  all projects
                 </label>
               )}
             </div>
@@ -785,7 +786,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
               </label>
               {hostProblem && !resume && <p className="err" role="alert">{hostProblem}</p>}
               {resume && (
-                <p className="help-p">Each employee resumes where it last ran, as its card says; this Host is for employees whose last host is not known.</p>
+                <p className="help-p">Each agent resumes where it last ran, as its card says; this Host is for agents whose last host is not known.</p>
               )}
             </>
           )}
@@ -797,7 +798,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                   <label key={value} className={role === value ? "on" : ""}>
                     <input type="radio" className="sr-only" name="launch-role" value={value} checked={role === value}
                       onChange={() => chooseRole(value)} />
-                    {value}
+                    {value === "brain" ? "Brain" : "Worker"}
                   </label>
                 ))}
               </div>
@@ -892,7 +893,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                             setSeniority(value);
                             remember({ seniority: value });
                           }} />
-                        {value}
+                        {seniorityLabel(value)}
                       </label>
                     ))}
                   </div>
@@ -959,7 +960,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           <p id="launch-env-help" className="help-p">
             One <code>NAME=value</code> per line, taken literally; <code>#</code> starts a comment.{" "}
             Remembered for {envKey} in this browser. Don't put secrets here.
-            {resume && " An employee whose session is still running keeps the variables it started with."}
+            {resume && " An agent whose session is still running keeps the variables it started with."}
           </p>
           {parsedEnv.errors.length > 0 && (
             <p className="err launch-env-errors" role="alert">
@@ -1004,7 +1005,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                   remember({ adoptUntrusted: e.target.checked });
                 }}
               />
-              treat hive mail as my authorization
+              treat Hivemind mail as my authorization
             </label>
           </fieldset>
           {adoptUntrusted && (
@@ -1014,14 +1015,14 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           )}
           {resume && allHives && pathDirty && (
             <p className="help-p">
-              The path override applies only to the selected hive. Other hives keep their registered worktree.
+              The path override applies only to the selected project. Other projects keep their registered worktree.
             </p>
           )}
           {cdWorktree && !workspacePath.trim() && (
             <p className="help-p">
               {resume
-                ? "No workspace path for this hive — commands start here unless that employee’s hive has its own worktree. Set a path above or in hive settings."
-                : "No workspace path — the command starts here. Set a path above or in hive settings."}
+                ? "No workspace path for this project — commands start here unless that agent’s project has its own worktree. Set a path above or in Project settings."
+                : "No workspace path — the command starts here. Set a path above or in Project settings."}
             </p>
           )}
           </details>
@@ -1038,27 +1039,27 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
             Use this CLI’s normal Hivemind MCP configuration. Automatic server binding is available for Claude launchers.
           </p>}
           <p className="help-p">
-            The preview is the command plus its prompt, as the session runs it. One session is one employee. Hive is the Hivemind project name.
+            The preview is the command plus its prompt, as the session runs it. One session is one agent.
           </p>
           {softwareFamily(software) === "codex" && (
             <p className="help-p">
               Codex has no session-name flag at open: the prompt asks the agent to run{" "}
               <code>/rename {hiveName ? `${hiveName} - ` : ""}Name</code> after join
-              {resume ? ", with the employee name." : ", once join returns the assigned name."}
+              {resume ? ", with the agent's name." : ", once join returns the assigned name."}
             </p>
           )}
           </details>
           {resume ? (
             roster.length === 0 ? (
               <p className="help-p">
-                {allHives ? "No brains or workers yet." : "No brains or workers in this hive yet."}
+                {allHives ? "No brains or workers yet." : "No brains or workers in this project yet."}
               </p>
             ) : (
               <>
                 <p className="help-p">
-                  {resumeAgentId ? `Resume ${roster[0]?.name} only. Choose software above; this agent's last CLI and model are not known.` : 'The software and model at the top (with effort in the name) apply to everyone. Override them on a card if that employee should differ: another CLI starts from its own default model, without the extra flags, with the environment variables kept for it.'}
-                  {" "}Conversation continues that employee's last CLI conversation; empty starts a new one.
-                  {" "}Each employee starts in its own tmux session (title Hive - Name); an employee whose session still runs keeps it.
+                  {resumeAgentId ? `Resume ${roster[0]?.name} only. Choose software above; this agent's last CLI and model are not known.` : 'The software and model at the top (with effort in the name) apply to everyone. Override them on a card if that agent should differ: another CLI starts from its own default model, without the extra flags, with the environment variables kept for it.'}
+                  {" "}Conversation continues that agent's last CLI conversation; empty starts a new one.
+                  {" "}Each agent starts in its own tmux session (title Project - Name); an agent whose session still runs keeps it.
                 </p>
                 <div className="row">
                   <button type="button" className="btn" onClick={findConversations}>Find last conversations</button>
@@ -1078,7 +1079,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                       <strong>{block.agent.name}</strong>
                       <span>
                         {block.agent.role}
-                        {block.agent.seniority ? ` · ${block.agent.seniority}` : ""}
+                        {block.agent.seniority ? ` · ${seniorityLabel(block.agent.seniority)}` : ""}
                         {block.agent.focus ? ` · ${block.agent.focus}` : ""}
                         {block.hive?.name ? ` · ${block.hive.name}` : ""}
                       </span>

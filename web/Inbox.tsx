@@ -115,7 +115,7 @@ export function Inbox({ box, items, unread, filter, loading = false, failed = fa
           <time className="inbox-time" dateTime={stamp.toISOString()} title={stamp.toLocaleString()}>{when(m.createdAt)}</time>
           <Msg m={m} replies={0} status={null} />
           <div className="inbox-actions">
-            <button type="button" className="text-btn inbox-open" onClick={() => onOpen(item)}>{m.threadId ? "Open thread" : "Open conversation"}</button>
+            <button type="button" className="text-btn inbox-open" onClick={() => onOpen(item)}>Open thread</button>
             {markRead}
             <button type="button" className="text-btn" aria-expanded={isExpanded} onClick={() => setExpanded(ids => isExpanded ? ids.filter(id => id !== m.id) : [...ids, m.id])}>{isExpanded ? "Collapse" : "Expand"}</button>
           </div>

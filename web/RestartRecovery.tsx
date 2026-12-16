@@ -81,7 +81,7 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
 
   /**
    * The broker stops offering `keep`'s complement: what was resumed, left unchecked, or not anyone's any more. Each
-   * employee's card keeps where it ran, so Resume same employees still starts it there.
+   * employee's card keeps where it ran, so Resume same agents still starts it there.
    */
   const dismissAllBut = async (keep: Set<string>, started: ReadonlySet<string> = new Set()) => {
     const places: Record<string, Place> = {};
@@ -182,7 +182,7 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
             </ul>
             <p className="help-p">
               <strong>Don't resume</strong> stops offering them, as resuming does for those left unchecked; Launch agent → Resume same
-              employees can still start them. <strong>Not now</strong> asks again the next time Hivemind.app opens. Open terminal and
+              agents can still start them. <strong>Not now</strong> asks again the next time Hivemind.app opens. Open terminal and
               Stop session are not offered here: these sessions ended when Hivemind stopped.
             </p>
             {busy && <p className="help-p" role="status">{busy}</p>}

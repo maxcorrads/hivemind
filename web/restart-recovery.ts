@@ -18,7 +18,7 @@ import { agentTerminalSession, type TerminalHub, type TerminalState } from "./us
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind Server.app records the sessions that run, and
 // after a restart of the app, the Mac or a host it offers the ones that are gone. The page maps each to its employee
 // and resumes the ones Human picks where they ran: on their host, with their account and their last conversation,
-// through the same command, account resolution and broker launch as Resume same employees.
+// through the same command, account resolution and broker launch as Resume same agents.
 
 /** A lost session and the employee it ran. */
 export type RecoveredAgent = { agent: Agent; session: RecoveredSession };
@@ -135,7 +135,7 @@ function batches<T extends { launch: TerminalSessionLaunch }>(seats: readonly T[
  * host it ran on (this Mac's from the server's scan, a host's from the broker's, looking back to when its session
  * started), the account it started under pinned unless the conversation lives in another account's folder, and its
  * Resume card's software, model and environment (else the sheet's). One whose conversation is not found, or whose
- * account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same employees.
+ * account cannot be checked, does not start: it says why in `failed`, and Human chooses in Resume same agents.
  * The others start in the background, in batches the app takes, a missing project folder on a host cloned once Human
  * agrees.
  */
@@ -154,7 +154,7 @@ export async function resumeRecovered(input: {
   const catalog: readonly AgentAccount[] | null = input.accounts?.accounts ?? null;
   const failed: Record<string, string> = {};
   const hostLabel = (id: string) => id ? input.hosts.find(entry => entry.id === id)?.label ?? "a host that is no longer configured" : "This Mac";
-  const chooseInSheet = "Choose one, or a new conversation, in Launch agent → Resume same employees.";
+  const chooseInSheet = "Choose one, or a new conversation, in Launch agent → Resume same agents.";
 
   // Each one's last conversation, looked for only where it ran, as far back as its session ran.
   input.progress?.("Looking for the last conversations…");

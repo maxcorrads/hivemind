@@ -91,10 +91,16 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
   };
   const checked = (header: string) => Array.from(group(header).querySelectorAll("label"))
     .filter(row => (row.querySelector("input") as unknown as HTMLInputElement).checked).map(row => row.querySelector("strong")!.textContent);
+  /** An answered or closed set's rows: the labels marked chosen (a check, no controls). */
+  const chosen = (header: string) => Array.from(group(header).querySelectorAll(".question-option.chosen strong")).map(item => item.textContent);
+  /** The compact summary's grid: each header with its chosen labels and written answer. */
+  const summary = () => Array.from(host.querySelectorAll(".question-summary .answer-grid > div"))
+    .map(row => `${row.querySelector("dt")!.textContent}: ${Array.from(row.querySelector("dd")!.children).map(item => item.textContent).join(" | ")}`);
+  const showOptions = async () => { const found = button("Show options"); assert.ok(found, "Show options"); await act(async () => found.click()); };
   const session = hive.delivery.openInboxSession(brain.agent, crypto.randomUUID());
   const wait = () => hive.delivery.wait(brain.agent, 1, undefined, { sessionId: session, compact: true });
-  return { hive, human, brain, asked, read, host, root, render, settle, group, control, tick, text, write, submit, submitButton, checked, wait, requests,
-    button, press };
+  return { hive, human, brain, asked, read, host, root, render, settle, group, groups, control, tick, text, write, submit, submitButton, checked,
+    chosen, summary, button, press, showOptions, wait, requests };
 }
 
 test("with one question, Submit names the choice it sends; with several it says Submit answers", () => {
@@ -179,21 +185,32 @@ test("Human answers a question set from its card: radio buttons, checkboxes and 
   assert.equal(stored.status, "answered");
   assert.deepEqual(stored.answers, [{ selected: ["PostgreSQL"] }, { selected: ["Sign-in", "Export"], other: "Search can wait" }]);
 
-  // The card now shows the choices, read-only, without waiting for the stream to deliver the message again.
+  // The card now shows a compact summary of the choices, without waiting for the stream to deliver the message again:
+  // each header beside what was chosen, every chosen label with a check.
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Answered/);
   assert.equal(f.submitButton(), null);
+  assert.equal(f.groups().length, 0, "the options wait behind Show options");
+  assert.deepEqual(f.summary(), ["Database: PostgreSQL", "Scope: Sign-in | Export | Other: Search can wait"]);
+  assert.equal(f.host.querySelectorAll(".answer-pick svg").length, 3, "a check on each chosen label");
+  assert.equal(f.host.querySelector("input"), null, "nothing to choose any more");
+
+  // Show options opens every question, read-only: no controls, the chosen rows checked and heavier.
+  await f.showOptions();
+  assert.equal(f.button("Show options"), undefined);
+  assert.equal(f.button("Hide options")!.getAttribute("aria-expanded"), "true");
   assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
-  assert.deepEqual(f.checked("Database"), ["PostgreSQL"]);
-  assert.deepEqual(f.checked("Scope"), ["Sign-in", "Export", "Other"]);
+  assert.deepEqual(f.chosen("Database"), ["PostgreSQL"]);
+  assert.deepEqual(f.chosen("Scope"), ["Sign-in", "Export", "Other"]);
   assert.equal(f.group("Scope").querySelector("span.question-other-text")!.textContent, "Search can wait");
   assert.equal(f.group("Database").querySelector(".question-other"), null, "Other shows only where it was the answer");
-  assert.equal(f.host.querySelector("input[type=text]"), null);
-  assert.deepEqual(Array.from(f.host.querySelectorAll(".question-option.chosen strong")).map(item => item.textContent),
-    ["PostgreSQL", "Sign-in", "Export", "Other"]);
+  assert.equal(f.host.querySelector("input"), null);
+  assert.deepEqual(Array.from(f.host.querySelectorAll(".question-option.chosen")).map(row => [row.querySelector("svg") !== null,
+    row.querySelector(".sr-only")?.textContent]), [[true, "Chosen: "], [true, "Chosen: "], [true, "Chosen: "], [true, "Chosen: "]]);
+  assert.equal(f.group("Database").querySelectorAll(".question-option:not(.chosen) svg").length, 0);
 
   // The same state arrives with the message (a reload, another window, the live event).
   await f.render(f.read());
-  assert.deepEqual(f.checked("Scope"), ["Sign-in", "Export", "Other"]);
+  assert.deepEqual(f.chosen("Scope"), ["Sign-in", "Export", "Other"]);
   assert.equal(f.host.querySelector(".card-note")!.textContent, "just now", "when it was answered");
 
   // The asking agent's wait has the answer.
@@ -215,12 +232,12 @@ test("a set answered elsewhere shows the server's reason with the answer that wa
   assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["PostgreSQL"] }], "the first answer stands");
   // The refusal carried the set as it stands: the card shows it without waiting for any event, and takes no answer.
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Answered/);
-  assert.deepEqual(f.checked("Database"), ["PostgreSQL"]);
+  assert.deepEqual(f.summary(), ["Database: PostgreSQL"]);
   assert.equal(f.submitButton(), null);
-  assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
+  assert.equal(f.host.querySelector("input"), null);
   // The live `question` event then replaces the message, and the card follows it.
   await f.render(f.read());
-  assert.deepEqual(f.checked("Database"), ["PostgreSQL"]);
+  assert.deepEqual(f.summary(), ["Database: PostgreSQL"]);
   assert.equal(f.submitButton(), null);
   assert.equal(f.host.querySelector("[role=alert]"), null, "the refusal leaves with the form");
 });
@@ -233,8 +250,12 @@ test("a set whose agent left is closed: nothing to choose, and the card says why
   assert.equal(f.host.querySelector("[role=status]")!.textContent,
     `${f.brain.agent.name} (removed) can no longer receive an answer here: it left the hive or this conversation.`);
   assert.equal(f.submitButton(), null);
+  // No answer: the summary names each question, and Show options lists its options, none chosen.
+  assert.deepEqual(f.summary(), [`Database: `]);
+  assert.match(f.host.querySelector(".question-summary dd")!.textContent!, /Which database should the service use\?/);
+  await f.showOptions();
   assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
-  assert.deepEqual(f.checked("Database"), []);
+  assert.deepEqual(f.chosen("Database"), []);
 });
 
 test("a card still open when its set closes takes the closed state from the refusal", async t => {
@@ -262,19 +283,20 @@ test("the card sends what was chosen and keeps the form while the request fails"
   await act(async () => { host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   assert.deepEqual(sent, [["q1", [{ selected: ["PostgreSQL"] }]]]);
-  assert.equal(host.querySelector("[role=alert]")!.textContent, "Server is shutting down");
+  assert.equal(host.querySelector("[role=alert]")!.textContent,
+    "Server is shutting down. Your choices are kept: submit again once Hivemind Server is reachable.", "the error says what to do next");
   const button = host.querySelector("button[type=submit]") as unknown as HTMLButtonElement;
   assert.equal(button.disabled, false, "the choice is kept and can be sent again");
   assert.equal((host.querySelector("input[type=radio]") as unknown as HTMLInputElement).checked, true);
 });
 
-test("the answer in the thread lists each header with its choices, and agent text is never markup", () => {
+test("the answer in the thread lists each header beside its choices, and agent text is never markup", () => {
   const html = renderToStaticMarkup(<QuestionAnswerCard answer={{ questionId: "q1", questionSeq: 12, answers: [
     { header: "Database", selected: ["PostgreSQL"] }, { header: "<b>Scope</b>", selected: ["Sign-in", "Export"], other: "<script>later</script>" }] }} />);
   assert.match(html, /aria-label="Answer to a question set"/);
-  assert.match(html, /to #12/);
-  assert.match(html, /<dt>Database<\/dt><dd><span class="answer-chip">PostgreSQL<\/span><\/dd>/);
-  assert.match(html, /Other: &lt;script&gt;later&lt;\/script&gt;/);
+  assert.ok(!html.includes("#12"), "no internal number");
+  assert.match(html, /<dl class="answer-grid"><div><dt>Database<\/dt><dd><span class="answer-pick"><svg[^>]*>.*?<\/svg>PostgreSQL<\/span><\/dd><\/div>/);
+  assert.match(html, /<strong>Other:<\/strong> &lt;script&gt;later&lt;\/script&gt;/);
   assert.ok(!html.includes("<script>") && !html.includes("<b>Scope</b>"));
   const card = renderToStaticMarkup(<QuestionCard m={{ id: "q2", seq: 1, channelId: "c", threadId: null, authorId: "a", authorName: "Atlas",
     authorRole: "brain", body: "", kind: "chat", control: null, mentions: [], createdAt: 1, questionSet: { askerId: "a", status: "open",
@@ -289,10 +311,13 @@ test("an authorization request takes one click: Approve or Deny send at once, an
   const card = f.host.querySelector("section.question-card")!;
   assert.equal(card.getAttribute("aria-label"), `Authorization request from ${f.brain.agent.name}`);
   assert.match(card.querySelector(".tone-chip")!.textContent!, /Needs your decision/);
-  assert.match(card.querySelector(".card-note")!.textContent!, /Authorization request/);
-  assert.equal(card.querySelector(".authorization-request")!.textContent, "AuthorizeDeploy to a non-production environment: Deploy the importer to staging");
+  assert.equal(card.querySelector(".card-note"), null, "no second label: the chip and the caption say what it is");
+  // A small caption with the action, then the request as body text: no header chip and no "Choose one".
+  const request = card.querySelector(".question-request-block")!;
+  assert.equal(request.querySelector(".question-header"), null);
+  assert.equal(request.querySelector(".question-caption")!.textContent, "Deploy to a non-production environment");
   // The agent's words are isolated from Hivemind's label, so right-to-left text in them cannot reorder it.
-  assert.equal(card.querySelector(".authorization-request bdi")!.textContent, "Deploy the importer to staging");
+  assert.equal(request.querySelector("bdi.question-request")!.textContent, "Deploy the importer to staging");
   // Why it came: the project had no rule for deploys when it arrived.
   assert.equal(card.querySelector(".authorization-why")!.textContent, "No rule for deploys");
   assert.equal(card.querySelectorAll("input").length, 0, "no radio to tick: each decision is one button");
@@ -302,27 +327,33 @@ test("an authorization request takes one click: Approve or Deny send at once, an
   await f.press("Deny");
   assert.deepEqual(f.requests, [`POST /api/ui/questions/${f.asked.id}/answer`]);
   assert.deepEqual(f.read().questionSet!.answers, [{ selected: ["Deny"] }]);
+  // The decision chip carries a cross.
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
+  assert.ok(f.host.querySelector(".tone-chip.has-icon svg"));
   assert.equal(f.button("Approve"), undefined, "decided, the card shows the decision only");
   assert.equal(document.activeElement, f.host.querySelector("section.question-card"), "the focus stays on the card, not the page");
   await f.render(f.read());
   assert.match(f.host.querySelector(".tone-chip")!.textContent!, /Denied/);
+  assert.equal(f.host.querySelector(".question-summary bdi")!.textContent, "Deploy the importer to staging");
+  await f.showOptions();
+  assert.deepEqual(Array.from(f.host.querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Deny"]);
   const answer = f.hive.messageQueries.getMessageById(f.read().questionSet!.answerMessageId!);
   assert.deepEqual(answer.questionAnswer!.authorization, { action: "deploy_non_production", request: "Deploy the importer to staging", decision: "denied" });
 
   const html = renderToStaticMarkup(<QuestionAnswerCard answer={answer.questionAnswer!} />);
   assert.match(html, /aria-label="Decision on an authorization request"/);
-  assert.match(html, /tone-chip bad">Denied</);
-  assert.match(html, /Deploy to a non-production environment: <bdi>Deploy the importer to staging<\/bdi>/);
+  assert.match(html, /tone-chip bad has-icon"><svg[^>]*>.*?<\/svg>Denied</);
+  assert.match(html, /<span class="question-caption">Deploy to a non-production environment<\/span><bdi class="question-request">Deploy the importer to staging<\/bdi>/);
+  assert.ok(!html.includes("answer-grid"), "a decision needs no grid of its one answer");
   const approved = renderToStaticMarkup(<QuestionAnswerCard answer={{ ...answer.questionAnswer!, answers: [{ header: "Authorize", selected: ["Approve"] }],
     authorization: { action: "merge_pull_request", request: "<b>Merge</b> 12", decision: "approved" } }} />);
-  assert.match(approved, /tone-chip ok">Approved</);
+  assert.match(approved, /tone-chip ok has-icon"><svg[^>]*>.*?<\/svg>Approved</);
   assert.ok(!approved.includes("<b>Merge</b>"), "the agent's words are never markup");
   // Words are neither an approval nor a denial: the chip stays neutral and the words are shown.
   const worded = renderToStaticMarkup(<QuestionAnswerCard answer={{ ...answer.questionAnswer!, answers: [{ header: "Authorize", selected: [], other: "Yes, after the release tag" }],
     authorization: { action: "merge_pull_request", request: "Merge 12", decision: "other" } }} />);
   assert.match(worded, /tone-chip accent">Answered in words</);
-  assert.match(worded, /Other: Yes, after the release tag/);
+  assert.match(worded, /<strong>Other:<\/strong> Yes, after the release tag/);
 });
 
 test("Reply in words opens a field with its own Send: the words go as the answer", async t => {

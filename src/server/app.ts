@@ -123,7 +123,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(), needsYou: hive.needsYou.summary(),
       });
   });
-  // Resume same employees: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
+  // Resume same agents: each employee's last CLI conversation, from the transcripts on this Mac (docs/terminal-broker.md).
   ui.get("/agents/conversations", async c => {
     hive.identity.getAgent("human");
     const agents = hive.identity.listAgents().filter(agent => agent.role === "brain" || agent.role === "worker")

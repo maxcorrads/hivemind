@@ -13,7 +13,7 @@ import type { Agent } from "../src/shared/types.ts";
 import type { NativeMessage } from "./native-bridge.ts";
 
 // The Launch sheet's Host field (docs/remote-hosts.md#launch): hidden with no host, in the apps only. A new launch goes to
-// the chosen host with that host's MCP; each Resume card goes where its employee last ran, and a project folder missing
+// the chosen host with that host's MCP; each Resume card goes where its agent last ran, and a project folder missing
 // on a host is cloned only once Human agrees. In-process only: no server, socket or host is reached.
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
@@ -186,7 +186,7 @@ test("Find last conversations asks each online host too; each card resumes where
     atlas: { cli: "claude", software: "claude2", id: "d82369bf-ae2a-4505-9cf8-a007d0ede585", cwd: "/Users/me/acme", at: 9, host: buildMac.id },
     bea: { cli: "codex", software: "codex", id: "01a1aaaa-cd9d-7fa0-9b9e-652b67e9aa1b", cwd: "/Users/me/acme", at: 1, host: buildMac.id },
   } });
-  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 employees\./);
+  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 agents\./);
   assert.doesNotMatch(f.host.textContent!, /last talked on/, "no note to pick a Host: each card follows its conversation");
   assert.match(card(f.host, "Atlas").textContent!, /claude2 --resume d82369bf-ae2a-4505-9cf8-a007d0ede585/);
   assert.match(card(f.host, "Atlas").textContent!, /Last conversation on Build Mac\./);
@@ -222,15 +222,15 @@ test("Find last conversations asks each online host too; each card resumes where
   const again = f.posted.filter(message => message.type === "conversations-find")[1]!;
   assert.ok(again.type === "conversations-find");
   await f.answer({ type: "terminal-error", id: again.id, code: "internal", message: "Build Mac is offline", stream: null });
-  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 employees\. Could not look on Build Mac \(Build Mac is offline\)\./);
+  assert.match(f.host.textContent!, /Found the last conversation of 2 of 2 agents\. Could not look on Build Mac \(Build Mac is offline\)\./);
 });
 
-test("the sheet's Host is for employees whose host is not known, and a launch remembers where each one started", async t => {
+test("the sheet's Host is for agents whose host is not known, and a launch remembers where each one started", async t => {
   const f = await fixture(t, true, [buildMac], { resume: true, software: "codex",
     tunes: { Atlas: { software: "", model: "", effort: "", conversation: "", host: buildMac.id } } }, { workers: ["Atlas", "Bea"] });
   assert.equal(cardSelect(f.host, "Atlas", "Host")?.value, buildMac.id);
   assert.equal(cardSelect(f.host, "Bea", "Host")?.value, "");
-  assert.match(f.host.textContent!, /Each employee resumes where it last ran, as its card says; this Host is for employees whose last host is not known\./);
+  assert.match(f.host.textContent!, /Each agent resumes where it last ran, as its card says; this Host is for agents whose last host is not known\./);
   await f.choose("Host", buildMac.id);
   assert.equal(cardSelect(f.host, "Bea", "Host")?.value, buildMac.id, "Bea has no known host: the sheet's");
   await f.choose("Host", "");
@@ -343,7 +343,7 @@ test("with no host, Find last conversations reads this Mac's transcripts only, a
   await f.click("Find last conversations");
   assert.equal(f.posted.some(message => message.type === "conversations-find"), false);
   assert.equal(Array.from(f.host.querySelectorAll("[role=status]")).find(item => item.textContent?.startsWith("Found"))?.textContent,
-    "Found the last conversation of 1 of 1 employees.", "the note says nothing of hosts")
+    "Found the last conversation of 1 of 1 agents.", "the note says nothing of hosts")
   assert.doesNotMatch(f.host.textContent!, /last talked on/);
 });
 
@@ -388,7 +388,7 @@ test("a card that last ran on a host waits for the hosts, never launching on thi
   assert.equal(newLaunch.button("Start in background")?.disabled, true);
 });
 
-test("a session the broker recorded for another employee is not this one's, whatever it reported", async t => {
+test("a session the broker recorded for another agent is not this one's, whatever it reported", async t => {
   // Atlas reported Bea's session, which runs on Build Mac.
   const f = await fixture(t, true, [buildMac], { resume: true, software: "codex" }, { workers: ["Atlas", "Bea"],
     patch: { Atlas: { terminalSession: "hm-acme-bea" } },
@@ -402,7 +402,7 @@ test("a session the broker recorded for another employee is not this one's, what
   assert.equal("host" in launch.launches[0]!, false, "Atlas on this Mac");
 });
 
-test("a new employee's launch is remembered where it started until it joins", async t => {
+test("a new agent's launch is remembered where it started until it joins", async t => {
   const f = await fixture(t, true, [buildMac], { host: buildMac.id });
   await f.click("Start in background");
   const launch = f.launched();
@@ -433,7 +433,7 @@ test("a clone that ends after Human cancelled it, or after the sheet closed, lau
   }
 });
 
-test("an employee whose session on a host stops while the sheet is open still resumes there", async t => {
+test("an agent whose session on a host stops while the sheet is open still resumes there", async t => {
   const f = await fixture(t, true, [buildMac], { resume: true, software: "codex" }, { workers: ["Atlas"],
     sessions: [{ name: "hm-acme-atlas", project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1, host: buildMac.id }] });
   assert.match(card(f.host, "Atlas").textContent!, /Running on Build Mac/);

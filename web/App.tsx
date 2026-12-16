@@ -138,6 +138,7 @@ export function App() {
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
+  /** The id (never the slug, which a new project may take) of the project whose worker templates are open. */
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
   /**
    * The open authorization rules: the project's id (never the slug, which a new project may take), with the rule the
@@ -403,7 +404,8 @@ export function App() {
             agents={snap.agents.filter((a) => a.role === "human" || a.project === sel.project)}
             onBox={(box) => go({ kind: "inbox", project: sel.project, box })}
             onOpen={({ message: m }) =>
-              go({ kind: "channel", id: m.channelId, thread: m.threadId ?? undefined })
+              // A reply opens its thread; a message that is not one opens the thread it roots, to read and answer in.
+              go({ kind: "channel", id: m.channelId, thread: m.threadId ?? m.id })
             }
             onOlder={inbox.loadOlder}
             onMarkSeen={inbox.markAllSeen}
@@ -485,7 +487,7 @@ export function App() {
           projectId={projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? projectSheets.editingProject}
           name={projects.find((p) => p.slug === projectSheets.editingProject)?.name ?? projectSheets.editingProject}
           revisit={`${templatesProject ?? ""}|${rulesSheet?.projectId ?? ""}`}
-          onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
+          onWorkerTemplates={() => setTemplatesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
           onAuthorizationRules={() => {
             const project = projects.find((p) => p.slug === projectSheets.editingProject);
             if (project) openRules(project);
@@ -499,8 +501,8 @@ export function App() {
           prefill={rulesSheet.prefill} onClose={() => setRulesSheet(null)} />
       )}
 
-      {templatesProject && projects.some((p) => p.slug === templatesProject) && (
-        <WorkerTemplatesSheet key={templatesProject} project={projects.find((p) => p.slug === templatesProject)!}
+      {templatesProject && projects.some((p) => p.id === templatesProject) && (
+        <WorkerTemplatesSheet key={templatesProject} project={projects.find((p) => p.id === templatesProject)!}
           onClose={() => setTemplatesProject(null)} />
       )}
 

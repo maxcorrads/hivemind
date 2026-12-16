@@ -658,7 +658,7 @@ export function terminalSessionLaunchProblem(launches: readonly TerminalSessionL
   // The app sends the launches to the broker in one line; each launch's variables count once per employee. The
   // margin covers what the app adds (a home folder for "~", the frame's own keys).
   if (utf8Length(JSON.stringify(terminalLaunchItems(launches))) + 64 * 1024 > limits.requestBytes) {
-    return "Too much to launch at once: start fewer employees or shorten the environment variables";
+    return "Too much to launch at once: start fewer agents or shorten the environment variables";
   }
   return null;
 }

@@ -70,8 +70,10 @@ async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) =>
   const app = createApp(hive);
   const project = hive.projects.listProjects()[0]!;
   seed?.(hive, project.id);
+  const requests: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+    requests.push(`${init?.method ?? "GET"} ${url}`);
     return options.intercept?.(url) ?? app.request(url, init);
   });
   const posted: NativeMessage[] = [];
@@ -129,7 +131,7 @@ async function fixture(t: TestContext, seed?: (hive: Hive, projectId: string) =>
   const of = <T extends NativeMessage["type"]>(type: T) => posted.filter((message): message is Extract<NativeMessage, { type: T }> => message.type === type);
   const confirm = () => document.querySelector('[role="alertdialog"]')?.textContent ?? "";
   const alerts = () => Array.from(host.querySelectorAll('[role="alert"]')).map(item => item.textContent);
-  return { hive, project, host, click, type, field, submit, button, figures, heading, advanced, event, of, confirm, alerts, settle,
+  return { hive, project, host, click, type, field, submit, button, requests, figures, heading, advanced, event, of, confirm, alerts, settle,
     closed: () => closed };
 }
 
@@ -609,8 +611,7 @@ test("each template shows its statistics in the list and, per revision, in the e
     for (let i = 0; i < 50 && !check(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
     assert.ok(check());
   };
-  const windowSelect = () => Array.from(f.host.querySelectorAll("label"))
-    .find(label => label.firstChild?.textContent?.trim() === "Statistics")?.querySelector("select") ?? null;
+  const windowSelect = () => f.host.querySelector<HTMLSelectElement>("label.template-stats-window select");
   const chooseWindow = async (value: string) => {
     const select = windowSelect();
     assert.ok(select, "the window select");
@@ -642,7 +643,10 @@ test("each template shows its statistics in the list and, per revision, in the e
   ]);
   assert.match(section()!.textContent!, /Rework is the share of tasks with at least one change request/);
   assert.match(section()!.textContent!, /Blocks: Permissions 1\./);
-  assert.match(section()!.textContent!, /Account usage: Not available: Hivemind keeps only the latest usage reading/);
+  assert.match(section()!.textContent!, /Account usage is not shown per template\. Hivemind keeps only the latest usage reading/);
+  // The editor's own heading names the statistics; its period select is not labelled "Statistics" again on screen.
+  assert.equal(section()!.querySelector("label.template-stats-window")!.firstElementChild!.className, "sr-only");
+  assert.equal(section()!.querySelector("label.template-stats-window")!.textContent!.startsWith("Statistics period"), true);
 
   // Saving a change makes a new revision; the task stays with the revision it ran.
   await f.type("Name", "Codex light");
@@ -782,4 +786,27 @@ test("two or more templates are compared at the top, over the same window", asyn
     [["few", "Claude", "0", "–", "–", "–"], ["few", "Codex", "0", "–", "–", "–"]], "no tasks yet: dimmed, nothing marked");
   assert.equal(region()!.getAttribute("tabindex"), "0", "its region takes the focus, so the keyboard can scroll a table wider than the sheet");
   assert.match(f.host.textContent!, /Dimmed: fewer than 5 tasks, too few to compare/);
+});
+
+test("the sheet lists and creates by the project's id: a new template never reaches a new project that took the slug", async t => {
+  const f = await fixture(t);
+  assert.ok(f.requests.includes(`GET /api/ui/projects/${f.project.id}/worker-templates`));
+  assert.ok(f.requests.some(request => request.startsWith(`GET /api/ui/projects/${f.project.id}/worker-templates/stats?`)));
+  await f.click("New template");
+  await f.type("Name", "Codex senior");
+  await f.type("Slug", "codex-senior");
+  await f.type("When to use it", "Backend work that needs care.");
+  // Another window deletes the project and makes a new one with the same slug.
+  const human = f.hive.identity.getAgent("human");
+  f.hive.projects.deleteProject(human, f.project.slug);
+  const replacement = f.hive.projects.createProject(human, { name: "Replacement", slug: f.project.slug });
+  assert.notEqual(replacement.id, f.project.id);
+  await f.submit();
+  assert.equal(f.requests.at(-1), `POST /api/ui/projects/${f.project.id}/worker-templates`);
+  assert.deepEqual(f.hive.workerTemplates.list(replacement.id), [], "nothing reached the replacement");
+  // The refusal is said beside Save, in the footer, wherever the form is scrolled.
+  const alert = f.host.querySelector('[role="alert"]')!;
+  assert.match(alert.textContent!, /Project not found/);
+  assert.ok(alert.closest(".sheet-foot"), "in the footer, beside Save template");
+  assert.equal(f.field("Name").value, "Codex senior", "the draft stays");
 });

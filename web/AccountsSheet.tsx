@@ -37,7 +37,7 @@ type Prepared = {
 const errorText = (failure: unknown) => String((failure as Error)?.message || failure);
 
 /**
- * Settings → Accounts: the named Codex and Claude logins a launch can use. HiveMind keeps paths, order and policy
+ * Settings → Accounts: the named Codex and Claude logins a launch can use. Hivemind keeps paths, order and policy
  * only; each login stays a terminal command Human runs once (docs/accounts.md#catalog). `tick` changes on every
  * `accounts` event, which refetches the list.
  */
@@ -139,7 +139,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
         <header className="sheet-head">
           <div>
             <h2>Accounts</h2>
-            <p>Named logins for Codex and Claude. HiveMind keeps paths, order and policy, never a token.</p>
+            <p>Named logins for Codex and Claude. Hivemind keeps paths, order and policy, never a token.</p>
           </div>
           <button type="button" className="icon-btn" aria-label="Close dialog" title="Close" onClick={onClose}>
             <X size={16} aria-hidden="true" />
@@ -250,7 +250,7 @@ export function AccountsSheet({ tick = 0, onClose }: { tick?: number; onClose: (
           <div className="sheet" role="alertdialog" aria-modal="true" aria-label={`Remove ${deleting.label}`}
             onClick={event => event.stopPropagation()}>
             <h2>Remove {deleting.label}?</h2>
-            <p className="help-p">HiveMind forgets this account. Its folders and login stay where they are.</p>
+            <p className="help-p">Hivemind forgets this account. Its folders and login stay where they are.</p>
             <div className="row">
               <button type="button" disabled={busy} onClick={() => setDeleting(null)}>Cancel</button>
               <button type="button" className="danger" disabled={busy} onClick={() => remove(deleting)}>Remove</button>
@@ -391,7 +391,7 @@ function LoginCommand({ command }: { command: string }) {
         </button>
         {copied && <span role="status">{copied}</span>}
       </div>
-      <p className="help-p">Log in once in a terminal; HiveMind never stores tokens.</p>
+      <p className="help-p">Log in once in a terminal; Hivemind never stores tokens.</p>
     </>
   );
 }

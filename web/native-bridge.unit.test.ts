@@ -340,7 +340,7 @@ test("the Launch agent sheet starts the command it previews in a tmux session", 
   assert.match(sheet.view.host.querySelector("[role=alert]")?.textContent ?? "", /Acme - new brain: No such folder/);
 });
 
-test("Resume same employees starts one session per employee at once, each named for its employee", async () => {
+test("Resume same agents starts one session per agent at once, each named for its agent", async () => {
   localStorage.setItem("hivemind-launch", JSON.stringify({ resume: true }));
   installBridge();
   // Atlas was first launched as a new agent and still runs in that session: resuming reuses it.
@@ -529,7 +529,7 @@ test("a refused line blocks launching and says why without quoting it; a repeate
   assert.match(sheet.blocks()[0]!, /&& A='2' HIVEMIND_ROLE='brain' codex /, "the last one wins");
 });
 
-test("the apps send the variables beside the command, never in it, and Resume gives every employee the same", async () => {
+test("the apps send the variables beside the command, never in it, and Resume gives every agent the same", async () => {
   localStorage.setItem("hivemind-launch", JSON.stringify({ software: "claude", environments: { claude: ENV_TEXT } }));
   installBridge();
   const sheet = await mountLaunchSheet();
@@ -632,7 +632,7 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   assert.deepEqual(await ready, { ok: true, loggedIn: false });
 
   const conflict = hub.prepareAccount(account);
-  const error = "`/Users/me/.codex_work/sessions` is a real file; HiveMind shares it from `/Users/me/.codex`. Move it away, then launch again.";
+  const error = "`/Users/me/.codex_work/sessions` is a real file; Hivemind shares it from `/Users/me/.codex`. Move it away, then launch again.";
   await fromApp({ type: "account-prepared", id: prepares()[1]!.id, ok: false, loggedIn: true, error });
   assert.deepEqual(await conflict, { ok: false, loggedIn: true, error });
 

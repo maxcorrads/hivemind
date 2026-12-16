@@ -3,7 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEve
 import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type AuthorizationAction } from "../src/shared/authorization.ts";
 import {
   DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked, type NeedsYouDisconnected,
-  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouQuestion, type NeedsYouStalled, type NeedsYouView,
+  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouQuestion, type NeedsYouSettings, type NeedsYouStalled,
+  type NeedsYouView,
 } from "../src/shared/needs-you.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS } from "../src/shared/permission-profiles.ts";
 import type { QuestionChoice, QuestionTask } from "../src/shared/questions.ts";
@@ -13,9 +14,10 @@ import { useNow } from "./AccountUsage.tsx";
 import { AgentActionBar, type AgentAction } from "./AgentActions.tsx";
 import { STATE_LABEL } from "./agent-runtime.ts";
 import { api } from "./api.ts";
+import { reasonOf } from "./error-text.ts";
 import { showHostsLog } from "./native-bridge.ts";
 import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.tsx";
-import { RelativeTime } from "./RelativeTime.tsx";
+import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
   disconnectedPresence, SessionActionConfirm, sessionActionBar, sessionKey, stalledPresence, useSessionActions,
@@ -213,7 +215,7 @@ export function oldestWait(view: NeedsYouView): number | null {
 /** The header's line: "3 things need you · oldest 52 min". */
 export function needsYouHeadline(view: NeedsYouView | null, now: number): string {
   if (!view) return "What waits for you, in every project.";
-  if (view.count === 0) return "Nothing waits for you.";
+  if (view.count === 0) return "Nothing needs you.";
   const oldest = oldestWait(view);
   const age = oldest === null ? "" : ` · ${view.count === 1 ? "waiting" : "oldest"} ${waitedFor(Math.max(0, now - oldest))}`;
   return `${view.count === 1 ? "1 thing needs" : `${view.count} things need`} you${age}`;
@@ -250,7 +252,8 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
       if (ticket !== generation.current) return;
       setView(next); setError(null);
     } catch (failure) {
-      if (ticket === generation.current) setError(String((failure as Error).message || failure));
+      if (ticket === generation.current) setError(`Could not load Needs you: ${reasonOf(failure)}. ` +
+        "Check that Hivemind Server is running.");
     } finally { if (ticket === generation.current) setLoading(false); }
   }, []);
   // The first load, and one for each new revision the stream announces (and none for the revision this view shows).
@@ -367,7 +370,6 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
             <ProjectHead key={group.project.id} group={group} level={3} onOpenTasks={onOpenTasks} onOpenThread={onOpenThread} />)}
         </section>}
       </>}
-      {view && view.count === 0 && !view.projects.some(running) && <p className="empty">Nothing waits for you, and no work is running.</p>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
   </>;
@@ -397,7 +399,8 @@ function useLoadedQuestions(view: NeedsYouView | null) {
           tasks: { ...(keep.length ? current[id]?.tasks : {}), ...tasks }, hasMore: page.hasMore } }));
       }
     } catch (failure) {
-      if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: String((failure as Error).message || failure) }));
+      if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: `Could not load more question sets: ${reasonOf(failure)}. ` +
+        "Try Show more again." }));
     } finally { if (mine === tickets.current[id]) setBusy(current => ({ ...current, [id]: false })); }
   }, []);
   const latest = useRef(loaded);
@@ -687,14 +690,14 @@ function QuestionItem({ id, message: m, since, task, group, project, onOpenThrea
   const decide: MutableRefObject<DecisionKeys | null> = useRef(null);
   const open = () => onOpenThread(m.channelId, m.threadId ?? m.id);
   useCardKeys(id, register, { approve: () => decide.current?.approve(), deny: () => decide.current?.deny(), open });
-  return <article className="needs-you-card" aria-label={`${kind} from ${m.authorName}`} {...queued(id)}>
+  // The card is embedded (no frame or chip of its own): Submit, or Approve, is this card's one primary action, and Open
+  // thread sits beside it.
+  return <article className="needs-you-card tone-accent" aria-label={`${kind} from ${m.authorName}`} {...queued(id)}>
     <CardTop tone="accent" kind={kind} project={project}>{m.authorName} asked <RelativeTime at={since} /></CardTop>
     {task && <TaskLine task={task} onOpenThread={onOpenThread} />}
-    <QuestionCard m={m} project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={decisions.submit}
+    <QuestionCard m={m} embedded actions={<button type="button" className="btn" onClick={open}>Open thread</button>}
+      project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={decisions.submit}
       locked={decisions.state.get(m.id) === "batch"} onResolved={() => onResolved(id)} onRuleChange={onRuleChange} />
-    <div className="needs-you-actions">
-      <button type="button" className="btn" onClick={open}>Open conversation</button>
-    </div>
   </article>;
 }
 
@@ -719,9 +722,9 @@ function BlockedCard({ item, group, project: label, agents, projects, onOpenThre
   const project = projects.find(entry => entry.id === group.project.id);
   const maximum = project?.maxPermissionProfile ?? DEFAULT_PROJECT_MAXIMUM;
   const rules = group.rules.count === 0 ? "No authorization rules" : plural(group.rules.count, "authorization rule");
-  return <article className="needs-you-card" aria-label={`Blocked task: ${item.task.objective}`} {...queued(item.id)}>
+  return <article className="needs-you-card tone-warn" aria-label={`Blocked task: ${item.task.objective}`} {...queued(item.id)}>
     <CardTop tone="warn" kind={item.reason ? `Blocked · ${BLOCK_REASON_LABELS[item.reason]}` : "Blocked"} project={label}>
-      since <RelativeTime at={item.since} /></CardTop>
+      for <Elapsed at={item.since} /></CardTop>
     <h3>{item.task.objective}</h3>
     {item.needed ? <p className="needs-you-needed"><strong>{item.worker.name} needs:</strong> {item.needed}</p>
       : <p className="needs-you-needed">{item.worker.name} blocked without saying why. Open the thread to see what it was doing.</p>}
@@ -733,7 +736,7 @@ function BlockedCard({ item, group, project: label, agents, projects, onOpenThre
       <button type="button" className="needs-you-link" onClick={() => onRules(group.project)}>Authorization rules</button></p>}
     <ReplyField item={item} />
     <div className="needs-you-actions">
-      <button type="button" className="btn" onClick={open}>Open thread</button>
+      <button type="button" className="btn btn-primary" onClick={open}>Open thread</button>
       <button type="button" className="btn" disabled={gone} title={gone ? "This brain is no longer available for direct messages" : undefined}
         onClick={() => onMessageBrain(item)}>Ask {item.brain.name}</button>
     </div>
@@ -816,8 +819,10 @@ function DisconnectedCard({ item, agents, projects, project, onResume, onOpenAge
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
   const actions = useSessionActions(agent, agents, item.session, disconnectedPresence, onResume);
   const [terminal, setTerminal] = useTerminalFor(actions);
-  const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent });
-  return <article className="needs-you-card" aria-label={`Disconnected: ${agent.name}`} {...queued(item.id)}>
+  // Resume is the card's one primary action.
+  const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
+    .map(action => action.id === "resume" ? { ...action, primary: true } : action);
+  return <article className="needs-you-card tone-muted" aria-label={`Disconnected: ${agent.name}`} {...queued(item.id)}>
     <CardTop tone="muted" kind="Disconnected" project={project}>last seen <RelativeTime at={item.since} /></CardTop>
     <h3>{agent.name} left Hivemind, but its session is still open</h3>
     <LeftBehind item={item} onOpenThread={onOpenThread} />
@@ -894,11 +899,11 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
         actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
           "Open its terminal to check before waking it again.");
       } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
-      else actions.setMessage(`Could not wake ${agent.name}: ${String(error.message || failure)}`);
+      else actions.setMessage(`Could not wake ${agent.name}: ${reasonOf(failure)}. Open its terminal to see what it is doing.`);
     } finally { setWaking(false); }
   };
   const bar: AgentAction[] = [
-    { id: "wake", label: waking ? "Waking…" : paused ? "Woken" : "Wake up", busy: busy || waking || paused,
+    { id: "wake", label: waking ? "Waking…" : paused ? "Woken" : "Wake up", primary: true, busy: busy || waking || paused,
       blocked: agent.role === "human" ? "Human is never woken" : actions.blocker,
       hint: paused ? `Give ${agent.name} a moment to call wait`
         : `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`,
@@ -908,8 +913,8 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       .map(action => waking && (action.id === "resume" || action.id === "stop") ? { ...action, busy: true } : action),
   ];
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
-  return <article className="needs-you-card" aria-label={`Not listening: ${agent.name}`} {...queued(item.id)}>
-    <CardTop tone="warn" kind="Not listening" project={project}>since <RelativeTime at={item.since} /></CardTop>
+  return <article className="needs-you-card tone-warn" aria-label={`Not listening: ${agent.name}`} {...queued(item.id)}>
+    <CardTop tone="warn" kind="Not listening" project={project}>for <Elapsed at={item.since} /></CardTop>
     <h3>{agent.name} is online but not waiting for mail</h3>
     <p className="needs-you-needed">{mail} queued for {agent.name}, and no wait in flight.</p>
     <p className="needs-you-meta">{item.session ? `Session ${item.session.name}${where}` : "No terminal session known"}</p>
@@ -936,12 +941,12 @@ const RETRY_PAUSE_MS = 15_000;
  */
 function HostsCard({ hosts }: { hosts: NeedsYouHost[] }) {
   const terminals = useTerminalState();
-  return <article className="needs-you-card needs-you-hosts" aria-label="Hosts" {...queued("hosts")}>
+  return <article className="needs-you-card needs-you-hosts tone-bad" aria-label="Hosts" {...queued("hosts")}>
     <CardTop tone="bad" kind={hosts.length === 1 ? "Host" : `${hosts.length} hosts`} />
     <ul className="needs-you-host-list">{hosts.map(host => <HostRow key={host.id} item={host} terminals={terminals} />)}</ul>
     <p className="needs-you-meta">Hosts are set up in the Hivemind Server menu, under Hosts; its log has the details.</p>
     {terminals.native && <div className="needs-you-actions">
-      <button type="button" className="btn" onClick={() => showHostsLog()}>Show Hosts Log</button>
+      <button type="button" className="btn" onClick={() => showHostsLog()}>Show host log</button>
     </div>}
   </article>;
 }
@@ -966,42 +971,77 @@ function HostRow({ item, terminals }: { item: NeedsYouHost; terminals: TerminalS
       await hub.retryHost(item.host.id);
       setPausedUntil(Date.now() + RETRY_PAUSE_MS);
     } catch (failure) {
-      setError(`Could not ask Hivemind Server to retry: ${String((failure as Error).message || failure)}`);
+      setError(`Could not ask Hivemind Server to retry: ${reasonOf(failure)}. ` +
+        "Try again in a moment, or choose Reconnect for this host in the Hivemind Server menu, under Hosts.");
     } finally { setAsking(false); }
   };
   const canRetry = terminals.native && terminals.broker === "connected";
   return <li aria-label={`Host ${item.host.label}`}>
     <div className="needs-you-host-text">
       <strong>{item.host.label} {HOST_PROBLEM[item.problem.kind]}</strong>
-      <span className="needs-you-meta"> · since <RelativeTime at={item.since} /></span>
+      <span className="needs-you-meta"> · <RelativeTime at={item.since} /></span>
       <p className="needs-you-needed">{item.problem.message}</p>
     </div>
-    {terminals.native && <button type="button" className="btn" disabled={!canRetry || asking || paused}
+    {terminals.native && <button type="button" className="btn btn-primary" disabled={!canRetry || asking || paused}
       title={canRetry ? undefined : "Retry needs Hivemind Server's terminal broker"} onClick={() => void retry()}>
       {asking ? "Asking…" : paused ? "Retrying…" : "Retry"}</button>}
     {error && <p className="err" role="alert">{error}</p>}
   </li>;
 }
 
+/** How long the saved confirmation beside a threshold stays. */
+const SAVED_MS = 4_000;
+
+/**
+ * When an agent that is not listening, and an open session whose agent left, come here. Each select saves at once and
+ * shows the value the server took, which the view's next load may not have yet; "Saved." stands beside that value. One
+ * save runs at a time: both selects wait for it, and a failure puts the value back as it was saved and says what to do.
+ */
 function Settings({ view, onSaved }: { view: NeedsYouView; onSaved: () => void }) {
   const [error, setError] = useState<string | null>(null);
-  const hours = Math.round(view.settings.disconnectedAfterMs / HOUR_MS);
-  const minutes = Math.round(view.settings.stalledAfterMs / MINUTE_MS);
-  const save = (settings: Parameters<typeof api.setNeedsYouSettings>[0]) => {
-    setError(null);
-    api.setNeedsYouSettings(settings).then(onSaved, failure => setError(String((failure as Error).message || failure)));
+  const [saved, setSaved] = useState<"stalled" | "disconnected" | null>(null);
+  const [saving, setSaving] = useState(false);
+  /** The settings as the server last said: from the view, or from a save that answered after it. */
+  const [settings, setSettings] = useState<NeedsYouSettings>(view.settings);
+  const { stalledAfterMs, disconnectedAfterMs } = view.settings;
+  // A new load of the view (another window may have saved) is the latest word, unless a save is on its way; "Saved."
+  // went with the value it replaces.
+  useEffect(() => {
+    if (saving || (settings.stalledAfterMs === stalledAfterMs && settings.disconnectedAfterMs === disconnectedAfterMs)) return;
+    setSettings({ stalledAfterMs, disconnectedAfterMs }); setSaved(null);
+  }, [stalledAfterMs, disconnectedAfterMs]);
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(null), SAVED_MS);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
+  const hours = Math.round(settings.disconnectedAfterMs / HOUR_MS);
+  const minutes = Math.round(settings.stalledAfterMs / MINUTE_MS);
+  const save = (which: "stalled" | "disconnected", input: Partial<NeedsYouSettings>) => {
+    if (saving) return;
+    const before = settings;
+    setError(null); setSaved(null); setSaving(true);
+    setSettings({ ...before, ...input });
+    api.setNeedsYouSettings(input).then(result => {
+      setSettings({ ...before, ...input, ...result.settings });
+      setSaved(which); onSaved();
+    }, failure => {
+      setSettings(before);
+      setError(`Could not save the setting: ${reasonOf(failure)}. Choose the value again to retry.`);
+    }).finally(() => setSaving(false));
   };
+  const done = (which: "stalled" | "disconnected") => saved === which && <span className="needs-you-saved" role="status">Saved.</span>;
   return <section className="needs-you-settings" aria-label="Needs you settings">
-    <label>List an agent that is not listening (mail queued, no wait in flight) once it has been so for{" "}
-      <select value={minutes} onChange={event => save({ stalledAfterMs: Number(event.target.value) * MINUTE_MS })}>
+    <p><label>Show an agent that is not listening (mail queued, no wait in flight) here after{" "}
+      <select value={minutes} disabled={saving} onChange={event => save("stalled", { stalledAfterMs: Number(event.target.value) * MINUTE_MS })}>
         {STALLED_AFTER_MINUTES.map(value => <option key={value} value={value}>{plural(value, "minute")}</option>)}
       </select>
-    </label>
-    <label>List an open session once its agent has been disconnected for{" "}
-      <select value={hours} onChange={event => save({ disconnectedAfterMs: Number(event.target.value) * HOUR_MS })}>
+    </label>{done("stalled")}</p>
+    <p><label>Show a disconnected agent&apos;s session here after{" "}
+      <select value={hours} disabled={saving} onChange={event => save("disconnected", { disconnectedAfterMs: Number(event.target.value) * HOUR_MS })}>
         {DISCONNECTED_AFTER_HOURS.map(value => <option key={value} value={value}>{plural(value, "hour")}</option>)}
       </select>
-    </label>
+    </label>{done("disconnected")}</p>
     {!view.sessionsKnown && <p className="needs-you-meta">Open sessions are known once Hivemind Server reports its terminal broker&apos;s list.</p>}
     {error && <p className="err" role="alert">{error}</p>}
   </section>;

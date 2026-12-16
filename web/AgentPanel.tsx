@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
@@ -7,36 +7,55 @@ import { conversationSize, useAgentConversation, type AgentConversation } from '
 import { AgentActionBar, type AgentAction } from './AgentActions.tsx';
 import { agentRuntime, verifiedStopSession, type ExpectedSession } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
+import { reasonOf } from './error-text.ts';
 import { Modal } from './Modal.tsx';
-import { RelativeTime } from './RelativeTime.tsx';
+import { Elapsed, RelativeTime } from './RelativeTime.tsx';
 import { panelPresence, SessionActionConfirm, sessionActionBar, useSessionActions, useTerminalFor, type ActionSession } from './session-actions.tsx';
 import { SessionsSheet } from './SessionsSheet.tsx';
 import { TaskChip } from './TaskCard.tsx';
 import { workerTrafficLabel } from './task-views-model.ts';
 import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
+import { seniorityLabel } from './labels.ts';
 
 type IdentityDraft = { focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
 
 /** Stands in for the agent while its overview loads: nothing can be done to it. */
 const NO_AGENT: Agent = { id: '', name: '', role: 'worker', online: false, lastSeenAt: 0, createdAt: 0, removedAt: 0 } as Agent;
 
+const capitalize = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
+
 function identityDraft(agent: Agent): IdentityDraft {
   return { focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
 }
 
+/** One line of the overview's grid: a key, and its value beside it. */
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return <div><dt>{label}</dt><dd>{children}</dd></div>;
+}
+
 /**
- * The agent's CLI conversation and the size of its transcript file (docs/terminal-broker.md#conversation-size).
- * Information only: nothing warns or acts on it. The apps read it through the terminal broker, so a browser shows no
- * such line. `host` is the label of the remote host that has the conversation, null on this Mac.
+ * The agent's CLI conversation (docs/terminal-broker.md#conversation-size): "46.1 MB · last written 5m ago · codex ·
+ * This Mac", then its id, secondary and copyable. The size is information only: nothing warns or acts on it. The apps
+ * read it through the terminal broker, so a browser shows no such line. `host` is the label of the remote host that
+ * has the conversation, null on this Mac.
  */
-function ConversationLine({ conversation, host }: { conversation: AgentConversation; host: string | null }) {
+function ConversationFact({ conversation, host }: { conversation: AgentConversation; host: string | null }) {
+  const [copied, setCopied] = useState<string | null>(null);
   if (conversation.state === 'hidden') return null;
-  if (conversation.state === 'looking') return <p>Conversation: looking…</p>;
-  if (conversation.state === 'unknown') return <p>Conversation: unknown{conversation.reason ? ` · ${conversation.reason}` : ''}</p>;
-  const { id, size, software } = conversation.conversation;
-  return <p>Conversation: <code>{id}</code> · {size === undefined ? 'size unknown' : conversationSize(size)} · {software}
-    {host ? ` on ${host}` : ''}</p>;
+  if (conversation.state === 'looking') return <Fact label="Conversation">Looking…</Fact>;
+  if (conversation.state === 'unknown') return <Fact label="Conversation">Unknown{conversation.reason ? ` · ${conversation.reason}` : ''}</Fact>;
+  const { id, size, software, at } = conversation.conversation;
+  const copy = () => {
+    const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+    void clipboard?.writeText(id).then(() => setCopied(id), () => undefined);
+  };
+  return <Fact label="Conversation">
+    <span className="fact-main">{size === undefined ? 'Size unknown' : conversationSize(size)} · last written <RelativeTime at={at} /> ·
+      {' '}<span className="nobreak">{software}</span> · {host ?? 'This Mac'}</span>
+    <span className="fact-secondary"><span className="sr-only">ID </span><code>{id}</code>
+      <button type="button" className="text-btn" aria-label="Copy conversation ID" onClick={copy}>{copied === id ? 'Copied' : 'Copy'}</button></span>
+  </Fact>;
 }
 
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
@@ -59,6 +78,10 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [impactLoading, setImpactLoading] = useState(false);
   /** The exact session Human chose to stop with the removal; null when not chosen. */
   const [stopOnRemove, setStopOnRemove] = useState<ExpectedSession | null>(null);
+  /** Why the last removal did not complete, beside Remove agent. */
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  /** The agent was removed, but the view did not refresh after it: what to say, with Refresh. */
+  const [removedNote, setRemovedNote] = useState<string | null>(null);
   const [stopResult, setStopResult] = useState<string | null>(null);
   const [lifecycle, setLifecycle] = useState<AgentLifecycleEvent[]>([]);
   const [olderBefore, setOlderBefore] = useState<number | null>(null);
@@ -82,7 +105,9 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
         if (identityBase.current !== null && identityBase.current !== result.identityRevision) setIdentityConflict(true);
       }
       setError(null);
-    } catch (failure) { if (ticket === generation.current) setError(String((failure as Error).message || failure)); }
+    } catch (failure) {
+      if (ticket === generation.current) setError(`Could not load this agent: ${reasonOf(failure)}. Check that Hivemind Server is running.`);
+    }
     finally { if (ticket === generation.current) setLoading(false); }
   }, [agentId]);
   useEffect(() => { void load(true); return () => { generation.current++; }; }, [load]);
@@ -92,6 +117,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const agent = overview?.agent;
   const active = agent && agent.removedAt === undefined && agent.archivedAt === undefined;
   const fixed = overview?.profile.type === 'fixed';
+  const task = overview?.profile.type === 'task_bound' ? overview.profile : null;
   const runtime = agent ? agentRuntime(agent, { agents }, terminals, overview?.work ?? undefined) : null;
   const stopSession = agent ? verifiedStopSession(agent, agents, terminals) : null;
   // The session's host when it runs on one (docs/remote-hosts.md#sessions-and-terminals); Stop ends it there.
@@ -138,7 +164,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     } finally { setBusy(null); }
   };
   const requestImpact = async () => {
-    setImpactLoading(true); setActionError(null);
+    setImpactLoading(true); setActionError(null); setRemoveError(null);
     try { setImpact(await api.agentRemoveImpact(agentId)); }
     catch (failure) { setActionError(String((failure as Error).message || failure)); }
     finally { setImpactLoading(false); }
@@ -155,18 +181,25 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     catch { logErrors.push('Session closed, but the lifecycle log could not record the observation.'); }
     setStopResult(`Session ${session.name} closed by the native broker.${logErrors.length ? ` ${logErrors.join(' ')}` : ''}`);
   };
+  /** After the agent was removed: the views again, then the panel closes. A refresh that fails removes nothing twice. */
+  const refreshAfterRemoval = async (name: string) => {
+    setBusy('refresh'); setRemovedNote(null);
+    try { await onChanged(); onClose(); }
+    catch (failure) { setRemovedNote(`${name} was removed, but the view could not refresh: ${reasonOf(failure)}.`); }
+    finally { setBusy(null); }
+  };
   const sameSession = (a: ExpectedSession | null, b: ExpectedSession | null) =>
     Boolean(a && b && a.name === b.name && a.host === b.host && a.createdAt === b.createdAt);
   // The session chosen with the removal changed (ended, or replaced under the same name): the choice is withdrawn.
   useEffect(() => {
     if (stopOnRemove && !sameSession(stopOnRemove, removable)) {
       setStopOnRemove(null);
-      setActionError('The session changed while you were asked. Choose again whether to stop it with the removal.');
+      setRemoveError('The session changed while you were asked. Choose again whether to stop it with the removal.');
     }
   }, [stopOnRemove, removable?.name, removable?.host, removable?.createdAt]);
   const remove = async () => {
     if (!impact || busy) return;
-    setBusy('remove'); setActionError(null);
+    setBusy('remove'); setActionError(null); setRemoveError(null);
     try {
       if (stopOnRemove) {
         if (!sameSession(stopOnRemove, removable))
@@ -175,12 +208,19 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
         setStopOnRemove(null);
       }
       await api.removeAgentWithImpact(agentId, impact.impactToken);
-      await onChanged(); onClose();
     } catch (failure) {
-      setActionError(`Removal did not complete: ${String((failure as Error).message || failure)}`);
-      // Impact can change while Stop runs; obtain a fresh token before another confirmation.
-      try { setImpact(await api.agentRemoveImpact(agentId)); } catch { setImpact(null); }
-    } finally { setBusy(null); }
+      // Not removed. Impact can change while Stop runs: another confirmation only on a fresh one.
+      let fresh: AgentRemoveImpact | null = null;
+      try { fresh = await api.agentRemoveImpact(agentId); } catch { /* no impact to confirm */ }
+      setImpact(fresh);
+      setRemoveError(`Removal did not complete: ${reasonOf(failure)}. ${fresh ? 'Review the impact below, then confirm again.'
+        : 'Review the removal impact again before removing.'}`);
+      setBusy(null);
+      return;
+    }
+    setImpact(null);
+    void load();
+    await refreshAfterRemoval(impact.name);
   };
   const loadOlder = async () => {
     if (olderBefore === null || olderBusy) return;
@@ -211,7 +251,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   return <Modal onClose={() => { if (!busy) onClose(); }}>
     <section className="sheet sheet-wide agent-panel" role="dialog" aria-modal="true" aria-label={agent ? `Agent ${agent.name}` : 'Agent panel'}>
       <header className="sheet-head"><div><h2>{agent ? agentLabel(agent) : 'Agent'}</h2>
-        <p>{agent?.project ?? 'No project'} · {agent?.role ?? 'Loading'}{agent?.seniority ? ` · ${agent.seniority}` : ''}</p></div>
+        <p>{agent?.project ?? 'No project'} · {agent?.role ?? 'Loading'}{agent?.seniority ? ` · ${seniorityLabel(agent.seniority)}` : ''}</p></div>
         <button type="button" className="icon-btn" aria-label="Close dialog" onClick={onClose} disabled={Boolean(busy)}><X size={16} /></button></header>
       <div className="sheet-body">
         {loading && !overview && <p role="status">Loading agent…</p>}
@@ -222,23 +262,26 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
         {overview && agent && <>
           <section aria-label="Agent status" className="agent-panel-section">
             <h3>Overview</h3>
-            <p>{fixed ? 'Fixed agent' : 'Task-bound worker'} · {runtime?.statusLine ?? 'Status unknown'}
-              {agent.activity?.hint ? ` · ${agent.activity.hint}` : ''}</p>
-            <p>Session: {stopSession ? 'running' : runtime?.sessionState ?? 'unknown'}{sessionName ? ` · ${sessionName}` : ''}
-              {sessionHost ? ` on ${sessionHost}` : ''}</p>
-            <ConversationLine conversation={conversation} host={conversationHost} />
-            {agent.activity && <p>Activity since <RelativeTime at={agent.activity.since} /></p>}
-            {fixed ? <p>Software and model: unknown. Choose launch settings when you resume this agent.</p> :
-              <p>{overview.profile.type === 'task_bound' && 'configurationSource' in overview.profile && overview.profile.configurationSource === 'current_template'
-                ? 'Current template settings (the running process may differ)' : 'Template settings unavailable'} ·
-                {' '}Template: {overview.profile.type === 'task_bound' ? overview.profile.label ?? overview.profile.templateId : 'unknown'} ·
-                {' '}Software: {overview.profile.type === 'task_bound' ? overview.profile.software ?? 'unknown' : 'unknown'} ·
-                {' '}Model: {overview.profile.type === 'task_bound' ? overview.profile.model ?? 'unknown' : 'unknown'} ·
-                {' '}Effort: {overview.profile.type === 'task_bound' ? overview.profile.effort ?? 'unknown' : 'unknown'}</p>}
-            <p>Inbox: {overview.inbox.queued.exact ? overview.inbox.queued.atLeast : `at least ${overview.inbox.queued.atLeast}`} queued ·
-              {' '}{overview.inbox.awaitingReceipt} awaiting receipt · {overview.inbox.acknowledgedMessages} acknowledged</p>
-            <p>{workerTrafficLabel(overview.traffic ?? undefined)}</p>
-            {overview.work && <p>Work: {overview.work.assigned} assigned · {overview.work.delegated} delegated · {overview.work.toReview} to review</p>}
+            <dl className="agent-panel-facts">
+              <Fact label="Status">{fixed ? 'Fixed agent' : 'Task-bound worker'} · {runtime?.statusLine ?? 'Status unknown'}
+                {agent.activity?.hint ? ` · ${agent.activity.hint}` : ''}</Fact>
+              {agent.activity && <Fact label="Activity">{capitalize(agent.activity.state)} for <Elapsed at={agent.activity.since} /></Fact>}
+              <Fact label="Session">{stopSession ? 'Running' : capitalize(runtime?.sessionState ?? 'unknown')}
+                {sessionName ? <> · <span className="nobreak">{sessionName}</span></> : ''}{sessionHost ? ` on ${sessionHost}` : ''}</Fact>
+              <ConversationFact conversation={conversation} host={conversationHost} />
+              {fixed ? <Fact label="Software and model">Unknown. Choose launch settings when you resume this agent.</Fact> : <>
+                <Fact label="Template">{task?.label ?? task?.templateId ?? 'Unknown'}
+                  <span className="fact-secondary">{task?.configurationSource === 'current_template'
+                    ? 'Current template settings: the running process may differ' : 'Template settings unavailable'}</span></Fact>
+                <Fact label="Software"><span className="nobreak">{task?.software ?? 'unknown'}</span></Fact>
+                <Fact label="Model"><span className="nobreak">{task?.model ?? 'unknown'}</span></Fact>
+                <Fact label="Effort">{task?.effort ?? 'unknown'}</Fact>
+              </>}
+              <Fact label="Inbox">{overview.inbox.queued.exact ? overview.inbox.queued.atLeast : `at least ${overview.inbox.queued.atLeast}`} queued ·
+                {' '}{overview.inbox.awaitingReceipt} awaiting receipt · {overview.inbox.acknowledgedMessages} acknowledged</Fact>
+              <Fact label="Traffic">{workerTrafficLabel(overview.traffic ?? undefined)}</Fact>
+              {overview.work && <Fact label="Work">{overview.work.assigned} assigned · {overview.work.delegated} delegated · {overview.work.toReview} to review</Fact>}
+            </dl>
             {overview.currentTask && <div className="agent-panel-task"><TaskChip state={overview.currentTask.task.state} />
               <strong>{overview.currentTask.task.contract.objective}</strong>
               {overview.currentTask.task.checkpoint && <div><p>Checkpoint saved <RelativeTime at={overview.currentTask.task.checkpoint.savedAt} /></p>
@@ -257,7 +300,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             {agent.role === 'worker' && <label>Seniority<select value={identity.seniority} onChange={event => setIdentity({ ...identity, seniority: event.target.value as IdentityDraft['seniority'] })}>
               <option value="">Unspecified</option><option value="junior">Junior</option><option value="mid">Mid</option><option value="senior">Senior</option>
             </select></label>}
-            {identityConflict && <p role="status">Current saved focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ?? 'none'}.</p>}
+            {identityConflict && <p role="status">Current saved focus: {agent.focus ?? 'none'}; seniority: {agent.seniority ? seniorityLabel(agent.seniority) : 'none'}.</p>}
             <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || identityConflict}>Save identity</button>
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>
@@ -270,7 +313,11 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
                 {' '}· <RelativeTime at={event.at} /></small></li>)}</ol>
             {olderBefore !== null && <button type="button" className="btn" disabled={olderBusy} onClick={() => void loadOlder()}>{olderBusy ? 'Loading…' : 'Load older events'}</button>}
           </section>
-          {active && <section className="agent-panel-section" aria-label="Remove agent"><h3>Remove agent</h3>
+          {removedNote ? <section className="agent-panel-section" aria-label="Remove agent"><h3>Remove agent</h3>
+            <p className="err" role="alert">{removedNote} <button type="button" className="text-btn" disabled={Boolean(busy)}
+              onClick={() => void refreshAfterRemoval(agent.name)}>Refresh</button></p>
+          </section> : active && <section className="agent-panel-section" aria-label="Remove agent"><h3>Remove agent</h3>
+            {removeError && <p className="err" role="alert">{removeError}</p>}
             {!impact ? <button type="button" className="btn btn-danger" disabled={impactLoading || Boolean(busy)} onClick={() => void requestImpact()}>
               {impactLoading ? 'Checking impact…' : 'Review removal impact…'}</button> : <div className="agent-panel-confirm">
               <p>Removing {impact.name} will cancel {impact.cancelled.count} tasks and leave {impact.unreviewed.count} tasks without a reviewer.</p>

@@ -748,7 +748,7 @@ test("the sheet shows only the current project's sessions, counts the others, an
   ]);
   assert.match(view.host.querySelector(".term-others h3")?.textContent ?? "", /^Beta 2$/);
   const beaRow = rowsOf(view.host).find(row => row.textContent?.includes("hm-beta-bea"))!;
-  assert.match(beaRow.textContent ?? "", /Beaworker · senior.*Running/, "another project's rows work the same");
+  assert.match(beaRow.textContent ?? "", /Beaworker · Senior.*Running/, "another project's rows work the same");
   assert.match(view.host.querySelector(".sheet-head p")?.textContent ?? "", /^Acme · 2 sessions ·/, "the count stays the project's");
 
   await act(async () => { toggle.click(); });

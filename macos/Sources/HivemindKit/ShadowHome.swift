@@ -182,7 +182,7 @@ public struct ShadowHome {
       if kind == nil {
         try files.link(link, to: target)
       } else if kind != S_IFLNK || files.destination(of: link) != target {
-        throw ShadowHomeError(path: link, message: "`\(link)` is a real file; HiveMind shares it from `\(home)`. Move it away, then launch again.")
+        throw ShadowHomeError(path: link, message: "`\(link)` is a real file; Hivemind shares it from `\(home)`. Move it away, then launch again.")
       }
     }
 
@@ -202,7 +202,7 @@ public struct ShadowHome {
       }
       if let name = unknown {
         throw ShadowHomeError(path: Self.join(shadow, name),
-                              message: "Unknown Codex file `\(name)` in both homes; HiveMind's shadow layout needs an update.")
+                              message: "Unknown Codex file `\(name)` in both homes; Hivemind's shadow layout needs an update.")
       }
     }
 

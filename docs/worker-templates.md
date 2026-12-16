@@ -27,7 +27,9 @@ is not connected), the dialog says that any values saved for the template's secr
 may use) and **Delete**. Disabling also cancels the template's launches still waiting to start (a worker waiting for a
 remote host, say), and a task waiting for a new worker of it is cancelled with it; the dialog says so, and so does the
 editor when **Brains may use this template** is turned off. A delete or disable that fails (the template has workers or
-launches still running, or changed in another window) says why over the list it reloads.
+launches still running, or changed in another window) says why beside Close, in the list's footer, over the list it
+reloads. The sheet saves to the project it was opened for: if that project is deleted meanwhile, the sheet closes and a
+save is refused, even when a new project has taken its slug.
 
 **The editor** is titled **Edit <template>** (or **New template**) and puts the essentials first, under headings, in two
 columns as in the Launch sheet: **Template** (name, "when to use it"), **Agent** (software, model and effort, the
@@ -48,7 +50,8 @@ goes in **Model → Custom model…**: one token the CLI takes as it is, with an
 preview shows what the template will run, built by the same code as the Launch sheet: the command on its own, ending in
 `'<prompt>'`, and the prompt it passes folded under **Prompt**; Hivemind adds the prompt that joins the worker to its
 task at launch. Save is offered only when the preview builds, the slug is valid and free, and the
-environment variables and secret names are valid; the server's reason is shown if it refuses.
+environment variables and secret names are valid; the server's reason is shown if it refuses, beside Save in the
+editor's footer.
 
 ## A template
 
@@ -132,7 +135,8 @@ in the project's `.claude/settings.json` or `.claude/settings.local.json`
 The template list shows each template's figures and, with two or more templates, a comparison table
 ([Editor](#editor)); the editor of a saved template has a **Statistics** section, so Human can choose templates by
 results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
-time. The server computes them on each request from the task history and the launch records; nothing is stored or
+time (in the editor it sits beside the section's own **Statistics** heading). Statistics that fail to load say so
+with a **Retry**; the list and the editor work without them. The server computes them on each request from the task history and the launch records; nothing is stored or
 sampled, and no model is asked.
 
 A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or by Human with
@@ -175,7 +179,8 @@ task that one of them and a worker that recorded its revision both ran counts in
 
 **Account usage.** Not available. Hivemind keeps only the latest usage reading of each [account](accounts.md#usage),
 not a history, and an account's usage is shared by every agent that runs under it, so the part one template's tasks
-consumed cannot be told apart. The editor says so instead of showing a number.
+consumed cannot be told apart. The editor says so instead of showing a number ("Account usage is not shown per
+template.", with the reason).
 
 The reads are indexed: the template's workers (`idx_agents_template`, migration 52), the `assign` and `revise` events that
 gave them tasks (`idx_task_events_assignee`, migration 52) with their claim launches, then the events of those tasks by

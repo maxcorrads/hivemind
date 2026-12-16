@@ -105,6 +105,13 @@ the first question; clicking it opens Needs you. The page itself raises no notif
   **Deny** send the decision in one click, and **Reply in words…** opens a field with its own **Send**.
 - One question takes one answer when it is a single selection: an option, or the written answer. A multiple selection
   takes any options, with or without a written answer (up to 2 000 characters).
+- A failed send keeps the choices on the card and says to submit again; a refusal (answered elsewhere, closed) says why.
+
+Once answered, the card turns into a compact summary: each question's header beside what was chosen, every chosen label
+with a check, and a written answer as *Other: …*. **Show options** opens every question again, read-only: no controls,
+a check and a heavier label on the chosen rows. A closed set's summary lists its questions, unanswered. In
+[Needs you](needs-you.md) the card sits flat inside the Needs you card (no frame or state label of its own, the full
+width), with **Open thread** beside Submit.
 
 Human's side over HTTP is `POST /api/ui/questions/<message id>/answer` with one choice per question, in order:
 
@@ -155,6 +162,9 @@ Human answered question set #412
 When the whole answer does not fit a `wait` (64 KiB), the item keeps `questionAnswer` and carries only the body's
 first line, with `recovery` to read the full body from history. Only an answer whose structured choices alone exceed
 the budget arrives as the usual oversized-item notice.
+
+In the thread, Human sees the answer as a card: each header beside its choices, in two columns. The set's number
+(`questionSeq`) is for agents and the timeline; the card does not show it.
 
 An answer is a message from Human in Hivemind, with the authority any Human message has. It changes no task state: a
 worker blocked on a decision still reports with `task_event`.
@@ -208,9 +218,9 @@ message, for example when the project is deleted. Retention never deletes it. Se
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
   agent's `wait`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
-  app with live events (and no page notification: Needs you notifies), and a set answered in another window while its
-  card is on an older page of For you.
+  app with live events (and no page notification: Needs you notifies), the answered summary and Show options, the
+  answer in the thread as a grid, and a set answered in another window while its card is on an older page of For you.
 - `web/thread-state.unit.test.ts` and `web/activity.unit.test.ts`: an update replaces a loaded message and never
   inserts one, so a thread longer than a page keeps its edge for **Load earlier**.
 - `tests/browser/questions.spec.ts`: answering with the keyboard alone in a browser, and accessibility checks of the
-  open, answered and closed card.
+  open, answered and closed card, with its options shown.

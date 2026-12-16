@@ -129,9 +129,9 @@ Each project must be at the **same path** on the remote Mac as on the control Ma
 ## 5. Launch on the host
 
 - **Launch** and **Resume…** have a **Host** field once a host exists: pick it.
-  With **Resume same employees** each employee's card has its own **Host**, which
+  With **Resume same agents** each agent's card has its own **Host**, which
   defaults to where its last conversation is (**Find last conversations**) or where
-  it last ran; the sheet's Host is for employees whose host is not known. A card
+  it last ran; the sheet's Host is for agents whose host is not known. A card
   never moves to This Mac by itself: while the hosts are read it waits, and when
   its host is no longer configured it asks you to pick one.
 - A project folder missing on the host is cloned only once you agree, into a
@@ -158,7 +158,7 @@ An agent keeps its conversation if you move its transcript with it:
    - **Codex:** `sessions/<yyyy>/<mm>/<dd>/rollout-…-<session id>.jsonl`.
 
    Also copy any files of its own it names (notes, a memory folder, a working folder).
-3. Open **Launch agent → Resume same employees** and click **Find last
+3. Open **Launch agent → Resume same agents** and click **Find last
    conversations**: the agent's card finds the conversation on the remote Mac and
    takes that **Host**, its account and its **Conversation** ID.
 

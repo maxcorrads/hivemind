@@ -1,14 +1,16 @@
-import { useEffect, useRef, useState, type FormEvent, type MutableRefObject } from "react";
+import { Check, X } from "lucide-react";
+import { useEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import {
   APPROVE_LABEL, AUTHORIZATION_ACTION_LABELS, AUTHORIZATION_LIMITS, DENY_LABEL, alwaysAllowRule, authorizationOutcome, isCatalogAction,
-  ruleStateLine, type AuthorizationOutcome,
+  ruleStateLine, type AuthorizationOutcome, type AuthorizationRequest,
 } from "../src/shared/authorization.ts";
 import { OTHER_LABEL, QUESTION_LIMITS, type Question, type QuestionAnswerView, type QuestionChoice, type QuestionSetView } from "../src/shared/questions.ts";
 import type { Message } from "../src/shared/types.ts";
 import { ApiError, api } from "./api.ts";
+import { reasonOf } from "./error-text.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
-import { useStickyState } from "./sticky-state.tsx";
 import { RuleChangeLine, addRule, useSupervision, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
+import { useStickyState } from "./sticky-state.tsx";
 
 /** What Human has picked for one question so far: option labels, and whether the free-text answer is on. */
 export type QuestionDraft = { selected: string[]; other: boolean; text: string };
@@ -24,7 +26,7 @@ export function draftChoice(draft: QuestionDraft): QuestionChoice {
   return { selected: draft.selected, ...(draft.other ? { other: draft.text.trim() } : {}) };
 }
 
-/** An answered (or closed) set shows its stored choices in the same controls, read-only. */
+/** An answered (or closed) set shows its stored choices in the same rows, read-only. */
 function storedDraft(choice: QuestionChoice | undefined): QuestionDraft {
   return choice ? { selected: choice.selected, other: choice.other !== undefined, text: choice.other ?? "" } : EMPTY;
 }
@@ -46,7 +48,10 @@ export function submitLabel(questions: readonly Question[], drafts: readonly Que
   return `Submit: ${points.length > SUBMIT_CHOICE_MAX ? `${points.slice(0, SUBMIT_CHOICE_MAX - 1).join("").trimEnd()}…` : choice}`;
 }
 
-const STATE: Record<QuestionSetView["status"], { tone: string; label: string }> = {
+
+type Tone = { tone: string; label: string };
+
+const STATE: Record<QuestionSetView["status"], Tone> = {
   open: { tone: "warn", label: "Needs your answer" },
   answered: { tone: "ok", label: "Answered" },
   closed: { tone: "muted", label: "Closed" },
@@ -56,17 +61,31 @@ const STATE: Record<QuestionSetView["status"], { tone: string; label: string }> 
  * How Human decided an authorization request (docs/authorization-rules.md). Words are neither an approval nor a
  * denial: they authorize only what they plainly allow, so their chip is neutral.
  */
-const DECISION: Record<AuthorizationOutcome, { tone: string; label: string }> = {
+const DECISION: Record<AuthorizationOutcome, Tone> = {
   approved: { tone: "ok", label: "Approved" },
   denied: { tone: "bad", label: "Denied" },
   other: { tone: "accent", label: "Answered in words" },
 };
 
 /** The chip of a set: its state, or for an answered authorization request, the decision. */
-function chip(set: QuestionSetView): { tone: string; label: string } {
+function chip(set: QuestionSetView): Tone & { outcome?: AuthorizationOutcome } {
   if (!set.authorization) return STATE[set.status];
   if (set.status === "open") return { tone: "warn", label: "Needs your decision" };
-  return set.status === "answered" && set.answers?.[0] ? DECISION[authorizationOutcome(set.answers[0])] : STATE[set.status];
+  if (set.status !== "answered" || !set.answers?.[0]) return STATE[set.status];
+  const outcome = authorizationOutcome(set.answers[0]);
+  return { ...DECISION[outcome], outcome };
+}
+
+/** A check for an approval, a cross for a denial: a decision reads by its mark as well as its colour. */
+function decisionIcon(outcome: AuthorizationOutcome | undefined, size: number) {
+  return outcome === "approved" ? <Check size={size} strokeWidth={2.5} aria-hidden="true" />
+    : outcome === "denied" ? <X size={size} strokeWidth={2.5} aria-hidden="true" /> : null;
+}
+
+/** The state chip; a decision's chip carries its mark in place of the dot, and words keep the plain dot. */
+function DecisionChip({ tone, label, outcome }: Tone & { outcome?: AuthorizationOutcome }) {
+  const icon = decisionIcon(outcome, 12);
+  return <span className={`tone-chip ${tone}${icon ? " has-icon" : ""}`}>{icon}{label}</span>;
 }
 
 /** The set as the server holds it, when a refusal carries it (409: answered in another window, or closed). */
@@ -74,6 +93,12 @@ function refusedState(failure: unknown): QuestionSetView | undefined {
   if (!(failure instanceof ApiError) || failure.status !== 409) return undefined;
   const message = failure.body?.message as Message | undefined;
   return message?.questionSet && message.questionSet.status !== "open" ? message.questionSet : undefined;
+}
+
+/** A failed send, with what to do next: a refusal says why on its own; anything else leaves the choices to send again. */
+function sendError(failure: unknown, refused: boolean): string {
+  if (refused || (failure instanceof ApiError && failure.status < 500)) return String((failure as Error).message || failure);
+  return `${reasonOf(failure)}. Your choices are kept: submit again once Hivemind Server is reachable.`;
 }
 
 /**
@@ -103,26 +128,30 @@ const DENY: QuestionChoice[] = [{ selected: [DENY_LABEL] }];
  * "Other" with a text field for a written answer. Native controls, so the keyboard works as in any form: Tab moves
  * between questions, the arrow keys between the options of a single selection, Space ticks, Enter in a text field
  * submits. Submit sends every answer at once and, with one question, names the choice it sends; from then on the card
- * shows the choices, read-only. A set answered or closed meanwhile shows the server's state with its reason. Inside a
- * StickyScope (Needs you), the draft, the words of a reply and a submit in flight are kept by the set's message, so the
- * card mounted again (another order or filter) has them still.
+ * shows a compact summary of the choices, with Show options for the whole set, read-only. A set answered or closed
+ * meanwhile shows the server's state with its reason. Inside a StickyScope (Needs you), the draft, the words of a reply
+ * and a submit in flight are kept by the set's message, so the card mounted again (another order or filter) has them
+ * still.
  *
- * An authorization request (docs/authorization-rules.md) takes one click: Approve or Deny send at once, "Reply in
- * words…" opens a field with its own Send, and for a catalog action "Approve and always allow in <Project>" also saves
- * a rule that allows it from then on (for `other`, "Approve and add a rule…" opens the rules sheet with it drafted).
+ * An authorization request (docs/authorization-rules.md) reads as the action, small, over the agent's request as
+ * plain text, and takes one click: Approve or Deny send at once, "Reply in words…" opens a field with its own Send, and
+ * for a catalog action "Approve and always allow in <Project>" also saves a rule that allows it from then on (for
+ * `other`, "Approve and add a rule…" opens the rules sheet with it drafted). `embedded` is the card inside a Needs you
+ * card, which names the kind and holds the frame: no frame or state chip here, and the full width.
  */
-export function QuestionCard({ m, submit = api.answerQuestions, project: given, onResolved, onRuleChange, decide, locked = false }: {
+export function QuestionCard({ m, submit = api.answerQuestions, embedded = false, actions, project: given, onResolved, onRuleChange, decide,
+  locked = false }: {
   m: Message;
   /** Sends the answers; the default posts them to the hive. */
   submit?: (id: string, answers: QuestionChoice[]) => Promise<{ message: Message }>;
+  embedded?: boolean;
+  /** Further buttons for the card's action row, after Submit or the decisions (Open thread, in Needs you). */
+  actions?: ReactNode;
   /** The project the set was asked in; by default the channel's, as the app knows it. */
   project?: RuleProject;
   /** Called once the hive took Human's answer; without it the card takes the focus its buttons leave (never focus elsewhere). */
   onResolved?: () => void;
-  /**
-   * Takes the line a rule shortcut leaves, in a view that keeps it after the card goes (Needs you; For you through the
-   * supervision context); otherwise the card shows it.
-   */
+  /** Takes the line a rule shortcut leaves, in a view that keeps it after the card goes (Needs you); otherwise the card shows it. */
   onRuleChange?: (notice: RuleNotice) => void;
   /** Filled while the card is an open authorization request: Needs you's `a` and `d` keys. */
   decide?: MutableRefObject<DecisionKeys | null>;
@@ -142,8 +171,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
   const [notice, setNotice] = useState<RuleNotice | null>(null);
   const card = useRef<HTMLElement>(null);
   const open = set.status === "open";
-  const shown = open ? drafts : set.questions.map((_, index) => storedDraft(set.answers?.[index]));
-  const ready = shown.every(draftReady);
+  const ready = drafts.every(draftReady);
   const change = (index: number, next: (draft: QuestionDraft) => QuestionDraft) =>
     setDrafts(current => current.map((draft, at) => at === index ? next(draft) : draft));
   /** Sends `answers`; once the hive took them, `then` runs (a rule shortcut) and the focus moves on. */
@@ -158,7 +186,7 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
       }, failure => {
         const current = refusedState(failure);
         if (current) setSent(current);
-        setError(String(failure?.message || failure));
+        setError(sendError(failure, Boolean(current)));
       })
       .finally(() => setBusy(false));
   };
@@ -168,6 +196,8 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
   };
   const count = set.questions.length, authorization = set.authorization, state = chip(set);
   const name = authorization ? "Authorization request" : count === 1 ? "Question" : "Questions";
+  const note = set.status === "answered" && set.answeredAt !== undefined ? <RelativeTime at={set.answeredAt} />
+    : open && !authorization ? `${count} ${count === 1 ? "question" : "questions"}` : null;
   const catalog = authorization && isCatalogAction(authorization.action) ? authorization.action : null;
   const ruleLine = open && catalog && set.ruleState ? ruleStateLine(set.ruleState, catalog, project?.name ?? null, m.authorName) : null;
   const approve = () => answer(APPROVE), deny = () => answer(DENY);
@@ -188,17 +218,12 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
     if (words?.trim()) answer([{ selected: [], other: words.trim() }]);
   };
   return (
-    <section ref={card} tabIndex={-1} className={`stream-card question-card ${set.status}${authorization ? " authorization-card" : ""}`}
+    <section ref={card} tabIndex={-1} className={`question-card ${set.status}${embedded ? " embedded" : " stream-card"}${authorization ? " authorization-card" : ""}`}
       aria-label={`${name} from ${m.authorName}`}>
       {authorization && open ? <>
         <div className="card-body">
-          <div className="card-top">
-            <span className={`tone-chip ${state.tone}`}>{state.label}</span>
-            <small className="card-note">Authorization request</small>
-          </div>
-          {/* The agent's words are isolated, so right-to-left text in them cannot reorder the label around them. */}
-          <p className="authorization-request"><span className="question-header">{set.questions[0]!.header}</span>
-            {AUTHORIZATION_ACTION_LABELS[authorization.action]}: <bdi>{authorization.request}</bdi></p>
+          {!embedded && <div className="card-top"><DecisionChip {...state} /></div>}
+          <p className="question-request-block"><RequestText authorization={authorization} /></p>
           {ruleLine && <p className="card-meta authorization-why">{ruleLine}</p>}
           {words !== null && <form className="authorization-words" onSubmit={sendWords}>
             <input type="text" aria-label={`Your answer in words to ${m.authorName}`} placeholder="Yes, after the release tag…"
@@ -215,29 +240,28 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
             Approve and always allow in {project!.name}</button>}
           {addCustom && <button type="button" className="btn" disabled={busy || locked} onClick={addCustom}>Approve and add a rule…</button>}
           {words === null && <button type="button" className="text-btn" disabled={busy || locked} onClick={() => setWords("")}>Reply in words…</button>}
+          {actions}
         </div>
       </> : <form onSubmit={send}>
         <div className="card-body">
-          <div className="card-top">
-            <span className={`tone-chip ${state.tone}`}>{state.label}</span>
-            <small className="card-note">
-              {set.status === "answered" && set.answeredAt !== undefined ? <RelativeTime at={set.answeredAt} />
-                : authorization ? "Authorization request" : `${count} ${count === 1 ? "question" : "questions"}`}
-            </small>
-          </div>
-          {set.questions.map((question, index) => (
-            <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!} authorization={authorization}
-              disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
-          ))}
+          {!embedded && <div className="card-top">
+            <DecisionChip {...state} />
+            {note && <small className="card-note">{note}</small>}
+          </div>}
+          {open ? set.questions.map((question, index) => (
+            <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={drafts[index]!} authorization={authorization}
+              disabled={busy} onChange={next => change(index, next)} />
+          )) : <AnsweredSummary set={set} id={m.id} embedded={embedded} />}
           {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
           {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
         </div>
-        {open && (
+        {(open || actions) && (
           <div className="card-actions">
-            <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
-              {busy ? "Sending…" : submitLabel(set.questions, drafts)}</button>
-            {!ready && <small>{count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
+            {open && <button type="submit" className="btn btn-primary" disabled={!ready || busy}>
+              {busy ? "Sending…" : submitLabel(set.questions, drafts)}</button>}
+            {actions}
+            {open && !ready && <small>{count === 1 ? "Choose an option or write an answer." : "Answer every question to submit."}</small>}
           </div>
         )}
       </form>}
@@ -247,15 +271,74 @@ export function QuestionCard({ m, submit = api.answerQuestions, project: given, 
   );
 }
 
-function QuestionField({ id, question, draft, authorization, disabled, readOnly, onChange }: {
+/** An authorization request's words: the action as a small caption, then the agent's request, isolated from it. */
+function RequestText({ authorization }: { authorization: AuthorizationRequest }) {
+  return <>
+    <span className="question-caption">{AUTHORIZATION_ACTION_LABELS[authorization.action]}</span>
+    <bdi className="question-request">{authorization.request}</bdi>
+  </>;
+}
+
+/**
+ * An answered or closed set, compact: each question's header with what was chosen, or for an authorization request
+ * the request and the decision. Show options opens every question with its options, read-only, the chosen ones ticked.
+ */
+function AnsweredSummary({ set, id, embedded }: { set: QuestionSetView; id: string; embedded: boolean }) {
+  const [expanded, setExpanded] = useState(false);
+  const authorization = set.authorization;
+  const answers = set.status === "answered" ? set.answers : undefined;
+  const decision = authorization && answers?.[0] ? chip(set) : null;
+  return <div className="question-summary">
+    {authorization && <p className="question-request-block"><RequestText authorization={authorization} /></p>}
+    {/* Inside Needs you there is no chip: the decision reads here as text with its mark, and an answered set says when. */}
+    {embedded && decision && <p className={`question-decision ${decision.tone}`}>{decisionIcon(decision.outcome, 14)}<strong>{decision.label}</strong>
+      {set.answeredAt !== undefined && <small> · <RelativeTime at={set.answeredAt} /></small>}</p>}
+    {embedded && !authorization && answers && set.answeredAt !== undefined &&
+      <p className="card-meta">Answered <RelativeTime at={set.answeredAt} /></p>}
+    {answers && (!authorization || answers[0]?.other !== undefined) && (
+      <AnswerGrid rows={set.questions.map((question, index) => ({ header: question.header, ...(answers[index] ?? { selected: [] }) }))}
+        hideHeaders={Boolean(authorization)} />
+    )}
+    {!answers && !authorization && <dl className="answer-grid">
+      {set.questions.map(question => <div key={question.header}><dt>{question.header}</dt><dd>{question.question}</dd></div>)}
+    </dl>}
+    <button type="button" className="text-btn question-toggle" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+      {expanded ? "Hide options" : "Show options"}</button>
+    {expanded && set.questions.map((question, index) => (
+      <QuestionField key={question.header} id={`${id}-${index}`} question={question} draft={storedDraft(answers?.[index])}
+        authorization={authorization} disabled readOnly onChange={() => undefined} />
+    ))}
+  </div>;
+}
+
+/**
+ * Answers as a two-column grid: each header beside its choices, every chosen label with a check, and any written
+ * answer. `hideHeaders` leaves out the header column (an authorization request has one question, headed by the
+ * request itself).
+ */
+function AnswerGrid({ rows, hideHeaders = false }: { rows: Array<QuestionChoice & { header: string }>; hideHeaders?: boolean }) {
+  return <dl className={`answer-grid${hideHeaders ? " single" : ""}`}>
+    {rows.map(choice => (
+      <div key={choice.header}>
+        <dt className={hideHeaders ? "sr-only" : undefined}>{choice.header}</dt>
+        <dd>
+          {choice.selected.map(label => <span key={label} className="answer-pick"><Check size={13} strokeWidth={2.5} aria-hidden="true" />{label}</span>)}
+          {choice.other !== undefined && <span className="answer-other"><strong>{OTHER_LABEL}:</strong> {choice.other}</span>}
+        </dd>
+      </div>
+    ))}
+  </dl>;
+}
+
+function QuestionField({ id, question, draft, authorization, disabled, readOnly = false, onChange }: {
   id: string;
   question: Question;
   draft: QuestionDraft;
-  /** An authorization request: the action's label, then the agent's words, isolated from it. */
+  /** An authorization request: the action's label as a caption, then the agent's words, isolated from it. */
   authorization?: QuestionSetView["authorization"];
   disabled: boolean;
-  /** An answered or closed set: the stored choices, with a written answer as text. */
-  readOnly: boolean;
+  /** An answered or closed set: every option, the chosen ones ticked, with a written answer as text. */
+  readOnly?: boolean;
   onChange: (next: (draft: QuestionDraft) => QuestionDraft) => void;
 }) {
   const type = question.multiSelect ? "checkbox" : "radio";
@@ -264,13 +347,33 @@ function QuestionField({ id, question, draft, authorization, disabled, readOnly,
     : { ...current, selected: [label], other: false });
   const other = (on: boolean) => onChange(current => question.multiSelect ? { ...current, other: on } : { ...current, selected: [], other: on });
   const row = (chosen: boolean, extra = "") => `question-option${extra}${chosen ? " chosen" : ""}`;
+  const legend = authorization
+    ? (readOnly ? <span className="sr-only">{question.header}</span> : <RequestText authorization={authorization} />)
+    : <><span className="question-header">{question.header}</span>{question.question}
+      {!readOnly && <small>{question.multiSelect ? "Choose any" : "Choose one"}</small>}</>;
+  if (readOnly) {
+    // No controls: a check marks what was chosen, and the label of a chosen row is heavier.
+    const mark = (chosen: boolean) => chosen
+      ? <><Check className="question-mark" size={14} strokeWidth={2.5} aria-hidden="true" /><span className="sr-only">Chosen: </span></>
+      : <span className="question-mark" aria-hidden="true" />;
+    return (
+      <fieldset className="question read-only" disabled>
+        <legend className={authorization ? "question-legend-request" : undefined}>{legend}</legend>
+        {question.options.map(option => {
+          const chosen = draft.selected.includes(option.label);
+          return <div key={option.label} className={row(chosen)}>
+            {mark(chosen)}<span><strong>{option.label}</strong><small>{option.description}</small></span>
+          </div>;
+        })}
+        {draft.other && <div className={row(true, " question-other")}>
+          {mark(true)}<span><strong>{OTHER_LABEL}</strong><span className="question-other-text">{draft.text}</span></span>
+        </div>}
+      </fieldset>
+    );
+  }
   return (
     <fieldset className="question" disabled={disabled}>
-      <legend>
-        <span className="question-header">{question.header}</span>
-        {authorization ? <>{AUTHORIZATION_ACTION_LABELS[authorization.action]}: <bdi>{authorization.request}</bdi></> : question.question}
-        {!readOnly && <small>{question.multiSelect ? "Choose any" : "Choose one"}</small>}
-      </legend>
+      <legend className={authorization ? "question-legend-request" : undefined}>{legend}</legend>
       {question.options.map(option => {
         const chosen = draft.selected.includes(option.label);
         return (
@@ -280,55 +383,37 @@ function QuestionField({ id, question, draft, authorization, disabled, readOnly,
           </label>
         );
       })}
-      {readOnly ? draft.other && (
-        <label className={row(true, " question-other")}>
-          <input type={type} name={id} checked readOnly />
-          <span><strong>{OTHER_LABEL}</strong><span className="question-other-text">{draft.text}</span></span>
+      <div className={row(draft.other, " question-other")}>
+        <label>
+          <input type={type} name={id} checked={draft.other} onChange={event => other(event.target.checked)} />
+          <strong>{OTHER_LABEL}</strong>
         </label>
-      ) : (
-        <div className={row(draft.other, " question-other")}>
-          <label>
-            <input type={type} name={id} checked={draft.other} onChange={event => other(event.target.checked)} />
-            <strong>{OTHER_LABEL}</strong>
-          </label>
-          {/* Writing an answer chooses "Other": no second click on its button. Beside the options of a multiple
-              selection, emptying the field gives it up again, so the options alone stay the answer. */}
-          <input type="text" className="question-other-text" aria-label={`${OTHER_LABEL}: your own answer for ${question.header}`}
-            placeholder="Write your own answer" maxLength={QUESTION_LIMITS.other} value={draft.text}
-            onChange={event => onChange(current => ({ ...current, text: event.target.value,
-              ...(question.multiSelect ? { other: event.target.value.trim() !== "" } : { other: true, selected: [] }) }))} />
-        </div>
-      )}
+        {/* Writing an answer chooses "Other": no second click on its button. Beside the options of a multiple
+            selection, emptying the field gives it up again, so the options alone stay the answer. */}
+        <input type="text" className="question-other-text" aria-label={`${OTHER_LABEL}: your own answer for ${question.header}`}
+          placeholder="Write your own answer" maxLength={QUESTION_LIMITS.other} value={draft.text}
+          onChange={event => onChange(current => ({ ...current, text: event.target.value,
+            ...(question.multiSelect ? { other: event.target.value.trim() !== "" } : { other: true, selected: [] }) }))} />
+      </div>
     </fieldset>
   );
 }
 
 /**
- * Human's answer in the thread: each question's header with the chosen labels and any written answer. The answer to
- * an authorization request leads with the decision and the action.
+ * Human's answer in the thread: a grid of each question's header beside the chosen labels and any written answer.
+ * The answer to an authorization request leads with the decision, then the action and the request.
  */
 export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
-  const decision = answer.authorization ? DECISION[answer.authorization.decision] : { tone: "ok", label: "Answer" };
+  const decision = answer.authorization ? { ...DECISION[answer.authorization.decision], outcome: answer.authorization.decision }
+    : { tone: "ok", label: "Answer" };
   return (
     <section className="stream-card question-answer" aria-label={answer.authorization ? "Decision on an authorization request" : "Answer to a question set"}>
       <div className="card-body">
-        <div className="card-top">
-          <span className={`tone-chip ${decision.tone}`}>{decision.label}</span>
-          <small className="card-id">{`to #${answer.questionSeq}`}</small>
-        </div>
+        <div className="card-top"><DecisionChip {...decision} /></div>
         {/* The agent's words are isolated, so right-to-left text in them cannot reorder the label around them. */}
-        {answer.authorization && <p className="card-meta">{AUTHORIZATION_ACTION_LABELS[answer.authorization.action]}: <bdi>{answer.authorization.request}</bdi></p>}
-        <dl>
-          {answer.answers.map(choice => (
-            <div key={choice.header}>
-              <dt>{choice.header}</dt>
-              <dd>
-                {choice.selected.map(label => <span key={label} className="answer-chip">{label}</span>)}
-                {choice.other !== undefined && <span className="answer-other">{`${OTHER_LABEL}: ${choice.other}`}</span>}
-              </dd>
-            </div>
-          ))}
-        </dl>
+        {answer.authorization && <p className="question-request-block"><RequestText authorization={answer.authorization} /></p>}
+        {(!answer.authorization || answer.authorization.decision === "other") &&
+          <AnswerGrid rows={answer.answers} hideHeaders={Boolean(answer.authorization)} />}
       </div>
     </section>
   );

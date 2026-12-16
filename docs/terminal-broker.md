@@ -168,7 +168,7 @@ A session name always matches `^hm-[a-z0-9][a-z0-9-]{0,78}$` (at most 82
 characters):
 
 - `hm-<project>-<agent>` for a named agent. With an unchanged project/name, a
-  relaunch resolves to the same generated session (for example with **Resume same employees**).
+  relaunch resolves to the same generated session (for example with **Resume same agents**).
   The fixed-agent panel detects the agent's verified live session and asks Human to stop it before resuming.
   A launch that names the agent's running session (`session`, from
   `agent.terminalSession`) reuses that one instead, whatever its name, but
@@ -483,15 +483,15 @@ on every new connection.
 
 **In Hivemind.app.** Once the broker is connected and has listed its sessions,
 the page asks `recovery-list` and listens for the pushes. Each lost session is
-mapped to its employee by what the broker recorded: the agent of its project
+mapped to its agent by what the broker recorded: the agent of its project
 and agent name (a brain or a worker that joined, not archived or removed). A
 session recorded for no agent (a new agent's `hm-<project>-new-<n>`) is the
-employee's that reported it (`agent.terminalSession`). The label alone never
-maps a session recorded for another employee: any agent can report any session
+agent's that reported it (`agent.terminalSession`). The label alone never
+maps a session recorded for another agent: any agent can report any session
 name. A reserved worker that never joined is not offered (only its launch, with
 its ticket, can join it), and an agent that runs again is left out. When any remain, the app shows **N agents were running before
 Hivemind stopped**, with a checklist and **Don't resume**, **Not now** and
-**Resume N agents**. Each row names the employee, its role, project, host and
+**Resume N agents**. Each row names the agent, its role, project, host and
 account, its open task (the task it holds, with its state when it is blocked,
 in review or not started, else how many tasks it coordinates and results it
 has to review, else "No open task") and when that open work last changed, by
@@ -506,13 +506,13 @@ loss: a later session that reuses the name is offered afresh, with its own
 default.
 Each row also has the agent actions every view shares
 ([Agent actions](needs-you.md#agent-actions)) that apply to a session that is
-gone: **Resume** resumes that employee alone, as Resume N agents does, and
+gone: **Resume** resumes that agent alone, as Resume N agents does, and
 leaves the others offered; **Open agent** opens its panel above the offer. A
 line under the list says why Open terminal and Stop session are not offered:
 these sessions ended when Hivemind stopped.
 
-- **Resume N agents** resumes each selected employee where it ran, through the
-  same path as **Resume same employees** ([Resuming conversations](#resuming-conversations)):
+- **Resume N agents** resumes each selected agent where it ran, through the
+  same path as **Resume same agents** ([Resuming conversations](#resuming-conversations)):
   its last conversation is looked for on the host it ran on only (this Mac's
   scan on the server, a host's through `conversations.find`), as far back as a
   day before its session started (`since`, at most 90 days) rather than the
@@ -527,17 +527,17 @@ these sessions ended when Hivemind stopped.
   ([Clone](remote-hosts.md#launch)). Their Resume cards remember where they now
   run and the account they started under. One that cannot start says why and
   stays offered, still selected; the others, and the ones left unchecked, are
-  dismissed. Nothing starts in place of what was lost: an employee whose last
+  dismissed. Nothing starts in place of what was lost: an agent whose last
   conversation is not found there ("Its last conversation was not found on This
   Mac. Choose one, or a new conversation, in Launch agent → Resume same
-  employees.") never starts a new one, nor one a card remembers; and one whose
+  agents.") never starts a new one, nor one a card remembers; and one whose
   account cannot be checked (the account catalog cannot be read, the account
   was removed, or its config folder changed since) does not start without it.
   Its host offline, its account used up, its conversation in no account's
   folder are refused the same way.
 - **Don't resume** stops offering all of them; nothing starts. The dialog says
-  so, and that Launch agent → Resume same employees can still start them: each
-  employee's Resume card keeps where it ran, so it starts there.
+  so, and that Launch agent → Resume same agents can still start them: each
+  agent's Resume card keeps where it ran, so it starts there.
 - **Not now** (or the close button, or Escape) hides the dialog until the offer
   changes (another session lost, even under the same name) or the app opens
   again.
@@ -611,7 +611,7 @@ with environment variables or a template (`internal`) rather than start it
 without them.
 
 **Reused sessions.** A launch that reuses a running session (the same agent's,
-or the `session` hint on **Resume same employees**) starts nothing, so its
+or the `session` hint on **Resume same agents**) starts nothing, so its
 variables are ignored and no file is written: that session keeps what it
 started with. To change it, terminate its session and launch it again.
 
@@ -676,9 +676,9 @@ and deletes ([Launch file](#launch-file)). They are
 never in argv (tmux's or the shell's), never in `tmux -e` or tmux's
 environment, and never in the script text.
 
-**Resume same employees** gives each employee it launches the variables of its
+**Resume same agents** gives each agent it launches the variables of its
 own software (a card can choose its own **Software**). The whole `terminal-launch` has to fit in one broker line (1 MiB), so
-the sheet refuses to send one that would not (24 employees with the largest
+the sheet refuses to send one that would not (24 agents with the largest
 variables full of characters JSON escapes), and asks to launch fewer at once.
 
 **Reused sessions.** A launch that reuses a running session starts nothing, so
@@ -1097,8 +1097,8 @@ that terminals are off in this window and offers no button.
 
 ## Resuming conversations
 
-A **Resume same employees** card has a **Conversation** field: the session or
-chat ID of the employee's CLI conversation to continue. Empty starts a new one.
+A **Resume same agents** card has a **Conversation** field: the session or
+chat ID of the agent's CLI conversation to continue. Empty starts a new one.
 The launch adds it the CLI's way: `codex … resume <id> '<prompt>'`,
 `claude --resume <id>`, `agent --resume <id>` for Cursor. Other software cannot
 resume from here.
@@ -1138,15 +1138,15 @@ Resume card in this browser, and follows it
 
 - **Host.** The card's **Host** becomes the host whose transcripts hold it
   (This Mac or a [remote host](remote-hosts.md#conversations)), whatever the
-  sheet's Host says. The sheet's Host is for new launches and for employees
+  sheet's Host says. The sheet's Host is for new launches and for agents
   whose host is not known; a card with no conversation found keeps the host it
   last ran on, else the one a restart took its session on
-  ([Restart recovery](#restart-recovery)). Where an employee last ran is kept
-  on its card whatever launched it: every employee Hivemind.app sees running
+  ([Restart recovery](#restart-recovery)). Where an agent last ran is kept
+  on its card whatever launched it: every agent Hivemind.app sees running
   in its own session leaves its host there, a launch from the sheet or a
-  template leaves its host and account, and a new employee's launch is kept
+  template leaves its host and account, and a new agent's launch is kept
   under its session's name (this browser's `hivemind-launch-sessions`, for a
-  week at most) until the employee that joined from it reports it.
+  week at most) until the agent that joined from it reports it.
   A card's known host stays while the hosts are read (it waits: "Reading the
   hosts…"), and when that host is no longer configured the card says so and
   only Human picks another; it never falls back to This Mac by itself.
@@ -1172,10 +1172,10 @@ Resume card in this browser, and follows it
   the account catalog cannot be read, a conversation whose account matters is
   not launched. A conversation typed by hand, or found by an older Hivemind that
   did not say where it was, is not checked.
-- **Running.** A card's employee runs when the broker lists a live session
+- **Running.** A card's agent runs when the broker lists a live session
   recorded for it (its project and name), or recorded for no agent and reported
   by it: that session is reused and keeps its host and account. A session
-  recorded for another employee is never this one's, whatever it reported.
+  recorded for another agent is never this one's, whatever it reported.
 
 A fixed agent's **Resume** (its panel) starts from an empty card, but still on
 the host it last ran on.
@@ -1186,11 +1186,13 @@ The agent panel shows an agent's CLI conversation and how large it has grown,
 in its **Overview**:
 
 ```text
-Conversation: c1a2b3c4-0000-4000-8000-000000000001 · 11.8 MB · claude2 on Build Mac
+Conversation   11.8 MB · last written 5m ago · claude2 · Build Mac
+               c1a2b3c4-0000-4000-8000-000000000001  Copy
 ```
 
-It is the conversation ID, the size of its transcript file, the command of the
-CLI home that holds it, and the remote host it is on, if any. This is
+It is the size of its transcript file, when that file was last written, the
+command of the CLI home that holds it, and where it is (**This Mac** or the
+remote host), then the conversation ID, smaller, with **Copy**. This is
 information only: nothing warns, no size is a limit, and Hivemind never starts
 a new conversation for an agent by itself.
 
@@ -1199,7 +1201,7 @@ a new conversation for an agent by itself.
   transcript written in the last 7 days whose first agent name is the agent's
   own, in its project's folder. For an agent with a session, it must also have
   been written since that session started: an older one is not the session's,
-  and the line says `unknown · nothing written since its session started` (a
+  and the line says `Unknown · nothing written since its session started` (a
   session whose CLI has written nothing yet, or one launched outside the
   project's folder, below).
 - **Which session.** The one the agent reported on its latest join, when the
@@ -1213,7 +1215,7 @@ a new conversation for an agent by itself.
   `projects/<folder>/<session>.jsonl` under the account's config folder, Codex's
   `sessions/…/rollout-*.jsonl`. It reads as `B`, `KB`, `MB` or `GB` (1024 each).
   A Cursor chat is a database, not a transcript file: the line says
-  `size unknown`. The CLI homes read are the `~/.claude*` and `~/.codex*`
+  `Size unknown`. The CLI homes read are the `~/.claude*` and `~/.codex*`
   folders of the user's home and, from the server's account catalog, every
   account's `homePath` and `shadowPath` as stored, a `~/` one in the home of the
   Mac that has the conversation ([Accounts](accounts.md)).
@@ -1222,7 +1224,7 @@ a new conversation for an agent by itself.
   `homes`) for this one agent: on the remote host that runs the agent's session,
   or on this Mac (no `host`) when the session runs here. When that host is
   offline it is still the one asked, and the line says
-  `unknown · Build Mac is offline` until it is back, never another Mac's older
+  `Unknown · Build Mac is offline` until it is back, never another Mac's older
   conversation. An agent with no session is looked for on this Mac and on every
   online host, and its newest conversation is shown; a host that cannot be
   asked is skipped.
@@ -1239,18 +1241,18 @@ a new conversation for an agent by itself.
   changes: another session, the same name created anew, a session that ends, a
   host that goes offline or comes back, the agent's join (it comes online or
   reports its session), or a reconnect of Hivemind Server. Meanwhile the line
-  says `looking…`, never the previous answer. It is not refreshed otherwise
+  says `Looking…`, never the previous answer. It is not refreshed otherwise
   while the panel stays open: close and reopen the panel for the current size.
-- **Unknown.** `Conversation: unknown` when no transcript of the last 7 days
+- **Unknown.** `Unknown` when no transcript of the last 7 days
   names the agent (an agent that has not joined yet, or one whose CLI keeps no
   such file), while Hivemind Server is not connected, or when the lookup failed:
-  the line then adds why (`unknown · Build Mac is offline`). An agent launched
+  the line then adds why (`Unknown · Build Mac is offline`). An agent launched
   outside its project's folder (another Workspace path, or with **cd into
-  workspace path** off) is `unknown` too: the transcript's folder is how a
+  workspace path** off) is `Unknown` too: the transcript's folder is how a
   same-named agent of another project is told apart, and Hivemind records no
   launch folder. When Hivemind Server has not listed its sessions after 10 s
   (a listing that failed answers nothing), the line says
-  `unknown · Hivemind Server did not list its sessions`, until a list comes. A
+  `Unknown · Hivemind Server did not list its sessions`, until a list comes. A
   host or account catalog the server does not give within 10 s leaves this Mac
   and the default homes. A Hivemind Server.app run outside a built bundle has no
   server to run, and answers `This Hivemind Server cannot read this Mac's

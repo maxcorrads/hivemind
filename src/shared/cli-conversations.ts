@@ -1,6 +1,6 @@
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type AccountDriver } from "./accounts.ts";
 
-/** An agent's last CLI conversation, as Resume same employees can continue it (docs/terminal-broker.md). */
+/** An agent's last CLI conversation, as Resume same agents can continue it (docs/terminal-broker.md). */
 export type CliConversation = {
   cli: "claude" | "codex" | "cursor";
   /** The command that reaches this conversation's home: `claude2` for `~/.claude2`, `agent` for Cursor. */

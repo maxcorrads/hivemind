@@ -133,7 +133,7 @@ test("the sheet keeps each card's host, pin and where its conversation was found
   const after = loadLaunchSettings().tunes;
   assert.equal(after.Bea!.host, host);
   assert.equal(after.Atlas!.account, "cp", "the other cards stay");
-  // Where an employee last ran is kept on its card, its pin and conversation untouched.
+  // Where an agent last ran is kept on its card, its pin and conversation untouched.
   rememberPlaces({ Atlas: { host: "", account: "cp" }, Dee: { host } });
   const placed = loadLaunchSettings().tunes;
   assert.deepEqual({ host: placed.Atlas!.host, lastAccount: placed.Atlas!.lastAccount, account: placed.Atlas!.account,

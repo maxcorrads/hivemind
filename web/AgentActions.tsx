@@ -25,6 +25,8 @@ export type AgentAction = {
   busy?: boolean;
   /** Ends something: drawn as such and put last. */
   danger?: boolean;
+  /** The one primary action of a card. */
+  primary?: boolean;
   /** What it does, on hover. */
   hint?: string;
 };
@@ -79,7 +81,7 @@ export function AgentActionBar({ actions, className = "agent-actions" }: { actio
   };
   return <>
     <div className={className}>
-      {ordered.map(action => <button key={action.id} type="button" className={action.danger ? "btn btn-danger" : "btn"}
+      {ordered.map(action => <button key={action.id} type="button" className={action.danger ? "btn btn-danger" : action.primary ? "btn btn-primary" : "btn"}
         disabled={Boolean(action.blocked) || action.busy} aria-describedby={reasonId(action)}
         title={action.blocked ?? action.hint} onClick={action.onClick}>{action.label}</button>)}
     </div>

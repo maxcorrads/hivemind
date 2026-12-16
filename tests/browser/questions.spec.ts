@@ -121,9 +121,12 @@ test("Human answers a question set with the keyboard alone, and the card keeps t
   expect(state.answers).toEqual([{ answers: [{ selected: ["SQLite"] }, { selected: ["Sign-in", "Export"], other: "Search can wait" }] }]);
   await expect(card.getByRole("button", { name: "Submit answers" })).toHaveCount(0);
   await expect(card.getByRole("textbox")).toHaveCount(0);
+  // A compact summary: each header beside its choices; Show options opens every row, read-only, the chosen ones checked.
+  await expect(card.locator(".answer-grid > div")).toHaveText(["DatabaseSQLite", "ScopeSign-inExportOther: Search can wait"]);
+  await card.getByRole("button", { name: "Show options" }).click();
   await expect(card.locator(".question-option.chosen strong")).toHaveText(["SQLite", "Sign-in", "Export", "Other"]);
-  await expect(database.getByRole("radio", { name: /^SQLite/ })).toBeChecked();
-  await expect(database.getByRole("radio", { name: /^SQLite/ })).toBeDisabled();
+  await expect(card.getByRole("radio")).toHaveCount(0);
+  await expect(card.getByRole("checkbox")).toHaveCount(0);
   await expect(scope.locator(".question-other-text")).toHaveText("Search can wait");
   await page.screenshot({ path: test.info().outputPath("answered.png") });
 });
@@ -143,7 +146,7 @@ test("a pointer answers too, a refusal is shown on the card, and the live event 
     answeredAt: Date.now(), answerMessageId: "a1" });
   state.sockets[0]!.send(JSON.stringify({ type: "question", payload: { seq: 2, message: answered }, streamId: "questions", sequence: 2 }));
   await expect(card.locator(".tone-chip")).toHaveText("Answered");
-  await expect(card.locator(".question-option.chosen strong")).toHaveText(["SQLite", "Other"]);
+  await expect(card.locator(".answer-grid > div")).toHaveText(["DatabaseSQLite", "ScopeOther: Nothing yet"]);
   await expect(card.getByRole("alert")).toHaveCount(0);
 });
 
@@ -185,7 +188,15 @@ for (const [name, question] of states) {
       await expect(page.locator("html")).toHaveClass(scheme === "dark" ? /dark/ : /^(?!.*dark)/);
       await expect(page.getByRole("region", { name: "Questions from Atlas" })).toBeVisible();
       await expectNoAxeViolations(page, `${scheme} ${name} question card`);
-      await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
+      if (name !== "open") {
+        // The read-only rows behind Show options: a check and a heavier label for the chosen ones.
+        const card = page.getByRole("region", { name: "Questions from Atlas" });
+        await card.getByRole("button", { name: "Show options" }).click();
+        await expectNoAxeViolations(page, `${scheme} ${name} question card, options shown`);
+        await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
+        // The same page carries on to the next scheme: the card closes its options again.
+        await card.getByRole("button", { name: "Hide options" }).click();
+      } else await page.screenshot({ path: test.info().outputPath(`${name}-${scheme}.png`) });
     }
   });
 }
