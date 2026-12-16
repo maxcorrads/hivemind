@@ -7,9 +7,9 @@ import Foundation
 extension TerminalBroker {
   // MARK: Prepare
 
-  /// The Accounts sheet's Prepare on host `id`: the account's directories there get this Mac's configuration (what the
-  /// host lacks), a shadow its folder and links, then its login there is checked against this Mac's. The answer is
-  /// Prepare's: not logged in there (the sheet shows the command to run there), ready, or what is wrong.
+  /// The Accounts sheet's Prepare on host `id`: the account's directory there gets this Mac's configuration (what the
+  /// host lacks), then its login there is checked against this Mac's. The answer is Prepare's: not logged in there (the
+  /// sheet shows the command to run there), ready, or what is wrong.
   func prepareOnHost(_ account: LaunchAccount, host id: String) async -> AccountPreparation {
     func failed(_ message: String) -> AccountPreparation { AccountPreparation(loggedIn: false, error: message) }
     guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else {
@@ -20,50 +20,30 @@ extension TerminalBroker {
     if listed == nil { listed = await probe(host) }
     guard let home = listed?.home else { return failed("Cannot reach \(host.label)") }
 
-    // 1. This Mac's configuration, each directory of the account in turn: the shared tree before a Claude shadow.
-    for directory in Self.configDirectories(of: account) {
-      let local = expandingHome(directory, home: deps.home), remote = expandingHome(directory, home: home)
-      let entries = RemoteAccountScripts.configEntries(account.driver, in: local)
-      let block = account.driver == .codex && directory == Self.homeDirectory(of: account)
-        ? RemoteAccountScripts.codexMcpBlock(runtimeFolder: folder) : nil
-      let script = RemoteAccountScripts.setup(target: remote, entries: entries, macHome: deps.home, codexBlock: block)
-      let ran = entries.isEmpty
-        ? await remoteHosts.run(onHost: host.id, script: script, stdin: Data(), timeout: RemoteAccountScripts.setupTimeout)
-        : await remoteHosts.run(onHost: host.id, script: script, input: RemoteAccountScripts.archiveSpec(directory: local, entries: entries),
-                                timeout: RemoteAccountScripts.setupTimeout)
-      // The script's own refusal first: one that stops before reading the archive (a symlinked target, say) leaves
-      // `tar` here with no reader, and the runner then reports the archive, not why.
-      if let error = RemoteAccountScripts.parseSetup(ran.stdout)?.error { return failed("\(host.label): \(error)") }
-      guard ran.succeeded, let result = RemoteAccountScripts.parseSetup(ran.stdout) else {
-        return failed("\(host.label): \(ran.reason ?? "the setup did not answer")")
-      }
-      deps.log("[broker] account \(account.id) on \(host.label): \(remote) copied \(result.copied), kept \(result.kept)"
-               + (result.mcpWritten == true ? ", MCP block written" : ""))
+    // 1. This Mac's configuration of the account's directory.
+    let directory = Self.homeDirectory(of: account)
+    let local = expandingHome(directory, home: deps.home), remote = expandingHome(directory, home: home)
+    let entries = RemoteAccountScripts.configEntries(account.driver, in: local)
+    let block = account.driver == .codex ? RemoteAccountScripts.codexMcpBlock(runtimeFolder: folder) : nil
+    let script = RemoteAccountScripts.setup(target: remote, entries: entries, macHome: deps.home, codexBlock: block)
+    let ran = entries.isEmpty
+      ? await remoteHosts.run(onHost: host.id, script: script, stdin: Data(), timeout: RemoteAccountScripts.setupTimeout)
+      : await remoteHosts.run(onHost: host.id, script: script, input: RemoteAccountScripts.archiveSpec(directory: local, entries: entries),
+                              timeout: RemoteAccountScripts.setupTimeout)
+    // The script's own refusal first: one that stops before reading the archive (a symlinked target, say) leaves
+    // `tar` here with no reader, and the runner then reports the archive, not why.
+    if let error = RemoteAccountScripts.parseSetup(ran.stdout)?.error { return failed("\(host.label): \(error)") }
+    guard ran.succeeded, let result = RemoteAccountScripts.parseSetup(ran.stdout) else {
+      return failed("\(host.label): \(ran.reason ?? "the setup did not answer")")
     }
+    deps.log("[broker] account \(account.id) on \(host.label): \(remote) copied \(result.copied), kept \(result.kept)"
+             + (result.mcpWritten == true ? ", MCP block written" : ""))
 
-    // 2. A shadow's folder and links, by the same steps as here, on the host's files; and its login there.
-    var request = RemoteFactsRequest(cwd: home, login: .init(AccountLogin(account, home: home), driver: account.driver))
-    if !account.shadowPath.isEmpty {
-      request.shadow = .init(home: expandingHome(Self.homeDirectory(of: account), home: home),
-                             shadow: expandingHome(account.shadowPath, home: home), driver: account.driver.rawValue)
-    }
+    // 2. Its login there.
     let facts: RemoteFacts
-    switch await hostFacts(host, request: request) {
+    switch await hostFacts(host, request: RemoteFactsRequest(cwd: home, login: .init(AccountLogin(account, home: home), driver: account.driver))) {
     case .failure(let error): return failed(error.message)
     case .success(let read): facts = read
-    }
-    if !account.shadowPath.isEmpty {
-      let files = SnapshotShadowFiles(facts.shadow ?? ShadowFacts(paths: [:]))
-      do { try deps.shadowHomes.prepareForLogin(account, home: home, files: files) } catch {
-        return failed(error.localizedDescription)
-      }
-      if !files.actions.isEmpty {
-        let applied = await remoteHosts.run(onHost: host.id, script: RemoteAccountScripts.applyShadow(files.actions), stdin: Data(),
-                                            timeout: RemoteHostScripts.stepTimeout)
-        if let error = applied.succeeded ? RemoteAccountScripts.parseApplied(applied.stdout) : "\(applied.reason ?? "ssh failed")" {
-          return failed("\(host.label): \(error)")
-        }
-      }
     }
 
     // 3. Logged in there: the same account as here, compared now (a new login is why Prepare runs again).
@@ -79,15 +59,9 @@ extension TerminalBroker {
     return AccountPreparation(loggedIn: true)
   }
 
-  /// The account's shared tree as stored: its `homePath`, or the driver's default.
+  /// The account's directory as stored: its `homePath`, or the driver's default.
   static func homeDirectory(of account: LaunchAccount) -> String {
     account.homePath.isEmpty ? account.driver.defaultHome : account.homePath
-  }
-
-  /// The directories whose configuration a host gets, as stored: the home; and a Claude shadow, whose settings, skills
-  /// and plugins are its own. A Codex shadow's configuration is its home's, through its links.
-  static func configDirectories(of account: LaunchAccount) -> [String] {
-    account.driver == .claude && !account.shadowPath.isEmpty ? [homeDirectory(of: account), account.shadowPath] : [homeDirectory(of: account)]
   }
 
   /// The facts of `request` on `host`, its project folder never cloned.
@@ -115,7 +89,7 @@ extension TerminalBroker {
     let notLoggedIn = "\(place) has no login of \(account.label) yet. Run `\(account.loginCommand)` in a terminal on \(host.label), "
       + "then Prepare the account in the Accounts sheet."
     guard let login, login.loggedIn else { return notLoggedIn }
-    let key = [host.id, account.id, account.homePath, account.shadowPath, account.command].joined(separator: "\u{0}")
+    let key = [host.id, account.id, account.homePath, account.command].joined(separator: "\u{0}")
     let stamps = login.stamp + "|" + LocalAccountIdentity.stamp(AccountLogin(account, home: deps.home).loginFile)
     if account.driver == .codex, !fresh, matchedCodexLogins[key] == stamps { return nil }
     matchedCodexLogins[key] = nil

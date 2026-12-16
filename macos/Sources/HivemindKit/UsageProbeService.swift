@@ -4,8 +4,7 @@ import Foundation
 // catalog's accounts over the signed launcher channel, reads each account's quota windows, one account at a time, and
 // posts the snapshots: a Codex account's from `codex app-server` (CodexUsage), a Claude account's from what its
 // status-line tap saved (ClaudeStatusTap) or from Claude's own usage cache (ClaudeUsage). No read costs quota or opens
-// a login. It also gives the broker the catalog's Claude accounts, so the live-session check sees a shadow after a
-// restart. An error snapshot carries a fixed message, never a command's output or a file's contents.
+// a login. An error snapshot carries a fixed message, never a command's output or a file's contents.
 
 /// Every key of a window, `resetsAt` and `windowMs` as null when there is none: the server's schema is strict.
 extension UsageWindow: Encodable {
@@ -91,7 +90,6 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
   /// How long after one round the next one starts.
   public static let interval: Duration = .seconds(5 * 60)
   /// The fixed errors of a snapshot; CodexUsageError has the Codex probe's own.
-  public static let shadowNotReady = "Shadow not ready: use Prepare in the Accounts sheet"
   public static let noClaudeData = "No recent Claude usage data"
   /// A status line is a few kilobytes and `.claude.json` a few megabytes; a larger file is not read.
   static let maxStatusLineBytes = 1 << 20
@@ -107,11 +105,9 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
   private let server: @MainActor () -> LauncherService.Server?
   private let http: any LauncherHTTP
   private let codex: any CodexProbeRunning
-  private let shadowHomes: any ShadowHomePreparing
   private let tap: ClaudeStatusTap
   private let home: String
   private let now: @Sendable () -> Date
-  private let onAccounts: @MainActor ([LaunchAccount]) -> Void
   /// The remote hosts' taps (docs/remote-hosts.md#usage); nil: this Mac's only.
   private let remoteTaps: (any RemoteTapReading)?
   /// The hosts' taps of the round running now.
@@ -124,15 +120,14 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
   private var draining: Task<Void, Never>?
 
   /// `tap` is where the broker's Claude tap writes (HivemindPaths.accounts); `home` expands a leading `~/` of an
-  /// account's paths. `onAccounts` gets the Claude accounts of each catalog read (TerminalBroker.learnClaudeAccounts).
+  /// account's paths.
   public init(server: @escaping @MainActor () -> LauncherService.Server?, http: any LauncherHTTP = URLSessionLauncherHTTP(),
-              codex: any CodexProbeRunning, shadowHomes: any ShadowHomePreparing = FileShadowHomes(), tap: ClaudeStatusTap,
+              codex: any CodexProbeRunning, tap: ClaudeStatusTap,
               home: String = HivemindPaths.userHome.path,
               now: @escaping @Sendable () -> Date = Date.init,
-              remoteTaps: (any RemoteTapReading)? = nil,
-              onAccounts: @escaping @MainActor ([LaunchAccount]) -> Void = { _ in }) {
-    self.server = server; self.http = http; self.codex = codex; self.shadowHomes = shadowHomes; self.tap = tap
-    self.home = home; self.now = now; self.remoteTaps = remoteTaps; self.onAccounts = onAccounts
+              remoteTaps: (any RemoteTapReading)? = nil) {
+    self.server = server; self.http = http; self.codex = codex; self.tap = tap
+    self.home = home; self.now = now; self.remoteTaps = remoteTaps
   }
 
   public func start() {
@@ -168,7 +163,6 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
                                                timeout: 5, now: now())
     guard status == 200 else { throw BrokerFiles.Failure("usage accounts HTTP \(status)") }
     let accounts = try JSONDecoder().decode(Accounts.self, from: data).accounts.filter { (try? $0.validate()) != nil }
-    onAccounts(accounts.filter { $0.driver == .claude })
     // A Claude session on a host taps there: each host's files are read once a round, over its master.
     let tapped = accounts.filter { $0.driver == .claude && tap.accountFolder($0.id) != nil }.map(\.id)
     hostTaps = await remoteTaps?.taps(of: tapped) ?? [:]
@@ -202,15 +196,9 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
     await http.verifies(current) && server() == current
   }
 
-  /// A shadow is prepared as before a launch (links, no new folder, a login required), then `codex app-server` runs
-  /// with only the account's variables set and its other controlled names unset, as a launch's are, and through the
-  /// account's own command when it names one, as a launch does.
+  /// `codex app-server` runs with only the account's variable set and its other controlled names unset, as a launch's
+  /// are, and through the account's own command when it names one, as a launch does.
   private func codexSnapshot(_ account: LaunchAccount) async -> UsageSnapshot {
-    if !account.shadowPath.isEmpty {
-      do { try shadowHomes.prepare(account, home: home) } catch {
-        return .failed(account, Self.shadowNotReady, at: Self.milliseconds(now()))
-      }
-    }
     let variables = account.environment(home: home)
     let unset = account.controlledNames.filter { name in !variables.contains { $0.name == name } }
     let lines = await codex.probe(command: account.command, set: variables, unset: unset)
@@ -266,9 +254,9 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
   }
 
   /// The usage cache of `account`'s `.claude.json`, if it is its login's and at most 8 days old, as of `fetchedAtMs`.
-  /// Without CLAUDE_CONFIG_DIR (a primary with no `homePath`) Claude keeps the file in the Mac home, next to `~/.claude`.
+  /// Without CLAUDE_CONFIG_DIR (an account with no `homePath`) Claude keeps the file in the Mac home, next to `~/.claude`.
   private func usageCache(of account: LaunchAccount, now: Date) -> Read? {
-    let file = account.homePath.isEmpty && account.shadowPath.isEmpty
+    let file = account.homePath.isEmpty
       ? expandingHome("~/.claude.json", home: home)
       : ClaudeLiveSessions.directory(of: account, home: home) + "/.claude.json"
     guard let saved = Self.regularFile(file, max: Self.maxClaudeJSONBytes),

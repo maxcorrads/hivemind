@@ -18,13 +18,13 @@ private let nowMs = 1_791_802_100_000
 private let fetchedAtMs = 1_791_802_000_000
 
 private let codexPrimary = LaunchAccount(id: "10000000-0000-4000-8000-000000000001", driver: .codex, label: "Codex",
-                                         homePath: "", shadowPath: "")
-private let codexShadow = LaunchAccount(id: "10000000-0000-4000-8000-000000000002", driver: .codex, label: "Codex personal",
-                                        homePath: "", shadowPath: "~/.codex_personal")
-private let claudeShadow = LaunchAccount(id: "10000000-0000-4000-8000-000000000003", driver: .claude, label: "Claude work",
-                                         homePath: "", shadowPath: "~/.claude-work")
+                                         homePath: "")
+private let codexPersonal = LaunchAccount(id: "10000000-0000-4000-8000-000000000002", driver: .codex, label: "Codex personal",
+                                        homePath: "~/.codex_personal")
+private let claudeWorkAccount = LaunchAccount(id: "10000000-0000-4000-8000-000000000003", driver: .claude, label: "Claude work",
+                                         homePath: "~/.claude-work")
 private let claudePrimary = LaunchAccount(id: "10000000-0000-4000-8000-000000000004", driver: .claude, label: "Claude",
-                                          homePath: "", shadowPath: "")
+                                          homePath: "")
 
 /// Spike 0.3's subscriber replies, trimmed: a notification, the rate-limit reply (the main bucket and `codex_other`), then
 /// the account reply with an email.
@@ -126,11 +126,6 @@ private actor UsageHTTPFake: LauncherHTTP {
   }
 }
 
-/// What the service tells the broker.
-@MainActor private final class AccountsRecorder {
-  var calls: [[LaunchAccount]] = []
-}
-
 /// A fake Mac under a fresh temp folder: its home, and the tap's folder in its Application Support.
 private struct FakeMac {
   let root: URL
@@ -178,64 +173,58 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
 @MainActor struct UsageProbeServiceTests {
   let secret = InstanceSecret.generate()
 
-  private func service(_ mac: FakeMac, http: UsageHTTPFake, codex: CodexProbeFake, shadowHomes: FakeShadowHomes = FakeShadowHomes(),
-                       remoteTaps: (any RemoteTapReading)? = nil,
-                       onAccounts: @escaping @MainActor ([LaunchAccount]) -> Void = { _ in }) -> UsageProbeService {
+  private func service(_ mac: FakeMac, http: UsageHTTPFake, codex: CodexProbeFake,
+                       remoteTaps: (any RemoteTapReading)? = nil) -> UsageProbeService {
     UsageProbeService(server: { [secret] in .init(endpoint: ServerEndpoint(port: ServerPort(7520)!), secret: secret) },
-                      http: http, codex: codex, shadowHomes: shadowHomes, tap: mac.tap, home: mac.home, now: { now },
-                      remoteTaps: remoteTaps, onAccounts: onAccounts)
+                      http: http, codex: codex, tap: mac.tap, home: mac.home, now: { now },
+                      remoteTaps: remoteTaps)
   }
 
   @Test func aClaudeSessionOnAHostReportsThroughThatHostsTap() async throws {
     // docs/remote-hosts.md#usage: the newer status line of this Mac's and the hosts' taps wins, and the later limit error.
     try await withFakeMac { mac in
-      let http = UsageHTTPFake(secret: secret, accounts: [claudeShadow, claudePrimary])
+      let http = UsageHTTPFake(secret: secret, accounts: [claudeWorkAccount, claudePrimary])
       let hosts = RemoteTapsFake()
       let hostStatus = #"{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":1791820800}}}"#
-      hosts.taps = [claudeShadow.id: RemoteTap(statusLine: Data(hostStatus.utf8), statusModified: nowMs - 30_000, limitError: 1_791_801_500),
+      hosts.taps = [claudeWorkAccount.id: RemoteTap(statusLine: Data(hostStatus.utf8), statusModified: nowMs - 30_000, limitError: 1_791_801_500),
                     claudePrimary.id: RemoteTap(statusLine: Data(hostStatus.utf8), statusModified: nowMs - 600_000, limitError: nil)]
-      try mac.write(statusLine, at: mac.tapFile(claudeShadow, "statusline.json"), modified: now.addingTimeInterval(-60))
-      try mac.write("1791801000\n", at: mac.tapFile(claudeShadow, "limit-error"))
+      try mac.write(statusLine, at: mac.tapFile(claudeWorkAccount, "statusline.json"), modified: now.addingTimeInterval(-60))
+      try mac.write("1791801000\n", at: mac.tapFile(claudeWorkAccount, "limit-error"))
       try mac.write(statusLine, at: mac.tapFile(claudePrimary, "statusline.json"), modified: now.addingTimeInterval(-60))
       try await service(mac, http: http, codex: CodexProbeFake([]), remoteTaps: hosts).refreshOnce()
       let windows: [[String: Any]] = [
         ["key": "five_hour", "label": "Session (5 h)", "usedPercent": 64, "resetsAt": 1_791_820_800_000, "windowMs": 18_000_000]]
       #expect(try await posts(http).first == [
-        snapshot(claudeShadow, at: nowMs - 30_000, windows: windows, limitErrorAt: 1_791_801_500_000),
+        snapshot(claudeWorkAccount, at: nowMs - 30_000, windows: windows, limitErrorAt: 1_791_801_500_000),
         snapshot(claudePrimary, at: nowMs - 60_000, windows: statusWindows),
       ] as NSArray)
-      #expect(hosts.asked == [[claudeShadow.id, claudePrimary.id]], "one read of the hosts per round, Claude accounts only")
+      #expect(hosts.asked == [[claudeWorkAccount.id, claudePrimary.id]], "one read of the hosts per round, Claude accounts only")
     }
   }
 
   @Test func aRoundReadsEveryAccountInCatalogOrderAndPostsTheirSnapshotsSigned() async throws {
     try await withFakeMac { mac in
-      let accounts = [codexPrimary, codexShadow, claudeShadow, claudePrimary]
+      let accounts = [codexPrimary, codexPersonal, claudeWorkAccount, claudePrimary]
       let http = UsageHTTPFake(secret: secret, accounts: accounts)
       let codex = CodexProbeFake([subscriberLines])
-      let shadowHomes = FakeShadowHomes()
-      let told = AccountsRecorder()
-      try mac.write(statusLine, at: mac.tapFile(claudeShadow, "statusline.json"), modified: now.addingTimeInterval(-60))
-      try mac.write("1791801000\n", at: mac.tapFile(claudeShadow, "limit-error"))
+      try mac.write(statusLine, at: mac.tapFile(claudeWorkAccount, "statusline.json"), modified: now.addingTimeInterval(-60))
+      try mac.write("1791801000\n", at: mac.tapFile(claudeWorkAccount, "limit-error"))
       try mac.write(claudeJSON(), at: ".claude.json")
-      try await service(mac, http: http, codex: codex, shadowHomes: shadowHomes, onAccounts: { told.calls.append($0) }).refreshOnce()
+      try await service(mac, http: http, codex: codex).refreshOnce()
 
       let posts = try await posts(http)
       #expect(posts.count == 1)
       #expect(posts.first == [
         snapshot(codexPrimary, windows: subscriberWindows),
-        snapshot(codexShadow, windows: subscriberWindows),
-        snapshot(claudeShadow, at: nowMs - 60_000, windows: statusWindows, limitErrorAt: 1_791_801_000_000),
+        snapshot(codexPersonal, windows: subscriberWindows),
+        snapshot(claudeWorkAccount, at: nowMs - 60_000, windows: statusWindows, limitErrorAt: 1_791_801_000_000),
         snapshot(claudePrimary, at: fetchedAtMs, windows: cacheWindows),
       ] as NSArray)
-      // Only the account's variables are set, and the other controlled names unset, as a launch's are.
-      #expect(codex.calls.map(\.set) == [[], ["CODEX_HOME=\(mac.home)/.codex_personal", "CODEX_SQLITE_HOME=\(mac.home)/.codex"]])
+      // Only the account's variable is set, and the other controlled names unset, as a launch's are.
+      #expect(codex.calls.map(\.set) == [[], ["CODEX_HOME=\(mac.home)/.codex_personal"]])
       #expect(codex.calls.map(\.unset) == [["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
-                                           ["CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]])
+                                           ["CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"]])
       #expect(codex.commands == ["", ""], "an account that names no command is read through codex itself")
-      #expect(shadowHomes.prepared.map(\.account) == [codexShadow], "only a Codex shadow is prepared, as before a launch")
-      #expect(shadowHomes.prepared.map(\.home) == [mac.home])
-      #expect(told.calls == [[claudeShadow, claudePrimary]], "the broker learns the catalog's Claude accounts")
       let requests = await http.recorded()
       #expect(requests.map { "\($0.httpMethod ?? "") \($0.url!.path)" }
         == ["GET /api/health/instance", "GET /api/launcher/accounts", "GET /api/health/instance", "POST /api/launcher/usage"])
@@ -251,18 +240,17 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
     // docs/accounts.md, "Command": the read runs what a launch under the account runs.
     try await withFakeMac { mac in
       let wrapped = LaunchAccount(id: "10000000-0000-4000-8000-000000000007", driver: .codex, label: "Codex wrapped",
-                                  homePath: "~/.codex-wrapped", shadowPath: "", command: "codex-work")
+                                  homePath: "~/.codex-wrapped", command: "codex-work")
       let byPath = LaunchAccount(id: "10000000-0000-4000-8000-000000000008", driver: .codex, label: "Codex path",
-                                 homePath: "", shadowPath: "~/.codex_path", command: "/opt/tools/codex-work")
+                                 homePath: "~/.codex_path", command: "/opt/tools/codex-work")
       // The catalog refuses such a command; if one came anyway, the account is skipped, never run.
       let unsafe = LaunchAccount(id: "10000000-0000-4000-8000-000000000009", driver: .codex, label: "Codex unsafe",
-                                 homePath: "~/.codex-unsafe", shadowPath: "", command: "codex; touch /tmp/never")
+                                 homePath: "~/.codex-unsafe", command: "codex; touch /tmp/never")
       let http = UsageHTTPFake(secret: secret, accounts: [wrapped, codexPrimary, unsafe, byPath])
       let codex = CodexProbeFake([subscriberLines])
       try await service(mac, http: http, codex: codex).refreshOnce()
       #expect(codex.commands == ["codex-work", "", "/opt/tools/codex-work"])
-      #expect(codex.calls.map(\.set) == [["CODEX_HOME=\(mac.home)/.codex-wrapped"], [],
-                                         ["CODEX_HOME=\(mac.home)/.codex_path", "CODEX_SQLITE_HOME=\(mac.home)/.codex"]])
+      #expect(codex.calls.map(\.set) == [["CODEX_HOME=\(mac.home)/.codex-wrapped"], [], ["CODEX_HOME=\(mac.home)/.codex_path"]])
       #expect(try await posts(http).first == [
         snapshot(wrapped, windows: subscriberWindows), snapshot(codexPrimary, windows: subscriberWindows),
         snapshot(byPath, windows: subscriberWindows),
@@ -277,7 +265,7 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
     // docs/remote-hosts.md#accounts: both sides of the check run what a launch under the account runs.
     let reply = [#"{"id":2,"result":{"account":{"type":"chatgpt","email":"\#(fakeEmail)"}}}"#]
     let codex = CodexProbeFake([reply])
-    let wrapped = LaunchAccount(id: "a1", driver: .codex, label: "Codex wrapped", homePath: "~/.codex-wrapped", shadowPath: "",
+    let wrapped = LaunchAccount(id: "a1", driver: .codex, label: "Codex wrapped", homePath: "~/.codex-wrapped",
                                 command: "codex-work")
     let reader = LocalAccountIdentity(codex: codex)
     guard case .success(let identity) = await reader.identity(of: wrapped, home: "/Users/a") else { Issue.record("no identity"); return }
@@ -294,39 +282,37 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
                     "codex: \(fakeEmail) \(fakeKey)"]
       let apiKey = [#"{"id":3,"error":{"code":-32600,"message":"chatgpt authentication required to read rate limits"}}"#]
       let codexWork = LaunchAccount(id: "10000000-0000-4000-8000-000000000005", driver: .codex, label: "Codex work",
-                                    homePath: "~/.codex-work", shadowPath: "")
+                                    homePath: "~/.codex-work")
       let codexKey = LaunchAccount(id: "10000000-0000-4000-8000-000000000006", driver: .codex, label: "Codex key",
-                                   homePath: "~/.codex-key", shadowPath: "")
-      let http = UsageHTTPFake(secret: secret, accounts: [codexPrimary, codexWork, codexShadow, codexKey, claudeShadow, claudePrimary])
-      let codex = CodexProbeFake([notLoggedIn, failed, apiKey])
-      let shadowHomes = FakeShadowHomes()
-      shadowHomes.failure = "`\(mac.home)/.codex_personal` has no login yet. Run `codex login` to log in."
+                                   homePath: "~/.codex-key")
+      let http = UsageHTTPFake(secret: secret, accounts: [codexPrimary, codexWork, codexPersonal, codexKey, claudeWorkAccount, claudePrimary])
+      let codex = CodexProbeFake([notLoggedIn, failed, notLoggedIn, apiKey])
       // A cache that is not the login's, and a limit error with no usage data.
       try mac.write(claudeJSON(uuid: "00000000-0000-4000-8000-0000000000bb"), at: ".claude.json")
       try mac.write("1791801000\n", at: mac.tapFile(claudePrimary, "limit-error"))
-      try await service(mac, http: http, codex: codex, shadowHomes: shadowHomes).refreshOnce()
+      try await service(mac, http: http, codex: codex).refreshOnce()
 
       let posts = try await posts(http)
       #expect(posts.first == [
         snapshot(codexPrimary, plan: "unknown", error: "Not logged in"),
         snapshot(codexWork, plan: "unknown", error: "Usage read failed"),
-        snapshot(codexShadow, plan: "unknown", error: UsageProbeService.shadowNotReady),
+        snapshot(codexPersonal, plan: "unknown", error: "Not logged in"),
         snapshot(codexKey, plan: "api-key"),
         // Claude work has reported nothing yet: no snapshot, which is not a failure. Claude only carries its limit error.
         snapshot(claudePrimary, plan: "unknown", error: UsageProbeService.noClaudeData, limitErrorAt: 1_791_801_000_000),
       ] as NSArray)
-      #expect(codex.calls.count == 3, "a shadow that cannot be prepared runs no probe")
+      #expect(codex.calls.count == 4, "each Codex account runs its probe")
       let text = await http.postedText()
-      for secret in [fakeEmail, fakeKey, fakeToken, fakeMcpValue, "codex_personal", "no login yet"] { #expect(!text.contains(secret)) }
-      for message in [UsageProbeService.shadowNotReady, UsageProbeService.noClaudeData] { #expect(message.count <= 200) }
+      for secret in [fakeEmail, fakeKey, fakeToken, fakeMcpValue, "codex_personal"] { #expect(!text.contains(secret)) }
+      #expect(UsageProbeService.noClaudeData.count <= 200)
     }
   }
 
   @Test func theStatusLineWinsWhenItIsNewerThanTheLastSnapshotElseTheNewerSourceThatIsNotOlder() async throws {
     try await withFakeMac { mac in
-      let http = UsageHTTPFake(secret: secret, accounts: [claudeShadow])
+      let http = UsageHTTPFake(secret: secret, accounts: [claudeWorkAccount])
       let sut = service(mac, http: http, codex: CodexProbeFake([]))
-      let status = mac.tapFile(claudeShadow, "statusline.json"), cache = ".claude-work/.claude.json"
+      let status = mac.tapFile(claudeWorkAccount, "statusline.json"), cache = ".claude-work/.claude.json"
       func round() async throws -> NSDictionary? {
         try await sut.refreshOnce()
         return try await posts(http).last?.firstObject as? NSDictionary
@@ -334,43 +320,43 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
 
       try mac.write(statusLine, at: status, modified: now.addingTimeInterval(-120))
       try mac.write(claudeJSON(fetched: nowMs - 300_000), at: cache)
-      #expect(try await round() == snapshot(claudeShadow, at: nowMs - 120_000, windows: statusWindows), "no snapshot yet: the status line")
-      #expect(try await round() == snapshot(claudeShadow, at: nowMs - 120_000, windows: statusWindows),
+      #expect(try await round() == snapshot(claudeWorkAccount, at: nowMs - 120_000, windows: statusWindows), "no snapshot yet: the status line")
+      #expect(try await round() == snapshot(claudeWorkAccount, at: nowMs - 120_000, windows: statusWindows),
               "unchanged, and the cache is older: the same status line again")
       try mac.write(claudeJSON(fetched: nowMs - 30_000), at: cache)
-      #expect(try await round() == snapshot(claudeShadow, at: nowMs - 30_000, windows: cacheWindows), "the cache is newer")
+      #expect(try await round() == snapshot(claudeWorkAccount, at: nowMs - 30_000, windows: cacheWindows), "the cache is newer")
       try mac.write(statusLine, at: status, modified: now.addingTimeInterval(-10))
-      #expect(try await round() == snapshot(claudeShadow, at: nowMs - 10_000, windows: statusWindows), "the status line is newer again")
+      #expect(try await round() == snapshot(claudeWorkAccount, at: nowMs - 10_000, windows: statusWindows), "the status line is newer again")
       try mac.write(statusLine, at: status, modified: now.addingTimeInterval(-60))
       let sent = try await posts(http).count
       try await sut.refreshOnce()
       #expect(try await posts(http).count == sent, "both older than the last snapshot: nothing is sent, never back in time")
       try mac.write(statusLine, at: status, modified: now.addingTimeInterval(-5))
       try mac.write(claudeJSON(fetched: nowMs - 2 * 3_600_000), at: cache)
-      #expect(try await round() == snapshot(claudeShadow, at: nowMs - 5_000, windows: statusWindows))
+      #expect(try await round() == snapshot(claudeWorkAccount, at: nowMs - 5_000, windows: statusWindows))
     }
   }
 
   @Test func beforeTheFirstSnapshotTheNewerSourceIsUsed() async throws {
     try await withFakeMac { mac in
-      let http = UsageHTTPFake(secret: secret, accounts: [claudeShadow])
+      let http = UsageHTTPFake(secret: secret, accounts: [claudeWorkAccount])
       // After a restart: yesterday's status line, and a cache Claude fetched 100 s ago.
-      try mac.write(statusLine, at: mac.tapFile(claudeShadow, "statusline.json"), modified: now.addingTimeInterval(-86_400))
+      try mac.write(statusLine, at: mac.tapFile(claudeWorkAccount, "statusline.json"), modified: now.addingTimeInterval(-86_400))
       try mac.write(claudeJSON(), at: ".claude-work/.claude.json")
       try await service(mac, http: http, codex: CodexProbeFake([])).refreshOnce()
-      #expect(try await posts(http).first == [snapshot(claudeShadow, at: fetchedAtMs, windows: cacheWindows)] as NSArray)
+      #expect(try await posts(http).first == [snapshot(claudeWorkAccount, at: fetchedAtMs, windows: cacheWindows)] as NSArray)
     }
   }
 
   @Test func anOldCacheIsSentWithItsOwnAgeAndWithoutTheWindowsThatHaveResetSince() async throws {
     try await withFakeMac { mac in
-      let http = UsageHTTPFake(secret: secret, accounts: [claudeShadow])
+      let http = UsageHTTPFake(secret: secret, accounts: [claudeWorkAccount])
       // Fetched a day before the round: its 5 h window reset at 05:00, before the round's clock; its week has not.
       let dayOld = nowMs - 86_400_000
       let cache = #"{"oauthAccount":{"accountUuid":"\#(fakeUUID)"},"cachedUsageUtilization":{"fetchedAtMs":\#(dayOld),"accountUuid":"\#(fakeUUID)","utilization":{"five_hour":{"utilization":90.0,"resets_at":"2026-10-12T05:00:00Z"},"seven_day":{"utilization":41.0,"resets_at":"2026-10-16T08:00:00Z"}}}}"#
       try mac.write(cache, at: ".claude-work/.claude.json")
       try await service(mac, http: http, codex: CodexProbeFake([])).refreshOnce()
-      #expect(try await posts(http).first == [snapshot(claudeShadow, at: dayOld, windows: [
+      #expect(try await posts(http).first == [snapshot(claudeWorkAccount, at: dayOld, windows: [
         ["key": "seven_day", "label": "Week", "usedPercent": 41, "resetsAt": 1_792_137_600_000, "windowMs": 604_800_000],
       ])] as NSArray, "the dashboard shows it as a day old, and stale")
     }
@@ -378,13 +364,13 @@ private func snapshot(_ account: LaunchAccount, at capturedAt: Int = nowMs, plan
 
   @Test func aStatusLineWithoutRateLimitsFallsBackToTheCache() async throws {
     try await withFakeMac { mac in
-      let http = UsageHTTPFake(secret: secret, accounts: [claudeShadow])
+      let http = UsageHTTPFake(secret: secret, accounts: [claudeWorkAccount])
       // Spike 0.2's fixture C: before the first API response, or an API key.
       try mac.write(#"{"session_id":"00000000-0000-4000-8000-000000000002","cwd":"/Users/test/repo"}"#,
-                    at: mac.tapFile(claudeShadow, "statusline.json"), modified: now)
+                    at: mac.tapFile(claudeWorkAccount, "statusline.json"), modified: now)
       try mac.write(claudeJSON(), at: ".claude-work/.claude.json")
       try await service(mac, http: http, codex: CodexProbeFake([])).refreshOnce()
-      #expect(try await posts(http).first == [snapshot(claudeShadow, at: fetchedAtMs, windows: cacheWindows)] as NSArray)
+      #expect(try await posts(http).first == [snapshot(claudeWorkAccount, at: fetchedAtMs, windows: cacheWindows)] as NSArray)
     }
   }
 

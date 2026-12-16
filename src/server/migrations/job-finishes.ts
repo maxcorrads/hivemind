@@ -19,6 +19,7 @@ export function jobFinishes(db: DatabaseSync): void {
       UPDATE jobs SET finished_revision = revision, finished_at = updated_at, seen_revision = revision
         WHERE state IN ('done', 'cancelled')`);
   }
+  // Since migration 73 (#475) jobs has no closed_at: a rerun makes the index without it.
   db.exec(`CREATE INDEX IF NOT EXISTS idx_jobs_finished ON jobs(finished_at)
-    WHERE closed_at IS NULL AND finished_revision IS NOT NULL AND seen_revision IS NOT finished_revision`);
+    WHERE ${hasColumn(db, "jobs", "closed_at") ? "closed_at IS NULL AND " : ""}finished_revision IS NOT NULL AND seen_revision IS NOT finished_revision`);
 }

@@ -34,7 +34,7 @@ const overview = (task: TaskSnapshot = baseTask, extra: Partial<TaskOverview> = 
   traffic: null, ...extra,
 });
 const job: JobView = { id: 'job-1', projectId: project.id, brainId: brain.id, originMessageId: null,
-  title: 'Release API', state: 'active', revision: 1, createdAt: 1, updatedAt: 2, closedAt: null,
+  title: 'Release API', state: 'active', revision: 1, createdAt: 1, updatedAt: 2,
   counts: { total: 1, completed: 0, cancelled: 0, active: 1 } };
 const page = (items: TaskOverview[] = [overview()]): TaskViewsPage => ({ items, jobs: [], hasMore: false, nextCursor: null });
 

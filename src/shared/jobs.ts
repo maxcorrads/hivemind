@@ -5,7 +5,6 @@ export const jobReferenceSchema = z.union([
   z.object({ id: z.string().uuid() }).strict(),
   z.object({ title, originMessageId: z.string().uuid().optional() }).strict(),
 ]);
-export const closeJobSchema = z.object({ expectedRevision: z.number().int().positive().safe() }).strict();
 /**
  * Human saw a finished job (`POST /api/ui/jobs/:id/seen`, docs/needs-you.md#finished-jobs): the finish at this revision,
  * as its Needs you item names it, leaves Needs you.
@@ -14,6 +13,6 @@ export const jobFinishSeenSchema = z.object({ finishedRevision: z.number().int()
 export type JobView = {
   id: string; projectId: string; brainId: string; originMessageId: string | null;
   title: string; state: 'active' | 'done' | 'cancelled'; revision: number;
-  createdAt: number; updatedAt: number; closedAt: number | null;
+  createdAt: number; updatedAt: number;
   counts: { total: number; completed: number; cancelled: number; active: number };
 };

@@ -117,10 +117,9 @@ already read them, the UI reports that none remain and refreshes the counts.
 
 `GET /api/ui/channels/:id/last-unread` is Human-session protected and returns
 `{ target: { channelId, threadId, seq } }`, or `{ target: null }`. It applies the
-same visibility, author exclusion, legacy read-through and individual receipt
-rules as the badge count. It returns ordinary unread messages; with `forYou=1`
-only unread For you messages.
-The lookup creates no read receipts and does not move a channel's read cursor.
+same visibility, author exclusion and individual receipt rules as the badge
+count. It returns ordinary unread messages; with `forYou=1` only unread For you
+messages. The lookup creates no read receipts.
 
 Existing receipt semantics remain: only pages actually committed to the current
 conversation/thread, and on screen, are acknowledged. A DM's messages behind its

@@ -629,7 +629,7 @@ export class NeedsYouService {
     const jobs = this.db.prepare(`SELECT j.id, j.project_id, j.brain_id, a.name AS brain_name, j.title, j.state, j.revision,
         j.finished_revision, j.finished_at, m.channel_id AS origin_channel, COALESCE(m.thread_id, m.id) AS origin_thread
       FROM jobs j LEFT JOIN agents a ON a.id = j.brain_id LEFT JOIN messages m ON m.id = j.origin_message_id
-      WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL AND j.seen_revision IS NOT j.finished_revision
+      WHERE j.finished_revision IS NOT NULL AND j.seen_revision IS NOT j.finished_revision
         AND j.state IN ('done','cancelled')
       ORDER BY j.finished_at, j.id`).all() as FinishedJobRow[];
     if (!jobs.length) return [];

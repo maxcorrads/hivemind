@@ -11,9 +11,9 @@ private func launchItem(_ extra: [String: Any] = [:]) -> [String: Any] {
 }
 
 private func accountFields(_ extra: [String: Any] = [:]) -> [String: Any] {
-  ["id": "a1", "driver": "codex", "label": "Codex personal", "homePath": "", "shadowPath": "~/.codex_personal"].merging(extra) { $1 }
+  ["id": "a1", "driver": "codex", "label": "Codex personal", "homePath": "~/.codex_personal"].merging(extra) { $1 }
 }
-private let codexPersonal = LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal")
+private let codexPersonal = LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "~/.codex_personal")
 
 private func launchMessage(_ launches: Any, open: Any = true, id: Any? = "r1") -> BridgeMessage? {
   var body: [String: Any] = ["type": "terminal-launch", "launches": launches, "openInTerminal": open]
@@ -62,11 +62,31 @@ struct BridgeTerminalMessageTests {
                                launchItem(["account": accountFields(["command": "codex"])]),
                                launchItem(["account": accountFields(["command": ""])])])
     guard case .terminalLaunch(_, let wrapped, _) = named else { Issue.record("dropped"); return }
-    let work = LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal", command: "codex-work")
+    let work = LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "~/.codex_personal", command: "codex-work")
     #expect(wrapped.map(\.account) == [work, codexPersonal, codexPersonal])
     #expect(wrapped[0].brokerLaunch(home: "/Users/me")?.account?.command == "codex-work")
     #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": accountFields(["command": "codex-work"])])
       == .accountPrepare(id: "p1", account: work))
+  }
+
+  @Test func anOlderPagesShadowIsTheAccountsHome() {
+    // A page before #475 sends shadowPath: empty, the account is as sent; naming a folder, that folder is its home, as
+    // migration 60 made the catalog's, never the default login.
+    let shadow = accountFields(["homePath": "", "shadowPath": "~/.codex_personal"])
+    let parsed = launchMessage([launchItem(["account": accountFields(["shadowPath": ""])]), launchItem(["account": shadow])])
+    guard case .terminalLaunch(_, let launches, _) = parsed else { Issue.record("dropped"); return }
+    #expect(launches.map(\.account) == [codexPersonal, codexPersonal])
+    #expect(launches[1].brokerLaunch(home: "/Users/me")?.account?.environment(home: "/Users/me").map(\.value) == ["/Users/me/.codex_personal"])
+    #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": shadow]) == .accountPrepare(id: "p1", account: codexPersonal))
+    let accounts: [[String: Any]] = [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "accounts": accounts])
+      == .conversationsFind(id: "c1", host: fakeHost.id, agents: [],
+                            accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")]))
+    // Checked as any home: a shadow that is not a path, or not a string, drops the message.
+    #expect(launchMessage([launchItem(["account": accountFields(["homePath": "", "shadowPath": "codex_personal"])])]) == nil)
+    #expect(launchMessage([launchItem(["account": accountFields(["shadowPath": 7])])]) == nil)
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [],
+                                 "accounts": [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "rel"]]]) == nil)
   }
 
   @Test func passesTheHostOnAndDropsALaunchWhoseHostIsNotAHostID() {
@@ -107,8 +127,8 @@ struct BridgeTerminalMessageTests {
       launchItem(["account": accountFields(["label": 1])]),
       launchItem(["account": accountFields(["id": ""])]),
       launchItem(["account": accountFields(["label": String(repeating: "x", count: LaunchAccount.maxLabelLength + 1)])]),
-      launchItem(["account": accountFields(["shadowPath": ".codex_personal"])]),
-      launchItem(["account": accountFields(["shadowPath": "~/.codex"])]),
+      launchItem(["account": accountFields(["homePath": ".codex_personal"])]),
+      launchItem(["account": accountFields(["homePath": "~/.codex_personal/"])]),
       launchItem(["account": accountFields(["command": 7])]),
       launchItem(["account": accountFields(["command": NSNull()])]),
       launchItem(["account": accountFields(["command": "codex --yolo"])]),
@@ -186,8 +206,8 @@ struct BridgeTerminalMessageTests {
   @Test func parsesAnAccountPrepareAndLeavesItsPathsToTheBroker() {
     #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": accountFields()])
       == .accountPrepare(id: "p1", account: codexPersonal))
-    #expect(BridgeMessage(body: ["type": "account-prepare", "account": accountFields(["shadowPath": "", "homePath": "/Volumes/x/.codex"])])
-      == .accountPrepare(id: nil, account: LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "/Volumes/x/.codex", shadowPath: "")))
+    #expect(BridgeMessage(body: ["type": "account-prepare", "account": accountFields(["homePath": "/Volumes/x/.codex"])])
+      == .accountPrepare(id: nil, account: LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "/Volumes/x/.codex")))
     let bad: [[String: Any]] = [
       ["type": "account-prepare", "id": "p1"],
       ["type": "account-prepare", "id": "p1", "account": NSNull()],
@@ -196,9 +216,8 @@ struct BridgeTerminalMessageTests {
       ["type": "account-prepare", "id": "p1", "account": accountFields(["homePath": NSNull()])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["id": ""])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["label": " "])],
-      ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": ".codex_personal"])],
-      ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": "~/.codex_personal/"])],
-      ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": "~/.codex"])],
+      ["type": "account-prepare", "id": "p1", "account": accountFields(["homePath": ".codex_personal"])],
+      ["type": "account-prepare", "id": "p1", "account": accountFields(["homePath": "~/.codex_personal/"])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["command": "codex work"])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["command": 1])],
       ["type": "account-prepare", "id": 5, "account": accountFields()],
@@ -287,10 +306,10 @@ struct BridgeTerminalMessageTests {
     #expect(BridgeMessage(body: ["type": "project-clone", "id": "c1", "host": fakeHost.id, "cwd": "/Users/me/acme"])
       == .projectClone(id: "c1", host: fakeHost.id, cwd: "/Users/me/acme"))
     #expect(BridgeMessage(body: ["type": "project-clone-cancel", "id": "c1"]) == .projectCloneCancel(id: "c1"))
-    let accounts: [[String: Any]] = [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]]
+    let accounts: [[String: Any]] = [["id": "acc-1", "driver": "claude", "homePath": "~/.claude-work"]]
     #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "accounts": accounts])
       == .conversationsFind(id: "c1", host: fakeHost.id, agents: [],
-                            accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")]))
+                            accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")]))
     // Restart recovery looks back as far as the lost sessions ran (docs/terminal-broker.md#restart-recovery).
     #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "since": 1_700_000_000_000])
       == .conversationsFind(id: "c1", host: fakeHost.id, agents: [], since: 1_700_000_000_000))
@@ -305,7 +324,7 @@ struct BridgeTerminalMessageTests {
       ["type": "project-clone", "id": "c1", "host": "Build Mac", "cwd": "/Users/me/acme"],
       ["type": "project-clone-cancel"],
       ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [],
-       "accounts": [["id": "acc-1", "driver": "cursor", "homePath": "", "shadowPath": ""]]],
+       "accounts": [["id": "acc-1", "driver": "cursor", "homePath": ""]]],
     ]
     for body in bad { #expect(BridgeMessage(body: body) == nil, "\(body)") }
   }

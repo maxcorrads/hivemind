@@ -49,7 +49,7 @@ struct RemoteHostAccountsTests {
       try write(fakeSecret, mac + "/" + secret)
     }
     await r.h.start()
-    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "")
     #expect(await prepare(r, account) == .accountPrepared(AccountPreparation(loggedIn: false)), "set up, waiting for its login there")
 
     let host = r.home + "/.codex"
@@ -100,7 +100,7 @@ struct RemoteHostAccountsTests {
     try FileManager.default.createDirectory(atPath: dotfiles, withIntermediateDirectories: true)
     try FileManager.default.createSymbolicLink(atPath: r.home + "/.codex", withDestinationPath: dotfiles)
     await r.h.start()
-    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "")
     let refused = BrokerEvent.accountPrepared(AccountPreparation(loggedIn: false, error:
       "Build Mac: `\(r.home)/.codex` must be a folder, not a symlink or a file."))
     #expect(await prepare(r, account) == refused)
@@ -112,35 +112,30 @@ struct RemoteHostAccountsTests {
     #expect(await prepare(r, account) == refused)
   }
 
-  @Test func aClaudeShadowOnAHostGetsItsOwnSettingsAndItsLinksAndNoLogin() async throws {
+  @Test func aClaudeAccountOnAHostGetsItsOwnDirectorysSettingsAndNoLogin() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
-    r.h.shadowHomes = FileShadowHomes()
-    let shared = r.h.home + "/.claude", shadow = r.h.home + "/.claude-personal"
-    try write(#"{"cleanupPeriodDays":30}"#, shared + "/settings.json")
+    let shared = r.h.home + "/.claude", own = r.h.home + "/.claude-personal"
+    let settings = #"{"cleanupPeriodDays":30,"statusLine":{"type":"command","command":"~/.claude-personal/statusline-command.sh"}}"#
     try write("# House rules\n", shared + "/CLAUDE.md")
-    try write(fakeSecret, shared + "/projects/-x/session.jsonl")
-    try write(#"{"cleanupPeriodDays":30,"statusLine":{"type":"command","command":"~/.claude-personal/statusline-command.sh"}}"#,
-              shadow + "/settings.json")
-    try write("echo hi\n", shadow + "/statusline-command.sh")
-    try write(#"{"plugins":{"x@m":[{"installPath":"\#(shadow)/plugins/cache/m/x"}]}}"#, shadow + "/plugins/installed_plugins.json")
-    try write(fakeSecret, shadow + "/.credentials.json")
-    try write(#"{"oauthAccount":{"accountUuid":"\#(FakeAccountIdentity.uuid)"},"token":"\#(fakeSecret)"}"#, shadow + "/.claude.json")
+    try write(settings, own + "/settings.json")
+    try write("echo hi\n", own + "/statusline-command.sh")
+    try write(#"{"plugins":{"x@m":[{"installPath":"\#(own)/plugins/cache/m/x"}]}}"#, own + "/plugins/installed_plugins.json")
+    try write(fakeSecret, own + "/projects/-x/session.jsonl")
+    try write(fakeSecret, own + "/.credentials.json")
+    try write(#"{"oauthAccount":{"accountUuid":"\#(FakeAccountIdentity.uuid)"},"token":"\#(fakeSecret)"}"#, own + "/.claude.json")
     await r.h.start()
-    let account = LaunchAccount(id: "claude-personal", driver: .claude, label: "Claude personal", homePath: "", shadowPath: "~/.claude-personal")
+    let account = LaunchAccount(id: "claude-personal", driver: .claude, label: "Claude personal", homePath: "~/.claude-personal")
     #expect(await prepare(r, account) == .accountPrepared(AccountPreparation(loggedIn: false)))
 
-    let hostShared = r.home + "/.claude", hostShadow = r.home + "/.claude-personal"
-    #expect(r.read(hostShared + "/settings.json") == #"{"cleanupPeriodDays":30}"#)
-    #expect(r.read(hostShared + "/CLAUDE.md") == "# House rules\n")
-    #expect(r.read(hostShadow + "/statusline-command.sh") == "echo hi\n")
-    #expect(r.read(hostShadow + "/plugins/installed_plugins.json") == #"{"plugins":{"x@m":[{"installPath":"\#(hostShadow)/plugins/cache/m/x"}]}}"#,
+    let hostOwn = r.home + "/.claude-personal"
+    #expect(r.read(hostOwn + "/settings.json") == settings)
+    #expect(r.read(hostOwn + "/statusline-command.sh") == "echo hi\n")
+    #expect(r.read(hostOwn + "/plugins/installed_plugins.json") == #"{"plugins":{"x@m":[{"installPath":"\#(hostOwn)/plugins/cache/m/x"}]}}"#,
             "a plugin's path names the host's home")
-    for secret in [".credentials.json", ".claude.json"] { #expect(!exists(hostShadow + "/" + secret)) }
-    #expect(!exists(hostShared + "/projects/-x"), "no transcript is copied")
-    for name in ["projects", "file-history", "paste-cache", "plans", "tasks"] {
-      #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: hostShadow + "/" + name)) == hostShared + "/" + name, "\(name)")
-    }
+    for secret in [".credentials.json", ".claude.json"] { #expect(!exists(hostOwn + "/" + secret)) }
+    #expect(!exists(hostOwn + "/projects/-x"), "no transcript is copied")
+    #expect(!exists(r.home + "/.claude/CLAUDE.md"), "only the account's own directory is set up")
 
     try r.logInClaude(".claude-personal/.claude.json")
     #expect(await prepare(r, account) == .accountPrepared(AccountPreparation(loggedIn: true)))
@@ -156,7 +151,7 @@ struct RemoteHostAccountsTests {
     defer { r.remove() }
     await r.h.start()
     let (transport, connection) = await r.h.client()
-    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "~/.codex2", shadowPath: "")
+    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "~/.codex2")
     func launched() async throws -> BrokerEvent? {
       await r.h.send(connection, .launch([try r.launch(account: account)]))
       return transport.events().first
@@ -193,7 +188,7 @@ struct RemoteHostAccountsTests {
     h.accountIdentity = identities
     await h.start()
     let (transport, connection) = await h.client()
-    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: "codex-main", driver: .codex, label: "Codex", homePath: "")
     await h.send(connection, .accountPrepare(account: account), id: "p1")
     #expect(transport.events() == [.accountPrepared(AccountPreparation(loggedIn: false, error: "this broker cannot prepare accounts"))])
     await h.send(connection, .accountPrepare(account: account, host: fakeHost.id), id: "p2")
@@ -260,7 +255,7 @@ struct RemoteHostAccountsTests {
     #expect(try JSONDecoder().decode(Input.self, from: Data(withHomes.utf8)) == Input(agents: agents, homes: homes))
 
     // With the catalog's accounts the host's scan gets them, and each conversation names the ones holding it.
-    let accounts = [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")]
+    let accounts = [ConversationAccount(id: "acc-1", driver: .claude, homePath: "~/.claude-work")]
     try write("""
       #!/bin/sh
       cat > "$HOME/.node-stdin"
@@ -271,7 +266,7 @@ struct RemoteHostAccountsTests {
       id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: nil, at: 1, host: fakeHost.id, folder: "~/.claude", accounts: ["acc-1"])])])
     let withAccounts = try #require(r.read(r.home + "/.node-stdin"))
     let input = try #require(JSONSerialization.jsonObject(with: Data(withAccounts.utf8)) as? [String: Any])
-    #expect((input["accounts"] as? [[String: String]]) == [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]])
+    #expect((input["accounts"] as? [[String: String]]) == [["id": "acc-1", "driver": "claude", "homePath": "~/.claude-work"]])
 
     try write("", r.home + "/.node-fails")
     try write("""
@@ -326,22 +321,21 @@ struct RemoteHostAccountsTests {
     #expect(CodexUsage.parseAccountIdentity(lines: []) == nil)
     // src/shared/accounts.ts, accountLoginCommand.
     let commands: [(LaunchAccount, String)] = [
-      (LaunchAccount(id: "a", driver: .codex, label: "A", homePath: "", shadowPath: ""), "codex login"),
-      (LaunchAccount(id: "b", driver: .codex, label: "B", homePath: "~/.codex work", shadowPath: ""), "CODEX_HOME=~/'.codex work' codex login"),
-      (LaunchAccount(id: "c", driver: .codex, label: "C", homePath: "", shadowPath: "~/.codex_personal"),
-       "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex -c cli_auth_credentials_store=file login"),
-      (LaunchAccount(id: "d", driver: .claude, label: "D", homePath: "", shadowPath: ""), "claude auth login"),
-      (LaunchAccount(id: "e", driver: .claude, label: "E", homePath: "/Volumes/x/.claude", shadowPath: ""),
+      (LaunchAccount(id: "a", driver: .codex, label: "A", homePath: ""), "codex login"),
+      (LaunchAccount(id: "b", driver: .codex, label: "B", homePath: "~/.codex work"), "CODEX_HOME=~/'.codex work' codex login"),
+      (LaunchAccount(id: "c", driver: .codex, label: "C", homePath: "~/.codex_personal"), "CODEX_HOME=~/.codex_personal codex login"),
+      (LaunchAccount(id: "d", driver: .claude, label: "D", homePath: ""), "claude auth login"),
+      (LaunchAccount(id: "e", driver: .claude, label: "E", homePath: "/Volumes/x/.claude"),
        "mkdir -p /Volumes/x/.claude && CLAUDE_CONFIG_DIR=/Volumes/x/.claude claude auth login"),
       // The account's own command (docs/accounts.md, "Command") logs it in; the driver's name is the driver's own.
-      (LaunchAccount(id: "f", driver: .codex, label: "F", homePath: "", shadowPath: "", command: "codex-work"), "codex-work login"),
-      (LaunchAccount(id: "g", driver: .codex, label: "G", homePath: "", shadowPath: "", command: "codex"), "codex login"),
-      (LaunchAccount(id: "h", driver: .codex, label: "H", homePath: "~/.codex-work", shadowPath: "", command: "/opt/tools/codex-work"),
+      (LaunchAccount(id: "f", driver: .codex, label: "F", homePath: "", command: "codex-work"), "codex-work login"),
+      (LaunchAccount(id: "g", driver: .codex, label: "G", homePath: "", command: "codex"), "codex login"),
+      (LaunchAccount(id: "h", driver: .codex, label: "H", homePath: "~/.codex-work", command: "/opt/tools/codex-work"),
        "CODEX_HOME=~/.codex-work /opt/tools/codex-work login"),
-      (LaunchAccount(id: "i", driver: .codex, label: "I", homePath: "", shadowPath: "~/.codex_personal", command: "codex2"),
-       "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex2 -c cli_auth_credentials_store=file login"),
-      (LaunchAccount(id: "j", driver: .claude, label: "J", homePath: "", shadowPath: "", command: "claude-work"), "claude-work auth login"),
-      (LaunchAccount(id: "k", driver: .claude, label: "K", homePath: "", shadowPath: "~/.claude-personal", command: "claude-work"),
+      (LaunchAccount(id: "i", driver: .codex, label: "I", homePath: "~/.codex_personal", command: "codex2"),
+       "CODEX_HOME=~/.codex_personal codex2 login"),
+      (LaunchAccount(id: "j", driver: .claude, label: "J", homePath: "", command: "claude-work"), "claude-work auth login"),
+      (LaunchAccount(id: "k", driver: .claude, label: "K", homePath: "~/.claude-personal", command: "claude-work"),
        "mkdir -p ~/.claude-personal && CLAUDE_CONFIG_DIR=~/.claude-personal claude-work auth login"),
     ]
     for (account, command) in commands { #expect(account.loginCommand == command, "\(account.id)") }

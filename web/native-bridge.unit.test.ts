@@ -585,9 +585,9 @@ test("the apps send the variables beside the command, never in it, and Resume gi
 
 test("a launch's account is checked as the app checks it and goes beside the command, unchanged", () => {
   const launch: TerminalSessionLaunch = { project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "~/acme", command: "claude" };
-  const account: LaunchAccount = { id: "a1", driver: "claude", label: "Claude work", homePath: "", shadowPath: "~/.claude-work" };
-  const accounts: LaunchAccount[] = [account, { ...account, driver: "codex", homePath: "/Volumes/x/.codex", shadowPath: "" },
-    { ...account, label: "é".repeat(ACCOUNT_LIMITS.label), shadowPath: "" }, { ...account, id: "i".repeat(64) },
+  const account: LaunchAccount = { id: "a1", driver: "claude", label: "Claude work", homePath: "~/.claude-work" };
+  const accounts: LaunchAccount[] = [account, { ...account, driver: "codex", homePath: "/Volumes/x/.codex" },
+    { ...account, label: "é".repeat(ACCOUNT_LIMITS.label) }, { ...account, id: "i".repeat(64) },
     // The command the account names (docs/accounts.md#command): one plain word, or an absolute path; "" is the driver's own.
     { ...account, command: "claude-work" }, { ...account, command: "/opt/tools/claude-work" }, { ...account, command: "" },
     { ...account, command: "c".repeat(ACCOUNT_LIMITS.command) }];
@@ -600,14 +600,11 @@ test("a launch's account is checked as the app checks it and goes beside the com
     [{ ...account, id: "" }, /Not a Codex or Claude account/],
     [{ ...account, id: "é".repeat(33) }, /Not a Codex or Claude account/],
     [{ ...account, homePath: undefined }, /Not a Codex or Claude account/],
-    [{ ...account, shadowPath: null }, /Not a Codex or Claude account/],
     [{ ...account, label: "  " }, /label is 1–80 characters/],
     [{ ...account, label: "😀".repeat(ACCOUNT_LIMITS.label / 2 + 1) }, /label is 1–80 characters/],
     [{ ...account, homePath: ".claude" }, /^The account Claude work: a path starts with \/ or ~\/$/],
-    [{ ...account, shadowPath: "~/.claude-work/" }, /^The account Claude work: a path cannot end with \/$/],
-    [{ ...account, shadowPath: "~/a/../b" }, /a \. or \.\. segment/],
-    [{ ...account, shadowPath: "~/.claude" }, /^The account Claude work: a shadow is its own directory, not the shared tree$/],
-    [{ ...account, driver: "codex", homePath: "/x/.codex", shadowPath: "/x/.codex" }, /a shadow is its own directory/],
+    [{ ...account, homePath: "~/.claude-work/" }, /^The account Claude work: a path cannot end with \/$/],
+    [{ ...account, homePath: "~/a/../b" }, /a \. or \.\. segment/],
     [{ ...account, command: 7 }, /Not a Codex or Claude account/],
     [{ ...account, command: null }, /Not a Codex or Claude account/],
     [{ ...account, command: "claude work" }, /^The account Claude work: a command is one name or path \(letters, digits, \. _ \+ - \/\)$/],
@@ -635,10 +632,10 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   installBridge();
   const hub = createTerminalHub(window as never, { request: 40 });
   unmounts.push(() => hub.dispose());
-  const account: LaunchAccount = { id: "a1", driver: "codex", label: "Codex work", homePath: "", shadowPath: "~/.codex_work" };
+  const account: LaunchAccount = { id: "a1", driver: "codex", label: "Codex work", homePath: "~/.codex_work" };
   const prepares = () => posted.filter((m): m is Extract<NativeMessage, { type: "account-prepare" }> => m.type === "account-prepare");
 
-  // Only the five fields go, paths as stored: the app expands their "~/". The driver's own command is not a sixth.
+  // Only the four fields go, the path as stored: the app expands its "~/". The driver's own command is not a fifth.
   const ready = hub.prepareAccount({ ...account, command: "codex", order: 0 } as LaunchAccount);
   const [first] = prepares();
   assert.deepEqual(first, { type: "account-prepare", id: first!.id, account });
@@ -646,7 +643,7 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   assert.deepEqual(await ready, { ok: true, loggedIn: false });
 
   const conflict = hub.prepareAccount(account);
-  const error = "`/Users/me/.codex_work/sessions` is a real file; Hivemind shares it from `/Users/me/.codex`. Move it away, then launch again.";
+  const error = "`/Users/me/.codex_work` must be a folder, not a symlink or a file.";
   await fromApp({ type: "account-prepared", id: prepares()[1]!.id, ok: false, loggedIn: true, error });
   assert.deepEqual(await conflict, { ok: false, loggedIn: true, error });
 
@@ -657,8 +654,8 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
   await assert.rejects(hub.prepareAccount(account), { code: "no-answer" });
 
   // Refused before it is posted, as the app would drop it.
-  await assert.rejects(hub.prepareAccount({ ...account, shadowPath: "~/.codex" }),
-    { code: "bad-message", message: "The account Codex work: a shadow is its own directory, not the shared tree" });
+  await assert.rejects(hub.prepareAccount({ ...account, homePath: "~/.codex/" }),
+    { code: "bad-message", message: "The account Codex work: a path cannot end with /" });
   await assert.rejects(hub.prepareAccount({ ...account, driver: "cursor" } as unknown as LaunchAccount), { code: "bad-message" });
   await assert.rejects(hub.prepareAccount({ ...account, command: "codex --yolo" }),
     { code: "bad-message", message: "The account Codex work: a command is one name or path (letters, digits, . _ + - /)" });
@@ -681,7 +678,7 @@ test("Prepare sends the account as the app checks it, and the answer says ok exa
 test("in a browser Prepare is never posted", async () => {
   const hub = createTerminalHub(window as never, { request: 40 });
   unmounts.push(() => hub.dispose());
-  await assert.rejects(hub.prepareAccount({ id: "a1", driver: "codex", label: "Codex", homePath: "", shadowPath: "" }), { code: "not-sent" });
+  await assert.rejects(hub.prepareAccount({ id: "a1", driver: "codex", label: "Codex", homePath: "" }), { code: "not-sent" });
   assert.deepEqual(posted, []);
 });
 
@@ -691,7 +688,7 @@ test("on a host, Prepare names it, and Find last conversations asks it and takes
   const hub = createTerminalHub(window as never, { request: 40 });
   unmounts.push(() => hub.dispose());
   const host = "20000000-0000-4000-8000-000000000001";
-  const account: LaunchAccount = { id: "a1", driver: "codex", label: "Codex work", homePath: "~/.codex2", shadowPath: "" };
+  const account: LaunchAccount = { id: "a1", driver: "codex", label: "Codex work", homePath: "~/.codex2" };
   const prepared = hub.prepareAccount(account, host);
   const prepare = posted.find((m): m is Extract<NativeMessage, { type: "account-prepare" }> => m.type === "account-prepare")!;
   assert.deepEqual(prepare, { type: "account-prepare", id: prepare.id, account, host });

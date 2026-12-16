@@ -29,7 +29,8 @@ test('agent_account_usage creates one row per account, with no data by default, 
   applyMigrations(db);
   db.exec('PRAGMA foreign_keys = ON');
   assert.deepEqual(accountObjects(db, 'table'), ['agent_account_policies', 'agent_account_usage', 'agent_accounts']);
-  assert.deepEqual(accountObjects(db, 'index'), ['agent_accounts_driver_label', 'agent_accounts_driver_position', 'agent_accounts_shadow']);
+  // drop_unused_configuration removed the shadow path and its index.
+  assert.deepEqual(accountObjects(db, 'index'), ['agent_accounts_driver_label', 'agent_accounts_driver_position']);
 
   insertRow(db, 'agent_accounts', { id: 'a1', driver: 'codex', label: 'Work', position: 0, created_at: 1, updated_at: 1 });
   insertRow(db, 'agent_account_usage', { account_id: 'a1', last_attempt_at: 5 });

@@ -22,7 +22,7 @@ type StatusRow = { shown: string; phase: string; since: number };
 type Phase = JobTaskPhase | JobTaskOutcome;
 
 // The partial indexes' own expressions (migration 64), so SQLite reads them instead of every job, task or event.
-const OPEN_JOB = "j.closed_at IS NULL AND j.state IN ('active','paused')";
+const OPEN_JOB = "j.state IN ('active','paused')";
 const OPEN_TASK = "json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')";
 const NOT_CHECKPOINT = "json_extract(e.envelope,'$.action.type') <> 'checkpoint'";
 /** What a blocked task's worker needs: its latest block, by the index of the events other than checkpoints. */

@@ -763,9 +763,9 @@ struct BrokerOutputBufferTests {
   }
 }
 
-private let codexShadow = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "", shadowPath: "~/.codex_work")
-private let claudeShared = LaunchAccount(id: "a2", driver: .claude, label: "Claude work", homePath: "~/.claude-work", shadowPath: "")
-private let claudePrimary = LaunchAccount(id: "a3", driver: .claude, label: "Claude", homePath: "", shadowPath: "")
+private let codexWork = LaunchAccount(id: "a1", driver: .codex, label: "Codex work", homePath: "~/.codex_work")
+private let claudeShared = LaunchAccount(id: "a2", driver: .claude, label: "Claude work", homePath: "~/.claude-work")
+private let claudePrimary = LaunchAccount(id: "a3", driver: .claude, label: "Claude", homePath: "")
 
 @MainActor
 struct BrokerAccountTests {
@@ -804,8 +804,8 @@ struct BrokerAccountTests {
     return (root, codex)
   }
 
-  /// A fake Mac home at its real path (the temp dir sits behind a symlink, and a Claude shadow must be
-  /// given its real path): `~/` is `root`, and the shared Claude tree is `<root>/.claude`.
+  /// A fake Mac home at its real path (the temp dir sits behind a symlink): `~/` is `root`, and the default Claude
+  /// directory is `<root>/.claude`.
   func fakeClaudeHome() throws -> (root: URL, claude: String) {
     let root = try temporaryHome().resolvingSymlinksInPath()
     let claude = root.appendingPathComponent(".claude").path
@@ -813,27 +813,24 @@ struct BrokerAccountTests {
     return (root, claude)
   }
 
-  @Test func aCreatedCodexShadowGetsItsTwoVariablesAndUnsetsTheOtherControlledNames() async throws {
+  @Test func aCreatedCodexAccountGetsItsVariableAndUnsetsTheOtherControlledNames() async throws {
     let (h, store) = try harness()
-    h.shadowHomes = FakeShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow)]), id: "go")
+    await h.send(connection, .launch([try launch(codexWork)]), id: "go")
     #expect(transport.take().first == BrokerEventFrame(id: "go", .launched(names: [atlas], created: [atlas], errors: [])))
     let written = try #require(files(store).first)
     #expect(files(store).count == 1)
-    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CODEX_HOME=/Users/me/.codex_work\nCODEX_SQLITE_HOME=/Users/me/.codex\n")
+    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CODEX_HOME=/Users/me/.codex_work\n")
     let created = try #require(h.tmux.calls("new-session").first)
     #expect(created.contains { $0.hasPrefix("if builtin test -r '\(written)'; then") })
     // Unset once the file is loaded (a login shell's ~/.zshrc ran before it) and before the command.
-    #expect(created.contains { $0.contains("/bin/rm -f -- '\(written)'\nbuiltin unset -v CODEX_API_KEY CODEX_ACCESS_TOKEN\ncd -- '/Users/me/acme'") })
+    #expect(created.contains { $0.contains("/bin/rm -f -- '\(written)'\nbuiltin unset -v CODEX_SQLITE_HOME CODEX_API_KEY CODEX_ACCESS_TOKEN\ncd -- '/Users/me/acme'") })
   }
 
   @Test func theAccountsVariablesJoinTheLaunchsAndTildeIsExpandedWithTheInjectedHome() async throws {
     let (h, store) = try harness()
     h.home = "/Users/tester"
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(claudeShared, environment: ["A": "1"])]))
@@ -842,8 +839,6 @@ struct BrokerAccountTests {
     #expect(try String(contentsOfFile: written, encoding: .utf8) == "A=1\nCLAUDE_CONFIG_DIR=/Users/tester/.claude-work\n")
     let created = try #require(h.tmux.calls("new-session").first)
     #expect(created.contains { $0.contains("\nbuiltin unset -v ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_OAUTH_TOKEN CLAUDE_SECURESTORAGE_CONFIG_DIR\ncd -- ") })
-    #expect(shadows.prepared.map(\.account) == [claudeShared])
-    #expect(shadows.prepared.map(\.home) == ["/Users/tester"])
   }
 
   @Test func aPrimaryAccountWithNoDirectoryWritesNoFileAndUnsetsEveryControlledName() async throws {
@@ -860,21 +855,16 @@ struct BrokerAccountTests {
   @Test func aReusedSessionKeepsItsAccountAndWritesAndRunsNothing() async throws {
     let (h, store) = try harness()
     h.tmux.add("hm-acme-atlas", agent: "Atlas")
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow, environment: ["A": "1"])]))
+    await h.send(connection, .launch([try launch(codexWork, environment: ["A": "1"])]))
     #expect(transport.events().first == .launched(names: [atlas], created: [], errors: []))
     #expect(h.tmux.calls("new-session").isEmpty)
     #expect(files(store).isEmpty)
-    #expect(shadows.prepared.isEmpty)
   }
 
   @Test func aVariableTheAccountControlsFailsItsItemOnlyAndIsCheckedWithoutCase() async throws {
     let (h, store) = try harness()
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(claudeShared, environment: ["anthropic_api_key": "sk-test"]), brokerLaunch(nil)]))
@@ -884,175 +874,39 @@ struct BrokerAccountTests {
       errors: [BrokerLaunchFailure(index: 0, code: .badMessage,
                                    message: "launches[0].account: anthropic_api_key is managed by the account Claude work; remove it.")]))
     #expect(h.tmux.calls("new-session").count == 1)
-    #expect(shadows.prepared.isEmpty, "a conflict is refused before a shadow is built")
     #expect(files(store).isEmpty)
   }
 
-  @Test func aTemplateSecretTheAccountControlsFailsItsItemBeforeTheShadowIsBuilt() async throws {
-    let (h, store) = try harness()
-    let template = TemplateID("0f8fad5b-d9cb-469f-a165-70867728950e")!
-    let vault = FakeTemplateSecretVault()
-    vault.values[template.rawValue] = ["CODEX_HOME": "/Users/me/.other"]
-    h.templateSecrets = vault
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
-    await h.start()
-    let (transport, connection) = await h.client()
-    let launch = try BrokerLaunch(project: "acme", agent: "Atlas", title: "Acme - Atlas", cwd: "/Users/me/acme", command: "codex",
-                                  template: template, account: codexShadow)
-    await h.send(connection, .launch([launch]))
-    #expect(transport.events().first == .launched(
-      names: [nil], created: [],
-      errors: [BrokerLaunchFailure(index: 0, code: .badMessage,
-                                   message: "launches[0].account: CODEX_HOME is managed by the account Codex work; remove it.")]))
-    #expect(h.tmux.calls("new-session").isEmpty)
-    #expect(shadows.prepared.isEmpty)
-    #expect(files(store).isEmpty)
-  }
-
-  @Test func aShadowThatCannotBeBuiltFailsItsItemOnlyAndWritesNothingForIt() async throws {
-    let (h, store) = try harness()
-    await h.start()
-    let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow), brokerLaunch(nil)]))
-    let second = SessionName("hm-acme-new-1")!
-    #expect(transport.events().first == .launched(
-      names: [nil, second], created: [second],
-      errors: [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].account: Shadow accounts are not supported yet")]))
-    #expect(h.tmux.calls("new-session").count == 1)
-    #expect(files(store).isEmpty)
-  }
-
-  @Test func aShadowErrorsTextIsTheFailuresMessage() async throws {
+  @Test func aCodexAccountsHomeIsNeverMade() async throws {
     let (h, _) = try harness()
-    let shadows = FakeShadowHomes()
-    shadows.failure = "cannot create /Users/me/.codex_work: disk full"
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow)]))
-    #expect(transport.events().first == .launched(
-      names: [nil], created: [],
-      errors: [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].account: cannot create /Users/me/.codex_work: disk full")]))
-    #expect(h.tmux.calls("new-session").isEmpty)
-  }
-
-  @Test func aCodexShadowThatIsNotPreparedFailsItsItemWithTheShadowHomeErrorAndTheOtherStarts() async throws {
-    let (h, _) = try harness()
-    let (root, codex) = try fakeHome()
-    defer { try? FileManager.default.removeItem(at: root) }
-    h.home = root.path
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow), brokerLaunch(nil)]))
-    let second = SessionName("hm-acme-new-1")!
-    let shadow = root.appendingPathComponent(".codex_work").path
-    let message = "`\(shadow)` does not exist yet. Prepare the account in the Accounts sheet, "
-      + "then log in with `\(ShadowLayout.codex.loginCommand(shadow, codex))`."
-    #expect(transport.events().first == .launched(
-      names: [nil, second], created: [second],
-      errors: [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].account: \(message)")]))
-    #expect(h.tmux.calls("new-session").count == 1)
-  }
-
-  @Test(arguments: [
-    ("cli_auth_credentials_store = \"keyring\"", "keyring"),
-    ("  cli_auth_credentials_store=auto", "auto"),
-    ("cli_auth_credentials_store = 'ephemeral'", "ephemeral"),
-  ])
-  func aSharedConfigThatKeepsTheLoginOutOfAuthJSONFailsTheShadowsItem(setting: String, value: String) async throws {
-    let (h, _) = try harness()
-    let (root, codex) = try fakeHome()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try Data("model = \"gpt-5\"\n\(setting)\n".utf8).write(to: URL(fileURLWithPath: "\(codex)/config.toml"))
-    h.home = root.path
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow), brokerLaunch(nil)]))
-    let second = SessionName("hm-acme-new-1")!
-    #expect(transport.events().first == .launched(
-      names: [nil, second], created: [second],
-      errors: [BrokerLaunchFailure(index: 0, code: .internal, message:
-        "launches[0].account: `\(codex)/config.toml` sets cli_auth_credentials_store = `\(value)`; shadow accounts need `file` (or no setting).")]))
-    #expect(h.tmux.calls("new-session").count == 1)
-  }
-
-  @Test func aPreparedAndLoggedInCodexShadowLaunchesAndItsConfigIsReadOnlyToTheFirstTable() async throws {
-    let (h, store) = try harness()
-    let (root, codex) = try fakeHome()
-    defer { try? FileManager.default.removeItem(at: root) }
-    try Data("cli_auth_credentials_store = \"file\"\n[profiles.work]\ncli_auth_credentials_store = \"keyring\"\n".utf8)
-      .write(to: URL(fileURLWithPath: "\(codex)/config.toml"))
-    let shadow = root.appendingPathComponent(".codex_work")
-    try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
-    try Data().write(to: shadow.appendingPathComponent("auth.json"))
-    h.home = root.path
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow)]))
-    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
-    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: shadow.appendingPathComponent("config.toml").path) == "\(codex)/config.toml")
-    let written = try #require(files(store).first)
-    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CODEX_HOME=\(shadow.path)\nCODEX_SQLITE_HOME=\(codex)\n")
-  }
-
-  @Test func aCodexPrimaryNeverMakesOrChecksAShadowHome() async throws {
-    let (h, _) = try harness()
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    // The shared folder does not exist: a shadow check would fail, a primary never makes one.
+    // The folder does not exist: the launch neither checks nor makes it.
     let missing = FileManager.default.temporaryDirectory.appendingPathComponent("hivemindkit-\(UUID().uuidString)").path
-    let primary = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: missing, shadowPath: "")
+    let primary = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: missing)
     await h.send(connection, .launch([try launch(primary)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
     #expect(!FileManager.default.fileExists(atPath: missing))
   }
 
-  @Test func aClaudeShadowThatIsNotPreparedFailsItsItemWithTheShadowHomeErrorAndTheOtherStarts() async throws {
-    let (h, _) = try harness()
-    let (root, claude) = try fakeClaudeHome()
-    defer { try? FileManager.default.removeItem(at: root) }
-    h.home = root.path
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    let claudeShadow = LaunchAccount(id: "a5", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude_work")
-    await h.send(connection, .launch([try launch(claudeShadow), brokerLaunch(nil)]))
-    let second = SessionName("hm-acme-new-1")!
-    let shadow = root.appendingPathComponent(".claude_work").path
-    let message = "`\(shadow)` does not exist yet. Prepare the account in the Accounts sheet, "
-      + "then log in with `\(ShadowLayout.claude.loginCommand(shadow, claude))`."
-    #expect(transport.events().first == .launched(
-      names: [nil, second], created: [second],
-      errors: [BrokerLaunchFailure(index: 0, code: .internal, message: "launches[0].account: \(message)")]))
-    #expect(h.tmux.calls("new-session").count == 1)
-  }
-
-  @Test func aPreparedAndLoggedInClaudeShadowLaunchesUnderItsConfigDir() async throws {
+  @Test func aClaudeAccountLaunchesUnderItsConfigDirAndNothingIsLinked() async throws {
     let (h, store) = try harness()
     let (root, claude) = try fakeClaudeHome()
     defer { try? FileManager.default.removeItem(at: root) }
     try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(claude)/history.jsonl"))
-    let shadow = root.appendingPathComponent(".claude_work")
-    try FileManager.default.createDirectory(at: shadow, withIntermediateDirectories: true)
-    try Data("{}".utf8).write(to: shadow.appendingPathComponent(".credentials.json"))
+    let own = root.appendingPathComponent(".claude_work")
+    try FileManager.default.createDirectory(at: own, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: own.appendingPathComponent(".credentials.json"))
     h.home = root.path
-    h.shadowHomes = FileShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
-    let claudeShadow = LaunchAccount(id: "a5", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude_work")
-    await h.send(connection, .launch([try launch(claudeShadow)]))
+    let claudeWorkAccount = LaunchAccount(id: "a5", driver: .claude, label: "Claude work", homePath: "~/.claude_work")
+    await h.send(connection, .launch([try launch(claudeWorkAccount)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
-    #expect(tree(shadow.path) == [".credentials.json", "file-history -> \(claude)/file-history", "history.jsonl -> \(claude)/history.jsonl",
-                                  "paste-cache -> \(claude)/paste-cache", "plans -> \(claude)/plans", "projects -> \(claude)/projects",
-                                  "tasks -> \(claude)/tasks"])
+    #expect(tree(own.path) == [".credentials.json"], "nothing is linked into an account's folder")
     let written = try #require(files(store).first)
     #expect(files(store).count == 1)
-    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CLAUDE_CONFIG_DIR=\(shadow.path)\n")
+    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CLAUDE_CONFIG_DIR=\(own.path)\n")
   }
 
   /// Every entry under `folder`, links shown with their target, so a test can tell nothing changed.
@@ -1064,74 +918,42 @@ struct BrokerAccountTests {
     }
   }
 
-  @Test func prepareBuildsACodexShadowBeforeItsLoginThenReportsTheLoginAndTheLaunchStarts() async throws {
+  @Test func prepareReportsACodexAccountsLoginAndBuildsNothing() async throws {
     let (h, _) = try harness()
     let (root, codex) = try fakeHome()
     defer { try? FileManager.default.removeItem(at: root) }
-    try Data("model = \"gpt-5\"\n".utf8).write(to: URL(fileURLWithPath: "\(codex)/config.toml"))
-    try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(codex)/history.jsonl"))
     try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(codex)/auth.json"))
     h.home = root.path
-    h.shadowHomes = FileShadowHomes()
+    h.accountLogins = FileAccountLogins()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .accountPrepare(account: codexShadow), id: "p1")
+    await h.send(connection, .accountPrepare(account: codexWork), id: "p1")
     #expect(transport.take() == [BrokerEventFrame(id: "p1", .accountPrepared(AccountPreparation(loggedIn: false)))],
-            "the primary's auth.json is not the shadow's login")
-    let shadow = root.appendingPathComponent(".codex_work").path
-    #expect(tree(shadow) == ["config.toml -> \(codex)/config.toml", "history.jsonl -> \(codex)/history.jsonl",
-                             "sessions -> \(codex)/sessions", "thread-writer-locks -> \(codex)/thread-writer-locks"])
-    #expect(tree(codex) == ["auth.json", "config.toml", "history.jsonl", "sessions", "thread-writer-locks"])
+            "the default home's auth.json is not this account's login")
+    let own = root.appendingPathComponent(".codex_work").path
+    #expect(!FileManager.default.fileExists(atPath: own), "Prepare makes no folder")
     #expect(h.logs.contains("[broker] account a1 (codex): prepare: not logged in"))
     #expect(h.tmux.calls("new-session").isEmpty)
 
-    // A second Prepare changes nothing; the login Human then runs shows as Ready.
-    await h.send(connection, .accountPrepare(account: codexShadow), id: "p2")
-    #expect(transport.take() == [BrokerEventFrame(id: "p2", .accountPrepared(AccountPreparation(loggedIn: false)))])
-    #expect(tree(shadow).count == 4)
-    try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(shadow)/auth.json"))
-    await h.send(connection, .accountPrepare(account: codexShadow), id: "p3")
-    #expect(transport.take() == [BrokerEventFrame(id: "p3", .accountPrepared(AccountPreparation(loggedIn: true)))])
-    await h.send(connection, .launch([try launch(codexShadow)]))
+    // The login Human then runs shows as Ready.
+    try FileManager.default.createDirectory(atPath: own, withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(own)/auth.json"))
+    await h.send(connection, .accountPrepare(account: codexWork), id: "p2")
+    #expect(transport.take() == [BrokerEventFrame(id: "p2", .accountPrepared(AccountPreparation(loggedIn: true)))])
+    #expect(tree(own) == ["auth.json"])
+    await h.send(connection, .launch([try launch(codexWork)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
   }
 
-  @Test func prepareNamesWhatIsWrongWithAShadowAndItsFixAndTheConnectionStays() async throws {
+  @Test func prepareOnlyChecksTheDefaultHomesLoginAndBuildsNothing() async throws {
     let (h, _) = try harness()
     let (root, codex) = try fakeHome()
     defer { try? FileManager.default.removeItem(at: root) }
     h.home = root.path
-    h.shadowHomes = FileShadowHomes()
+    h.accountLogins = FileAccountLogins()
     await h.start()
     let (transport, connection) = await h.client()
-    let config = URL(fileURLWithPath: "\(codex)/config.toml")
-    let shadow = root.appendingPathComponent(".codex_work")
-
-    try Data("cli_auth_credentials_store = \"keyring\"\n".utf8).write(to: config)
-    await h.send(connection, .accountPrepare(account: codexShadow), id: "keyring")
-    #expect(transport.take() == [BrokerEventFrame(id: "keyring", .accountPrepared(AccountPreparation(loggedIn: false, error:
-      "`\(codex)/config.toml` sets cli_auth_credentials_store = `keyring`; shadow accounts need `file` (or no setting).")))])
-    #expect(!FileManager.default.fileExists(atPath: shadow.path), "nothing is built on a keyring config")
-
-    // A copied home: its real sessions/ is a conflict, and its own login still shows.
-    try FileManager.default.removeItem(at: config)
-    try FileManager.default.createDirectory(at: shadow.appendingPathComponent("sessions"), withIntermediateDirectories: true)
-    try Data("{}".utf8).write(to: shadow.appendingPathComponent("auth.json"))
-    await h.send(connection, .accountPrepare(account: codexShadow), id: "copied")
-    #expect(transport.take() == [BrokerEventFrame(id: "copied", .accountPrepared(AccountPreparation(loggedIn: true, error:
-      "`\(shadow.path)/sessions` is a real file; Hivemind shares it from `\(codex)`. Move it away, then launch again.")))])
-    #expect(connection.isOpen)
-  }
-
-  @Test func prepareOnlyChecksAPrimarysLoginAndBuildsNothing() async throws {
-    let (h, _) = try harness()
-    let (root, codex) = try fakeHome()
-    defer { try? FileManager.default.removeItem(at: root) }
-    h.home = root.path
-    h.shadowHomes = FileShadowHomes()
-    await h.start()
-    let (transport, connection) = await h.client()
-    let primary = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let primary = LaunchAccount(id: "a4", driver: .codex, label: "Codex", homePath: "")
     await h.send(connection, .accountPrepare(account: primary), id: "none")
     // A symlinked auth.json is no login either: only a regular file is.
     try FileManager.default.createSymbolicLink(atPath: "\(codex)/auth.json", withDestinationPath: "\(root.path)/elsewhere.json")
@@ -1140,55 +962,56 @@ struct BrokerAccountTests {
     try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(codex)/auth.json"))
     await h.send(connection, .accountPrepare(account: primary), id: "file")
     let missing = root.appendingPathComponent("nowhere").path
-    await h.send(connection, .accountPrepare(account: LaunchAccount(id: "a5", driver: .codex, label: "Codex elsewhere", homePath: missing,
-                                                                   shadowPath: "")), id: "missing")
+    await h.send(connection, .accountPrepare(account: LaunchAccount(id: "a5", driver: .codex, label: "Codex elsewhere", homePath: missing)),
+                 id: "missing")
     #expect(transport.take() == [
       BrokerEventFrame(id: "none", .accountPrepared(AccountPreparation(loggedIn: false))),
       BrokerEventFrame(id: "link", .accountPrepared(AccountPreparation(loggedIn: false))),
       BrokerEventFrame(id: "file", .accountPrepared(AccountPreparation(loggedIn: true))),
       BrokerEventFrame(id: "missing", .accountPrepared(AccountPreparation(loggedIn: false))),
     ])
-    #expect(tree(codex) == ["auth.json"], "a primary's home gets no folders")
+    #expect(tree(codex) == ["auth.json"], "a home gets no folders")
     #expect(!FileManager.default.fileExists(atPath: missing))
   }
 
-  @Test func prepareBuildsAClaudeShadowBeforeItsLoginThenReportsTheLoginAndTheLaunchStarts() async throws {
+  @Test func prepareReportsAClaudeAccountsLoginAndTheLaunchStarts() async throws {
     let (h, _) = try harness()
     let (root, claude) = try fakeClaudeHome()
     defer { try? FileManager.default.removeItem(at: root) }
-    try Data("{}\n".utf8).write(to: URL(fileURLWithPath: "\(claude)/history.jsonl"))
     try Data("{}".utf8).write(to: URL(fileURLWithPath: "\(claude)/.credentials.json"))
     h.home = root.path
-    h.shadowHomes = FileShadowHomes()
+    h.accountLogins = FileAccountLogins()
     await h.start()
     let (transport, connection) = await h.client()
-    let claudeShadow = LaunchAccount(id: "a5", driver: .claude, label: "Claude work", homePath: "", shadowPath: "~/.claude_work")
-    await h.send(connection, .accountPrepare(account: claudeShadow), id: "p1")
+    let claudeWorkAccount = LaunchAccount(id: "a5", driver: .claude, label: "Claude work", homePath: "~/.claude_work")
+    await h.send(connection, .accountPrepare(account: claudeWorkAccount), id: "p1")
     #expect(transport.take() == [BrokerEventFrame(id: "p1", .accountPrepared(AccountPreparation(loggedIn: false)))],
-            "the primary's .credentials.json is not the shadow's login")
-    let shadow = root.appendingPathComponent(".claude_work").path
-    #expect(tree(shadow) == ["file-history -> \(claude)/file-history", "history.jsonl -> \(claude)/history.jsonl",
-                             "paste-cache -> \(claude)/paste-cache", "plans -> \(claude)/plans", "projects -> \(claude)/projects",
-                             "tasks -> \(claude)/tasks"])
+            "the default directory's .credentials.json is not this account's login")
+    let own = root.appendingPathComponent(".claude_work").path
+    #expect(!FileManager.default.fileExists(atPath: own), "Prepare makes no folder")
     #expect(h.tmux.calls("new-session").isEmpty)
 
-    try Data("{\"oauthAccount\":{}}".utf8).write(to: URL(fileURLWithPath: "\(shadow)/.claude.json"))
-    await h.send(connection, .accountPrepare(account: claudeShadow), id: "p2")
+    try FileManager.default.createDirectory(atPath: own, withIntermediateDirectories: true)
+    try Data("{\"oauthAccount\":{}}".utf8).write(to: URL(fileURLWithPath: "\(own)/.claude.json"))
+    await h.send(connection, .accountPrepare(account: claudeWorkAccount), id: "p2")
     #expect(transport.take() == [BrokerEventFrame(id: "p2", .accountPrepared(AccountPreparation(loggedIn: true)))])
-    await h.send(connection, .launch([try launch(claudeShadow)]))
+    await h.send(connection, .launch([try launch(claudeWorkAccount)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
 
-    // A Claude primary is only checked: its login is the shared home's `oauthAccount`.
+    // An account with no `homePath` logs in to ~/.claude: its `oauthAccount` there counts too.
+    try FileManager.default.removeItem(atPath: "\(claude)/.credentials.json")
+    await h.send(connection, .accountPrepare(account: claudePrimary), id: "none")
     try Data("{\"oauthAccount\":{}}".utf8).write(to: URL(fileURLWithPath: "\(claude)/.claude.json"))
     await h.send(connection, .accountPrepare(account: claudePrimary), id: "primary")
-    #expect(transport.take() == [BrokerEventFrame(id: "primary", .accountPrepared(AccountPreparation(loggedIn: true)))])
+    #expect(transport.take() == [BrokerEventFrame(id: "none", .accountPrepared(AccountPreparation(loggedIn: false))),
+                                 BrokerEventFrame(id: "primary", .accountPrepared(AccountPreparation(loggedIn: true)))])
   }
 
-  @Test func aBrokerThatBuildsNoShadowsRefusesPrepare() async throws {
+  @Test func aBrokerThatCannotCheckLoginsRefusesPrepare() async throws {
     let bare = BrokerHarness()
     await bare.start()
     let (other, client) = await bare.client()
-    await bare.send(client, .accountPrepare(account: codexShadow), id: "x")
+    await bare.send(client, .accountPrepare(account: codexWork), id: "x")
     #expect(other.take() == [BrokerEventFrame(id: "x", .accountPrepared(AccountPreparation(loggedIn: false, error: "this broker cannot prepare accounts")))])
   }
 
@@ -1204,10 +1027,8 @@ struct BrokerAccountTests {
     #expect(h.tmux.calls("new-session").count == 1)
   }
 
-  @Test func aLaunchWithoutAnAccountIsUnchangedAndPreparesNothing() async throws {
+  @Test func aLaunchWithoutAnAccountIsUnchanged() async throws {
     let h = BrokerHarness()
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
     let plain = brokerLaunch("Atlas")
@@ -1216,7 +1037,6 @@ struct BrokerAccountTests {
     let tmux = TmuxCommand(executable: "/opt/homebrew/bin/tmux", configPath: BrokerHarness.config)
     #expect(h.tmux.calls("new-session").first.map { base + $0 } == tmux.newSession(TmuxNewSession(name: atlas, launch: plain)))
     #expect(!h.tmux.calls("new-session").joined().contains { $0.contains("unset") })
-    #expect(shadows.prepared.isEmpty)
   }
 
   /// A tap under a fresh temp folder (docs/accounts.md, "Claude status-line tap"); the caller removes `root`.
@@ -1231,7 +1051,6 @@ struct BrokerAccountTests {
     defer { try? FileManager.default.removeItem(at: root) }
     h.claudeTap = tap
     h.home = "/Users/tester"
-    h.shadowHomes = FakeShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(claudeShared, environment: ["A": "1"])]))
@@ -1264,10 +1083,9 @@ struct BrokerAccountTests {
     let (root, tap) = try tap()
     defer { try? FileManager.default.removeItem(at: root) }
     h.claudeTap = tap
-    h.shadowHomes = FakeShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow), brokerLaunch("Bea"),
+    await h.send(connection, .launch([try launch(codexWork), brokerLaunch("Bea"),
                                       try launch(claudeShared, agent: "Cy", environment: ["ANTHROPIC_API_KEY": "sk-ant-FAKE"])]))
     let bea = SessionName("hm-acme-bea")!
     #expect(transport.events().first == .launched(
@@ -1276,7 +1094,7 @@ struct BrokerAccountTests {
                                    message: "launches[2].account: ANTHROPIC_API_KEY is managed by the account Claude work; remove it.")]))
     let written = try #require(files(store).first)
     #expect(files(store).count == 1)
-    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CODEX_HOME=/Users/me/.codex_work\nCODEX_SQLITE_HOME=/Users/me/.codex\n")
+    #expect(try String(contentsOfFile: written, encoding: .utf8) == "CODEX_HOME=/Users/me/.codex_work\n")
     #expect(!FileManager.default.fileExists(atPath: tap.folder.path))
   }
 
@@ -1287,7 +1105,6 @@ struct BrokerAccountTests {
     try Data("not a folder".utf8).write(to: tap.folder)
     h.claudeTap = tap
     h.home = "/Users/tester"
-    h.shadowHomes = FakeShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(claudeShared)]))
@@ -1297,13 +1114,11 @@ struct BrokerAccountTests {
     #expect(h.logs.contains { $0.hasPrefix("[broker] hm-acme-atlas: no Claude status-line tap: Cannot create \(tap.folder.path)") })
   }
 
-  @Test func aClaudeProjectWhoseSettingsSetAnApiKeyHelperFailsItsItemOnlyBeforeAnyShadowIsBuilt() async throws {
+  @Test func aClaudeProjectWhoseSettingsSetAnApiKeyHelperFailsItsItemOnly() async throws {
     let (h, store) = try harness()
     let (root, cwd) = try project(#"{"apiKeyHelper": "/Users/me/keys.sh"}"#)
     defer { try? FileManager.default.removeItem(at: root) }
     h.folders.insert(cwd)
-    let shadows = FakeShadowHomes()
-    h.shadowHomes = shadows
     await h.start()
     let (transport, connection) = await h.client()
     await h.send(connection, .launch([try launch(claudeShared, cwd: cwd), brokerLaunch(nil)]))
@@ -1314,7 +1129,6 @@ struct BrokerAccountTests {
                                    message: "launches[0].account: `\(cwd)/.claude/settings.json` sets `apiKeyHelper`, "
                                      + "which overrides the account `Claude work`. Remove it from that file.")]))
     #expect(h.tmux.calls("new-session").count == 1)
-    #expect(shadows.prepared.isEmpty, "a project that overrides the login is refused before a shadow is built")
     #expect(files(store).isEmpty)
     #expect(!h.logs.contains { $0.contains("keys.sh") }, "the broker never logs a value")
   }
@@ -1385,10 +1199,9 @@ struct BrokerAccountTests {
     let (root, cwd) = try project(#"{"apiKeyHelper": "/Users/me/keys.sh", "env": {"ANTHROPIC_API_KEY": "sk-test"}}"#)
     defer { try? FileManager.default.removeItem(at: root) }
     h.folders.insert(cwd)
-    h.shadowHomes = FakeShadowHomes()
     await h.start()
     let (transport, connection) = await h.client()
-    await h.send(connection, .launch([try launch(codexShadow, cwd: cwd)]))
+    await h.send(connection, .launch([try launch(codexWork, cwd: cwd)]))
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
     await h.send(connection, .launch([brokerLaunch("Beta", cwd: cwd)]))
     #expect(transport.events().first == .launched(names: [SessionName("hm-acme-beta")!], created: [SessionName("hm-acme-beta")!], errors: []))

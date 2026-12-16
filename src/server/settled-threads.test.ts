@@ -243,7 +243,9 @@ test("mark unread answers where the divider now starts, passing over settled roo
   f.finish(task.id);
   const root = f.hive.messages.postMessage(f.brain, { channel: f.channel.id, body: "an ordinary root" });
   const taskSeq = readValue(f.hive, "messages", "seq", { id: task.id }) as number;
-  f.hive.reads.markRead(f.human, f.channel.id, root.seq);
+  // Read cursors went in #475: the receipts of every message up to the root.
+  f.hive.reads.markMessagesRead(f.human, f.channel.id, (listRows(f.hive, "messages", { where: { channel_id: f.channel.id }, columns: ["seq"] })
+    .map(row => Number(row.seq)).filter(seq => seq <= root.seq)));
   const post = (path: string, body: unknown) => app.request(`/api/ui/${path}`, { method: "POST",
     headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const unread = await (await post("unread", { channelId: f.channel.id, fromSeq: taskSeq })).json() as { firstUnreadSeq: number | null };

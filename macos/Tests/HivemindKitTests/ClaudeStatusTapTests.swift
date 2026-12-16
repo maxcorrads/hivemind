@@ -11,8 +11,8 @@ private let statusInput = #"{"session_id":"00000000-0000-4000-8000-000000000001"
 /// Fixture E of spike 0.2: a `StopFailure` input.
 private let stopFailureInput = #"{"session_id":"abc123","transcript_path":".../projects/.../00893aaf-....jsonl","cwd":"/Users/...","hook_event_name":"StopFailure","error":"rate_limit","error_details":"429 Too Many Requests","last_assistant_message":"API Error: Rate limit reached"}"#
 
-private let shadow = LaunchAccount(id: "0f8fad5b-d9cb-469f-a165-70867728950e", driver: .claude, label: "Claude work",
-                                   homePath: "", shadowPath: "~/.claude-work")
+private let claudeWork = LaunchAccount(id: "0f8fad5b-d9cb-469f-a165-70867728950e", driver: .claude, label: "Claude work",
+                                   homePath: "~/.claude-work")
 
 /// A fake Mac under a fresh temp folder: a home whose Application Support holds the tap (a path with a space), the
 /// account's own folder `~/.claude-work`, a project folder to run in and a TMPDIR.
@@ -20,7 +20,7 @@ private struct FakeMac {
   let root: URL
   var home: String { root.appendingPathComponent("home").path }
   var tap: ClaudeStatusTap { ClaudeStatusTap(folder: HivemindPaths(home: URL(fileURLWithPath: home)).accounts) }
-  var accountFolder: String { tap.accountFolder(shadow.id)!.path }
+  var accountFolder: String { tap.accountFolder(claudeWork.id)!.path }
   var ownSettings: String { home + "/.claude-work/settings.json" }
   var project: URL { root.appendingPathComponent("project") }
   var temporary: URL { root.appendingPathComponent("tmp") }
@@ -32,7 +32,7 @@ private struct FakeMac {
 
   /// The installed settings file's command at `keys` (["statusLine", "command"]…), as Claude would read it.
   func command(_ keys: [Any]) throws -> String {
-    var value: Any = try JSONSerialization.jsonObject(with: Data(contentsOf: tap.accountFolder(shadow.id)!.appendingPathComponent("settings.json")))
+    var value: Any = try JSONSerialization.jsonObject(with: Data(contentsOf: tap.accountFolder(claudeWork.id)!.appendingPathComponent("settings.json")))
     for key in keys {
       if let name = key as? String { value = try #require((value as? [String: Any])?[name]) }
       if let index = key as? Int { value = try #require((value as? [Any])?[index]) }
@@ -65,7 +65,7 @@ private struct FakeMac {
   }
 }
 
-/// Runs `body` over a fresh fake Mac with the tap installed for `shadow`; the temp folder is removed afterwards.
+/// Runs `body` over a fresh fake Mac with the tap installed for `claudeWork`; the temp folder is removed afterwards.
 private func withFakeMac(_ body: (FakeMac) throws -> Void) throws {
   let root = try temporaryHome()
   defer { try? FileManager.default.removeItem(at: root) }
@@ -73,7 +73,7 @@ private func withFakeMac(_ body: (FakeMac) throws -> Void) throws {
   for folder in [mac.home + "/.claude-work", mac.project.path, mac.temporary.path] {
     try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
   }
-  _ = try mac.tap.install(for: shadow, home: mac.home)
+  _ = try mac.tap.install(for: claudeWork, home: mac.home)
   try body(mac)
 }
 
@@ -122,15 +122,15 @@ struct ClaudeStatusTapTests {
       #expect(try permissions(tap.folder.path) == 0o700)
 
       // A second install writes the same bytes.
-      #expect(try tap.install(for: shadow, home: mac.home) == mac.accountFolder + "/settings.json")
+      #expect(try tap.install(for: claudeWork, home: mac.home) == mac.accountFolder + "/settings.json")
       #expect(FileManager.default.contents(atPath: mac.accountFolder + "/settings.json") == settings)
     }
   }
 
   @Test(arguments: [
-    (LaunchAccount(id: "a3", driver: .claude, label: "Claude", homePath: "", shadowPath: ""), "/Users/tester/.claude/settings.json"),
-    (LaunchAccount(id: "a2", driver: .claude, label: "Claude team", homePath: "~/.claude-team", shadowPath: ""), "/Users/tester/.claude-team/settings.json"),
-    (LaunchAccount(id: "a4", driver: .claude, label: "Claude work", homePath: "/Volumes/x/claude", shadowPath: "/Volumes/x/work"), "/Volumes/x/work/settings.json"),
+    (LaunchAccount(id: "a3", driver: .claude, label: "Claude", homePath: ""), "/Users/tester/.claude/settings.json"),
+    (LaunchAccount(id: "a2", driver: .claude, label: "Claude team", homePath: "~/.claude-team"), "/Users/tester/.claude-team/settings.json"),
+    (LaunchAccount(id: "a4", driver: .claude, label: "Claude work", homePath: "/Volumes/x/work"), "/Volumes/x/work/settings.json"),
   ])
   func theTapChainsToTheSettingsOfTheFolderTheAccountLogsInTo(account: LaunchAccount, own: String) throws {
     let tap = ClaudeStatusTap(folder: URL(fileURLWithPath: "/Users/tester/Library/Application Support/Hivemind/accounts"))
@@ -145,7 +145,7 @@ struct ClaudeStatusTapTests {
     let root = try temporaryHome()
     defer { try? FileManager.default.removeItem(at: root) }
     let tap = ClaudeStatusTap(folder: root.appendingPathComponent("accounts"))
-    let account = LaunchAccount(id: id, driver: .claude, label: "Claude odd", homePath: "", shadowPath: "")
+    let account = LaunchAccount(id: id, driver: .claude, label: "Claude odd", homePath: "")
     #expect(tap.accountFolder(id) == nil)
     #expect(tap.statusLineFile(id) == nil && tap.limitErrorFile(id) == nil)
     #expect(tap.settings(for: account, home: root.path) == nil)
@@ -159,7 +159,7 @@ struct ClaudeStatusTapTests {
     let root = try temporaryHome()
     defer { try? FileManager.default.removeItem(at: root) }
     let tap = ClaudeStatusTap(folder: root.appendingPathComponent("accounts"))
-    let codex = LaunchAccount(id: "a1", driver: .codex, label: "Codex", homePath: "", shadowPath: "")
+    let codex = LaunchAccount(id: "a1", driver: .codex, label: "Codex", homePath: "")
     #expect(throws: BrokerFiles.Failure("Only a Claude account has a status-line tap")) { try tap.install(for: codex, home: root.path) }
     #expect(try FileManager.default.contentsOfDirectory(atPath: root.path).isEmpty)
   }
@@ -174,7 +174,7 @@ struct ClaudeStatusTapTests {
       defer { free(folder) }
       #expect(result.output == "own \(String(cString: folder))|\(statusInput)\n", "the same input, in Claude's folder")
       #expect(!result.output.contains("sk-ant-FAKE"))
-      let statusLine = try #require(mac.tap.statusLineFile(shadow.id))
+      let statusLine = try #require(mac.tap.statusLineFile(claudeWork.id))
       #expect(text(statusLine.path) == statusInput + "\n")
       #expect(try permissions(mac.accountFolder + "/statusline.json") == 0o600)
 
@@ -229,7 +229,7 @@ struct ClaudeStatusTapTests {
       let before = Int(Date().timeIntervalSince1970)
       #expect(try mac.run(try mac.limitErrorCommand, input: stopFailureInput) == (0, ""))
       let after = Int(Date().timeIntervalSince1970)
-      let file = try #require(mac.tap.limitErrorFile(shadow.id))
+      let file = try #require(mac.tap.limitErrorFile(claudeWork.id))
       let written = try #require(text(file.path))
       #expect(written.hasSuffix("\n"))
       let seconds = try #require(Int(written.trimmingCharacters(in: .newlines)))
@@ -246,7 +246,7 @@ struct ClaudeStatusTapTests {
       #expect(try mac.run(status, input: statusInput) == (0, "own"))
       _ = try mac.run(limitError, input: stopFailureInput)
       var after = try snapshot(mac.root)
-      let account = "home/Library/Application Support/Hivemind/accounts/\(shadow.id)"
+      let account = "home/Library/Application Support/Hivemind/accounts/\(claudeWork.id)"
       #expect(after.removeValue(forKey: account + "/statusline.json") != nil)
       #expect(after.removeValue(forKey: account + "/limit-error") != nil)
       #expect(after == before)

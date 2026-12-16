@@ -409,7 +409,7 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           <h2>Finished</h2>
           <p>{plural(view.finished.length, "job")} done or cancelled · not counted in what waits</p>
         </header>
-        {view.finished.map(item => <DoneCard key={item.id} item={item} onOpenThread={onOpenThread} onClosed={() => void load()} />)}
+        {view.finished.map(item => <DoneCard key={item.id} item={item} onOpenThread={onOpenThread} />)}
       </section>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
@@ -1062,32 +1062,18 @@ function PromptCard({ item, agents, projects, project, onResume, onOpenAgent }: 
 }
 
 /**
- * A job that finished (done or cancelled) and is not closed, until Human sees it: what was accepted, each with a link to
- * its task's thread, where its result is, and what was cancelled. Open thread opens the job's thread (the Human
- * request's, else its last task's); once the app shows it, the finish is marked seen (useFinishedJobsSeen) and leaves
- * the view, however the thread was opened. Close job closes it at the revision the card shows, and it leaves too.
+ * A job that finished (done or cancelled), until Human sees it: what was accepted, each with a link to its task's
+ * thread, where its result is, and what was cancelled. Open thread opens the job's thread (the Human request's, else
+ * its last task's); once the app shows it, the finish is marked seen (useFinishedJobsSeen) and leaves the view, however
+ * the thread was opened. (Closing a job went in #475.)
  */
-function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClosed: () => void } & Pick<Props, "onOpenThread">) {
-  const [closing, setClosing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const close = async () => {
-    setClosing(true); setError(null);
-    try {
-      await api.closeJob(item.job.id, item.job.revision);
-      onClosed();
-    } catch (failure) {
-      setError(`Could not close the job: ${reasonOf(failure)}.`);
-      setClosing(false);
-    }
-  };
+function DoneCard({ item, onOpenThread }: { item: NeedsYouDone } & Pick<Props, "onOpenThread">) {
   const cancelled = item.job.state === "cancelled";
   const tone = cancelled ? "muted" : "ok";
   // Open thread is the card's one primary action: showing the thread marks the finish seen.
   const actions: AgentAction[] = [
     { id: "thread", label: "Open thread", primary: true, blocked: item.thread ? null : "Its thread is no longer there",
       onClick: () => { if (item.thread) onOpenThread(item.thread.channelId, item.thread.threadId); } },
-    { id: "close", label: closing ? "Closing…" : "Close job", busy: closing, hint: "Its brain can add no task to a closed job",
-      onClick: () => void close() },
   ];
   return <article className={`needs-you-card tone-${tone}`} aria-label={`Finished job: ${item.job.title}`}>
     <CardTop tone={tone} kind={cancelled ? "Cancelled" : "Done"} project={item.project.name}>finished <RelativeTime at={item.since} /></CardTop>
@@ -1100,7 +1086,6 @@ function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClos
         {item.cancelled > 0 && ` · ${item.cancelled} cancelled`}</p>}
     <p className="needs-you-meta">Opened by {item.brain.name}</p>
     <AgentActionBar actions={actions} className="needs-you-actions" />
-    {error && <p className="inline-err" role="alert">{error}</p>}
   </article>;
 }
 

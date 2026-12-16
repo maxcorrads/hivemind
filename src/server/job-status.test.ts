@@ -15,7 +15,7 @@ import { Hive } from "./hive.ts";
 import { insertRows, markInboxRead, queryPlan, storedSnapshot } from "./test-fixtures.ts";
 
 const spec: WorkerTemplateSpec = { label: "Codex", description: "Implement a task", software: "codex2", model: "", effort: "",
-  extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "implementation", maxConcurrent: 4, enabled: true };
+  extraFlags: "", seniority: "mid", focus: "implementation", maxConcurrent: 4, enabled: true };
 const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
 const checkpoint = (nextAction: string, completedSteps = ["Read the code"]) => ({ completedSteps, unresolvedQuestions: [], nextAction,
   artifacts: [], checks: [], evidenceSeqs: [] });

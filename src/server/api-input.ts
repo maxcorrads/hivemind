@@ -1,6 +1,6 @@
-import { closeJobSchema, jobFinishSeenSchema } from '../shared/jobs.ts';
+import { jobFinishSeenSchema } from '../shared/jobs.ts';
 import { taskControlSchema } from '../shared/task-control.ts';
-import { agentIdentityEditSchema, agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
+import { agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
 import { z } from "zod";
 import { readLimitedJson } from "./ingress.ts";
 import { API_JSON_BYTES, integerArgument,
@@ -29,8 +29,7 @@ const invite = z.object({ names: memberNamesSchema.optional(), name: nameSchema.
 const project = z.object({ name: z.string().trim().min(1).max(160), slug: z.string().min(1).max(32).optional(),
   worktree: z.string().min(1).max(4096).nullish() }).strict();
 const read = z.object({ channelId: referenceSchema, threadId: z.string().uuid().nullish(),
-  messageSeqs: z.array(sequenceSchema).max(200).optional(), seq: sequenceSchema.optional() }).strict()
-  .refine(v => (v.messageSeqs !== undefined) !== (v.seq !== undefined));
+  messageSeqs: z.array(sequenceSchema).max(200) }).strict();
 const unread = z.object({ channelId: referenceSchema, fromSeq: sequenceSchema }).strict();
 const wait = z.object({ sessionId: z.string().uuid().optional(), compact: z.boolean().optional(), timeoutMs: waitDurationSchema.optional() }).strict();
 const join = joinInputSchema.extend({ resume: nameSchema.nullish() });
@@ -42,7 +41,7 @@ const workerTemplateEnvelope = z.object({ slug: z.unknown().optional(), expected
 // Only the envelope: AuthorizationRuleService validates each rule and reports its reason.
 const authorizationRulesEnvelope = z.object({ expectedRevision: z.unknown(), rules: z.unknown() }).strict();
 const accountEnvelope = z.object({ driver: z.unknown().optional(), label: z.unknown().optional(),
-  homePath: z.unknown().optional(), shadowPath: z.unknown().optional(), command: z.unknown().optional() }).strict();
+  homePath: z.unknown().optional(), command: z.unknown().optional() }).strict();
 const accountEditEnvelope = accountEnvelope.extend({ expectedRevision: z.unknown().optional() });
 const accountOrder = z.object({ driver: z.enum(ACCOUNT_DRIVERS), ids: z.array(z.string().min(1).max(64)).max(ACCOUNT_LIMITS.perDriver) }).strict();
 const accountPolicy = z.object({ driver: z.enum(ACCOUNT_DRIVERS), policy: z.enum(ACCOUNT_POLICIES) }).strict();
@@ -54,11 +53,9 @@ const launcherResult = z.object({ status: z.enum(["launched", "failed", "killed"
   error: z.string().max(500).optional() }).strict();
 
 function schemaFor(path: string, method: string): z.ZodType | undefined {
-  if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/remove$/.test(path) && method === 'POST') return agentRemoveSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/resumed-launch$/.test(path) && method === 'POST') return resumedLaunchSchema;
-  if (/^\/api\/ui\/jobs\/[^/]+\/close$/.test(path) && method === "POST") return closeJobSchema;
   if (path === "/api/ui/jobs/seen" && method === "POST") return jobSeenSchema;
   if (/^\/api\/ui\/jobs\/[^/]+\/seen$/.test(path) && method === "POST") return jobFinishSeenSchema;
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;

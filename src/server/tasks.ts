@@ -150,15 +150,10 @@ export class TaskStore {
       throw new HiveError(403, 'Both participants must already have access to the task channel');
   }
   private hash(input: unknown) { return createHash('sha256').update(JSON.stringify(input)).digest('hex'); }
-  /**
-   * A request ID is consumed by the event it wrote. `task_request_aliases` holds the IDs consumed without an event:
-   * assignments that a room, before rooms were removed, answered with a task that already existed. Nothing adds to
-   * it any more, and its IDs stay reserved.
-   */
+  /** A request ID is consumed by the event it wrote. */
   private retry(actor: Agent, requestId: string, hash: string, legacyHash?: (dependencies: unknown[]) => string) {
-    const old = (this.db.prepare('SELECT message_id, task_id, request_hash FROM task_events WHERE actor_id = ? AND request_id = ?')
-      .get(actor.id, requestId) ?? this.db.prepare('SELECT task_id AS message_id, task_id, request_hash FROM task_request_aliases WHERE actor_id = ? AND request_id = ?')
-        .get(actor.id, requestId)) as StoredEvent | undefined;
+    const old = this.db.prepare('SELECT message_id, task_id, request_hash FROM task_events WHERE actor_id = ? AND request_id = ?')
+      .get(actor.id, requestId) as StoredEvent | undefined;
     if (!old) return;
     const task = this.get(actor, old.task_id);
     // An assignment or revise from before #474 was hashed with the dependencies it sent (hashedContract).

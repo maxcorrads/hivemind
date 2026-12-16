@@ -16,7 +16,7 @@ import { hasColumn, hasTable } from "./schema.ts";
 const VERSION = MIGRATIONS.find(migration => migration.name === "drop_launch_approval_and_name_aliases")!.version;
 const SERVER = "http://127.0.0.1:7520";
 const spec = (overrides: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({ label: "Worker", description: "Task work",
-  software: "codex", model: "", effort: "", extraFlags: "", environment: {}, secretNames: [], seniority: "mid", focus: "tasks",
+  software: "codex", model: "", effort: "", extraFlags: "", seniority: "mid", focus: "tasks",
   maxConcurrent: 4, enabled: true, ...overrides });
 type Extra = Record<string, string | number | null>;
 
