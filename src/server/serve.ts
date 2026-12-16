@@ -27,8 +27,11 @@ const FORWARDED_EVENTS = [
   "task", "job", "agent-work", "channel-archive", "channel-mute", "read-state", "worker-templates", "accounts", "launch-requests", "needs-you", "ui-usage",
 ] as const satisfies ReadonlyArray<keyof HiveEvents>;
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
-/** Events after which Needs you is computed again (coalesced): what it lists comes from tasks, agents and question sets. */
-const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "channel-archive"]);
+/**
+ * Events after which Needs you is computed again (coalesced): what it lists comes from tasks, jobs (one opened before
+ * its first task), agents and question sets.
+ */
+const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "job", "channel-archive"]);
 /** How long a burst of those events is gathered before one recomputation. */
 const NEEDS_YOU_COALESCE_MS = 200;
 

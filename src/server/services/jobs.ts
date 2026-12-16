@@ -4,11 +4,14 @@ import { HiveError, type Agent } from '../../shared/types.ts';
 import type { TaskSnapshot } from '../../shared/tasks.ts';
 import type { Core, AgentDirectory, MessageReader, ChannelAccess } from './ports.ts';
 import type { TaskStore } from '../tasks.ts';
+import type { JobStatusService } from './job-status.ts';
 
 type Row = { id: string; project_id: string; brain_id: string; origin_message_id: string | null;
   title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number; closed_at: number | null };
 type Deps = Core & { identity: AgentDirectory; tasks: Pick<TaskStore, 'get' | 'view'>;
-  messageQueries: Pick<MessageReader, 'getMessageById'>; channels: ChannelAccess };
+  messageQueries: Pick<MessageReader, 'getMessageById'>; channels: ChannelAccess;
+  /** Each open job's status follows every change of a job's task (docs/needs-you.md#jobs). */
+  jobStatus?: Pick<JobStatusService, 'record'> };
 
 /** Project jobs group tasks without granting access to any referenced conversation. */
 export class JobStore {
@@ -100,6 +103,7 @@ export class JobStore {
     const state: JobView['state'] = counts.active ? 'active' : counts.paused ? 'paused' :
       counts.total ? counts.cancelled === counts.total ? 'cancelled' : 'done' : 'active';
     this.db.prepare('UPDATE jobs SET state=?,revision=revision+1,updated_at=? WHERE id=?').run(state, Date.now(), job.id);
+    this.deps.jobStatus?.record(taskId);
     this.changed(job.id);
   }
   close(actor: Agent, id: string, expectedRevision: number): JobView {
