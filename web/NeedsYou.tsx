@@ -925,8 +925,8 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
     const clickedAt = Date.now();
     actions.setMessage(null);
     const hub = actions.current();
-    const session = actions.expected;
-    if (!hub || !session || !agent.project) {
+    const session = actions.expected, project = agent.project;
+    if (!hub || !session || !project) {
       actions.setMessage(`The broker no longer lists ${item.session?.name ?? "the session"} as ${agent.name}'s: nothing was typed.`);
       return;
     }
@@ -935,7 +935,7 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       setWaking(true);
       try {
         const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
-          { project: agent.project, agent: agent.name }, line);
+          { project, agent: agent.name }, line);
         record(outcome, clickedAt);
         setPausedUntil(Date.now() + WAKE_PAUSE_MS);
         actions.setMessage(outcome === "sent"
