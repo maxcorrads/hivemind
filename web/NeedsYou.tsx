@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import {
-  DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouBlocked, type NeedsYouDisconnected, type NeedsYouHost,
-  type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
+  DISCONNECTED_AFTER_HOURS, doneOutcome, noticeText, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouBlocked, type NeedsYouDisconnected,
+  type NeedsYouDone, type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouStalled, type NeedsYouView,
 } from "../src/shared/needs-you.ts";
 import type { Agent, Message, Project } from "../src/shared/types.ts";
 import { stopTarget, type ExpectedSession } from "./agent-runtime.ts";
@@ -51,7 +51,7 @@ export function runningLine(group: NeedsYouProject): string {
  * Needs you (docs/needs-you.md): what waits for Human in every project, with what runs there. Blocked tasks with what
  * their worker needs, question sets answered on the card, agents that are not listening, sessions still open whose
  * agent left long ago, and remote hosts with a problem. Each has its one-click action; the server computes the list,
- * this view only shows it.
+ * this view only shows it. Jobs that finished since Human last looked follow, under Finished: they wait for nothing.
  */
 export function NeedsYou({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent }: Props) {
   const [view, setView] = useState<NeedsYouView | null>(null);
@@ -104,6 +104,13 @@ export function NeedsYou({ revision, current, agents, projects, onOpenThread, on
           onOpenThread={onOpenThread} />}
       </section>)}
       {view && groups.shown.length === 0 && view.hosts.length === 0 && <p className="empty">Nothing waits for you, and no work is running.</p>}
+      {view && view.finished.length > 0 && <section className="needs-you-group" aria-label="Finished">
+        <header className="needs-you-group-head">
+          <h2>Finished</h2>
+          <p>{plural(view.finished.length, "job")} done or cancelled · not counted in what waits</p>
+        </header>
+        {view.finished.map(item => <DoneCard key={item.id} item={item} onOpenThread={onOpenThread} onClosed={() => void load()} />)}
+      </section>}
       {groups.quiet.length > 0 && <p className="needs-you-quiet">Quiet: {groups.quiet.map(group => group.project.name).join(", ")}.</p>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
@@ -444,6 +451,52 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
     {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
       onClose={() => setTerminal(null)} />}
+  </article>;
+}
+
+/**
+ * A job that finished (done or cancelled) and is not closed, until Human sees it: what was accepted, each with a link to
+ * its task's thread, where its result is, and what was cancelled. Open thread marks the finish seen, then opens the
+ * thread of the Human request the job was opened for (else its last task's); Close job closes it at the revision the
+ * card shows. Either way it leaves the view.
+ */
+function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClosed: () => void } & Pick<Props, "onOpenThread">) {
+  const [closing, setClosing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = async () => {
+    setClosing(true); setError(null);
+    try {
+      await api.closeJob(item.job.id, item.job.revision);
+      onClosed();
+    } catch (failure) {
+      setError(String((failure as Error).message || failure));
+      setClosing(false);
+    }
+  };
+  const open = (thread: NonNullable<NeedsYouDone["thread"]>) => {
+    // Marked seen on the way: the thread opens at once, and should the mark fail the job is listed again next time.
+    void api.seeJob(item.job.id, item.job.finishedRevision).catch(() => undefined);
+    onOpenThread(thread.channelId, thread.threadId);
+  };
+  const cancelled = item.job.state === "cancelled";
+  return <article className="needs-you-card" aria-label={`Finished job: ${item.job.title}`}>
+    <div className="needs-you-card-top"><span className={`tone-chip ${cancelled ? "muted" : "ok"}`}>{cancelled ? "Cancelled" : "Done"}</span>
+      <span>finished <RelativeTime at={item.since} /></span></div>
+    <h3>Job {item.job.title} finished · {item.project.name}</h3>
+    {item.accepted.length === 0 ? <p className="needs-you-needed">{doneOutcome(item)}</p>
+      : <p className="needs-you-needed">{item.accepted.length} of {plural(item.total, "task")} accepted:{" "}
+        {item.accepted.map((task, index) => <Fragment key={task.id}>{index > 0 && " · "}
+          <button type="button" className="needs-you-link" title={task.summary ? `Result: ${task.summary}` : "Open its thread"}
+            onClick={() => onOpenThread(task.channelId, task.id)}>{noticeText(task.objective, 80)}</button></Fragment>)}
+        {item.cancelled > 0 && ` · ${item.cancelled} cancelled`}</p>}
+    <p className="needs-you-meta">Opened by {item.brain.name}</p>
+    <div className="needs-you-actions">
+      <button type="button" className="btn" disabled={closing} title="Its brain can add no task to a closed job"
+        onClick={() => void close()}>{closing ? "Closing…" : "Close job"}</button>
+      <button type="button" className="btn" disabled={!item.thread} title={item.thread ? undefined : "Its thread is no longer there"}
+        onClick={() => item.thread && open(item.thread)}>Open thread</button>
+    </div>
+    {error && <p className="err" role="alert">{error}</p>}
   </article>;
 }
 

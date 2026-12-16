@@ -3,8 +3,8 @@ import { validated } from "../../shared/api-contract.ts";
 import type { HostProblemKind } from "../../shared/hosts.ts";
 import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
-  DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT,
-  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouDisconnected, type NeedsYouHost,
+  DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT,
+  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
   type NeedsYouView, type ReportedSession,
 } from "../../shared/needs-you.ts";
@@ -27,6 +27,10 @@ export type NeedsYouDeps = Core & {
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
+type FinishedJobRow = { id: string; project_id: string; brain_id: string; brain_name: string | null; title: string;
+  state: "done" | "cancelled"; revision: number; finished_revision: number; finished_at: number;
+  origin_channel: string | null; origin_thread: string | null };
+type JobTaskRow = { id: string; channel_id: string; job_id: string; state: string; objective: string; summary: string | null; updated_at: number };
 type QuestionDigest = ReturnType<QuestionService["openDigest"]>[number];
 /** The view, plus every open question set in brief: notices and the revision follow all of them, not only those listed. */
 type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
@@ -130,6 +134,8 @@ export class NeedsYouService {
     }
     for (const host of computed.hosts) notices.push({ id: host.id, since: host.since,
       title: noticeText(HOST_TITLE[host.problem.kind](host.host.label), 120), body: noticeText(host.problem.message, 240) });
+    for (const job of computed.finished) notices.push({ id: job.id, since: job.since,
+      title: noticeText(`Job ${job.job.title} finished · ${job.project.name}`, 120), body: noticeText(doneOutcome(job), 240) });
     notices.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
     const active = notices.slice(-NEEDS_YOU_ACTIVE_LIMIT).map(notice => notice.id);
     return { revision, notices: notices.slice(-NEEDS_YOU_NOTICE_LIMIT).map(({ since: _since, ...notice }) => notice),
@@ -179,10 +185,12 @@ export class NeedsYouService {
       this.disconnected(live, groups, settings, at, match);
       this.stalled(live, groups, settings, at, match);
       const hosts = this.hostProblems(at);
+      const finished = this.finishedJobs(groups);
       const list = [...groups.values()];
       for (const group of list) group.items.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
+      // A finished job waits for nothing: it is listed apart and not counted.
       const count = list.reduce((sum, group) => sum + group.items.length + group.moreQuestions, 0) + hosts.length;
-      return { count, projects: list, hosts, settings, sessionsKnown: this.deps.terminalSessions.known, at, digest };
+      return { count, projects: list, hosts, finished, settings, sessionsKnown: this.deps.terminalSessions.known, at, digest };
     }, { immediate: false });
   }
 
@@ -297,6 +305,46 @@ export class NeedsYouService {
     const claims = new Map(live.map(agent => [agent.id, claimedSession(agent, sessions)]));
     const claimed = new Set([...claims.values()].filter((session): session is ReportedSession => Boolean(session)).map(sessionKey));
     return { sessions, claims, claimed, labels: new Map(this.deps.hosts.list().map(host => [host.id, host.label])) };
+  }
+
+  /**
+   * Jobs that are done or cancelled, not closed by Human, and whose finish Human has not seen (opened its thread from
+   * Needs you), oldest finish first (docs/needs-you.md#finished-jobs). Each names its accepted tasks with their result,
+   * how many were cancelled, and the thread Open thread goes to: the Human request's, else its task updated last.
+   */
+  private finishedJobs(groups: Map<string, NeedsYouProject>): NeedsYouDone[] {
+    // The same terms as idx_jobs_finished's, which holds only these jobs.
+    const jobs = this.db.prepare(`SELECT j.id, j.project_id, j.brain_id, a.name AS brain_name, j.title, j.state, j.revision,
+        j.finished_revision, j.finished_at, m.channel_id AS origin_channel, COALESCE(m.thread_id, m.id) AS origin_thread
+      FROM jobs j LEFT JOIN agents a ON a.id = j.brain_id LEFT JOIN messages m ON m.id = j.origin_message_id
+      WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL AND j.seen_revision IS NOT j.finished_revision
+        AND j.state IN ('done','cancelled')
+      ORDER BY j.finished_at, j.id`).all() as FinishedJobRow[];
+    if (!jobs.length) return [];
+    const tasks = new Map<string, JobTaskRow[]>();
+    for (const task of this.db.prepare(`SELECT id, channel_id, job_id, json_extract(snapshot,'$.state') AS state,
+        json_extract(snapshot,'$.contract.objective') AS objective, json_extract(snapshot,'$.result.summary') AS summary,
+        json_extract(snapshot,'$.updatedAt') AS updated_at
+      FROM task_records WHERE job_id IN (SELECT value FROM json_each(?)) ORDER BY rowid`)
+      .all(JSON.stringify(jobs.map(job => job.id))) as JobTaskRow[]) {
+      const own = tasks.get(task.job_id);
+      if (own) own.push(task); else tasks.set(task.job_id, [task]);
+    }
+    return jobs.flatMap(job => {
+      const group = groups.get(job.project_id), own = tasks.get(job.id) ?? [];
+      if (!group) return [];
+      const last = own.reduce<JobTaskRow | undefined>((newest, task) => !newest || task.updated_at > newest.updated_at ? task : newest, undefined);
+      const thread = job.origin_channel && job.origin_thread ? { channelId: job.origin_channel, threadId: job.origin_thread }
+        : last ? { channelId: last.channel_id, threadId: last.id } : null;
+      return [{ kind: "done" as const, id: `done:${job.id}:${job.finished_revision}`, since: job.finished_at,
+        project: group.project,
+        job: { id: job.id, title: job.title, state: job.state, revision: job.revision, finishedRevision: job.finished_revision },
+        brain: { id: job.brain_id, name: job.brain_name ?? "a former brain" },
+        accepted: own.filter(task => task.state === "accepted_complete")
+          .map(task => ({ id: task.id, channelId: task.channel_id, objective: task.objective, summary: task.summary ?? "" })),
+        cancelled: own.filter(task => task.state === "cancelled" || task.state === "rejected").length,
+        total: own.length, thread }];
+    });
   }
 
   /** Hosts whose problem has lasted the grace period. */

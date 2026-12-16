@@ -2,7 +2,7 @@
 
 **Needs you** is one view of what waits for Human, in every project, next to what is running there. It replaces asking
 agents for status: blocked tasks, questions, agents that stopped listening, sessions left behind and remote hosts with a
-problem come to you, in the app and as macOS notifications.
+problem come to you, in the app and as macOS notifications. So do jobs that finished, until you have seen them.
 
 The server computes it from task, agent and message state, and from what Hivemind Server.app reports about its hosts
 and the terminal broker's sessions. No model is called and no token is spent.
@@ -37,6 +37,8 @@ Hosts have a group of their own, since they belong to no project:
 | Item | When it is listed | Actions |
 | --- | --- | --- |
 | **Host** | A [remote host](remote-hosts.md) cannot be reached, its Hivemind runtime failed to install, or the broker cannot list its sessions, for at least 2 minutes (a short drop raises nothing). The card says what went wrong in fixed words (the connection timed out, the login was refused, the sessions could not be listed…); ssh's and tmux's own lines, which can name the host's address, a user or a path, stay in Hivemind Server's Hosts log. | **Retry** retries this host only: a failed list is asked again over the connection the host has, a host that cannot be reached or whose runtime failed reconnects (as its **Reconnect** in the Hivemind Server menu does). **Show Hosts Log** opens the details. Hosts are set up in the Hivemind Server menu, under **Hosts**. |
+
+Jobs that finished have a group of their own, **Finished**, after the projects: see [Finished jobs](#finished-jobs).
 
 Resume, Stop, Wake up, Open terminal and Retry need Hivemind.app; in a browser the view shows the same items, with Stop,
 Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
@@ -87,9 +89,31 @@ Wake up, Open terminal and a stalled agent's Resume disabled, and no Retry.
 
 An item leaves the view as soon as it is resolved: the task is accepted again or revised, the set is answered or
 closed, an agent that was not listening has a `wait` in flight again, its mail is read or withdrawn, or it goes
-offline, is archived or removed, a disconnected agent reconnects or its session ends, the host is fine again.
+offline, is archived or removed, a disconnected agent reconnects or its session ends, the host is fine again, a finished
+job is closed or its thread opened from its card.
 
-### The thresholds
+### Finished jobs
+
+A [job](task-orchestration.md) groups the tasks of one Human request. Once every task of it is finished, the job is
+**done** (at least one task was accepted) or **cancelled** (none was), and Needs you tells you so instead of you having
+to ask: the job is listed under **Finished** until you close it or open its thread.
+
+| Item | When it is listed | Actions |
+| --- | --- | --- |
+| **Done** or **Cancelled** | A job became done or cancelled, Human has not closed it, and has not opened its thread from this card since. The card says "Job Release 2.0 finished · Alpha", the brain that opened it, and the outcome in one line: how many of its tasks were accepted, each one a link to its task's thread (where its result is; hover for the result's summary), and how many were cancelled. | **Close job** closes it (the brain can add no task to a closed job). **Open thread** opens the thread of the Human request the job was opened for, or, for a job opened without one, the thread of its task updated last. |
+
+- **Not counted.** A finished job waits for nothing: the sidebar's count and the view's total leave it out. It still
+  gets its macOS [notification](#notifications), once.
+- **Seen.** Open thread on the card marks the finish seen (`POST /api/ui/jobs/:id/seen`), and the item leaves. Reading
+  the thread some other way, or opening a task's thread from the outcome line, does not.
+- **Once per finish.** The item's id names the job's revision when it finished (`done:<job id>:<revision>`). A later
+  write that leaves the job finished (a launch outcome reported late on one of its tasks) keeps the same item. A job
+  that runs again (a brain revises one of its tasks) leaves the view; when it finishes again, that is a new item, listed
+  and notified even if you saw the first one.
+- **Close job** is fenced by the job's current revision: a job that changed since the view loaded is refused, and the
+  card says so; the view reloads with the change.
+- **After the upgrade** (migration 58), jobs that had finished before it are taken as seen: none of them is listed.
+
 
 At the end of the view:
 
@@ -174,9 +198,11 @@ closed. These are the only notifications Needs you sends; there are no other cha
 - **What it says.** "Forge is blocked · Alpha" with what Forge needs; "Atlas asks · Beta" with the first question;
   "Forge asks for authorization · Alpha" with the action and the request; "Atlas is not listening · Alpha" with how
   many messages wait for it; "Quill is disconnected · Alpha" with its session; "Build Mac is unreachable" with what
-  went wrong, in fixed words.
+  went wrong, in fixed words; "Job Release 2.0 finished · Alpha" with its outcome ("1 of 2 tasks accepted: Write the
+  changelog. 1 cancelled.", or "Cancelled: none of its 2 tasks was accepted.").
 - **Once per item.** Each item has an id that changes only when the item happens again: a task blocked a second time,
-  an agent that listened again and stopped again, an agent that reconnected and left again, a host that failed again.
+  an agent that listened again and stopped again, an agent that reconnected and left again, a host that failed again,
+  a job that ran again and finished again.
   The items that already waited when Hivemind Server started are not notified: you see them in the view. That holds
   for disconnected sessions and host problems too, which the server only learns once Hivemind Server has reported its
   sessions and hosts: until then their absence is not taken for a resolution, and once they are known, those already
@@ -244,15 +270,30 @@ Human UI (Human only; agents get 403):
         { "kind": "stalled", "id": "stalled:<agent id>:<stalled since ms>", "since": 0, "agent": { "…": "…" }, "queued": 2,
           "session": { "name": "hm-alpha-atlas", "host": null, "createdAt": 0 } },
         { "kind": "disconnected", "id": "disconnected:<agent id>:<last seen ms>", "since": 0, "agent": { "…": "…" },
-          "session": { "name": "hm-alpha-quill", "host": null, "createdAt": 0 } } ] } ] }
+          "session": { "name": "hm-alpha-quill", "host": null, "createdAt": 0 } } ] } ],
+    "finished": [ { "kind": "done", "id": "done:<job id>:<finished revision>", "since": 0,
+      "project": { "id": "…", "slug": "alpha", "name": "Alpha" },
+      "job": { "id": "…", "title": "Release 2.0", "state": "done", "revision": 8, "finishedRevision": 7 },
+      "brain": { "id": "…", "name": "Atlas" },
+      "accepted": [ { "id": "<task id>", "channelId": "…", "objective": "Write the changelog", "summary": "…" } ],
+      "cancelled": 1, "total": 2, "thread": { "channelId": "…", "threadId": "…" } } ] }
   ```
 
   A `stalled` item's `since` is when the server marked the agent stalled, `queued` how many messages wait for it, and
   `session` the session matched as a disconnected agent's is (below), or null when none is known.
-  `count` is every project's items and unlisted questions, plus the hosts. `revision` changes whenever anything the
+  A `done` item's `since` is when the job finished, `job.revision` its current revision (Close job sends it) and
+  `job.finishedRevision` the revision it finished at (the one in its id, which Open thread marks seen); `accepted`
+  lists its accepted tasks, oldest assigned first, with their result's summary; `cancelled` counts its cancelled and
+  rejected tasks; `thread` is where Open thread goes, null when neither the request nor a task is left. `finished` is
+  oldest first, every project's.
+  `count` is every project's items and unlisted questions, plus the hosts; never the finished jobs. `revision` changes whenever anything the
   view shows changes (a host's message, a project's name, a session's host as much as an item that comes or goes), and
   whenever the set of open question sets changes; never with time alone. A new server starts a new series.
 - More question sets of a project: `GET /api/ui/questions?project=<slug>&afterSeq=<seq of the last listed set>`.
+- `POST /api/ui/jobs/:id/seen` with `{ "finishedRevision": 7 }` marks that finish of the job seen: it leaves Needs you.
+  The job itself does not change (its revision stays). 409 when the job has not finished at that revision (it runs
+  again, or finished again since); seeing it twice changes nothing. **Close job** is the existing
+  `POST /api/ui/jobs/:id/close` with `{ "expectedRevision": 8 }` ([Jobs](task-orchestration.md)).
 - `PUT /api/ui/needs-you/settings` with `{ "disconnectedAfterMs": 43200000 }`, `{ "stalledAfterMs": 1800000 }` or both
   sets those thresholds; the other keeps its value. Only the choices above are accepted (400 otherwise, also for an
   empty body). The answer is `{settings}`, both thresholds.
@@ -270,15 +311,18 @@ Launcher channel (Hivemind Server.app only, signed):
   changes; with any other revision, or none, it is answered at once.
 - `PUT /api/launcher/sessions`: see above.
 
-The server recomputes the view (coalesced) after task, question, agent, channel and project events (an agent's activity
+The server recomputes the view (coalesced) after task, job, question, agent, channel and project events (an agent's activity
 changing is an agent event: a `wait` that starts or ends, mail that queues or drains), on every report from Server.app,
 and on its 15-second sweep, which first sweeps the agents' activity and catches thresholds that pass with time alone.
 
 ## Storage
 
 The thresholds are the one row of `needs_you_policy` (migration 55; `stalled_after_ms` from migration 57, null until
-set); without a row, or with a null, the default applies. Everything else is computed: items are not stored, the
-sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity.
+set); without a row, or with a null, the default applies. A job's finish is three columns of `jobs` (migration 58):
+`finished_revision` and `finished_at`, the revision and time at which it last became done or cancelled (null while it
+runs), and `seen_revision`, the finish Human saw; the partial index `idx_jobs_finished` holds the jobs listed. Everything
+else is computed: items are not stored, the sessions and host problems Server.app reports live in the server's memory,
+and so does each agent's activity.
 See [Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
@@ -294,24 +338,30 @@ See [Storage, backup and restore](storage-and-backup.md).
   and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
+- `src/server/needs-you.test.ts` also covers finished jobs: listed apart and not counted, the outcome and its notice,
+  the thread of the Human request or of the last task, a late write that keeps the finish, seen (and refused for another
+  finish), a job that runs and finishes again as a new item, closed, the partial index, the HTTP route, and the running
+  server's recomputation after a job event alone.
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection.
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
 - `src/server/migrations/runner.test.ts`: migration 57 keeps a saved disconnected threshold and leaves the stalled one
-  unset.
+  unset; migration 58 records when settled jobs finished and takes them as seen.
 - `web/needs-you.test.tsx`: the mounted app on a real hive in Hivemind.app: the sidebar count, every card and its action
   (Retry of one host, Show Hosts Log, an inline answer, Open thread, Stop and Resume of the exact session through the
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
   looked up in Launch agent, Open terminal, and why each is off without a session), both thresholds, an empty hive with a host problem, an event during
-  a snapshot fetch, and live updates.
+  a snapshot fetch, and live updates; the Finished group (not counted, the outcome and its links, Close job, Open
+  thread marking the finish seen).
 - `tests/browser/needs-you.spec.ts`: the view in a browser (a stalled agent's actions off there), its live count, both
-  thresholds, a hive with no project, and accessibility checks.
+  thresholds, a hive with no project, a finished job (Close job, Open thread), and accessibility checks.
 - `macos/Tests/HivemindKitTests/NeedsYouTests.swift`: the session report, the notices (the first answer only learns
   what waits, each new item once, what waited before the sessions and hosts were known, resolved ones withdrawn, a cut
   list, a restarted server), the notification poster (a withdrawal during the permission prompt or while adding),
-  malformed notices, the URLs, the host problems' fixed words, a stall notified once per stall and withdrawn;
+  malformed notices, the URLs, the host problems' fixed words, a stall notified once per stall and withdrawn, a finished
+  job notified once per finish and withdrawn;
   `NeedsYouBrokerTests.swift`: the exact kill, the host retry and Wake up on the wire, through the bridge (its trust
   gate and throttle) and in the broker (only the exact, running session of that agent and project, then only its
   pane; a prompt, a turn, a shell left behind, copy mode and an unknown screen refused; Return only when the composer

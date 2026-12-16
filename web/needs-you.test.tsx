@@ -183,6 +183,60 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   assert.equal(location.hash, `#/c/${encodeURIComponent(f.task.channelId)}/t/${encodeURIComponent(f.task.id)}`);
 });
 
+test("mounted app: a finished job is listed under Finished, not counted; Close job closes it, Open thread marks it seen", async t => {
+  const f = seed();
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const request = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Please release 2.0" });
+  const openJob = (title: string, originMessageId?: string) =>
+    f.hive.jobs.event(f.brain, { requestId: randomUUID(), type: "open", title, ...(originMessageId ? { originMessageId } : {}) });
+  /** A task of the job, accepted with its result (`summary`), or cancelled by Human (no summary). */
+  const task = (jobId: string, objective: string, summary?: string) => {
+    const assigned = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.worker.name, contract: { objective,
+      scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    f.hive.jobs.attach(f.brain, assigned.id, jobId);
+    const step = (actor: typeof f.brain, action: unknown) => f.hive.tasks.event(actor, assigned.id, { requestId: randomUUID(),
+      expectedRevision: f.hive.tasks.get(f.human, assigned.id).revision, action });
+    if (summary === undefined) {
+      f.hive.tasks.control(f.human, assigned.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, assigned.id).revision,
+        action: { type: "cancel", reason: "Not needed" } });
+    } else {
+      step(f.worker, { type: "accept" });
+      step(f.worker, { type: "result", result: { summary, artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+      step(f.brain, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] });
+    }
+  };
+  const release = openJob("Release 2.0", request.id), docs = openJob("Refresh the docs");
+  task(release.id, "Write the changelog", "Changelog merged");
+  task(release.id, "Record the demo");
+  task(docs.id, "Rewrite the setup guide");
+  markInboxRead(f.hive);
+
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const finished = () => desk().querySelector('section[aria-label="Finished"]');
+  await ui.until(() => Boolean(finished()), "the view loads");
+  const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
+  assert.equal(entry.querySelector("em")?.textContent, "4", "a finished job waits for nothing: it is not counted");
+  assert.match(desk().querySelector("h1 + p")!.textContent!, /4 items wait for you/);
+  const card = (title: string) => finished()?.querySelector(`article[aria-label="Finished job: ${title}"]`);
+  assert.match(finished()!.querySelector(".needs-you-group-head p")!.textContent!, /2 jobs done or cancelled/);
+  assert.match(card("Release 2.0")!.textContent!, /^Done.*Job Release 2\.0 finished · acme1 of 2 tasks accepted: Write the changelog · 1 cancelled/);
+  assert.match(card("Refresh the docs")!.textContent!, /Cancelled.*Cancelled: its task was not accepted\./);
+  const result = ui.button("Write the changelog", card("Release 2.0")!)!;
+  assert.equal(result.getAttribute("title"), "Result: Changelog merged", "the link goes to the task's thread, where its result is");
+
+  // Close job closes it at the card's revision, and it leaves.
+  await ui.click("Close job", card("Refresh the docs")!);
+  await ui.until(() => !card("Refresh the docs"), "the closed job leaves the view");
+  assert.ok(f.hive.jobs.get(f.human, docs.id).closedAt);
+
+  // Open thread marks the finish seen and opens the thread of the Human request the job was opened for.
+  await ui.click("Open thread", card("Release 2.0")!);
+  assert.equal(location.hash, `#/c/${encodeURIComponent(dm.id)}/t/${encodeURIComponent(request.id)}`);
+  await ui.until(() => f.hive.needsYou.view(f.human).finished.length === 0, "the finish is seen");
+  assert.equal(f.hive.jobs.get(f.human, release.id).closedAt, null, "seen, not closed");
+});
+
 test("mounted app: a disconnected agent's session is stopped through the broker, and Resume stops it before Launch agent", async t => {
   const f = seed();
   const ui = await mount(t, f.hive, "#/needs-you", f.dir);

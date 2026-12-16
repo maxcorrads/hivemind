@@ -256,6 +256,32 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(presenter.presented.map(\.id) == ["stalled:b:200", "stalled:a:900"], "each stall once")
   }
 
+  @Test func aFinishedJobIsNotifiedOncePerFinishAndWithdrawnWhenSeenOrClosed() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    // The server knows finished jobs from its own state: one that finished before the app started is learned at once.
+    await http.answer(200, notices("s1.1", [("done:j1:4", "Job Release 2.0 finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(NeedsYouNotice.kind(of: "done:j1:4") == .done)
+    #expect(presenter.presented.isEmpty)
+    await http.answer(200, notices("s1.2", [("done:j1:4", "Job Release 2.0 finished · Alpha"),
+                                            ("done:j2:7", "Job Refresh the docs finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["done:j2:7"], "a new finish is notified, though the session list is unknown")
+    // Seen or closed, it leaves and its notification goes; finished again after more work, it is a new item.
+    await http.answer(200, notices("s1.3", [("done:j2:7", "Job Refresh the docs finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["done:j1:4"]])
+    await http.answer(200, notices("s1.4", [("done:j2:7", "Job Refresh the docs finished · Alpha"),
+                                            ("done:j1:9", "Job Release 2.0 finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.5", [("done:j2:7", "Job"), ("done:j1:9", "Job")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["done:j2:7", "done:j1:9"], "each finish once")
+  }
+
   @Test func whatWaitedBeforeTheSessionListAndHostCatalogArrivedIsLearnedNotNotifiedAndNotWithdrawnMeanwhile() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let current = Box<LauncherService.Server?>(server())

@@ -6,7 +6,12 @@ import type { Core, AgentDirectory, MessageReader, ChannelAccess } from './ports
 import type { TaskStore } from '../tasks.ts';
 
 type Row = { id: string; project_id: string; brain_id: string; origin_message_id: string | null;
-  title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number; closed_at: number | null };
+  title: string; state: JobView['state']; revision: number; created_at: number; updated_at: number; closed_at: number | null;
+  /** The revision and time at which the job last became done or cancelled; null while it is active or paused. */
+  finished_revision: number | null; finished_at: number | null;
+  /** The finish Human saw (docs/needs-you.md#finished-jobs). */
+  seen_revision: number | null };
+const finished = (state: JobView['state']) => state === 'done' || state === 'cancelled';
 type Deps = Core & { identity: AgentDirectory; tasks: Pick<TaskStore, 'get' | 'view'>;
   messageQueries: Pick<MessageReader, 'getMessageById'>; channels: ChannelAccess };
 
@@ -105,8 +110,33 @@ export class JobStore {
     const { counts } = job;
     const state: JobView['state'] = counts.active ? 'active' : counts.paused ? 'paused' :
       counts.total ? counts.cancelled === counts.total ? 'cancelled' : 'done' : 'active';
-    this.db.prepare('UPDATE jobs SET state=?,revision=revision+1,updated_at=? WHERE id=?').run(state, Date.now(), job.id);
+    // The job finishes when it becomes done or cancelled: Needs you lists that finish until Human closes the job or
+    // sees it (docs/needs-you.md#finished-jobs). A later write while it stays as it was (a launch outcome on a finished
+    // task) keeps the finish; work that starts again ends it, and the next finish is a new one.
+    const row = this.row(job.id), at = Date.now();
+    const finish = !finished(state) ? { revision: null, at: null }
+      : row.state === state && row.finished_revision !== null ? { revision: row.finished_revision, at: row.finished_at }
+        : { revision: row.revision + 1, at };
+    this.db.prepare('UPDATE jobs SET state=?,revision=revision+1,updated_at=?,finished_revision=?,finished_at=? WHERE id=?')
+      .run(state, at, finish.revision, finish.at, job.id);
     this.changed(job.id);
+  }
+  /**
+   * Human saw the job's finish (opened its thread from Needs you, docs/needs-you.md#finished-jobs): the finish at
+   * `finishedRevision` leaves Needs you. Refused when it is not the job's finish now (the job was reopened since, or
+   * finished again); seeing it again changes nothing. The job's own revision does not move: nothing about the job changed.
+   */
+  seen(actor: Agent, id: string, finishedRevision: number): JobView {
+    if (actor.role !== 'human') throw new HiveError(403, 'Only Human marks a finished job seen');
+    return this.deps.storage.transaction(() => {
+      const row = this.row(id);
+      if (row.finished_revision !== finishedRevision) throw new HiveError(409, 'Job changed; refresh Needs you');
+      if (row.seen_revision !== finishedRevision) {
+        this.db.prepare('UPDATE jobs SET seen_revision=? WHERE id=?').run(finishedRevision, id);
+        this.changed(id);
+      }
+      return this.get(actor, id);
+    });
   }
   close(actor: Agent, id: string, expectedRevision: number): JobView {
     if (actor.role !== 'human') throw new HiveError(403, 'Only Human closes jobs');

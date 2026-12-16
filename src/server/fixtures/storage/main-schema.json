@@ -79,6 +79,12 @@
  },
  {
   "type": "index",
+  "name": "idx_jobs_finished",
+  "tbl": "jobs",
+  "sql": "CREATE INDEX idx_jobs_finished ON jobs(finished_at) WHERE closed_at IS NULL AND finished_revision IS NOT NULL AND seen_revision IS NOT finished_revision"
+ },
+ {
+  "type": "index",
   "name": "idx_jobs_project",
   "tbl": "jobs",
   "sql": "CREATE INDEX idx_jobs_project ON jobs(project_id,updated_at)"
@@ -363,7 +369,7 @@
   "type": "table",
   "name": "jobs",
   "tbl": "jobs",
-  "sql": "CREATE TABLE jobs ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, origin_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL, title TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','paused','done','cancelled')), revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, closed_at INTEGER )"
+  "sql": "CREATE TABLE jobs ( id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, brain_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, origin_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL, title TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('active','paused','done','cancelled')), revision INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, closed_at INTEGER , finished_revision INTEGER, finished_at INTEGER, seen_revision INTEGER)"
  },
  {
   "type": "table",
