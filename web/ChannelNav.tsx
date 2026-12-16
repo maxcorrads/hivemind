@@ -35,7 +35,10 @@ export function ChannelItem({
   const shownForYou = forYou > 99 ? "99+" : String(forYou);
   return (
     <div className={`nav ${active ? "active" : ""} ${bold ? "unread" : ""} ${muted ? "muted" : ""}`}>
-      <button type="button" className="nav-open" onClick={onClick} aria-current={active ? "page" : undefined}>
+      {/* A muted row is named outright: from the content Chromium would put a space before ", muted" (.sr-only is a
+          block). Only channels are muted; a DM's name stays its content, which its avatar's initials are part of. */}
+      <button type="button" className="nav-open" onClick={onClick} aria-current={active ? "page" : undefined}
+        aria-label={muted ? `# ${ch.name}, muted` : undefined}>
         {ch.type !== "dm"
           ? <Icon className="nav-icon" size={14} aria-hidden="true" />
           : peer

@@ -46,6 +46,7 @@ import { pullRequestWatches } from './pull-request-watches.ts';
 import { brainApprovals } from './brain-approvals.ts';
 import { messageSearchIndex } from './message-search-index.ts';
 import { launchSessionCreatedAt } from './launch-session-created-at.ts';
+import { flattenNestedReplies } from './flatten-nested-replies.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -147,6 +148,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 67, name: "brain_approvals", up: brainApprovals },
   { version: 68, name: "message_search_index", up: messageSearchIndex },
   { version: 69, name: "launch_session_created_at", up: launchSessionCreatedAt },
+  { version: 70, name: "flatten_nested_replies", up: flattenNestedReplies },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

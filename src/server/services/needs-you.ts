@@ -86,6 +86,8 @@ export class NeedsYouService {
   private generation = 0;
   private signature: string | null = null;
   private last: NeedsYouSummary | null = null;
+  /** Something the view is computed from changed since `last` (invalidate): summary() computes it again. */
+  private stale = false;
   /** Each stall's or prompt's session as first matched, by item id: the item stays bound to it (`bind`). */
   private readonly boundSessions = new Map<string, string>();
   /** The episodes last recorded: the ids listed and which kinds' evidence was known (`recordEpisodes`); null before. */
@@ -139,9 +141,17 @@ export class NeedsYouService {
     return { ...view, revision };
   }
 
-  /** The count and revision of the last computation (computing it the first time). */
+  /**
+   * The count and revision of the last computation, computed again when an input changed since (and the first time):
+   * a snapshot taken before the running server's coalesced refresh must not give a count its read state contradicts.
+   */
   summary(): NeedsYouSummary {
-    return this.last ?? this.refresh();
+    return this.last && !this.stale ? this.last : this.refresh();
+  }
+
+  /** An input of the view changed (a task, an agent, a question set…): the next summary() computes it again. */
+  invalidate(): void {
+    this.stale = true;
   }
 
   /**
@@ -189,6 +199,7 @@ export class NeedsYouService {
   }
 
   private commit(computed: Computed): NeedsYouSummary {
+    this.stale = false;
     // Everything the view shows (and every open question set's id), but not the time it was computed at: a change of
     // a host's message, a project's name or a session's host is a new revision as much as a new item is.
     const { at: _at, digest, ...shown } = computed;

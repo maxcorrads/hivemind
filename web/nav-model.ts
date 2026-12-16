@@ -165,6 +165,11 @@ export type SwitchItem =
 
 const KIND_ORDER = { channel: 0, dm: 1, agent: 2, project: 3 } as const;
 
+/** A conversation the sidebar marks (a For you number or a dot): with nothing typed, the switcher lists these first. */
+export function markedConversation(item: SwitchItem): boolean {
+  return (item.kind === "channel" || item.kind === "dm") && (item.forYou > 0 || item.bold);
+}
+
 function score(label: string, q: string): number | null {
   const text = label.toLowerCase();
   if (text.startsWith(q)) return 0;
@@ -205,7 +210,7 @@ export function switcherItems(snap: Pick<Snapshot, "projects" | "channels" | "ag
       // Nothing typed: this project's live conversations (those the sidebar marks first, so not a muted channel with
       // nothing For you), then the other projects.
       if (item.kind === "project") return recent ? [{ item, rank: 2 }] : [];
-      return home && recent ? [{ item, rank: item.kind !== "agent" && (item.forYou || item.bold) ? 0 : 1 }] : [];
+      return home && recent ? [{ item, rank: markedConversation(item) ? 0 : 1 }] : [];
     }
     const s = score(item.label.replace(/^# /, ""), q);
     return s === null ? [] : [{ item, rank: s * 2 + (home ? 0 : 1) }];

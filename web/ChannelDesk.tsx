@@ -26,6 +26,8 @@ import type { useSend } from "./use-send.ts";
 import type { ThreadOpenAnchor } from "./use-thread-scroll-anchor.ts";
 
 const NO_MESSAGES: Message[] = [];
+/** The most roots one settled-threads request may ask about (the server refuses more). */
+const SETTLED_BATCH = 500;
 
 export type ChannelTab = "messages" | "terminal";
 
@@ -35,7 +37,7 @@ export type ChannelTab = "messages" | "terminal";
  */
 export function ChannelDesk({ channelId, activeChannel, archived = false, agents, projectAgents, agentWork = {}, channel, threadPaneId, stickBottom,
   threadOpenAnchor, unreadTarget, go, onReopenThread, channelTick, settledTick = 0, onInvite, compose, draftInsert, onDraftInserted, onMarkUnread, setErr,
-  onBack, needsYouRevision, reconnectTick }: {
+  onBack, needsYouRevision, reconnectTick, onMessagesShown }: {
   channelId: string;
   /** A new explicit badge navigation reveals Messages without remounting its draft. */
   unreadTarget?: UnreadTarget | null;
@@ -73,6 +75,8 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   needsYouRevision?: string;
   /** Moves when the live connection comes back: a brain's DM reloads that summary too. */
   reconnectTick?: number;
+  /** Whether this channel's messages are on screen (not behind the Terminal tab): only then are they read. */
+  onMessagesShown?: (channelId: string, shown: boolean) => void;
 }) {
   const { pane, setPane, channelStream, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
@@ -82,9 +86,13 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const shownKey = shownRoots?.join(",");
   useEffect(() => {
     if (!settledTick || !shownRoots?.length) return;
-    const controller = new AbortController(), roots = shownRoots.slice(-500), asked = new Set(roots);
-    api.settledThreads(roots, controller.signal).then(({ settledThreadIds }) => {
+    // Every shown root, a held history pane's too, in batches the server takes; all answers land at once.
+    const controller = new AbortController(), asked = new Set(shownRoots);
+    const batches = Array.from({ length: Math.ceil(shownRoots.length / SETTLED_BATCH) },
+      (_, i) => shownRoots.slice(i * SETTLED_BATCH, (i + 1) * SETTLED_BATCH));
+    Promise.all(batches.map((roots) => api.settledThreads(roots, controller.signal))).then((answers) => {
       if (controller.signal.aborted) return;
+      const settledThreadIds = answers.flatMap((answer) => answer.settledThreadIds);
       setPane((current) => current?.channel.id === channelId ? { ...current,
         settledThreadIds: [...(current.settledThreadIds ?? []).filter((id) => !asked.has(id)), ...settledThreadIds] } : current);
     }).catch(() => undefined);
@@ -98,14 +106,22 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   markUnreadRef.current = onMarkUnread;
   const reopenThreadRef = useRef(onReopenThread);
   reopenThreadRef.current = onReopenThread;
-  // Stable across renders so memoized rows keep their props: the divider moves here at once, the server follows.
-  // The divider moves at once, then to where the server puts it: a settled task's root does not count as unread.
+  const divider = useRef(firstUnreadSeq);
+  divider.current = firstUnreadSeq;
+  /** The latest Mark unread: only its answer places the divider, as a later one supersedes an earlier one. */
+  const marking = useRef(0);
+  // Stable across renders so memoized rows keep their props. The divider moves here at once, then to where the server
+  // puts it (a settled task's root does not count as unread), or back to where it was when the server refused.
   const markUnread = useCallback((m: Message) => {
+    const mark = ++marking.current, before = divider.current;
     const place = (seq: number | null) =>
       setPane((current) => current?.channel.id === m.channelId ? { ...current, firstUnreadSeq: seq } : current);
     place(m.seq);
-    markUnreadRef.current(m.channelId, m.seq).then((first) => { if (first !== undefined) place(first); })
-      .catch((error) => setErr(String(error)));
+    markUnreadRef.current(m.channelId, m.seq).then((first) => { if (mark === marking.current && first !== undefined) place(first); })
+      .catch((error) => {
+        if (mark === marking.current) place(before);
+        setErr(String(error));
+      });
   }, [setPane, setErr]);
   const onThread = useCallback((m: Message, button: HTMLElement) => {
     const stream = channelStream.current;
@@ -138,6 +154,14 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
     ? peerRuntime.sessionName : null;
   const tab = requested === "terminal" && !terminalSession ? "messages" : requested;
   const work = useChannelWork(dm ? activeChannel : undefined, channelTick);
+  const messagesShownRef = useRef(onMessagesShown);
+  messagesShownRef.current = onMessagesShown;
+  const messagesShown = tab === "messages";
+  useEffect(() => {
+    messagesShownRef.current?.(channelId, messagesShown);
+    // Leaving the channel leaves nothing hidden behind.
+    return () => messagesShownRef.current?.(channelId, true);
+  }, [channelId, messagesShown]);
   // The hidden stream loses its scroll position; coming back to a live pane lands on its newest message.
   useLayoutEffect(() => {
     const stream = channelStream.current;

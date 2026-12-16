@@ -6,6 +6,7 @@ import type { Snapshot } from "./api.ts";
 import { AgentList } from "./AgentList.tsx";
 import { ChannelItem, ChannelRow } from "./ChannelNav.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
+import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { SettingsMenu, type SettingsMenuProps } from "./SettingsMenu.tsx";
 
 const channel = (patch: Partial<Channel>): Channel => ({ id: "c", name: "general", type: "public", topic: null, createdBy: "human", createdAt: 0,
@@ -40,6 +41,9 @@ test("sidebar rows: bold with a dot for unread, a number only for For you, a mut
   assert.match(muted, /^<div class="nav   muted">/, "muted: not bold");
   assert.doesNotMatch(muted, /unread-jump|unread-dot/, "muted: no dot");
   assert.match(muted, /general<span class="sr-only">, muted<\/span><\/span><\/button><svg[^>]*lucide-bell-off/);
+  // A muted row is named outright, so every browser reads the same name (Chromium spaced ", muted" off the content).
+  assert.match(muted, /<button type="button" class="nav-open" aria-label="# general, muted">/);
+  assert.match(plain, /<button type="button" class="nav-open">/, "others are named by their content");
   const mutedMention = row({ unread: 4, forYou: 1, muted: true });
   assert.match(mutedMention, /^<div class="nav   muted">/);
   assert.match(mutedMention, /<em>1<\/em>/, "a muted channel still numbers what is For you");
@@ -108,4 +112,18 @@ test("the settings menu groups This device and Hive, and leaves Launch agent to 
   assert.match(sections[0]!, /This device<\/span>.*Layout.*Dark theme/);
   assert.match(sections[1]!, /Hive<\/span>.*Auto-archive task channels.*Accounts.*Help/);
   assert.doesNotMatch(html, /Launch agent/);
+});
+
+test("with nothing typed, the switcher lists every marked conversation first, whatever its kind; then the rest by kind (#461)", () => {
+  const room = channel({ id: "c-build", name: "build" }), noisy = channel({ id: "c-noisy", name: "noisy" });
+  const dm = channel({ id: "c-atlas", name: "Atlas", type: "dm", memberIds: ["human", "a"] });
+  const snap = { projects: [{ id: "p", slug: "example", name: "Example", worktree: null, createdAt: 0 }], channels: [room, noisy, dm],
+    agents: [agent({ id: "human", name: "Human", role: "human", project: null, projectId: null }), agent({})], archivedChannelIds: [],
+    // A dotted channel, a numbered DM, and a muted channel with nothing For you.
+    unread: { "c-build": 2, "c-atlas": 1, "c-noisy": 5 }, forYou: { "c-atlas": 1 }, mutedChannelIds: ["c-noisy"], mentionCounts: { example: 1 },
+  } as unknown as Snapshot;
+  const html = renderToStaticMarkup(<QuickSwitcher snap={snap} currentProject="example" onPick={noop} onClose={noop} />);
+  const rows = [...html.matchAll(/id="switch-(group-[a-z]+|[pca]:[^"]+)"/g)].map(match => match[1]!);
+  assert.deepEqual(rows, ["group-unread", "c:c-build", "c:c-atlas", "group-channel", "c:c-noisy"],
+    "the numbered DM before the muted channel, as they rank; the keys walk the rows in this order");
 });

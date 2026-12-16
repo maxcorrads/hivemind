@@ -9,7 +9,8 @@ import type { TaskSnapshot } from '../src/shared/tasks.ts';
 import type { Agent, Channel, Project } from '../src/shared/types.ts';
 import { api, ApiError } from './api.ts';
 import { Composer } from './Composer.tsx';
-import { channelFilterOptions, groupTaskViews, mergeTaskPages, taskControls, workerTrafficLabel } from './task-views-model.ts';
+import { agentEventChangesTasks, channelFilterOptions, groupTaskViews, mergeTaskPages, refreshTaskPages, taskControls,
+  workerTrafficLabel } from './task-views-model.ts';
 import { TaskViews } from './TaskViews.tsx';
 
 const window = new Window({ url: 'http://localhost/' });
@@ -194,6 +195,51 @@ test('a control completed after a scope change cannot reload or overwrite the ne
   assert.match(view.host.textContent!, /Beta objective/);
   assert.doesNotMatch(view.host.textContent!, /Alpha objective/);
   assert.deepEqual(scopes, ['alpha', 'beta']);
+});
+
+test('a background refresh keeps the cards shown, a cancellation reason being typed, and the older pages loaded', async t => {
+  const task = (id: string, updatedAt: number, objective: string) =>
+    overview({ ...baseTask, id, updatedAt, contract: { ...baseTask.contract, objective } });
+  let first = { ...page([task('task-new', 300, 'Newest work')]), hasMore: true, nextCursor: 'after-new' };
+  const older = { ...page([task('task-old', 100, 'Older work')]), hasMore: true, nextCursor: 'after-old' };
+  const asked: Array<string | null | undefined> = [];
+  t.mock.method(api, 'tasks', async (_project: string | null, cursor?: string | null) => {
+    asked.push(cursor);
+    return cursor ? older : first;
+  });
+  const view = await mount(t);
+  await act(async () => view.button('Load older tasks').click());
+  const objectives = () => [...view.host.querySelectorAll('.task-view-card h3')].map(item => item.textContent);
+  assert.deepEqual(objectives(), ['Newest work', 'Older work']);
+  // Human starts cancelling the older task.
+  const card = () => view.host.querySelector<HTMLElement>('article[aria-label="Task task-old"]')!;
+  await act(async () => [...card().querySelectorAll('button')].find(item => item.textContent === 'Cancel task')!.click());
+  const reason = () => card().querySelector<HTMLTextAreaElement>('textarea')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(reason(), 'Superseded by');
+    reason().dispatchEvent(new window.Event('input', { bubbles: true }) as unknown as Event);
+  });
+  // An event elsewhere refreshes the list: the newest task moved on, the older one is not on the first page.
+  first = { ...first, items: [task('task-newer', 400, 'Newer work'), task('task-new', 300, 'Newest work, reviewed')] };
+  await view.render({ tick: 1 });
+  assert.deepEqual(asked, [null, 'after-new', null], 'one request for the first page, none for the older ones');
+  assert.deepEqual(objectives(), ['Newer work', 'Newest work, reviewed', 'Older work'], 'the older page stays');
+  assert.equal(reason().value, 'Superseded by', 'the reason being typed is still there');
+  await act(async () => view.button('Load older tasks').click());
+  assert.equal(asked.at(-1), 'after-old', 'and Load older goes on from where the loaded pages end');
+});
+
+test('an agent event that only says when the agent was last active refreshes no task card', () => {
+  const active = { ...worker, activity: { state: 'working' as const, since: 4, lastActiveAt: 4 } };
+  assert.equal(agentEventChangesTasks(active, { ...active, lastSeenAt: 9, activity: { ...active.activity, lastActiveAt: 9 } }), false,
+    "the periodic last-active news");
+  assert.equal(agentEventChangesTasks(active, { ...active, activity: { state: 'ready', since: 9, lastActiveAt: 9 } }), true,
+    'its activity changed state');
+  assert.equal(agentEventChangesTasks(active, { ...active, archivedAt: 9 }), true, "the worker's own state changed");
+  assert.equal(agentEventChangesTasks(undefined, active), true, 'an agent this window does not know yet');
+  const loaded = { ...page([overview({ ...baseTask, id: 'b', updatedAt: 1 })]), hasMore: true, nextCursor: 'x' };
+  assert.equal(refreshTaskPages(loaded, page([overview({ ...baseTask, id: 'a', updatedAt: 2 })])).items.length, 1,
+    'a first page that reaches the end is the whole list');
 });
 
 test('a delayed list response cannot show old project cards while the scope changes', async t => {

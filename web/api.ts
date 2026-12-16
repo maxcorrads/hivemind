@@ -201,11 +201,13 @@ export const api = {
   /** Mutes a channel for Human (no bold, no dot, only its For you number); answers with the read state. */
   setChannelMuted: (channel: string, muted: boolean) =>
     req<ReadSnapshot & { muted: boolean }>(`/api/ui/channels/${encodeURIComponent(channel)}/mute`, { method: muted ? "POST" : "DELETE" }),
-  activity: (view: { project: string; unreadOnly: boolean; reasons: readonly ActivityReason[]; beforeSeq?: number },
+  /** `limit`: entries per page (the server's default 30, at most 200). */
+  activity: (view: { project: string; unreadOnly: boolean; reasons: readonly ActivityReason[]; beforeSeq?: number; limit?: number },
     signal?: AbortSignal) => {
     const q = new URLSearchParams({ project: view.project, unread: view.unreadOnly ? "1" : "0" });
     if (view.reasons.length) q.set("reason", view.reasons.join(","));
     if (view.beforeSeq) q.set("beforeSeq", String(view.beforeSeq));
+    if (view.limit) q.set("limit", String(view.limit));
     return req<ActivityPage>(`/api/ui/activity?${q}`, { signal });
   },
   markMentionsSeen: (project?: string) =>

@@ -71,6 +71,8 @@ readable. "Mark unread" answers with the divider's new place
 
 Threads are one level deep: a reply posted with another reply's id as its
 thread joins the root's thread, so it belongs to the task and settles with it.
+Migration 70 moves the replies an older build nested under a reply to their
+root the same way.
 
 ## Archived channels and other windows
 
@@ -121,7 +123,9 @@ only unread For you messages.
 The lookup creates no read receipts and does not move a channel's read cursor.
 
 Existing receipt semantics remain: only pages actually committed to the current
-conversation/thread are acknowledged. This is not Mark all read. Other pages,
+conversation/thread, and on screen, are acknowledged. A DM's messages behind its
+Terminal tab stay mounted but are not read; showing Messages again reads them.
+This is not Mark all read. Other pages,
 unopened threads and later live arrivals remain unread. Requests are cancelled
 or ignored after navigation, including a second badge action or a delayed page.
 
