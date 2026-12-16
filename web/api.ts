@@ -4,7 +4,7 @@ import type { TemplateStatsView, TemplateStatsWindow } from "../src/shared/templ
 import type { AuthorizationRule, AuthorizationRules, RereadRequest, RereadResult, RuleHolder } from "../src/shared/authorization.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
-import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, Thread, ThreadStatus, InboxStatus } from "../src/shared/types.ts";
+import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project, SearchHit, InboxStatus } from "../src/shared/types.ts";
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
 import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
 import type { NeedsYouSettings, NeedsYouSettingsInput, NeedsYouSummary, NeedsYouView } from "../src/shared/needs-you.ts";
@@ -83,7 +83,6 @@ export type ChannelPayload = {
   hasOlder?: boolean;
   hasNewer?: boolean;
   cursors?: { before?: number; after?: number };
-  threads: Thread[];
   replyCounts: Record<string, number>;
 };
 
@@ -324,11 +323,6 @@ export const api = {
     }),
   openDm: (name: string) =>
     req<{ channel: Channel }>("/api/ui/dms", { method: "POST", body: JSON.stringify({ name }) }),
-  setStatus: (threadId: string, status: ThreadStatus) =>
-    req<{ thread: Thread }>(`/api/ui/threads/${threadId}/status`, {
-      method: "POST",
-      body: JSON.stringify({ status }),
-    }),
   invite: (channelId: string, names: string[]) =>
     req<{ channel: Channel }>(`/api/ui/channels/${encodeURIComponent(channelId)}/invite`, {
       method: "POST",

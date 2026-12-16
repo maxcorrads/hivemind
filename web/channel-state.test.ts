@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { Message, Thread } from "../src/shared/types.ts";
+import type { Message } from "../src/shared/types.ts";
 import type { ChannelPayload } from "./api.ts";
 import { LIVE_MESSAGE_WINDOW } from "../src/shared/realtime.ts";
 import { holdLivePane } from "./pane-window.ts";
-import { beginChannelJournal, recordChannelMessage, recordChannelThread, applyChannelMessage, reconcileChannelSnapshot } from "./channel-state.ts";
+import { beginChannelJournal, recordChannelMessage, applyChannelMessage, reconcileChannelSnapshot } from "./channel-state.ts";
 
 const message = (seq: number, threadId: string | null = null): Message => ({
   id: `m${seq}`, seq, channelId: "c", threadId, authorId: "a", authorName: "Agent", authorRole: "brain",
@@ -12,9 +12,8 @@ const message = (seq: number, threadId: string | null = null): Message => ({
 });
 const pane = (messages = [message(1)], snapshotSeq = 1): ChannelPayload => ({
   channel: { id: "c" } as ChannelPayload["channel"], messages, threadId: null,
-  threads: [], replyCounts: {}, snapshotSeq, hasOlder: false, hasNewer: false, cursors: { before: 1, after: snapshotSeq },
+  replyCounts: {}, snapshotSeq, hasOlder: false, hasNewer: false, cursors: { before: 1, after: snapshotSeq },
 });
-const thread = (id: string, status: Thread["status"] = "blocked"): Thread => ({ id, channelId: "c", status });
 
 test("the New messages divider stays where it was when the channel opened, across refreshes of that channel", () => {
   const opened = reconcileChannelSnapshot(null, { ...pane([message(1), message(2)], 2), firstUnreadSeq: 2 }, beginChannelJournal("c"))!;
@@ -60,20 +59,18 @@ test('only automatic held-page refreshes preserve the committed unread target id
   assert.equal(reconcileChannelSnapshot(live, pane([message(4)], 4), beginChannelJournal('c'))!.unreadTarget, undefined);
 });
 
-test("late channel snapshots preserve pending roots, reactions, status and exactly counted replies", () => {
-  const snapshot = { ...pane([message(1)], 2), replyCounts: { m1: 1 }, threads: [thread("m1", "open")] };
+test("late channel snapshots preserve pending roots, reactions and exactly counted replies", () => {
+  const snapshot = { ...pane([message(1)], 2), replyCounts: { m1: 1 } };
   const journal = beginChannelJournal("c");
   const reaction = { ...message(1), body: "newer reaction payload" };
   recordChannelMessage(journal, message(3));
   recordChannelMessage(journal, message(4, "m1"));
   recordChannelMessage(journal, message(4, "m1"));
   recordChannelMessage(journal, reaction, false);
-  recordChannelThread(journal, thread("m1"));
   // Late HTTP send acknowledgement must not overwrite a received reaction.
   recordChannelMessage(journal, message(1));
   const next = reconcileChannelSnapshot(null, snapshot, journal)!;
   assert.deepEqual(next.messages, [reaction, message(3)]);
-  assert.equal(next.threads[0]?.status, "blocked");
   assert.equal(next.replyCounts.m1, 2);
   assert.equal(applyChannelMessage(next, message(4, "m1")), next);
   assert.equal(applyChannelMessage(next, message(2, "m1")), next);
@@ -128,15 +125,11 @@ test("held history preserves the seq 40 anchor and backwards cursor while deferr
 
 test("only events belonging to one active request are journaled, with bounded overflow rather than silent loss", () => {
   const journal = beginChannelJournal("c");
-  recordChannelMessage(null, message(1)); recordChannelThread(null, thread("m1"));
+  recordChannelMessage(null, message(1));
   recordChannelMessage(journal, { ...message(1), channelId: "other" });
-  recordChannelThread(journal, { ...thread("m1"), channelId: "other" });
-  assert.equal(journal.messages.size, 0); assert.equal(journal.threads.size, 0);
-  for (let i = 1; i <= 10_000; i++) {
-    recordChannelMessage(journal, message(i)); recordChannelThread(journal, thread(`m${i}`));
-  }
+  assert.equal(journal.messages.size, 0);
+  for (let i = 1; i <= 10_000; i++) recordChannelMessage(journal, message(i));
   assert.equal(journal.messages.size, LIVE_MESSAGE_WINDOW);
-  assert.equal(journal.threads.size, LIVE_MESSAGE_WINDOW);
   assert.equal(journal.overflow, true);
   assert.throws(() => reconcileChannelSnapshot(pane(), pane(), journal), /live event window/);
   const next = beginChannelJournal("c");
@@ -151,33 +144,29 @@ test("refresh prunes invisible root metadata, restores server truth and isolates
   assert.equal(reconcileChannelSnapshot(current, { ...pane(), threadId: "m1" }, journal), current);
   const roots = Array.from({ length: 600 }, (_, i) => message(i + 1));
   recordChannelMessage(journal, message(601, "m600"));
-  const next = reconcileChannelSnapshot(current, { ...pane(roots, 600),
-    threads: [thread("m1"), thread("m600")], replyCounts: { m1: 9, m600: 2 } }, journal)!;
+  const next = reconcileChannelSnapshot(current, { ...pane(roots, 600), replyCounts: { m1: 9, m600: 2 } }, journal)!;
   assert.equal(next.messages.length, 500);
   assert.deepEqual(next.replyCounts, { m600: 3 });
   assert.deepEqual(next.replySeqs, { m600: 601 });
-  assert.deepEqual(next.threads.map(t => t.id), ["m600"]);
   const legacy = { ...pane(), snapshotSeq: undefined, replyCounts: { m1: 3 } };
   recordChannelMessage(journal, message(3, "m1"));
   assert.equal(reconcileChannelSnapshot(current, legacy, journal)!.replyCounts.m1, 9);
 });
 
-test("window-scoped aggregates: an older page keeps the counts and statuses of the roots already shown", () => {
+test("window-scoped aggregates: an older page keeps the counts of the roots already shown", () => {
   // The server returns thread aggregates only for the roots of the page it serves (#217).
-  const newest = { ...pane([message(10), message(11)], 20), replyCounts: { m10: 2 }, threads: [thread("m10", "open")] };
+  const newest = { ...pane([message(10), message(11)], 20), replyCounts: { m10: 2 } };
   const current = reconcileChannelSnapshot(null, newest, beginChannelJournal("c"))!;
   const live = applyChannelMessage(current, message(21, "m10"))!;
   assert.equal(live.replyCounts.m10, 3);
-  const olderPage = { ...pane([message(5)], 20), replyCounts: { m5: 1 }, threads: [thread("m5", "blocked")], cursors: { before: 5 } };
+  const olderPage = { ...pane([message(5)], 20), replyCounts: { m5: 1 }, cursors: { before: 5 } };
   const journal = beginChannelJournal("c");
   // A reply seen live while the request was pending is not counted twice for a carried root.
   recordChannelMessage(journal, message(21, "m10"));
   const merged = reconcileChannelSnapshot(live, olderPage, journal, true)!;
   assert.deepEqual(merged.messages.map(m => m.id), ["m5", "m10", "m11"]);
   assert.deepEqual(merged.replyCounts, { m5: 1, m10: 3 });
-  assert.deepEqual(merged.threads.map(t => [t.id, t.status]).sort(), [["m10", "open"], ["m5", "blocked"]]);
   // A plain refresh replaces the window and its aggregates with server truth.
-  const refreshed = reconcileChannelSnapshot(merged, { ...pane([message(11)], 22), replyCounts: {}, threads: [] }, beginChannelJournal("c"))!;
+  const refreshed = reconcileChannelSnapshot(merged, { ...pane([message(11)], 22), replyCounts: {} }, beginChannelJournal("c"))!;
   assert.deepEqual(refreshed.replyCounts, {});
-  assert.deepEqual(refreshed.threads, []);
 });

@@ -48,7 +48,7 @@ async function install(page: Page, question: Message = asked()) {
   await page.route("**/api/ui/read", route => json(route, reads));
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
   await page.route("**/api/ui/channels/*/messages*", route => json(route, { channel: room, threadId: null, messages: [plain, question],
-    hasOlder: false, hasNewer: false, threads: [], replyCounts: {}, snapshotSeq: 2, firstUnreadSeq: null,
+    hasOlder: false, hasNewer: false, replyCounts: {}, snapshotSeq: 2, firstUnreadSeq: null,
     cursors: { before: 1, after: 2 } } satisfies ChannelPayload));
   await page.route("**/api/ui/questions/*/answer", async route => {
     const sent = route.request().postDataJSON() as { answers: QuestionChoice[]; attachmentIds?: string[]; channelId?: string };

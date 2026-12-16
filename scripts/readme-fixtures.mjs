@@ -49,7 +49,6 @@ export const replies = [
   message(113, prism, '**Review complete**\n\n- Retry behavior is consistent.\n- Keyboard focus stays on the moved book.\n- Empty lists have a clear next action.\n\nNo remaining findings in this patch.', id(107)),
   message(115, atlas, 'Accepted. The implementation task is complete; the release still waits for the final interaction checks.', id(107)),
 ];
-export const threads = [{ id: id(107), channelId: shipping.id, status: 'open', updatedAt: now - 300000 }];
 const snapshot = { readInstance: 'readme-demo', readRevision: 1, readSeq: 120, mentionCounts: {},
   you: human, projects, agents, channels, unread: {}, mentions: [], mentionsHasMore: false, queued: {} };
 const templates = [
@@ -86,7 +85,7 @@ const taskPage = { items: taskItems, jobs: [{ id: jobId, projectId: project.id, 
 
 /** The channel page the UI reads; `snapshotSeq` fences live replies at or below it. */
 export function channelPage(threadId, messages, replyCounts, snapshotSeq) {
-  return { channel: shipping, threadId, messages, hasOlder: false, hasNewer: false, threads, replyCounts, snapshotSeq,
+  return { channel: shipping, threadId, messages, hasOlder: false, hasNewer: false, replyCounts, snapshotSeq,
     cursors: { before: messages[0]?.seq ?? null, after: messages.at(-1)?.seq ?? null } };
 }
 

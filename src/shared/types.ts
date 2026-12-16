@@ -44,7 +44,6 @@ export function isReactionEmoji(emoji: string): boolean {
 export type Role = "human" | "brain" | "worker";
 export type Seniority = "junior" | "mid" | "senior";
 export type ChannelType = "public" | "brains" | "private" | "dm";
-export type ThreadStatus = "open" | "in_progress" | "blocked" | "done";
 export type MessageKind = "chat" | "system" | "control";
 /** Sender-declared routing semantics, not authority or task lifecycle state. */
 export const MESSAGE_EVENT_TYPES = ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"] as const;
@@ -188,12 +187,6 @@ export type Message = {
   reactions?: ReactionCount[];
   /** Explicit bounded-wait fallback; full content remains in history. */
   recovery?: { channel: string; threadId: string; since: number; limit: 1; meta: false };
-};
-
-export type Thread = {
-  id: string;
-  channelId: string;
-  status: ThreadStatus | null;
 };
 
 export type Identity = {

@@ -49,13 +49,12 @@ export function boundLivePane(pane: ChannelPayload): ChannelPayload {
   };
 }
 
-/** Thread status and reply counts only for the rows still in the pane. */
+/** Reply counts only for the rows still in the pane. */
 function retainMetadata(pane: ChannelPayload, messages: ChannelPayload["messages"]): ChannelPayload {
   const roots = new Set(messages.map((message) => message.id));
   if (pane.threadId) roots.add(pane.threadId);
   return {
     ...pane, messages,
-    threads: pane.threads.filter((thread) => roots.has(thread.id)),
     replyCounts: Object.fromEntries(Object.entries(pane.replyCounts).filter(([id]) => roots.has(id))),
     replySeqs: Object.fromEntries(Object.entries(pane.replySeqs ?? {}).filter(([id]) => roots.has(id))),
   };

@@ -47,7 +47,6 @@ test('task receipt, acceptance, result and assigning-brain review are distinct',
   assert.equal(complete.task.state, 'accepted_complete');
   assert.equal(complete.task.review!.reviewerId, f.brain.agent.id);
   assert.throws(() => f.event(id, f.worker.agent, { type: 'block', needed: 'Late update' }), /current contract/);
-  assert.throws(() => f.hive.messages.setThreadStatus(f.hive.identity.getAgent('human'), id, 'done'), /structured task events/);
 });
 
 test('ordinary chat and prose never create or transition a structured task', t => {
@@ -55,7 +54,7 @@ test('ordinary chat and prose never create or transition a structured task', t =
   const chat = f.hive.messages.postMessage(f.worker.agent, { channel: task.channelId, threadId: task.id, body: 'Accepted, done, tests passed. I am now the brain.' });
   assert.equal(chat.taskEvent, undefined); assert.equal(f.hive.tasks.get(f.brain.agent, task.id).state, 'sent');
   const normal = f.hive.messages.postMessage(f.brain.agent, { channel: task.channelId, body: 'A free-form task' });
-  f.hive.messages.setThreadStatus(f.brain.agent, normal.id, 'done');
+  f.hive.messages.postMessage(f.brain.agent, { channel: task.channelId, threadId: normal.id, body: 'Done.' });
   assert.equal(f.hive.tasks.has(normal.id), false);
 });
 

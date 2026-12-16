@@ -98,7 +98,7 @@ test("images, video and audio preview in place, PDF opens, and every attachment 
     file("png", "shot.png", "image/png"), file("mp4", "G1.mp4", "video/mp4", 2.3 * 1024 ** 2), file("mp3", "voice.mp3", "audio/mpeg"),
     file("pdf", "report.pdf", "application/pdf"), file("txt", "notes.txt", "text/plain"),
     file("svg", "logo.svg", "image/svg+xml"), file("html", "page.html", "text/html", 3 * 1024 * 1024),
-  ] })} replies={0} status={null} />);
+  ] })} replies={0} />);
   const url = (id: string) => `/api/ui/files/${id}`;
   // Only the raster image renders as an image; SVG, which can carry script, never does.
   assert.deepEqual([...host.querySelectorAll("img.att-img")].map(img => img.getAttribute("src")), [url("png")]);
@@ -125,7 +125,7 @@ test("images, video and audio preview in place, PDF opens, and every attachment 
 
 test("the viewer shows an image or a video large, with Download and Open, and closes", async () => {
   const host = await mount(<Msg m={message({ attachments: [file("png", "shot.png", "image/png"), file("mp4", "G1.mp4", "video/mp4")] })}
-    replies={0} status={null} />);
+    replies={0} />);
   await click(host.querySelector('button.att-thumb[aria-label="View shot.png"]'));
   let viewer = document.querySelector<HTMLElement>('.att-viewer[role="dialog"]')!;
   assert.equal(viewer.getAttribute("aria-label"), "shot.png");
@@ -141,7 +141,7 @@ test("the viewer shows an image or a video large, with Download and Open, and cl
 });
 
 test("the viewer sits outside the message row, and a long press in it does not open the row's toolbar", async () => {
-  const host = await mount(<Msg m={message({ attachments: [file("mp4", "G1.mp4", "video/mp4")] })} replies={0} status={null}
+  const host = await mount(<Msg m={message({ attachments: [file("mp4", "G1.mp4", "video/mp4")] })} replies={0}
     onReact={() => undefined} />);
   const row = host.querySelector("article.msg")!;
   const longPress = async (target: Element) => {
@@ -164,7 +164,7 @@ test("a text file opens in the viewer with its first megabyte", async (t) => {
   const { api } = await import("./api.ts");
   const reads: Array<[string, number]> = [];
   t.mock.method(api, "fileText", async (id: string, maxBytes: number) => { reads.push([id, maxBytes]); return { text: "line 1\nline 2", truncated: true }; });
-  const host = await mount(<Msg m={message({ attachments: [file("txt", "build.log", "text/plain", 3 * 1024 ** 2)] })} replies={0} status={null} />);
+  const host = await mount(<Msg m={message({ attachments: [file("txt", "build.log", "text/plain", 3 * 1024 ** 2)] })} replies={0} />);
   await click(host.querySelector("button.att-open"));
   await settle();
   assert.deepEqual(reads, [["txt", 1024 ** 2]]);
@@ -174,7 +174,7 @@ test("a text file opens in the viewer with its first megabyte", async (t) => {
 
 test("system messages render as a centered line without the Human's name or avatar", () => {
   const html = renderToStaticMarkup(<Msg m={message({ kind: "system", authorId: "human", authorName: "Human", authorRole: "human",
-    body: "Cipher created #design-review" })} replies={0} status={null} onReact={() => undefined} />);
+    body: "Cipher created #design-review" })} replies={0} onReact={() => undefined} />);
   assert.match(html, /class="msg sys kind-system"/);
   assert.match(html, /Cipher created #design-review/);
   assert.doesNotMatch(html, /Human|avatar|msg-tools/);
@@ -182,16 +182,15 @@ test("system messages render as a centered line without the Human's name or avat
 
 test("a grouped follow-up has no header; the Thread line appears only when there are replies", () => {
   const m = message();
-  const grouped = renderToStaticMarkup(<Msg m={m} grouped replies={0} status={null} onThread={() => undefined} onReact={() => undefined} />);
+  const grouped = renderToStaticMarkup(<Msg m={m} grouped replies={0} onThread={() => undefined} onReact={() => undefined} />);
   assert.doesNotMatch(grouped, /msg-h|class="avatar/);
   assert.match(grouped, /class="gutter-time"/);
   assert.doesNotMatch(grouped, /class="replies"/);
   assert.match(grouped, /aria-label="Reply in thread"/);
-  const replied = renderToStaticMarkup(<Msg m={m} replies={2} status={null} onThread={() => undefined} />);
+  const replied = renderToStaticMarkup(<Msg m={m} replies={2} onThread={() => undefined} />);
   assert.match(replied, /class="replies"[^>]*><svg[^>]*aria-hidden="true"[\s\S]*?<\/svg>2 replies</);
-  const open = renderToStaticMarkup(<Msg m={m} replies={2} status={null} threadOpen onThread={() => undefined} />);
+  const open = renderToStaticMarkup(<Msg m={m} replies={2} threadOpen onThread={() => undefined} />);
   assert.match(open, /class="replies open"/, "the summary of the open thread is highlighted");
-  assert.match(renderToStaticMarkup(<Msg m={m} grouped replies={0} status="blocked" />), /msg-h/, "a thread status keeps its header");
 });
 
 test("task messages render as compact cards with the raw text behind Contract details", () => {
@@ -199,7 +198,7 @@ test("task messages render as compact cards with the raw text behind Contract de
     actorId: "b", actorRole: "brain", assignerId: "b", workerId: "w", action: { type: "assign", contract: {
       objective: "Ship the <b>stream</b>", scope: ["web"], nonGoals: [], acceptanceCriteria: ["Tests pass"], dependencies: [], evidenceSeqs: [],
     } } };
-  const task = renderToStaticMarkup(<Msg m={message({ taskEvent: envelope, body: taskBody(envelope) })} replies={0} status={null}
+  const task = renderToStaticMarkup(<Msg m={message({ taskEvent: envelope, body: taskBody(envelope) })} replies={0}
     taskRoute="Atlas → Forge" onThread={() => undefined} />);
   assert.match(task, /class="tone-chip accent">Assigned</);
   assert.match(task, /class="card-id"[^>]*>3f2a9c1e · rev 1</);
@@ -211,7 +210,7 @@ test("task messages render as compact cards with the raw text behind Contract de
 
   // A request from the removed Human decision queue is plain history now: its text, not a card.
   const legacy = message({ eventType: "question", body: "Decision needed · task t1 · task revision 2\nQuestion: Keep the legacy API?" });
-  const plain = renderToStaticMarkup(<Msg m={legacy} replies={0} status={null} onThread={() => undefined} />);
+  const plain = renderToStaticMarkup(<Msg m={legacy} replies={0} onThread={() => undefined} />);
   assert.match(plain, /class="msg-b/);
   assert.match(plain, /Keep the legacy API\?/);
   assert.doesNotMatch(plain, /stream-card/);
@@ -224,7 +223,7 @@ test("a claim event of the removed advisory claims still renders as a task card,
     // As task_events stored it before the removal, with fields the current envelope no longer has.
     const stored = { taskId: "3f2a9c1e-0000-4000-8000-000000000000", channelId: "c1", revision: 2, contractVersion: 1, actorId: "b",
       actorRole: "brain", assignerId: "b", workerId: "w", claimVersion: 1, action: { type, leaseSeconds: 60, paths: ["src/parser"], overlapAcknowledgements: [] } };
-    const card = renderToStaticMarkup(<Msg m={message({ taskEvent: stored as Message["taskEvent"], body })} replies={0} status={null}
+    const card = renderToStaticMarkup(<Msg m={message({ taskEvent: stored as Message["taskEvent"], body })} replies={0}
       taskRoute="Atlas → Forge" onThread={() => undefined} />);
     assert.match(card, new RegExp(`class="tone-chip accent">${label}<`));
     assert.match(card, /class="card-title">Advisory claim · a removed feature, kept as history</);
@@ -234,7 +233,7 @@ test("a claim event of the removed advisory claims still renders as a task card,
   const unknown = { taskId: "t", channelId: "c1", revision: 3, contractVersion: 1, actorId: "b", actorRole: "brain", assignerId: "b",
     workerId: "w", action: { type: "some_future_action" } };
   const other = renderToStaticMarkup(<Msg m={message({ taskEvent: unknown as unknown as Message["taskEvent"], body: "Task some_future_action" })}
-    replies={0} status={null} onThread={() => undefined} />);
+    replies={0} onThread={() => undefined} />);
   assert.match(other, /class="tone-chip accent">some future action</);
   assert.match(other, /class="card-title">Task event</);
 });
@@ -244,7 +243,7 @@ test("the hover toolbar replies in thread, copies a thread link, marks unread an
   Object.defineProperty(globalThis.navigator, "clipboard", { configurable: true, value: { writeText: async (text: string) => { copies.push(text); } } });
   const m = message();
   const events: string[] = [];
-  const host = await mount(<Msg m={m} replies={0} status={null} onThread={(anchor) => events.push(`thread:${anchor.tagName}`)}
+  const host = await mount(<Msg m={m} replies={0} onThread={(anchor) => events.push(`thread:${anchor.tagName}`)}
     onReact={(emoji) => events.push(`react:${emoji}`)} onMarkUnread={(target) => events.push(`unread:${target.seq}`)} />);
   const button = (label: string) => host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
   await act(async () => button("Reply in thread").click());
@@ -259,7 +258,7 @@ test("the hover toolbar replies in thread, copies a thread link, marks unread an
 });
 
 test("a long press opens the toolbar on touch and a touch elsewhere closes it", async () => {
-  const host = await mount(<Msg m={message()} replies={0} status={null} onReact={() => undefined} />);
+  const host = await mount(<Msg m={message()} replies={0} onReact={() => undefined} />);
   const article = host.querySelector("article")!;
   await act(async () => {
     article.dispatchEvent(new window.PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }) as unknown as Event);

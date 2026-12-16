@@ -74,7 +74,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
       send: [[], { requestId: "string", body: "string", file: "string", mime: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
       create_channel: [["name"], { name: "string", type: "string", topic: "string", members: "array" }],
-      set_thread_status: [["threadId", "status"], { threadId: "string", status: "string" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
       clear_context: [["agent"], { agent: "string" }],
       fetch_file: [[], { id: "string", seq: "integer", index: "integer" }],
@@ -118,7 +117,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       ["join", "role", ["brain", "worker"]],
       ["join", "seniority", ["junior", "mid", "senior"]],
       ["create_channel", "type", ["public", "private"]],
-      ["set_thread_status", "status", ["open", "in_progress", "blocked", "done"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
     // send's file carries its refusals in the schema a client receives, and send stays a plain object (#471).
@@ -168,6 +166,12 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.ok(!Object.hasOwn(history, "replyCounts"));
     const messages = history.messages as Array<{ body: string }>;
     assert.equal(messages[0]?.body, "schema café 🧪");
+    // A thread with a reply: meta=true counts it and carries no thread record (thread status was removed, #472).
+    const replied = textResult(await call("send", { channel: "schema-room", threadId: String(sent.id), body: "schema reply" }));
+    assert.equal(replied.ok, true);
+    const withMeta = textResult(await call("history", { channel: "schema-room", meta: true, limit: 1 }));
+    assert.deepEqual(withMeta.replyCounts, { [String(sent.id)]: 1 });
+    assert.ok(!Object.hasOwn(withMeta, "threads"));
     const requiredChoice = await call("send", { body: "no destination" });
     assert.equal(requiredChoice.isError, true);
     assert.match(JSON.stringify(requiredChoice.content), /Provide channel or to/);
@@ -209,7 +213,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["send", { body: 17 }], ["send", { body: "x", attachmentIds: [7] }], ["send", { body: "x", channel: null }],
     ["create_channel", { name: "x", type: "brains" }], ["create_channel", { name: "x", topic: null }],
     ["create_channel", { name: "x", members: [42] }],
-    ["set_thread_status", { threadId: "x", status: "unknown" }], ["set_thread_status", { status: "open" }],
     ["invite", { channel: "general", members: "Atlas" }], ["clear_context", { agent: null }],
     ["send", { channel: "general", file: null }], ["send", { channel: "general", file: "not-read", body: 0 }],
     // An empty file, attach's old path, a mime without a file and a fifth file are refused before a DM or an upload.

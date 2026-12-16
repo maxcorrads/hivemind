@@ -15,7 +15,6 @@ function dbState(hive: Hive) {
       columns: ["id", "seq", "channel_id", "thread_id", "author_id", "body", "kind", "control", "mentions", "created_at"],
       orderBy: "seq",
     }),
-    threads: listRows(hive, "threads", { columns: ["id", "channel_id", "status"], orderBy: "id" }),
     attachments: listRows(hive, "attachments", {
       columns: ["id", "message_id", "created_by", "name", "mime", "bytes", "sha256"],
       orderBy: "id",
@@ -87,7 +86,7 @@ test("failed attachment sends are atomic and emit no recipient-visible side effe
     assert.equal(messageEvents.length, 0, `${fixture.name}: no message event`);
     assert.equal(queuedEvents.length, 0, `${fixture.name}: no recipient wake/queued event`);
     assert.equal(attachmentMessage(hive, reusable.id), null, `${fixture.name}: valid attachment stays reusable`);
-    assert.equal(hasRow(hive, "threads", { id: root.id }), false, `${fixture.name}: no ghost thread`);
+    assert.equal(hasRow(hive, "messages", { thread_id: root.id }), false, `${fixture.name}: no ghost reply`);
   }
 
   messageEvents.length = 0;
@@ -111,7 +110,7 @@ test("failed attachment sends are atomic and emit no recipient-visible side effe
   assert.equal(committedWasVisibleInsideEvent, true, "message event fires only after committed DB state is visible");
   assert.equal(queuedEvents.length, 1, "successful DM wakes the sole recipient exactly once");
   assert.equal(attachmentMessage(hive, reusable.id), sent.id);
-  assert.ok(hasRow(hive, "threads", { id: root.id }));
+  assert.ok(hasRow(hive, "messages", { id: sent.id, thread_id: root.id }));
 });
 
 
@@ -170,5 +169,5 @@ test("mid-transaction attachment failure rolls back message, thread, and earlier
   assert.equal(queuedEvents.length, 0);
   assert.equal(attachmentMessage(hive, first.id), null);
   assert.equal(attachmentMessage(hive, second.id), null);
-  assert.equal(hasRow(hive, "threads", { id: root.id }), false);
+  assert.equal(hasRow(hive, "messages", { thread_id: root.id }), false);
 });

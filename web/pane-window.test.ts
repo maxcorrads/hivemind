@@ -13,7 +13,7 @@ function message(seq: number, threadId: string | null = "root"): Message {
 }
 function pane(messages: Message[], threadId: string | null = "root"): ChannelPayload {
   return { channel: { id: "channel" } as ChannelPayload["channel"], threadId, messages,
-    threads: [], replyCounts: {}, hasOlder: false, hasNewer: true, cursors: { after: 2 } };
+    replyCounts: {}, hasOlder: false, hasNewer: true, cursors: { after: 2 } };
 }
 
 test('an unread reply jump survives a full live arrival window without acknowledging later replies', () => {
@@ -82,8 +82,7 @@ test("live window is immutable, finite and preserves no-op references", () => {
 
 test("trimmed channel metadata and backwards cursor match retained roots, preserving forward gaps", () => {
   const messages = Array.from({ length: 600 }, (_, i) => message(i + 1, null));
-  const original = { ...pane(messages, null), replyCounts: { root: 9, "m-599": 4 },
-    threads: [{ id: "root", channelId: "channel", status: "open" as const }, { id: "m-599", channelId: "channel", status: "done" as const }] };
+  const original = { ...pane(messages, null), replyCounts: { root: 9, "m-599": 4 } };
   const bounded = boundLivePane(original);
   assert.equal(bounded.messages.length, LIVE_MESSAGE_WINDOW);
   assert.equal(original.messages.length, 600);
@@ -92,7 +91,6 @@ test("trimmed channel metadata and backwards cursor match retained roots, preser
   assert.equal(bounded.cursors?.after, 2);
   assert.equal(bounded.hasNewer, true);
   assert.deepEqual(bounded.replyCounts, { "m-599": 4 });
-  assert.deepEqual(bounded.threads.map(t => t.id), ["m-599"]);
 });
 
 test("10,000 thread events during a blocked HTTP load have bounded pending/live windows and recoverable history", () => {

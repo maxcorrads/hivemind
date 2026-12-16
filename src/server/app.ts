@@ -2,7 +2,7 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { Hono, type Context, type ErrorHandler } from "hono";
 import { requestJson, validateRequest } from "./api-input.ts";
-import { integerArgument, threadResponseSchema, uploadLength } from "../shared/api-contract.ts";
+import { integerArgument, uploadLength } from "../shared/api-contract.ts";
 import { DEFAULT_WAIT_MS, HiveError, type Agent } from "../shared/types.ts";
 import { canonicalMime, isInlineMime, resolveUploadMime } from "../shared/mime.ts";
 import { standingOrders } from "../shared/standing-orders.ts";
@@ -241,8 +241,10 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       beforeSeq: before !== undefined ? Number(before) : undefined, limit: Number(c.req.query('limit') ?? 80) });
     const roots = windowRoots(listed.messages, threadId);
     return c.json({ channel: ch, threadId, messages: listed.messages, hasOlder: listed.hasOlder, hasNewer: listed.hasNewer,
-      cursors: listed.cursors, threads: hive.messageQueries.threadsInChannel(ch.id, roots).map(thread => threadResponseSchema.parse(thread)),
-      replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
+      // Thread status is gone (#472), but a page opened before the upgrade still runs the old web bundle, which spreads
+      // `threads` when it reconnects and crashes without it. Drop this empty list in the release after the one that ships #472.
+      threads: [],
+      cursors: listed.cursors, replyCounts: hive.messageQueries.replyCounts(ch.id, roots), snapshotSeq: hive.messageQueries.latestSeq(ch.id),
       firstUnreadSeq: threadId ? undefined : hive.reads.firstUnreadSeq(human, ch.id),
       settledThreadIds: threadId ? undefined : hive.reads.settledThreads(roots),
       task: threadId && hive.tasks.has(threadId) ? hive.tasks.view(human, threadId) : undefined });
@@ -370,11 +372,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       throw error;
     }
   });
-  ui.post('/threads/:id/status', async c => {
-    const body = await requestJson(c.req.raw);
-    const thread = hive.messages.setThreadStatus(hive.identity.getAgent('human'), c.req.param('id'), body.status ?? null);
-    return c.json({ thread: threadResponseSchema.parse(thread) });
-  });
   ui.post('/clear-context', async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ message: hive.messages.clearContext(hive.identity.getAgent('human'), String(body.name ?? '')) });
@@ -496,7 +493,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const ch = hive.channels.getChannel(c.req.param('id'), me.projectId), meta = c.req.query('meta') === '1';
     return c.json({ channel: { id: ch.id, name: ch.name, type: ch.type }, messages: listed.messages,
       hasOlder: listed.hasOlder, hasNewer: listed.hasNewer, cursors: listed.cursors,
-      threads: meta ? hive.messageQueries.threadsInChannel(ch.id, windowRoots(listed.messages, threadId)).map(thread => threadResponseSchema.parse(thread)) : undefined,
       replyCounts: meta ? hive.messageQueries.replyCounts(ch.id, windowRoots(listed.messages, threadId)) : undefined });
   });
   agent.post('/channels', async c => {
@@ -531,10 +527,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/dms', async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ channel: hive.channels.openDm(c.get('me'), String(body.name ?? body.to ?? '')) });
-  });
-  agent.post('/threads/:id/status', async c => {
-    const body = await requestJson(c.req.raw);
-    return c.json({ thread: threadResponseSchema.parse(hive.messages.setThreadStatus(c.get('me'), c.req.param('id'), body.status ?? null)) });
   });
   agent.post('/channels/:id/invite', async c => {
     const body = await requestJson(c.req.raw);

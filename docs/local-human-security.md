@@ -165,7 +165,7 @@ agent requests pass the same `LocalHumanAuth` checks as above.
 - `browser-security.test.ts`: normal-security Chrome through Vite and the real web
   client, including rejected cross-origin Human writes, Human writes through the
   client and concurrent restart recovery.
-- Existing HTTP UI and thread HTTP/WS tests acquire a Human session while
+- Existing HTTP UI and thread HTTP tests acquire a Human session while
   preserving their behavior and isolation assertions. CLI/MCP, package smoke,
   coverage, release, license and repository protection policies are not weakened.
 

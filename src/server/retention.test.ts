@@ -10,7 +10,7 @@ import { backdate, countRows, countTables, insertRows, readValue } from './test-
 
 const DAY = 86_400_000;
 /** What retention must never delete (#217). */
-const DURABLE = ['messages', 'threads', 'task_records', 'task_events', 'inbox_receipts', 'inbox_receipt_totals'] as const;
+const DURABLE = ['messages', 'task_records', 'task_events', 'inbox_receipts', 'inbox_receipt_totals'] as const;
 
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-retention-')), file = path.join(dir, 'hive.db');

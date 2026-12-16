@@ -26,7 +26,7 @@ export type QuestionServiceDeps = Core & {
   readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "canPost" | "openDm">;
   readonly messageQueries: Pick<MessageQueries, "getMessageById" | "loadMessagesByIds" | "messageRef">;
   /** A question set and its answer insert their own message inside their transaction, as task events do. */
-  readonly messages: Pick<MessageService, "insertCoordinationMessage" | "ensureThread" | "publishTaskMessage">;
+  readonly messages: Pick<MessageService, "insertCoordinationMessage" | "publishTaskMessage">;
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly readState: Pick<ReadState, "markMessages">;
@@ -223,7 +223,6 @@ export class QuestionService {
       const id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
         body: questionBody(questions, Boolean(authorization)), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
-      if (rootId) this.deps.messages.ensureThread(rootId, channel.id);
       // Why the request came: the project's rule for a catalog action as it stands now, kept with the request.
       const ruleState = authorization && isCatalogAction(authorization.action)
         ? ruleStateFor(this.deps.authorization.snapshot(channel.projectId), authorization.action) : null;
@@ -304,7 +303,6 @@ export class QuestionService {
         body: answerBody(question.seq, questions, resolved.answers, row.authorization === null ? undefined : authorizationOutcome(resolved.answers[0]!)),
         eventType: "decision", mentions: "[]",
         recipients: JSON.stringify([asker.id]), createdAt: at });
-      this.deps.messages.ensureThread(rootId, question.channelId);
       this.deps.files.bindAttachments(id, files);
       this.db.prepare("UPDATE question_sets SET answered_at = ?, answer = ?, answer_message_id = ? WHERE message_id = ?")
         .run(at, JSON.stringify(resolved.answers), id, messageId);
