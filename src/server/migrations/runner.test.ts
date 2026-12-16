@@ -620,7 +620,7 @@ test("needs_you_stalled adds the stalled threshold, unset: a saved disconnected 
   assert.deepEqual(hive.needsYou.settings(), { disconnectedAfterMs: 43_200_000, stalledAfterMs: 300_000 });
 });
 
-test("job_finishes records when settled jobs finished and marks them seen: the upgrade lists none, a finish not seen is listed", t => {
+test("job_finishes records when settled jobs finished, and lists those not closed: nothing says Human saw them", t => {
   const file = temp(t);
   const version = MIGRATIONS.find(m => m.name === "job_finishes")!.version;
   assert.equal(version, 58);
@@ -637,11 +637,11 @@ test("job_finishes records when settled jobs finished and marks them seen: the u
     type JobRow = { state: string; revision: number; updated_at: number };
     assert.deepEqual(rowsOf(db), { ...before, jobs: (before.jobs as JobRow[]).map(row => ({ ...row,
       ...(row.state === "done" || row.state === "cancelled"
-        ? { finished_revision: row.revision, finished_at: row.updated_at, seen_revision: row.revision }
+        ? { finished_revision: row.revision, finished_at: row.updated_at, seen_revision: null }
         : { finished_revision: null, finished_at: null, seen_revision: null }) })) },
-    "a settled job finished at its revision and was seen: it finished before Needs you could say so; no other table changes");
+    "a settled job finished at its revision and last update, and is not taken as seen; no other table changes");
     rerunMigration(db, "job_finishes");
-    db.exec("UPDATE jobs SET seen_revision = NULL WHERE id = 'done'");
+    db.exec("UPDATE jobs SET seen_revision = finished_revision WHERE id = 'cancelled'");
     const after = rowsOf(db);
     rerunMigration(db, "job_finishes");
     assert.deepEqual(rowsOf(db), after, "running it again changes nothing");
@@ -650,7 +650,7 @@ test("job_finishes records when settled jobs finished and marks them seen: the u
   assert.equal(schemaVersion(hive.db), LATEST_VERSION);
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
   assert.deepEqual(hive.needsYou.view(hive.identity.getAgent("human")).finished.map(item => item.id), ["done:done:4"],
-    "a finish not seen is listed");
+    "a finish not seen and not closed is listed; one seen, or a closed job, is not");
 });
 
 test("a newer user_version refuses to start and leaves the file untouched", t => {

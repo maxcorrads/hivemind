@@ -379,6 +379,29 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(center.asked == 3, "nothing is asked or posted while Hivemind.app is in front")
   }
 
+  @Test func aFinishedJobIsPostedAlsoWhileHivemindIsInFrontWhereTheCountLeavesItOut() async throws {
+    let center = FakeCenter()
+    let poster = NeedsYouNotificationPoster(center: center, suppressed: { true })
+    let http = NeedsYouHTTPFake(secret: secret)
+    let sut = NeedsYouNotices(server: { self.server() }, http: http, presenter: poster)
+    await http.answer(200, notices("r1", []))
+    try await sut.pollOnce(timeoutMs: 0)
+    // Hivemind.app is in front: what waits is in the sidebar's count, so it is not posted; a finished job is not counted.
+    await http.answer(200, notices("r2", [("blocked:t:4", "Forge is blocked · Alpha"), ("stalled:a:1", "Atlas is not listening · Alpha"),
+                                          ("done:j1:7", "Job Release 2.0 finished · Alpha"), ("question:q", "Atlas asks · Alpha")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await until { center.waitingForAnswer }
+    center.grant()
+    await poster.settle()
+    #expect(center.asked == 1, "only the finished job asks for permission")
+    #expect(center.added == ["hivemind.needs-you.done:j1:7"])
+    // Each item is still presented once: a later answer posts nothing again.
+    await http.answer(200, notices("r3", [("blocked:t:4", "Forge"), ("done:j1:7", "Job"), ("question:q", "Atlas")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await poster.settle()
+    #expect(center.added == ["hivemind.needs-you.done:j1:7"])
+  }
+
   @Test func malformedNoticesAreDroppedAndAnUnverifiedServerIsNeverAsked() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let presenter = Presenter()

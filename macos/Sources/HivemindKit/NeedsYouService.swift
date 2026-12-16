@@ -326,7 +326,8 @@ public final class NeedsYouNotices {
 
 /// Presents Needs you's notices as notifications (NeedsYouPresenting). A notice waits for the permission answer before
 /// it is posted; one withdrawn meanwhile is never posted, and one withdrawn while it was being added is removed again
-/// once it is in. Nothing is posted while `suppressed` (Hivemind.app in front: the sidebar's count says it).
+/// once it is in. Nothing that waits is posted while `suppressed` (Hivemind.app in front: the sidebar's count says it);
+/// a finished job is, since that count leaves it out and nothing else in the app would say it.
 @MainActor
 public final class NeedsYouNotificationPoster: NeedsYouPresenting {
   /// Prefixes every notification's identifier, so a withdrawal never touches another notification of the app.
@@ -346,7 +347,7 @@ public final class NeedsYouNotificationPoster: NeedsYouPresenting {
   }
 
   public func present(_ notice: NeedsYouNotice) {
-    guard !suppressed() else { return }
+    guard NeedsYouNotice.kind(of: notice.id) == .done || !suppressed() else { return }
     nextToken += 1
     let token = nextToken
     outstanding[notice.id] = token

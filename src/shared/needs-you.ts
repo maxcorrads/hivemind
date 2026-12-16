@@ -25,7 +25,10 @@ export const DEFAULT_STALLED_AFTER_MS = 10 * MINUTE_MS;
 export const STALLED_AFTER_MINUTES = [2, 5, 10, 30, 60] as const;
 /** A host problem is listed once it has lasted this long, so a reconnect after a short drop raises nothing. */
 export const HOST_PROBLEM_GRACE_MS = 2 * 60_000;
-/** The most notices (with their text) one answer to Hivemind Server.app carries, oldest dropped first. */
+/**
+ * The most notices (with their text) one answer to Hivemind Server.app carries of what waits, oldest dropped first; it
+ * carries as many finished jobs at most, apart.
+ */
 export const NEEDS_YOU_NOTICE_LIMIT = 100;
 /**
  * The most ids one answer lists as still waiting, newest kept. Server.app withdraws a notification only when its item
@@ -119,11 +122,17 @@ export type NeedsYouDone = {
   cancelled: number;
   total: number;
   /**
-   * Where Open thread goes: the thread of the Human request the job was opened for, else the thread of its task updated
-   * last; null when neither is left.
+   * The job's thread, where Open thread goes: the thread of the Human request the job was opened for, else the thread of
+   * its task updated last; null when neither is left. Opening it in the app, by any route, is seeing the finish.
    */
   thread: { channelId: string; threadId: string } | null;
 };
+
+/**
+ * A finished job's thread, as the summary names it (docs/needs-you.md#finished-jobs): once the app shows that thread,
+ * however Human opened it, it marks this finish seen (`POST /api/ui/jobs/:id/seen` with `finishedRevision`).
+ */
+export type NeedsYouFinishedThread = { jobId: string; finishedRevision: number; channelId: string; threadId: string };
 
 /** A finished job's outcome in one line of text, for its notification: what was accepted and what was cancelled. */
 export function doneOutcome(item: Pick<NeedsYouDone, "accepted" | "cancelled" | "total">): string {
@@ -195,7 +204,11 @@ export type NeedsYouView = {
 };
 
 /** The sidebar's count, in the snapshot and in each `needs-you` event. */
-export type NeedsYouSummary = { count: number; revision: string };
+export type NeedsYouSummary = {
+  count: number; revision: string;
+  /** The thread of every finished job listed that has one (`finished`, not counted), for the app to mark seen when it shows it. */
+  finishedThreads?: NeedsYouFinishedThread[];
+};
 
 /**
  * Of a snapshot's summary and a `needs-you` event received while that snapshot was being fetched, the current one: in
@@ -214,7 +227,10 @@ export function currentNeedsYou(snapshot: NeedsYouSummary | undefined, event: Ne
 export type NeedsYouNotice = { id: string; title: string; body: string };
 export type NeedsYouNotices = {
   revision: string;
-  /** The newest items, with their text, at most NEEDS_YOU_NOTICE_LIMIT. */
+  /**
+   * The newest items, with their text, oldest first: at most NEEDS_YOU_NOTICE_LIMIT of what waits and, apart, at most
+   * as many finished jobs, so a backlog of finished jobs never pushes out an item that waits.
+   */
   notices: NeedsYouNotice[];
   /** Every item that waits now, by id, newest kept up to NEEDS_YOU_ACTIVE_LIMIT; `truncated` when some were cut. */
   active: string[];

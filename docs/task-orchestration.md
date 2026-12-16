@@ -11,7 +11,7 @@ is terminal the job is done or cancelled. Human can close a settled job (`POST /
 Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
 
 A job that becomes done or cancelled is listed in [Needs you](needs-you.md#finished-jobs), under Finished, until Human
-closes it or opens its thread there; the job records the revision and time of that finish (migration 58). A task that
+closes it or opens its thread; the job records the revision and time of that finish (migration 58). A task that
 runs again (a revise) ends the finish, and the next one is listed anew.
 
 ## Human actions

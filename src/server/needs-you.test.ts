@@ -385,7 +385,7 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
   const snapshot = await request("GET", "/api/ui/snapshot");
-  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision });
+  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, finishedThreads: [] });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
   assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: DEFAULT_STALLED_AFTER_MS }]);
   const stalled = await request("PUT", "/api/ui/needs-you/settings", { stalledAfterMs: 30 * MINUTE });
@@ -484,6 +484,9 @@ test("a finished job is listed apart and not counted until Human sees it; a late
   assert.deepEqual(notice && [notice.title, notice.body],
     ["Job Ship the settings page finished · Alpha", "1 of 2 tasks accepted: Build the form. 1 cancelled."]);
   assert.ok(notices.active.includes(result.finished[0]!.id));
+  assert.deepEqual(f.hive.needsYou.refresh().finishedThreads,
+    [{ jobId: job.id, finishedRevision: done.revision, channelId: dm.id, threadId: request!.id }],
+    "the summary names its thread, for the app to mark the finish seen when it shows it");
 
   // A late launch outcome on its cancelled task moves the job's revision, not its finish: the same item, notified once.
   f.hive.tasks.launchOutcome(dropped!.id, "late-launch", f.workerA.id, "launched");
@@ -553,6 +556,32 @@ test("HTTP: Human marks a finished job seen; the body is checked and agents are 
   assert.equal(f.view().finished.length, 1);
   assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, { finishedRevision }), 200);
   assert.deepEqual(f.view().finished, []);
+});
+
+test("finished jobs have their own bound among the notices: a backlog of them never pushes out an item that waits", t => {
+  const f = fixture(t), now = Date.now();
+  // Forge left 7 hours ago, over the 6-hour threshold now; since then, more jobs finished than one answer carries.
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  const insert = f.hive.db.prepare(`INSERT INTO jobs(id, project_id, brain_id, title, state, revision, created_at, updated_at,
+    finished_revision, finished_at) VALUES (?, ?, ?, ?, 'done', 2, ?, ?, 2, ?)`);
+  const backlog = NEEDS_YOU_NOTICE_LIMIT + 20;
+  for (let i = 0; i < backlog; i++) {
+    const at = now - 6 * HOUR + i * 60_000;
+    insert.run(`job-${String(i).padStart(3, "0")}`, f.alpha.id, f.brainA.id, `Job ${i}`, at, at, at);
+  }
+  const view = f.view(now);
+  assert.equal(view.finished.length, backlog);
+  const disconnected = `disconnected:${f.workerA.id}:${now - 7 * HOUR}`;
+  assert.deepEqual(f.group(view, "alpha").items.map(item => item.id), [disconnected]);
+  const answer = f.hive.needsYou.notices(now);
+  const finished = answer.notices.filter(notice => notice.id.startsWith("done:"));
+  assert.equal(finished.length, NEEDS_YOU_NOTICE_LIMIT, "the newest finished jobs, up to their own bound");
+  assert.equal(finished[0]!.id, `done:job-${String(backlog - NEEDS_YOU_NOTICE_LIMIT).padStart(3, "0")}:2`);
+  assert.equal(answer.notices[0]?.id, disconnected, "older than every finished job, and still carried with its text");
+  assert.match(answer.notices[0]!.title, /is disconnected · Alpha$/);
+  assert.equal(answer.notices.length, NEEDS_YOU_NOTICE_LIMIT + 1);
+  assert.deepEqual([answer.active.length, answer.active.includes(disconnected), answer.truncated], [backlog + 1, true, false]);
 });
 
 test("the running server recomputes after task events and forwards needs-you to the web UI", async t => {

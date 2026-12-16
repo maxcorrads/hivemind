@@ -456,9 +456,9 @@ function StalledCard({ item, agents, projects, onResume }: { item: NeedsYouStall
 
 /**
  * A job that finished (done or cancelled) and is not closed, until Human sees it: what was accepted, each with a link to
- * its task's thread, where its result is, and what was cancelled. Open thread marks the finish seen, then opens the
- * thread of the Human request the job was opened for (else its last task's); Close job closes it at the revision the
- * card shows. Either way it leaves the view.
+ * its task's thread, where its result is, and what was cancelled. Open thread opens the job's thread (the Human
+ * request's, else its last task's); once the app shows it, the finish is marked seen (useFinishedJobsSeen) and leaves
+ * the view, however the thread was opened. Close job closes it at the revision the card shows, and it leaves too.
  */
 function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClosed: () => void } & Pick<Props, "onOpenThread">) {
   const [closing, setClosing] = useState(false);
@@ -472,11 +472,6 @@ function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClos
       setError(String((failure as Error).message || failure));
       setClosing(false);
     }
-  };
-  const open = (thread: NonNullable<NeedsYouDone["thread"]>) => {
-    // Marked seen on the way: the thread opens at once, and should the mark fail the job is listed again next time.
-    void api.seeJob(item.job.id, item.job.finishedRevision).catch(() => undefined);
-    onOpenThread(thread.channelId, thread.threadId);
   };
   const cancelled = item.job.state === "cancelled";
   return <article className="needs-you-card" aria-label={`Finished job: ${item.job.title}`}>
@@ -494,7 +489,7 @@ function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClos
       <button type="button" className="btn" disabled={closing} title="Its brain can add no task to a closed job"
         onClick={() => void close()}>{closing ? "Closing…" : "Close job"}</button>
       <button type="button" className="btn" disabled={!item.thread} title={item.thread ? undefined : "Its thread is no longer there"}
-        onClick={() => item.thread && open(item.thread)}>Open thread</button>
+        onClick={() => item.thread && onOpenThread(item.thread.channelId, item.thread.threadId)}>Open thread</button>
     </div>
     {error && <p className="err" role="alert">{error}</p>}
   </article>;

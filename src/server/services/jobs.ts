@@ -122,7 +122,7 @@ export class JobStore {
     this.changed(job.id);
   }
   /**
-   * Human saw the job's finish (opened its thread from Needs you, docs/needs-you.md#finished-jobs): the finish at
+   * Human saw the job's finish (the app showed the job's thread, docs/needs-you.md#finished-jobs): the finish at
    * `finishedRevision` leaves Needs you. Refused when it is not the job's finish now (the job was reopened since, or
    * finished again); seeing it again changes nothing. The job's own revision does not move: nothing about the job changed.
    */

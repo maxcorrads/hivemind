@@ -116,30 +116,37 @@ export class NeedsYouService {
   }
 
   /**
-   * What Hivemind Server.app notifies of: the newest items with their text (at most NEEDS_YOU_NOTICE_LIMIT), every item
-   * that waits by id, and whether the session list and the host catalog are known yet. Question sets come from all
-   * the open ones, not only those the view lists inline.
+   * What Hivemind Server.app notifies of: the newest items with their text (at most NEEDS_YOU_NOTICE_LIMIT of what
+   * waits, and as many finished jobs apart), every item by id, and whether the session list and the host catalog are
+   * known yet. Question sets come from all the open ones, not only those the view lists inline.
    */
   notices(at = Date.now()): NeedsYouNotices {
     const computed = this.compute(at);
     const { revision } = this.commit(computed);
     const names = new Map(computed.projects.map(group => [group.project.id, group.project.name]));
-    const notices: Array<NeedsYouNotice & { since: number }> = [];
+    type Timed = NeedsYouNotice & { since: number };
+    const waiting: Timed[] = [];
     for (const group of computed.projects) {
-      for (const item of group.items) if (item.kind !== "question") notices.push({ ...itemNotice(item, group.project.name), since: item.since });
+      for (const item of group.items) if (item.kind !== "question") waiting.push({ ...itemNotice(item, group.project.name), since: item.since });
     }
     for (const set of computed.digest) {
       const project = names.get(set.projectId);
-      if (project !== undefined) notices.push({ ...questionNotice(set, project), since: set.createdAt });
+      if (project !== undefined) waiting.push({ ...questionNotice(set, project), since: set.createdAt });
     }
-    for (const host of computed.hosts) notices.push({ id: host.id, since: host.since,
+    for (const host of computed.hosts) waiting.push({ id: host.id, since: host.since,
       title: noticeText(HOST_TITLE[host.problem.kind](host.host.label), 120), body: noticeText(host.problem.message, 240) });
-    for (const job of computed.finished) notices.push({ id: job.id, since: job.since,
-      title: noticeText(`Job ${job.job.title} finished · ${job.project.name}`, 120), body: noticeText(doneOutcome(job), 240) });
-    notices.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
-    const active = notices.slice(-NEEDS_YOU_ACTIVE_LIMIT).map(notice => notice.id);
-    return { revision, notices: notices.slice(-NEEDS_YOU_NOTICE_LIMIT).map(({ since: _since, ...notice }) => notice),
-      active, truncated: active.length < notices.length,
+    const finished: Timed[] = computed.finished.map(job => ({ id: job.id, since: job.since,
+      title: noticeText(`Job ${job.job.title} finished · ${job.project.name}`, 120), body: noticeText(doneOutcome(job), 240) }));
+    const order = (a: Timed, b: Timed) => a.since - b.since || a.id.localeCompare(b.id);
+    waiting.sort(order);
+    finished.sort(order);
+    // Finished jobs stay listed until Human sees them, so they can pile up: they have their own bound, and never push
+    // out an item that waits (a disconnected agent's or a stall's `since` is older than the moment it is listed).
+    const notices = [...waiting.slice(-NEEDS_YOU_NOTICE_LIMIT), ...finished.slice(-NEEDS_YOU_NOTICE_LIMIT)].sort(order);
+    const all = [...waiting, ...finished].sort(order);
+    const active = all.slice(-NEEDS_YOU_ACTIVE_LIMIT).map(notice => notice.id);
+    return { revision, notices: notices.map(({ since: _since, ...notice }) => notice),
+      active, truncated: active.length < all.length,
       sessionsKnown: computed.sessionsKnown, hostsKnown: this.deps.hosts.known };
   }
 
@@ -152,7 +159,9 @@ export class NeedsYouService {
       const changed = this.signature !== null;
       this.signature = signature;
       this.generation++;
-      this.last = { count: computed.count, revision: `${this.series}.${this.generation}` };
+      this.last = { count: computed.count, revision: `${this.series}.${this.generation}`,
+        finishedThreads: computed.finished.flatMap(item => item.thread
+          ? [{ jobId: item.job.id, finishedRevision: item.job.finishedRevision, ...item.thread }] : []) };
       if (changed) this.deps.bus.emit("needs-you", this.last);
     }
     return this.last;
@@ -308,9 +317,9 @@ export class NeedsYouService {
   }
 
   /**
-   * Jobs that are done or cancelled, not closed by Human, and whose finish Human has not seen (opened its thread from
-   * Needs you), oldest finish first (docs/needs-you.md#finished-jobs). Each names its accepted tasks with their result,
-   * how many were cancelled, and the thread Open thread goes to: the Human request's, else its task updated last.
+   * Jobs that are done or cancelled, not closed by Human, and whose finish Human has not seen (the app showed the job's
+   * thread), oldest finish first (docs/needs-you.md#finished-jobs). Each names its accepted tasks with their result,
+   * how many were cancelled, and the job's thread, where Open thread goes: the Human request's, else its task updated last.
    */
   private finishedJobs(groups: Map<string, NeedsYouProject>): NeedsYouDone[] {
     // The same terms as idx_jobs_finished's, which holds only these jobs.
