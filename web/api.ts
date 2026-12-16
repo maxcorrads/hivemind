@@ -11,7 +11,7 @@ import type { NeedsYouSettings, NeedsYouSettingsInput, NeedsYouSummary, NeedsYou
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
-import type { PermissionProfile } from "../src/shared/permission-profiles.ts";
+import type { LaunchPermissionsView, PermissionProfile } from "../src/shared/permission-profiles.ts";
 import { humanSession, connectHumanWs } from "./human-session.ts";
 import type { AgentWork, ChannelTaskPage, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
@@ -112,6 +112,11 @@ export const api = {
   /** With `host`, the context of a launch on that remote host (docs/remote-hosts.md#launch): its MCP is the host's. */
   launchContext: (project: string, host?: string | null) =>
     req<LaunchContext>(`/api/ui/launch-context?project=${encodeURIComponent(project)}${host ? `&host=${encodeURIComponent(host)}` : ""}`),
+  /**
+   * Each project's permission maximum and each task-bound worker's profile as they are now: Launch agent checks a launch
+   * against them right before it starts (docs/worker-templates.md#launch-agent).
+   */
+  launchPermissions: () => req<LaunchPermissionsView>("/api/ui/launch-permissions"),
   /** The remote hosts Hivemind Server reported (docs/remote-hosts.md#hosts); empty with none. */
   hosts: () => req<{ hosts: HostCatalogEntry[] }>("/api/ui/hosts"),
   /** The project's authorization rules (docs/authorization-rules.md): revision 0 and none before the first save. */

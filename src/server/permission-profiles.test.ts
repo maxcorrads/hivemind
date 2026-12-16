@@ -9,7 +9,7 @@ import { Hive } from "./hive.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { RELAUNCH_STARTUP_MS } from "./launcher-queue.ts";
 import type { CliConversation } from "../shared/cli-conversations.ts";
-import type { PermissionProfile, TemplatePermissionProfile } from "../shared/permission-profiles.ts";
+import type { LaunchPermissionsView, PermissionProfile, TemplatePermissionProfile } from "../shared/permission-profiles.ts";
 import { BLOCK_REASON_LABELS, type TaskEnvelope } from "../shared/tasks.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { codexMcpOverrides } from "../shared/launch-prompt.ts";
@@ -25,7 +25,9 @@ import { listRows } from "./test-fixtures.ts";
 const URL = "http://127.0.0.1:7520";
 const CONVERSATION = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 const CODEX_MCP = "-c mcp_servers.hivemind.default_tools_approval_mode=approve";
-const CODEX_DEVELOPMENT = `-s workspace-write -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${CODEX_MCP}`;
+/** Hivemind's approval mode, and the profile its MCP process learns (docs/worker-templates.md#launch-agent). */
+const codexTools = (profile: string) => `${CODEX_MCP} -c mcp_servers.hivemind.env.HIVEMIND_PERMISSION_PROFILE=${profile}`;
+const CODEX_DEVELOPMENT = `-s workspace-write -c sandbox_workspace_write.network_access=true -c 'sandbox_workspace_write.writable_roots=[".git"]' -a never ${codexTools("development")}`;
 const spec = (software: string, permissionProfile?: TemplatePermissionProfile, patch: Partial<WorkerTemplateSpec> = {}): WorkerTemplateSpec => ({
   label: `${software} worker`, description: "Implement a task", software, model: "", effort: "", extraFlags: "", environment: {},
   secretNames: [], seniority: "mid", focus: "", maxConcurrent: 2, enabled: true, ...(permissionProfile ? { permissionProfile } : {}), ...patch });
@@ -95,10 +97,10 @@ test("a brain's launch carries its template's profile in each CLI's own terms, a
     f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
     return launch.command;
   };
-  assert.ok(command("codex-read").startsWith(`HIVEMIND_ROLE='worker' codex -s read-only -a never ${CODEX_MCP} '`));
+  assert.ok(command("codex-read").startsWith(`HIVEMIND_ROLE='worker' codex -s read-only -a never ${codexTools("read-only")} '`));
   assert.ok(command("codex-new").startsWith(`HIVEMIND_ROLE='worker' codex2 ${CODEX_DEVELOPMENT} '`),
     "a template saved without a profile gets Development");
-  assert.ok(command("codex-full").startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${CODEX_MCP} '`));
+  assert.ok(command("codex-full").startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${codexTools("full")} '`));
   assert.ok(command("cursor-dev").startsWith("HIVEMIND_ROLE='worker' agent --sandbox enabled '"));
   // Claude: this server's own CLI writes the settings file in the session, with its files beside the MCP's.
   const cli = `HIVEMIND_HOME='${path.join(f.dir, "clients")}' '${process.execPath}' `;
@@ -247,7 +249,7 @@ test("the project's maximum bounds a relaunch: above it the brain is told to ask
   const second = await f.relaunch(back, "full");
   assert.notEqual(second.request.id, first.request.id);
   f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
-  assert.ok(f.take("launch").command.startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${CODEX_MCP} '`));
+  assert.ok(f.take("launch").command.startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${codexTools("full")} '`));
 });
 
 test("a relaunch runs with exactly the profile its brain asked for, whatever Human made the template since", async t => {
@@ -320,7 +322,7 @@ test("a queued relaunch never overrides a pause, a revision or a newer block: it
   assert.ok(f.hive.tasks.get(f.human, paused.taskId).pause?.closedAt, "no other session is left to close");
   control(paused.taskId, { type: "resume" });
   const resumed = f.take("launch");
-  assert.ok(resumed.command.startsWith(`HIVEMIND_ROLE='worker' codex -s read-only -a never ${CODEX_MCP} '`), "a relaunch that never started widened nothing");
+  assert.ok(resumed.command.startsWith(`HIVEMIND_ROLE='worker' codex -s read-only -a never ${codexTools("read-only")} '`), "a relaunch that never started widened nothing");
   f.hive.launcherQueue.result(resumed.id, { status: "launched", session: resumed.session });
 
   // A soft pause and resume before the close: the block is over even though the task is blocked again.
@@ -698,6 +700,33 @@ test("a relaunched session that never rejoins frees its block after the startup 
   f.hive.launcherQueue.result(next.id, { status: "launched", session: next.session });
   f.hive.projects.updateProject(f.human, "project", { maxPermissionProfile: "full" });
   assert.equal((await f.relaunch(back, "full")).request.permissionProfile, "full", "the late acknowledgement answered only the old block");
+});
+
+test("Launch agent reads each project's maximum and each task-bound worker's own profile, as they are right now", async t => {
+  // docs/worker-templates.md#launch-agent: checked right before each launch, and what a task-bound worker resumes with.
+  const f = fixture(t, "development");
+  const app = createApp(f.hive);
+  const ask = async () => await (await app.request("/api/ui/launch-permissions")).json() as LaunchPermissionsView;
+  f.template("codex-read", "codex", "read-only");
+  f.template("codex-full", "codex", "full");
+  // A brain's request, and a launch from From a template…, which reserves the worker without a launch request.
+  const requested = f.working("codex-read");
+  const reserved = f.hive.identity.reserve(f.human, f.hive.workerTemplates.list(f.project.id).find(item => item.slug === "codex-full")!, null);
+  const direct = f.hive.identity.join({ role: "worker", claim: reserved.ticket }).agent;
+  const fixed = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.project.slug }).agent;
+  let view = await ask();
+  assert.equal(view.maximums.project, "development");
+  assert.deepEqual(view.workers, { [requested.worker.id]: "read-only", [direct.id]: "full" },
+    "each its template's launch's, above the maximum too; a fixed agent's and a brain's are Launch agent's to choose");
+  assert.equal(view.workers[fixed.id], undefined);
+  // Another window lowers the maximum: the next answer says so, so a launch never goes above it.
+  f.hive.projects.updateProject(f.human, f.project.slug, { maxPermissionProfile: "read-only" });
+  view = await ask();
+  assert.equal(view.maximums.project, "read-only");
+  assert.equal(view.workers[direct.id], "full", "a worker template's profile is not capped by the maximum");
+  // A worker that is gone is not listed.
+  f.hive.identity.removeAgent(f.human, direct.name);
+  assert.equal((await ask()).workers[direct.id], undefined);
 });
 
 test("a worker's permission profile reaches its MCP and its standing orders, and a Read-only worker is told to change nothing", async t => {

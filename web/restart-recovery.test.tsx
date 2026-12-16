@@ -23,7 +23,7 @@ const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { resetTerminalHub } = await import("./use-terminal.ts");
 const { RestartRecovery } = await import("./RestartRecovery.tsx");
 const { recoveredAgents, recordedHost, resumeRecovered } = await import("./restart-recovery.ts");
-const { launchDefaults } = await import("./launch-settings.ts");
+const { emptyTune, launchDefaults } = await import("./launch-settings.ts");
 after(() => window.happyDOM.close());
 
 const buildMac: HostCatalogEntry = { id: "20000000-0000-4000-8000-000000000001", label: "Build Mac", online: true };
@@ -312,6 +312,125 @@ test("more employees than the app takes at once start in batches, each one's out
     assert.equal(result.started.length, count === 24 ? 24 : count - 1);
     assert.deepEqual(Object.keys(result.failed), count === 24 ? [] : ["worker25"], "only the refused one failed");
   }
+});
+
+/** A hive whose project holds `names`, each with a conversation this Mac's scan finds, for resumeRecovered alone. */
+function recoveryHive(t: TestContext, names: string[]) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "restart-recovery-profiles-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const app = createApp(hive);
+  t.after(() => { hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
+  const human = hive.identity.getAgent("human");
+  const project = { ...hive.projects.listProjects()[0]!, worktree: "/Users/me/acme" };
+  const agents = names.map((name): Agent => ({ ...human, id: name.toLowerCase(), name, role: "worker", seniority: "mid",
+    focus: null, project: project.slug, projectId: project.id }));
+  t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/ui/agents/conversations")) {
+      return Response.json({ conversations: Object.fromEntries(agents.map((agent, index) => [agent.id, { cli: "codex", software: "codex",
+        id: `01a10000-cd9d-7fa0-9b9e-${String(index).padStart(12, "0")}`, cwd: "/Users/me/acme", at: 1, folder: "~/.codex", accounts: [] }])) });
+    }
+    return app.request(url, init);
+  });
+  /** Its maximum as the server has it; the page's project keeps whatever it read. */
+  const maximum = (profile: "read-only" | "development" | "full") => hive.projects.updateProject(human, project.slug, { maxPermissionProfile: profile });
+  return { hive, human, project, agents, maximum };
+}
+
+const noClone = { begin: () => ({ cancelled: () => false }), ask: async () => false, cloning: () => undefined, progress: () => undefined,
+  done: () => undefined };
+
+test("each one resumes with the permission profile its lost session started with, capped at its project's maximum on the server now", async t => {
+  // #468 (docs/worker-templates.md#launch-agent).
+  const r = recoveryHive(t, ["Atlas", "Bea", "Cy", "Dee"]);
+  r.maximum("development");
+  // The page read Full, but the server's maximum is Development: the server's wins.
+  const project = { ...r.project, maxPermissionProfile: "full" as const };
+  const launched: { agent: string | null; command: string; profile?: string }[] = [];
+  const hub = {
+    launch: async (launches: { agent: string | null; command: string }[]) => {
+      launched.push(...launches);
+      // Dee was resumed by another window meanwhile: the broker finds her session running and creates nothing.
+      const names = launches.map(item => `hm-acme-${item.agent!.toLowerCase()}`);
+      return { names, created: names.filter(name => name !== "hm-acme-dee"), errors: [] };
+    },
+    clone: () => { throw new Error("no clone"); },
+    findConversations: async () => ({}),
+  };
+  // Atlas's session started with Full, as the broker recorded it, though his card says Read-only since; Bea's record has
+  // none and her card's last launch had Development; Cy's nothing is known of; Dee's card picks Unmanaged.
+  const settings = { ...launchDefaults, profiles: { acme: "read-only" as const }, tunes: {
+    Atlas: { ...emptyTune(), profile: "read-only" as const, lastProfile: "read-only" as const },
+    Bea: { ...emptyTune(), lastProfile: "development" as const }, Dee: { ...emptyTune(), profile: "unmanaged" as const } } };
+  const sessions: Record<string, Partial<RecoveredSession>> = { Atlas: { profile: "full" } };
+  const result = await resumeRecovered({ picked: r.agents.map(agent => ({ agent, session: lost(`hm-acme-${agent.name.toLowerCase()}`, agent.name,
+    sessions[agent.name]) })), projects: [project], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
+    clone: noClone, sleep: async () => undefined });
+  assert.deepEqual(result.failed, {});
+  const command = (name: string) => launched.find(item => item.agent === name)!.command;
+  assert.match(command("Atlas"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "its session's Full, capped at the server's maximum now");
+  assert.match(command("Bea"), /^HIVEMIND_ROLE='worker' codex -s workspace-write /, "else what its card recorded");
+  assert.match(command("Cy"), /^HIVEMIND_ROLE='worker' codex -s read-only /, "not known: the sheet's pick for its project");
+  assert.match(command("Dee"), /^HIVEMIND_ROLE='worker' codex resume /, "Unmanaged: as before profiles");
+  assert.deepEqual(launched.map(item => item.profile), ["development", "development", "read-only", "unmanaged"], "the broker records each");
+  assert.deepEqual(["Atlas", "Bea", "Cy"].map(name => result.tunes[name]!.lastProfile), ["development", "development", "read-only"],
+    "each card records what its session started with");
+  assert.equal(result.tunes.Atlas!.profile, "read-only", "Atlas's own pick stays as it was");
+  assert.deepEqual(result.started.sort(), ["atlas", "bea", "cy", "dee"], "Dee runs, so she is no longer offered");
+  assert.equal(result.tunes.Dee, undefined, "a session found running ran nothing of this launch: her card is left");
+});
+
+test("a maximum lowered while recovery runs holds for the next batch and for a launch again after a clone", async t => {
+  const r = recoveryHive(t, Array.from({ length: 25 }, (_, index) => `Worker${index + 1}`));
+  r.maximum("full");
+  const settings = { ...launchDefaults, profiles: { acme: "full" as const } };
+  const batches: { agent: string | null; command: string; profile?: string }[][] = [];
+  const hub = {
+    launch: async (launches: { agent: string | null; command: string }[]) => {
+      batches.push(launches);
+      // Another window lowers the maximum while the first batch starts.
+      if (batches.length === 1) r.maximum("development");
+      const names = launches.map(item => `hm-acme-${item.agent!.toLowerCase()}`);
+      return { names, created: names, errors: [] };
+    },
+    clone: () => { throw new Error("no clone"); },
+    findConversations: async () => ({}),
+  };
+  const result = await resumeRecovered({ picked: r.agents.map(agent => ({ agent, session: lost(`hm-acme-${agent.name.toLowerCase()}`, agent.name) })),
+    projects: [{ ...r.project, maxPermissionProfile: "full" }], hub: hub as never, hosts: [], accounts: { accounts: [] } as never, settings,
+    clone: noClone, sleep: async () => undefined });
+  assert.deepEqual(result.failed, {});
+  assert.deepEqual(batches.map(batch => batch.length), [24, 1]);
+  assert.ok(batches[0]!.every(item => item.profile === "full" && item.command.includes(" -s danger-full-access ")));
+  assert.equal(batches[1]![0]!.profile, "development", "the second batch is checked again right before it starts");
+  assert.match(batches[1]![0]!.command, / -s workspace-write /);
+  assert.equal(result.tunes.Worker25!.lastProfile, "development");
+
+  // On a host whose project folder is missing: the clone takes a while, and the maximum is lowered meanwhile.
+  const host = r.hive.hosts;
+  host.replace({ hosts: [buildMac] });
+  r.maximum("full");
+  const tries: { command: string; profile?: string }[] = [];
+  const cloning = {
+    launch: async (launches: { agent: string | null; command: string }[]) => {
+      tries.push(...launches);
+      if (tries.length === 1) {
+        return { names: [null], created: [], errors: [{ index: 0, code: "clone-required", message: "missing",
+          clone: { host: buildMac.id, cwd: "/Users/me/acme", bytes: 1 } }] };
+      }
+      return { names: ["hm-acme-worker1"], created: ["hm-acme-worker1"], errors: [] };
+    },
+    clone: () => ({ done: Promise.resolve().then(() => { r.maximum("read-only"); }), cancel: () => undefined }),
+    findConversations: async (_host: string, scanned: { id: string }[]) => Object.fromEntries(scanned.map(agent => [agent.id,
+      { cli: "codex", software: "codex", id: "01a10000-cd9d-7fa0-9b9e-000000000099", cwd: "/Users/me/acme", at: 1, host: buildMac.id }])),
+  };
+  const worker = r.agents[0]!;
+  const again = await resumeRecovered({ picked: [{ agent: worker, session: lost("hm-acme-worker1", worker.name, { host: buildMac.id }) }],
+    projects: [{ ...r.project, maxPermissionProfile: "full" }], hub: cloning as never, hosts: [buildMac], accounts: { accounts: [] } as never,
+    settings, clone: { ...noClone, ask: async () => true }, sleep: async () => undefined });
+  assert.deepEqual(again.failed, {});
+  assert.deepEqual(tries.map(item => item.profile), ["full", "read-only"], "checked once more before it launches again");
+  assert.match(tries[1]!.command, / -s read-only /);
+  assert.equal(again.tunes[worker.name]!.lastProfile, "read-only");
 });
 
 test("the lost sessions reach the page whichever answer comes first, and it asks again on every connection", async t => {

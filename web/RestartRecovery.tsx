@@ -61,13 +61,14 @@ function RecoveryOffer({ projects, agents }: Props) {
 
   /**
    * The broker stops offering `keep`'s complement: what was resumed, left unchecked, or not anyone's any more. Each
-   * employee's card keeps where it ran, so Resume same employees still starts it there.
+   * employee's card keeps where it ran and what it started with, so Resume same employees still starts it so.
    */
   const dismissAllBut = async (keep: Set<string>, started: ReadonlySet<string> = new Set()) => {
     const places: Record<string, Place> = {};
     for (const { agent, session } of offered) {
       if (keep.has(session.name) || started.has(agent.id)) continue;
-      places[agent.name] = { host: session.host ?? "", ...(session.account ? { account: session.account } : {}) };
+      places[agent.name] = { host: session.host ?? "", ...(session.account ? { account: session.account } : {}),
+        ...(session.profile ? { profile: session.profile } : {}) };
     }
     rememberPlaces(places);
     const names = (terminals.recovery ?? []).map(item => item.name).filter(name => !keep.has(name));
@@ -109,7 +110,7 @@ function RecoveryOffer({ projects, agents }: Props) {
             <span className="sheet-icon" aria-hidden="true"><RotateCcw size={18} /></span>
             <div>
               <h2 id="recovery-title">{count === 1 ? "1 agent was running" : `${count} agents were running`} before Hivemind stopped</h2>
-              <p>Choose the ones to resume. Each one resumes where it ran, with its account and its last conversation.</p>
+              <p>Choose the ones to resume. Each one resumes where it ran, with its account, its permissions and its last conversation.</p>
             </div>
             <button type="button" className="icon-btn" aria-label="Not now" title="Not now" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>
               <X size={16} aria-hidden="true" />

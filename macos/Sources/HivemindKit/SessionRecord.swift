@@ -7,7 +7,8 @@ import Foundation
 // until Human resumes or dismisses them from Hivemind.app. A session that ends while the broker watches (a kill, an
 // agent's shell that exits) is only forgotten. Nothing here runs anything; the broker feeds it lists and launches.
 
-/// One session the record keeps: what tmux recorded at launch, where it ran and, when this broker started it, its account.
+/// One session the record keeps: what tmux recorded at launch, where it ran and, when this broker started it, its account
+/// and permission profile.
 public struct RecordedSession: Codable, Equatable, Sendable {
   public let name: SessionName
   /// The project slug and agent name tmux recorded at launch (labels, as in `sessions`); nil when it recorded none.
@@ -19,19 +20,23 @@ public struct RecordedSession: Codable, Equatable, Sendable {
   /// recorded it did not start it.
   public var account: String?
   public var driver: LaunchAccount.Driver?
+  /// The permission profile its launch said its command was built with (BrokerLaunch.profile), as its raw name, so a
+  /// record a later app wrote still loads; nil when not known (a record from before profiles, a launch that did not say).
+  public var profile: String?
   /// When tmux created it, Unix ms.
   public let createdAt: Int64
   /// When it was found gone after a restart, Unix ms; nil while it runs.
   public var lostAt: Int64?
 
   public init(name: SessionName, project: String?, agent: String?, host: String?, account: String? = nil,
-              driver: LaunchAccount.Driver? = nil, createdAt: Int64, lostAt: Int64? = nil) {
+              driver: LaunchAccount.Driver? = nil, profile: String? = nil, createdAt: Int64, lostAt: Int64? = nil) {
     self.name = name
     self.project = project
     self.agent = agent
     self.host = host
     self.account = account
     self.driver = driver
+    self.profile = profile
     self.createdAt = createdAt
     self.lostAt = lostAt
   }
@@ -129,11 +134,12 @@ public struct SessionRecord: Equatable, Sendable {
     return out
   }
 
-  /// This broker started `name` for `launch`: recorded at once, with its account, so a restart before the next list
-  /// still finds it.
+  /// This broker started `name` for `launch`: recorded at once, with its account and permission profile, so a restart
+  /// before the next list still finds it.
   public mutating func started(_ name: SessionName, launch: BrokerLaunch, createdAt: Int64) -> Bool {
     let entry = RecordedSession(name: name, project: launch.project, agent: launch.agent, host: launch.host,
-                                account: launch.account?.id, driver: launch.account?.driver, createdAt: createdAt)
+                                account: launch.account?.id, driver: launch.account?.driver, profile: launch.profile?.rawValue,
+                                createdAt: createdAt)
     guard running[name] != entry else { return false }
     running[name] = entry
     recoverable.removeAll { $0.name == name || ($0.project == launch.project && $0.agent != nil
