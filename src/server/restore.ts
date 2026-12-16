@@ -1,4 +1,6 @@
-import { closeSync, constants, copyFileSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
+import {
+  closeSync, constants, copyFileSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, renameSync, rmSync, rmdirSync,
+} from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
@@ -28,11 +30,14 @@ export type RestoreResult = {
 /**
  * Restores the backup folder `backup` into the data folder `home`. It holds the data folder's server lock throughout,
  * so it refuses to run beside a server and no server starts during it. Nothing is changed until the backup is checked
- * (complete, a schema this Hivemind can open). A move that fails puts back what was moved and changes nothing; so does
- * a copy that fails. The restored database is then opened once as the server would open it, settling the launches the
- * data folder's launcher-queue.key cannot read (LauncherQueue.settleLost).
+ * (complete, a schema this Hivemind can open). Anything that fails once the database is moved aside (a move, a folder
+ * sync, the copy) puts back what was moved and changes nothing; a file that cannot go back is named, with the folder it
+ * is in. The restored database is then opened once as the server would open it, settling the launches the data
+ * folder's launcher-queue.key cannot read (LauncherQueue.settleLost). `syncFolder` is for tests, to make a sync fail.
  */
-export function runRestore(options: { home: string; backup: string; now?: () => number }): RestoreResult {
+export function runRestore(options: { home: string; backup: string; now?: () => number;
+  syncFolder?: (folder: string) => void }): RestoreResult {
+  const sync = options.syncFolder ?? syncFolder;
   const home = path.resolve(options.home);
   const backup = path.resolve(options.backup);
   const manifest = readBackup(backup);
@@ -53,19 +58,26 @@ export function runRestore(options: { home: string; backup: string; now?: () => 
       setAside = path.join(folder, `before-restore-${backupName((options.now ?? Date.now)())}`);
       // A folder of its own: an earlier restore's, made the same second, is never written into.
       mkdirSync(setAside, { mode: 0o700 });
-      moveAll(present, home, setAside);
-      syncFolder(setAside);
+      try {
+        moveAll(present, home, setAside);
+      } catch (error) {
+        try { rmdirSync(setAside); } catch { /* not empty: the error says what is still in it */ }
+        throw error;
+      }
     }
-    const left = DATABASE_FILES.filter(name => lstatSync(path.join(home, name), { throwIfNoEntry: false }));
-    if (left.length) throw new Error(`${left.join(", ")} is still in ${home}; nothing was restored` +
-      (setAside ? `. The files set aside are in ${setAside}` : ""));
+    // From here on, the data folder has no database until the copy is in: every failure puts the set-aside files back.
+    let copied = false;
     try {
+      if (setAside) sync(setAside);
+      const left = DATABASE_FILES.filter(name => lstatSync(path.join(home, name), { throwIfNoEntry: false }));
+      if (left.length) throw new Error(`${left.join(", ")} is still in ${home}`);
       copyPrivate(source, path.join(home, DATABASE));
-      syncFolder(home);
+      copied = true;
+      sync(home);
     } catch (error) {
-      rmSync(path.join(home, DATABASE), { force: true });
-      if (setAside) moveAll(present, setAside, home);
-      throw error;
+      if (copied) rmSync(path.join(home, DATABASE), { force: true });
+      throw new Error(`${(error as Error).message}. Nothing was restored; ${setAside ? putBackAll(present, setAside, home) : "nothing was moved."}`,
+        { cause: error });
     }
     let settledLaunches: number;
     try {
@@ -97,12 +109,35 @@ export function moveAll(names: string[], from: string, to: string): void {
       moved.push(name);
     }
   } catch (error) {
-    for (const name of moved.reverse()) {
-      try { renameSync(path.join(to, name), path.join(from, name)); } catch { /* reported below */ }
-    }
     throw new Error(`Could not move ${path.join(from, names[moved.length] ?? "")} to ${to}: ${(error as Error).message}. ` +
-      "Nothing was restored; the files are where they were.");
+      `Nothing was restored; ${putBack(moved, to, from)}`, { cause: error });
   }
+}
+
+/**
+ * Moves `names` back from the set-aside folder `aside` into `home` and removes that folder once it is empty. Says where
+ * the files are: back where they were, or which could not go back and where they still are.
+ */
+function putBackAll(names: string[], aside: string, home: string): string {
+  const said = putBack(names, aside, home);
+  try { rmdirSync(aside); } catch { /* not empty: what could not go back is still in it */ }
+  return said;
+}
+
+/** Moves `names` from `from` back to `to`, last first, never over a file; says where they are. */
+function putBack(names: string[], from: string, to: string): string {
+  const stuck: string[] = [];
+  for (const name of [...names].reverse()) {
+    try {
+      if (lstatSync(path.join(to, name), { throwIfNoEntry: false })) throw new Error(`${path.join(to, name)} already exists`);
+      renameSync(path.join(from, name), path.join(to, name));
+    } catch {
+      stuck.unshift(name);
+    }
+  }
+  if (!stuck.length) return "the files are where they were.";
+  return `${stuck.join(", ")} could not be moved back and ${stuck.length === 1 ? "is" : "are"} still in ${from}: ` +
+    `move ${stuck.length === 1 ? "it" : "them"} back into ${to} before starting Hivemind.`;
 }
 
 /** Copies `source` to the new 0600 file `target`, written in full and flushed before it takes the database's name. */
