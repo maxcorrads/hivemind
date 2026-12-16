@@ -113,7 +113,7 @@ export class AgentActivityService {
       return launch?.state === "launched" && at - launch.since >= ACTIVITY_STALL_MS
         ? { state: "stalled", hint: ACTIVITY_UNCLAIMED_HINT } : { state: "offline" };
     }
-    if (!agent.online || at - agent.lastSeenAt >= PRESENCE_IDLE_MS) return { state: "offline" };
+    if (!present(agent, at)) return { state: "offline" };
     if (entry.superseded) return { state: "superseded", hint: ACTIVITY_SUPERSEDED_HINT };
     if (entry.activeWaitToken !== null) return { state: "ready" };
     const lastProgress = Math.max(entry.lastProgressAt ?? -Infinity, entry.queueSince ?? -Infinity);
@@ -174,14 +174,25 @@ export class AgentActivityService {
     if (before?.state !== after.state || before?.hint !== after.hint) this.deps.bus.emit("agent", agent);
   }
 
-  /** Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. */
+  /**
+   * Invoked by the server's existing maintenance sweep; no timer is retained in fixtures. Only a brain or worker that
+   * classify() reads the queue of (joined, not removed or archived, and present) has its inbox counted: any other is
+   * offline or pending whatever its mail, so it keeps the count it holds rather than scanning up to ADDRESSED_SCAN_MAX
+   * rows each sweep. Its queue is counted again at the first sweep after it is present again.
+   */
   sweep(at = Date.now()): void {
     const agents = this.deps.identity.listAgents();
     const active = new Set(agents.map(agent => agent.id));
     for (const agent of agents) {
-      const queued = agent.role === "brain" || agent.role === "worker" ? this.deps.delivery.queuedCount(agent.id) : 0;
-      this.refresh(agent.id, at, queued);
+      const counted = (agent.role === "brain" || agent.role === "worker") && agent.removedAt === undefined &&
+        agent.archivedAt === undefined && !agent.pending && present(agent, at);
+      this.refresh(agent.id, at, counted ? this.deps.delivery.queuedCount(agent.id) : undefined);
     }
     for (const id of this.observations.keys()) if (!active.has(id)) this.observations.delete(id);
   }
+}
+
+/** Presence as the projection reads it: marked online and heard from within PRESENCE_IDLE_MS. */
+function present(agent: Agent, at: number): boolean {
+  return agent.online && at - agent.lastSeenAt < PRESENCE_IDLE_MS;
 }

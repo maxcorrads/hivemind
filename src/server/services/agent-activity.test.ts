@@ -6,7 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { ACTIVITY_ACTION_GRACE_MS, ACTIVITY_STALL_MS, ACTIVITY_WAIT_GRACE_MS } from "../../shared/agent-activity.ts";
 import type { RecordAgentLifecycleEvent } from './agent-lifecycle-log.ts';
-import type { Agent } from "../../shared/types.ts";
+import { PRESENCE_IDLE_MS, type Agent } from "../../shared/types.ts";
 import { AgentActivityService } from "./agent-activity.ts";
 import { Hive } from "../hive.ts";
 
@@ -226,4 +226,35 @@ test("an estimate that did not reach the end of the inbox never lowers the queue
   // An exact count is the count.
   f.activity.queueChanged(f.agent.id, 0, START + ACTIVITY_STALL_MS + 1, true);
   assert.equal(f.activity.stall(f.agent, START + ACTIVITY_STALL_MS + 1), null);
+});
+
+test("the sweep counts the queue only of agents whose activity reads it, and again once one is back", () => {
+  const base = { seniority: "mid", focus: null, online: true, lastSeenAt: START, createdAt: START, projectId: "project-1", project: "acme" } as const;
+  const present: Agent = { ...base, id: "present", name: "Present", role: "worker" };
+  const offline: Agent = { ...base, id: "offline", name: "Offline", role: "brain", online: false };
+  const silent: Agent = { ...base, id: "silent", name: "Silent", role: "worker", lastSeenAt: START - PRESENCE_IDLE_MS };
+  const pending: Agent = { ...base, id: "pending", name: "Pending", role: "worker", online: false, pending: { until: START + 60_000 } };
+  const human: Agent = { ...base, id: "human", name: "Human", role: "human", seniority: null, projectId: null, project: null };
+  const agents = [present, offline, silent, pending, human];
+  const counted: string[] = [];
+  const queued = new Map([[present.id, 1], [offline.id, 4], [silent.id, 5], [pending.id, 6]]);
+  const activity = new AgentActivityService({
+    identity: { getAgent: id => agents.find(agent => agent.id === id)!, listAgents: () => agents },
+    delivery: { queuedCount: id => { counted.push(id); return queued.get(id) ?? 0; } },
+    launcherQueue: { launchPresence: () => null },
+    bus: { emit: () => {} },
+  });
+  // What each held before the sweep: the count of its last committed queue change.
+  activity.queueChanged(offline.id, 2, START);
+  activity.queueChanged(silent.id, 3, START);
+  activity.sweep(START);
+  assert.deepEqual(counted, [present.id], "only the present, joined agent's inbox is scanned");
+  assert.deepEqual([offline, silent, pending, human].map(agent => activity.forAgent(agent, undefined, START).state),
+    ["offline", "offline", "offline", "offline"], "the others are offline whatever their mail");
+  // Back: the first sweep after that counts its queue, and a stall is told from that count.
+  offline.online = true;
+  offline.lastSeenAt = START + ACTIVITY_STALL_MS;
+  activity.sweep(START + ACTIVITY_STALL_MS);
+  assert.deepEqual(counted, [present.id, present.id, offline.id]);
+  assert.deepEqual(activity.stall(offline, START + ACTIVITY_STALL_MS), { since: START + ACTIVITY_STALL_MS, queued: 4, quietSince: START });
 });
