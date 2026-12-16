@@ -287,7 +287,19 @@ export type TerminalMessage =
    * Needs you's Retry of one remote host (docs/needs-you.md): a failed list is asked again over its connection, a host
    * that cannot be reached reconnects. Answered with host-retried.
    */
-  | { type: "host-retry"; id: string; host: string };
+  | { type: "host-retry"; id: string; host: string }
+  /**
+   * Text tmux copied in an in-app terminal (a mouse selection), which reached xterm as OSC 52 right after the user's
+   * copy gesture in that view (web/terminal-clipboard.ts): Hivemind.app puts it on the Mac's clipboard. Never relayed
+   * to the broker, never answered. 1 byte to TERMINAL_COPY_MAX_BYTES of UTF-8. See docs/terminal-broker.md#copying.
+   */
+  | { type: "terminal-copy"; text: string };
+
+/**
+ * Bytes (UTF-8) of one terminal copy, at most (HivemindKit BridgeMessage.maxCopyBytes): 1 MiB, some 13,000 full lines
+ * of 80 columns. A larger copy is dropped whole, never cut.
+ */
+export const TERMINAL_COPY_MAX_BYTES = 1024 * 1024;
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };

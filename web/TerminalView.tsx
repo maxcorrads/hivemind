@@ -46,6 +46,9 @@ type Phase =
  */
 export const RECONNECT_DELAYS = [250, 1000, 2000, 5000] as const;
 
+/** CAN: ends any escape sequence in progress without acting on it (VT500, and xterm.js). */
+const CANCEL = Uint8Array.of(0x18);
+
 const noHub = () => () => {};
 const noState = () => null;
 
@@ -116,7 +119,13 @@ export function TerminalView({
             setPhase({ kind: "live" });
           },
           exit: () => { if (!disposed && attachment.current === stream) setPhase({ kind: "ended" }); },
-          lost: () => { if (!disposed && attachment.current === stream) setPhase({ kind: "reconnecting" }); },
+          lost: () => {
+            if (disposed || attachment.current !== stream) return;
+            // The stream may have stopped inside an escape sequence; cancel it, or the redraw after reattaching (which
+            // starts with ESC) would end it as if it were whole: an OSC 52 cut short would copy what it had so far.
+            view.write(CANCEL);
+            setPhase({ kind: "reconnecting" });
+          },
           error: error => {
             if (disposed || attachment.current !== stream) return;
             // Attaching again, only a session that is gone ends it; anything else (the broker not back yet) waits more.
