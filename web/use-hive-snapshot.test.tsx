@@ -206,3 +206,23 @@ test('a room event patches archive metadata locally and supersedes older in-flig
   await f.load('refreshSnap').finish(snapshot(['later']));
   assert.deepEqual(f.hive.snap?.archivedChannelIds, ['later'], 'a snapshot requested after the event wins');
 });
+
+test('a channel received while an older snapshot loads survives it, where the server lists it (#479)', async t => {
+  const f = await fixture(t);
+  const channel = (id: string, name = id): Snapshot['channels'][number] => ({ id, name, type: 'public', topic: null,
+    createdBy: 'human', createdAt: 1, memberIds: ['human'], projectId: 'p', project: 'acme' });
+  const names = () => f.hive.snap?.channels.map(each => each.name);
+  await f.load('refreshSnap').finish({ ...snapshot(), channels: [channel('general'), channel('zeta')] });
+  const older = f.load('refreshSnap');
+  // Opened, created or invited to (the server's answer or its `channel` event) while that snapshot is on its way.
+  await act(async () => f.hive.receiveChannel(channel('aaa')));
+  await act(async () => f.hive.receiveChannel({ ...channel('general'), topic: 'standup' }));
+  assert.deepEqual(names(), ['aaa', 'general', 'zeta'], 'in the server order, not last');
+  await older.finish({ ...snapshot(), channels: [channel('general'), channel('zeta')] });
+  assert.deepEqual(names(), ['aaa', 'general', 'zeta'], 'the older snapshot does not take it away');
+  assert.equal(f.hive.snap?.channels.find(each => each.id === 'general')?.topic, 'standup', 'nor undoes an update');
+  // Nothing outlives the loads it raced: a snapshot asked for afterwards is the server's word.
+  await f.load('refreshSnap').finish({ ...snapshot(), channels: [channel('general')] });
+  assert.deepEqual(names(), ['general']);
+  assert.deepEqual(f.errors, []);
+});

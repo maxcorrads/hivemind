@@ -35,3 +35,22 @@ export function upsertById<T extends { id: string }>(list: T[], item: T): T[] {
   if (list.some((x) => x.id === item.id)) return list.map((x) => (x.id === item.id ? item : x));
   return [...list, item];
 }
+
+/** SQLite's BINARY collation: UTF-8 bytes, which is code point order (UTF-16 `<` differs past U+FFFF). */
+function binaryOrder(a: string, b: string): number {
+  const left = Array.from(a, (ch) => ch.codePointAt(0)!), right = Array.from(b, (ch) => ch.codePointAt(0)!);
+  for (let i = 0; i < Math.min(left.length, right.length); i++) if (left[i] !== right[i]) return left[i]! - right[i]!;
+  return left.length - right.length;
+}
+
+/**
+ * A channel added or updated where the server lists it (by type, then name, see `listChannels`): one just created or
+ * opened sits in the sidebar where the next snapshot puts it, not last.
+ */
+export function upsertChannel(list: Channel[], channel: Channel): Channel[] {
+  const held = list.find((x) => x.id === channel.id);
+  if (held && held.type === channel.type && held.name === channel.name) return list.map((x) => (x.id === channel.id ? channel : x));
+  const rest = held ? list.filter((x) => x.id !== channel.id) : list;
+  const at = rest.findIndex((x) => (binaryOrder(channel.type, x.type) || binaryOrder(channel.name, x.name)) < 0);
+  return at < 0 ? [...rest, channel] : [...rest.slice(0, at), channel, ...rest.slice(at)];
+}

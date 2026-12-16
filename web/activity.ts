@@ -51,6 +51,15 @@ export function receiveActivity(items: ActivityItem[], view: ActivityView, item:
 }
 
 /**
+ * A loaded list that live entries do not grow past `keep` (what the view loaded: its first page and every Load
+ * older): the oldest entries fall off the end, and Load older brings them back from there. Under sustained traffic
+ * an open For you would otherwise grow by every entry until the next read change.
+ */
+export function boundActivity<T extends { items: ActivityItem[]; hasMore: boolean; keep: number }>(page: T): T {
+  return page.items.length > page.keep ? { ...page, items: page.items.slice(0, page.keep), hasMore: true } : page;
+}
+
+/**
  * A fresher state of a message (a question set answered in another window, a reaction) in every loaded page that
  * holds it; the same list when none does. It never adds an entry: what For you lists is the server's to decide. An
  * answered set is read too: the server marks it read for Human with the answer, and a page older than the newest one,

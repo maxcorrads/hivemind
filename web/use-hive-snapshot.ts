@@ -2,9 +2,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { ReadSnapshot, ReadStamp } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
+import type { Channel } from "../src/shared/types.ts";
 import type { UiUsagePolicy } from "../src/shared/ui-usage.ts";
 import { createReadCatchUp, createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
+import { upsertChannel } from "./labels.ts";
 
 /**
  * The least time between two read-state refetches. Every message asks for the read state again, and with a long
@@ -33,6 +35,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   // The UI usage counter's setting (docs/ui-usage.md) as last heard from an event or a toggle: a snapshot fetched
   // before it never brings the older setting back.
   const uiUsageEvent = useRef<{ version: number; value: UiUsagePolicy | null }>({ version: 0, value: null });
+  // Channels received while a snapshot is on its way (a `channel` event, one the Human just opened or was invited to),
+  // in order: a snapshot read before them must not take them away again. Kept only while a snapshot loads.
+  const channelEvents = useRef<{ loads: number; received: Channel[] }>({ loads: 0, received: [] });
   // Full and archive-only loads share ordering for this projection, not for the
   // roster/read state. A late archive-only response must never replace the whole hive.
   const archivedLoad = useRef(createRequestGate());
@@ -127,6 +132,15 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     return true;
   }, []);
 
+  /**
+   * A channel as the server now has it (a `channel` event, one the Human just opened or was invited to): in the
+   * snapshot at once, without loading it again, and in any snapshot on its way that was read before it.
+   */
+  const receiveChannel = useCallback((channel: Channel) => {
+    if (channelEvents.current.loads > 0) channelEvents.current.received.push(channel);
+    setSnap(previous => previous ? { ...previous, channels: upsertChannel(previous.channels, channel) } : previous);
+  }, []);
+
   /** A `read-state` event: some window (maybe this one) changed the read state; catch up unless it is already here. */
   const receiveReadState = useCallback((stamp: ReadStamp) => readCatchUp.current?.event(stamp), []);
 
@@ -160,13 +174,20 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     const uiUsageVersion = uiUsageEvent.current.version;
     const request = ++archivedRequest.current;
     const ticket = readFence.current.ticket();
-    const raw = await api.snapshot(load.signal);
+    const channels = channelEvents.current, channelsSince = channels.received.length;
+    channels.loads++;
+    let raw: Snapshot, lateChannels: Channel[];
+    try { raw = await api.snapshot(load.signal); } finally {
+      lateChannels = channels.received.slice(channelsSince);
+      if (--channels.loads === 0) channels.received = [];
+    }
     const lateNeedsYou = needsYouEvent.current.version > needsYouVersion ? needsYouEvent.current.value : null;
     const lateUiUsage = uiUsageEvent.current.version > uiUsageVersion ? uiUsageEvent.current.value : null;
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
       ? workEvent.current.value ?? {} : raw.agentWork ?? {},
       needsYou: lateNeedsYou ? currentNeedsYou(raw.needsYou, lateNeedsYou) : raw.needsYou,
-      uiUsage: lateUiUsage ?? raw.uiUsage };
+      uiUsage: lateUiUsage ?? raw.uiUsage,
+      channels: lateChannels.reduce((list, channel) => upsertChannel(list, channel), raw.channels) };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
     // A snapshot no event overtook is the server's setting now, also when it is older (a hive restored from a backup).
     if (!lateUiUsage && raw.uiUsage) uiUsageEvent.current = { ...uiUsageEvent.current, value: raw.uiUsage };
@@ -189,7 +210,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   return {
     snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage, receiveReadState,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou, receiveUiUsage, receiveChannel, receiveReadState,
   };
 }
 
