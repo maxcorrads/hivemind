@@ -21,17 +21,17 @@ function setup(t: TestContext) {
   return { hive, human, worker, project, other };
 }
 
-type Call = { sql: string; args: SQLInputValue[]; count: number };
+type Call = { sql: string; args: SQLInputValue[]; count: number; method: "all" | "get" | "run" };
 function record(t: TestContext, hive: Hive) {
   const calls: Call[] = [];
   const prepare = hive.db.prepare.bind(hive.db);
   const mock = t.mock.method(hive.db, "prepare", (sql: string) => {
     const statement = prepare(sql);
-    for (const method of ["all", "get"] as const) {
+    for (const method of ["all", "get", "run"] as const) {
       const original = statement[method].bind(statement);
       Object.defineProperty(statement, method, { value: (...args: SQLInputValue[]) => {
         const result = original(...args);
-        calls.push({ sql, args, count: Array.isArray(result) ? result.length : Number(Boolean(result)) });
+        calls.push({ sql, args, method, count: Array.isArray(result) ? result.length : Number(Boolean(result)) });
         return result;
       } });
     }
@@ -76,6 +76,23 @@ test("50,000 unrelated agents and 2,000 channels do not enter scoped hydration; 
   assert.match(explain, /SEARCH a USING INDEX idx_agents_project_role/);
   assert.doesNotMatch(explain, /SCAN a\b/);
   assert.ok(expectedAgents.every((a) => a.role === "human" || (a.projectId === project.id && a.project === project.slug)));
+});
+
+test("a brain's roster and channel listing run exactly one roster and two channel statements, none of them writes", (t) => {
+  const { hive, project, other } = setup(t);
+  const brain = hive.identity.join({ role: "brain", project: project.slug }).agent;
+  fillAgents(hive, other.id, 500, "foreign-");
+  const observed = record(t, hive);
+  hive.identity.listAgents(brain);
+  const roster = observed.calls.length;
+  hive.channels.listChannels(brain);
+  const channels = observed.calls.length - roster;
+  const byMethod = (method: Call["method"]) => observed.calls.filter((call) => call.method === method).length;
+  const runs = byMethod("run");
+  observed.restore();
+  assert.equal(roster, 1, "one roster statement for a brain");
+  assert.equal(channels, 2, "two channel statements for a brain");
+  assert.equal(runs, 0, "listing must not execute prepared writes");
 });
 
 test("33,000 visible channels hydrate in two constant-parameter statements and inbox reads avoid the SQLite bind limit", async (t) => {
