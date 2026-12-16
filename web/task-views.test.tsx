@@ -229,10 +229,12 @@ test('a background refresh keeps the cards shown, a cancellation reason being ty
   assert.equal(asked.at(-1), 'after-old', 'and Load older goes on from where the loaded pages end');
 });
 
-test('only a change of what Tasks shows refreshes it: an agent event that moves its activity alone does not', () => {
-  const active = { ...worker, lastSeenAt: 5, activity: { state: 'working' as const, since: 4, lastActiveAt: 4 } };
-  assert.equal(agentEventChangesTasks(worker, active), false);
-  assert.equal(agentEventChangesTasks(active, { ...active, activity: { state: 'ready', since: 9, lastActiveAt: 9 } }), false);
+test('an agent event that only says when the agent was last active refreshes no task card', () => {
+  const active = { ...worker, activity: { state: 'working' as const, since: 4, lastActiveAt: 4 } };
+  assert.equal(agentEventChangesTasks(active, { ...active, lastSeenAt: 9, activity: { ...active.activity, lastActiveAt: 9 } }), false,
+    "the periodic last-active news");
+  assert.equal(agentEventChangesTasks(active, { ...active, activity: { state: 'ready', since: 9, lastActiveAt: 9 } }), true,
+    'its activity changed state');
   assert.equal(agentEventChangesTasks(active, { ...active, archivedAt: 9 }), true, "the worker's own state changed");
   assert.equal(agentEventChangesTasks(undefined, active), true, 'an agent this window does not know yet');
   const loaded = { ...page([overview({ ...baseTask, id: 'b', updatedAt: 1 })]), hasMore: true, nextCursor: 'x' };

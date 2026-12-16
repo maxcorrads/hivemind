@@ -44,13 +44,16 @@ export function refreshTaskPages(loaded: TaskViewsPage, fresh: TaskViewsPage): T
 }
 
 /**
- * Whether an `agent` event can change what the Tasks view shows. One that only moves the agent's activity (its state,
- * when it was last active: #453 publishes those periodically) or presence time does not.
+ * Whether an `agent` event can change what the Tasks view (and an open agent panel, on the same tick) shows. One that
+ * only moves when the agent was last active, which #453 publishes periodically, or its presence time does not; a change
+ * of its activity's state still does.
  */
 export function agentEventChangesTasks(previous: Agent | undefined, next: Agent): boolean {
   if (!previous) return true;
-  const shown = ({ activity: _activity, lastSeenAt: _seen, ...rest }: Agent) =>
-    JSON.stringify(Object.entries(rest).sort(([a], [b]) => a.localeCompare(b)));
+  const shown = ({ lastSeenAt: _seen, activity, ...rest }: Agent) => {
+    const { lastActiveAt: _active, ...state } = activity ?? {};
+    return JSON.stringify(Object.entries({ ...rest, activity: state }).sort(([a], [b]) => a.localeCompare(b)));
+  };
   return shown(previous) !== shown(next);
 }
 
