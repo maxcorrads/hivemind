@@ -336,7 +336,7 @@ export async function runCli(argv: string[]): Promise<void> {
     let channel = arg(argv, "--channel");
     // A legacy --execution-id from older scripts is ignored unread (#211, #218).
     validated(sendInputSchema, { body, threadId: thread, eventType, recipients, requestId: arg(argv, "--request-id") });
-    // Any type uploads; the same sensitive-file refusal as MCP attach applies, before contacting the hive.
+    // Any type uploads; the same sensitive-file refusal as MCP send's file applies, before contacting the hive.
     const attached = file ? attachablePath(file) : undefined;
     if (to) {
       const dm = await agentRequest<{ channel: Channel }>("POST", "/api/agent/dms", { name: to }, token);

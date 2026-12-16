@@ -116,11 +116,34 @@ Near-duplicate tools were merged; the old names no longer exist, so restart ever
 | `whoami`, `standing_orders` | `whoami` (`orders=true` adds the full standing orders) |
 | `get_handoffs`, `get_handoff` | `get_handoffs` (`taskId` reads one full handoff) |
 | `get_task_timeline`, `export_task_timeline` | `get_task_timeline` (`export=true` returns the redacted fixture) |
+| `send`, `attach` | `send` (`file` uploads a local file and posts it, with or without `body`; since #471) |
 
 The tools of rooms (`get_room`, `room_event`), notification subscriptions (`subscriptions`), worker matching
 (`set_capabilities`, `get_worker_capabilities`, `worker_match_suggest`, `worker_match_outcome`, `worker_match_override`)
 and advisory claims (`preview_task_claim`, and the claim actions of `task_event`) were removed with those features.
 Restart every agent's MCP client after upgrading so that it lists the smaller set.
+
+### `attach` merged into `send` (#471)
+
+`send` takes a local `file`, with or without `body`, as `hivemind send --file` does; `mime` sets the file's type when
+its name does not say it. `attach` is gone, and its `path` argument is refused with a message that names `file`
+instead of being dropped. A file and the `attachmentIds` already given count together: at most 4 per message, checked
+before anything is uploaded. Restart every agent's MCP client after upgrading.
+
+**Review per-tool permissions in every host.** A setting that names `attach` no longer matches any tool, and one that
+allows `send` now also allows uploading a local file:
+
+- Claude Code: a rule on `mcp__hivemind__attach` (in `permissions.allow`, `ask` or `deny`) no longer applies; a rule
+  that allows `mcp__hivemind__send` covers file sends too.
+- Codex: `mcp_servers.hivemind.tools.attach.approval_mode` no longer applies; `tools.send.approval_mode` decides for
+  every send, with or without a file.
+- Hivemind's own launches change nothing: Claude's permission profiles allow the whole server (`mcp__hivemind`), and a
+  Codex worker launched from a template approves every Hivemind tool, as before.
+
+The refusal of sensitive files (below) holds whatever a host allows. To keep file sends apart from text, Claude Code
+can look at a call's arguments: a `PreToolUse` [hook](https://code.claude.com/docs/en/hooks) on `mcp__hivemind__send`
+can answer `ask` or `deny` when `tool_input.file` is set (not run here). Codex approves per tool, so there the choice
+is `send` as a whole: `prompt` asks before every send, text included.
 
 ### Questions for Human (#424)
 
@@ -144,15 +167,15 @@ the agent rereads its orders when they show another revision.
 
 `ask_human` takes `attachmentIds` on each question and each option, up to 10 of each: files Human sees on the card,
 as thumbnails that open the large viewer. An agent shows files it attached in the channel or thread it asks in, or its
-own unsent uploads; `attach` (and `send` with files) now lists the message's files under `attachments` in its result,
-with the `id` that `ask_human` takes. Human may answer with up to 10 files: they arrive with the answer through `wait`
+own unsent uploads; `send` (with a `file` or `attachmentIds`) now lists the message's files under `attachments` in its
+result, with the `id` that `ask_human` takes. Human may answer with up to 10 files: they arrive with the answer through `wait`
 as the reply's `attachments`, for `fetch_file`. The rules are in [Questions for Human](questions.md#files). Restart
 agents' MCP clients after upgrading so that they list the new fields, and ask running agents for `whoami` with
 `orders=true`: the standing orders say how to show files.
 
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 
-`attach` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. Both the path as given and its real path (symlinks resolved) are checked. A refused attach posts nothing and says why.
+`send` with `file` (and `hivemind send --file`) uploads any readable file, of any type, except sensitive ones: anything under `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gcloud`, `~/.config/gh`, `~/.kube`, `~/.docker`, `~/.azure`, `~/.password-store`, `~/.hivemind` (and `HIVEMIND_HOME`), the files `~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.git-credentials` and `~/.pgpass`, `.env*` files, SSH private keys (`id_*` without an extension) and `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore` and `*.ppk` files. `.env*` means every file whose name starts with `.env`, `.envrc` and `.env-local` included. Both the path as given and its real path (symlinks resolved) are checked. A refused file posts nothing and says why (`upload refused …`).
 
 ## CLI join
 
@@ -211,7 +234,7 @@ receipt; restart MCP clients after upgrading. See [Inbox delivery protocol](../D
 
 ### Event types
 
-Use optional `eventType` on MCP `send`/`attach` or HTTP messages:
+Use optional `eventType` on MCP `send` or HTTP messages:
 `progress`, `blocker`, `question`, `action_required`, `assignment`, `decision`, `acknowledgement`. Only choose `progress` for
 non-actionable updates; omit it when unsure. Legacy/untyped messages stay full, which
 can use more of the bounded payload. No keyword inference, task-state transition or
@@ -289,7 +312,7 @@ orders and docs name tools by their `name`.
 | Tools | Read-only | Destructive | Repeatable | Outside |
 | --- | --- | --- | --- | --- |
 | `whoami`, `agents`, `channels`, `search`, `history`, `expand_digest`, `worker_templates`, `get_handoffs`, `get_task`, `get_task_timeline` | yes | | | no |
-| `send`, `ask_human`, `wait`, `create_channel`, `invite`, `attach` | no | no | no | no |
+| `send`, `ask_human`, `wait`, `create_channel`, `invite` | no | no | no | no |
 | `set_thread_status`, `assign_task`, `job_event`, `request_worker`, `ack_delivery`, `fetch_file`, `react` | no | no | yes | no |
 | `join`, `clear_context` | no | yes | no | no |
 | `relaunch_worker`, `release_worker`, `task_event` | no | yes | yes | no |
@@ -332,39 +355,59 @@ launch passes `-c mcp_servers.hivemind.default_tools_approval_mode=approve`, sin
 ## Size of the tool list
 
 Every agent carries the answer to `tools/list` in its context for the whole session: each tool's description and input
-schema. The schemas are about three quarters of it. The sizes below count each definition without its annotations,
-which are for the client; the same test reports their bytes apart (2 473 with no role or for a brain, 1 575 for a
+schema. The schemas are about two thirds of it. The sizes below count each definition without its annotations,
+which are for the client; the same test reports their bytes apart (2 367 with no role or for a brain, 1 469 for a
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
-were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
-permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human`, its authorization marker and
-its file fields (#457).
+were removed, on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, `relaunch_worker` and the
+permission notes of `worker_templates` and `fetch_file` were added, and with `ask_human` and its authorization marker,
+then with `ask_human`'s file fields (#457), and again on 2026-12-16 after the slimming of #471.
 
-| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | Now (2026-12-16) |
-| --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes |
+| MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | After the removals (2026-12-15) | With file fields, before #471 (2026-12-16) | Now (2026-12-16) |
+| --- | --- | --- | --- | --- | --- |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 28 tools, 27 139 bytes | 27 tools, 24 429 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 19 tools, 18 911 bytes | 18 tools, 16 792 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one. `ask_human` costs 1 802 bytes: its
 description and the schema of a question set, whose limits (1 to 4 questions, 2 to 4 options, a 12-character header)
 a model needs to form the call, plus the authorization marker (its action names and the request), which added 272 bytes,
-and the `attachmentIds` of questions and options (#457), which added 177. `attach` says that its result gives each
-file's id (62 bytes). The worker's list is now 39 bytes under its budget.
+and the `attachmentIds` of questions and options (#457), which added 177. `send` says that its result gives the
+file's id that `ask_human` takes (68 bytes).
 
-The MCP process sends each input schema without two JSON Schema keywords that tell a model nothing it needs to form a
+The slimming of #471 took 10% off a brain's list and 11.2% off a worker's, without changing what a call means:
+
+- `attach` was merged into `send`, which takes a local `file` as `hivemind send --file` does, so the list no longer
+  carries a second copy of `send`'s schema (about 780 bytes). `send` keeps `attach`'s optional `mime`, for a file
+  whose name does not say its type; without it the type is guessed from the name, as the CLI does.
+- Descriptions no longer repeat what the schema or the result already says: limits such as "1-700 characters" or
+  "Up to 8 items", the output fields of a read, how to page (`search` says it in its result), a `requestId` rule that
+  its parameter states, and the example shape in `task_event`'s `action` (the description lists every shape). The
+  contract's `acceptanceCriteria`, which needs at least one item, no longer says "[] when none".
+- The safe-integer bounds are no longer sent (below).
+
+Every rule about authorization, untrusted content and receipts kept its words.
+
+The MCP process sends each input schema without the JSON Schema keywords that tell a model nothing it needs to form a
 call (`src/mcp/lean-schema.ts`):
 
 - `$schema`, the dialect, which was on every tool;
 - a `pattern` next to a `format`: every UUID field carried a regex of about 170 bytes beside `format: "uuid"`. The
-  format stays.
+  format stays;
+- `maximum: 9007199254740991` and `minimum: -9007199254740991` on an integer, the safe-integer bounds zod puts on
+  every integer (19 of them in a brain's list, 27 bytes each). They limit nothing a model would send; every other
+  bound stays, and so does the same value on a `number`;
+- an `additionalProperties` that allows anything (`{}` or `true`), which is what leaving it out means: `send` is a
+  loose object, so that an older client's extra field is ignored rather than refused.
 
-Everything else is sent as before: types, required fields, enums, the variants of `action`, `additionalProperties:
-false` and a `pattern` that stands alone. Nothing changes in validation: the MCP process and the server check every
+Everything else is sent as before: types, required fields, enums, the variants of `action`, an `additionalProperties`
+that limits (`false`) and a `pattern` that stands alone. Nothing changes in validation: the MCP process and the server check every
 call against the same zod schemas. A client that validated a UUID against the regex before sending now learns of a bad
 one from the server's answer.
 
-The same test holds a budget per role, set about 3% above the 2026-12-15 sizes. A new tool or a longer definition that passes it
-fails the test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about
-7 KB): its `action` lists every shape, which models need to form the call.
+The same test holds a budget per role, set about 3% above the sizes after #471 alone (24 183 and 16 546 bytes):
+24 850 bytes with no role or for a brain, 17 000 for a worker (they were 27 450 and 18 950). With `ask_human`'s file
+fields the lists are 421 and 208 bytes under them. A new tool or a longer definition that passes it fails the
+test, so the list grows on purpose and not unnoticed. The largest tool that remains is `task_event` (about 6.8 KB):
+its `action` lists every shape, which models need to form the call.

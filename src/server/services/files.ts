@@ -97,7 +97,7 @@ export class FileService {
         if (row.created_by !== actor.id) throw new HiveError(403, `File ${id} is not yours to show: upload it yourself, or post it in this conversation`);
         unsent.push(id);
       } else if (row.channel_id !== channelId) {
-        throw new HiveError(403, `File ${id} is not in this conversation: attach it here first`);
+        throw new HiveError(403, `File ${id} is not in this conversation: send it here first`);
       }
     }
     return unsent;

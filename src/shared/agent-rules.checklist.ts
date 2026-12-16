@@ -69,7 +69,7 @@ export const AGENT_RULES = [
   // Failures and retries
   { id: "retry.validation", roles: both, rule: "A validation rejection did not commit; fix it (e.g. a rejected reference) before a new operation." },
   { id: "retry.unknown-outcome", roles: both, rule: "Timeout/disconnect/server error has an unknown outcome and may follow a commit; never resend automatically; reread state first." },
-  { id: "retry.send-request-id", roles: both, rule: "send/attach dedupe by requestId for 24h (generated when omitted); retry with the same key and identical payload, else inspect history first." },
+  { id: "retry.send-request-id", roles: both, rule: "send dedupes by requestId for 24h (generated when omitted); retry with the same key and identical payload, else inspect history first." },
   { id: "retry.task", roles: both, rule: "Task retries reuse the exact requestId, payload and original expectedRevision; after a conflict reread before choosing a new event." },
   { id: "retry.transport-not-done", roles: both, rule: "A transport response never proves a task is complete." },
   { id: "retry.report-blocked", roles: both, rule: "If recovery is blocked, report the actual error to the coordinator instead of silently waiting; recovery is not idle polling." },

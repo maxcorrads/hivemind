@@ -98,8 +98,8 @@ answer with up to 10 files. Files use the attachment storage, upload limits and 
 **Which files an agent may show.** Each id in `attachmentIds` is one of:
 
 - a file already posted in the channel the set is asked in (any message of that channel or of a thread in it). It
-  stays on its message. This is the MCP path: `attach` the file in the thread (its result lists the file under
-  `attachments`, with its `id`; `hivemind send --file` prints `file <id>`), then pass the id to `ask_human`;
+  stays on its message. This is the MCP path: post the file in the thread with `send`'s `file` (its result lists the
+  file under `attachments`, with its `id`; `hivemind send --file` prints `file <id>`), then pass the id to `ask_human`;
 - an upload of the asking agent that was never sent (`POST /api/agent/files`). The set's message takes it, as a send
   does.
 
@@ -282,7 +282,7 @@ deleted with its message, for example when the project is deleted. Retention nev
   file left behind hidden and a card loaded before the move refused.
 - `src/server/migrations/runner.test.ts`: migration 58 numbers each message's files in upload order.
 - `src/mcp/questions.test.ts`: a real MCP client asks, Human answers over HTTP, and the answer reaches the asking
-  agent's `wait`. A second one attaches two files with `attach`, shows them on options with `ask_human`, and downloads
+  agent's `wait`. A second one posts two files with `send`'s `file`, shows them on options with `ask_human`, and downloads
   Human's file from the answer with `fetch_file`.
 - `web/question-card.test.tsx` and `web/question-flow.test.tsx`: the card on a real hive, alone and in the mounted
   app with live events (and no page notification: Needs you notifies), and a set answered in another window while its

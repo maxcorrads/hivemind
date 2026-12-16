@@ -8,6 +8,8 @@ import { standingOrders } from "./standing-orders.ts";
 import { WAIT_NEXT, type Agent } from "./types.ts";
 import { assignTaskSchema, taskEventSchema } from "./tasks.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, WAIT_NEXT_REPEAT, joinNext, type ToolName } from "../mcp/tool-text.ts";
+import { leanSchema } from "../mcp/lean-schema.ts";
+import { sendToolSchema } from "../mcp/send-input.ts";
 
 const agent = (role: AgentRole): Agent => ({
   id: `${role}-id`, name: role === "brain" ? "Atlas" : "Forge", role, seniority: role === "worker" ? "senior" : null,
@@ -132,9 +134,9 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "orders", phrase: "Until then the history of that thread shows the set as open: do not ask it again." },
     { where: "ask_human", phrase: "The answer arrives once through wait, in the thread, as questionAnswer." }],
   "ask.retry": [{ where: "orders", phrase: "Retry ask_human only with the same requestId and the same questions: it returns the set already posted and its status." }],
-  "ask.files": [{ where: "orders", phrase: "To show files, post each with attach in the channel or thread you ask in, then pass the ids from its result as attachmentIds of a question or an option, at most 10 each." },
+  "ask.files": [{ where: "orders", phrase: "To show files, post each with send's file in the channel or thread you ask in, then pass the ids from its result as attachmentIds of a question or an option, at most 10 each." },
     { where: "orders", phrase: "Human may answer with files: they are the attachments of the reply, which fetch_file downloads by id." },
-    { where: "attach", phrase: "the result's attachments give its id, which ask_human takes" }],
+    { where: "send", phrase: "the result's attachments give the file's id, which ask_human takes" }],
   "msg.address": [{ where: "orders", phrase: "Address people as @Name." }],
   "msg.short": [{ where: "orders", phrase: "Keep messages short: one idea, cite seq numbers, relative worktree and branch. No absolute home paths, pasted AGENTS.md or diffs (the diff is in git)." }],
   "msg.recipients": [{ where: "orders", phrase: "Use recipients to wake only the intended people." }, { where: "param", phrase: "Grants no access." }],
@@ -148,7 +150,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "msg.worktrees": [{ where: "orders", phrase: "Write code in a worktree on its own branch." }],
   "retry.validation": [{ where: "orders", phrase: "A validation rejection did not commit: correct it (e.g. a rejected reference) before a new operation." }],
   "retry.unknown-outcome": [{ where: "orders", phrase: "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history or get_task first." }],
-  "retry.send-request-id": [{ where: "orders", phrase: "Retry send/attach only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first." },
+  "retry.send-request-id": [{ where: "orders", phrase: "Retry send only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first." },
     { where: "send", phrase: "requestId makes retries idempotent for 24 hours (rules in standing orders)" }],
   "retry.task": [{ where: "orders", phrase: "Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event." },
     { where: "param", phrase: "Idempotency key: reuse the same key and payload on retry." }],
@@ -231,11 +233,12 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "param", phrase: "Current task.revision from get_task or the latest task event." }],
   "task.receipt-vs-done": [{ where: "orders", phrase: "Receipt is not acceptance, and a submitted result is not accepted-complete until the assigning brain reviews it." }],
   "task.checks-unverified": [{ where: "orders", phrase: "Reported checks are claims Hivemind does not verify." },
-    { where: "param", phrase: "0-8 checks you actually ran; Hivemind does not verify them." }],
-  "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" }, { where: "param", phrase: "never omit type or put JSON inside it." }],
+    { where: "param", phrase: "Checks you actually ran; Hivemind does not verify them." }],
+  "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" },
+    { where: "task_event", phrase: "action is ALWAYS an object with a literal type field; never omit type or put JSON inside it." }],
   "task.dependencies": [{ where: "task_event", phrase: "accept, result and accepted review need immediate dependencies accepted-complete." }],
   "task.evidence-visible": [{ where: "param", phrase: "Evidence seqs both assigner and worker can already read; [] if unsure." }],
-  "task.contract-shape": [{ where: "param", phrase: "Max 700 characters; split longer material into scope items." },
+  "task.contract-shape": [{ where: "param", phrase: "Put longer material in scope items." },
     { where: "param", phrase: "omit when unused, never send an empty string." }, { where: "param", phrase: "Contract object, never a string." }],
   "channel.archive": [{ where: "orders", phrase: "Only Human archives or unarchives a channel. Archiving cancels its open tasks; until it is unarchived, no new task or root message starts there." }],
 };
@@ -264,6 +267,33 @@ test("every checklist rule is implemented by an audited phrase for each of its r
           assert.ok(text.includes(phrase), `${rule.id} (${role}): ${where} lacks ${JSON.stringify(phrase)}`);
         }
       }
+    }
+  }
+});
+
+/** The checklist's numeric contract limits are not repeated in descriptions (#471): the schema a model sees holds them. */
+test("the contract limits in the checklist are the ones the advertised schema holds", () => {
+  const rule = AGENT_RULES.find(entry => entry.id === "task.contract-shape")!.rule;
+  const limits = /objective <=(\d+) chars, <=(\d+) items of <=(\d+) chars/.exec(rule);
+  assert.ok(limits, rule);
+  const [objective, items, item] = limits.slice(1).map(Number);
+  type Node = { maxLength?: number; maxItems?: number; items?: Node; properties?: Record<string, Node> };
+  for (const schema of [assignTaskSchema, taskEventSchema]) {
+    const json = leanSchema(z.toJSONSchema(schema, { io: "input", unrepresentable: "any" })) as Node;
+    const contracts: Node[] = [];
+    const walk = (node: unknown): void => {
+      if (!node || typeof node !== "object") return;
+      const record = node as Record<string, unknown>;
+      if (record.properties && typeof record.properties === "object" && "objective" in record.properties) contracts.push(node as Node);
+      for (const value of Object.values(record)) walk(value);
+    };
+    walk(json);
+    assert.equal(contracts.length, 1, "one contract in each schema");
+    const contract = contracts[0]!.properties!;
+    assert.equal(contract.objective!.maxLength, objective);
+    for (const list of ["scope", "nonGoals", "acceptanceCriteria"]) {
+      assert.equal(contract[list]!.maxItems, items, list);
+      assert.equal(contract[list]!.items!.maxLength, item, list);
     }
   }
 });
@@ -383,6 +413,17 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   // Jev advice was removed: brains decide the plan from the task.
   for (const text of texts) assert.doesNotMatch(text, /\bJev\b|jevAdvice/);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:standing_orders|get_handoff|export_task_timeline|get_task_decisions|set_subscription|reset_subscription|suggest_workers|record_routing_\w+)\b/);
+  // attach was merged into send, which takes a local file as `hivemind send --file` does (#471): no agent text, orders
+  // of any worker included, sends an agent to attach, and the file's warning is in the schema send advertises.
+  assert.ok(!names.includes("attach"), "attach should be merged into send");
+  const agentTexts = [...texts, templateWorkerOrders, readOnlyWorkerOrders, ...params, WAIT_NEXT_REPEAT, SEARCH_NEXT,
+    ...AGENT_RULES.map(rule => rule.rule)];
+  for (const text of agentTexts) assert.doesNotMatch(text, /\battach\b/, text);
+  assert.match(TOOL_DESCRIPTIONS.send, /local file/);
+  const sendFile = (leanSchema(z.toJSONSchema(sendToolSchema, { io: "input" })) as
+    { properties: Record<string, { description?: string }> }).properties.file!;
+  assert.equal(sendFile.description, PARAM_DESCRIPTIONS.file);
+  assert.match(sendFile.description, /Credential stores \(~\/\.ssh.*\.env\* files and private keys are refused, symlinks included/);
   // The Human decision queue was removed: brains ask Human in chat, or with ask_human, whose question set is a message.
   for (const gone of ["request_human_decision", "get_decisions", "decision_event"]) assert.ok(!names.includes(gone), `${gone} was removed`);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:request_human_decision|get_decisions|decision_event)\b/);

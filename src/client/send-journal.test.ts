@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, rmSync, statSync, readFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync, readFileSync, chmodSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { SendJournal, LOCAL_SEND_LIMIT } from "./send-journal.ts";
+import { sendOperation } from "./send-operation.ts";
 import { countRows, deleteRows, insertRows, updateRows } from "../server/test-fixtures.ts";
 
 function fixture(t: TestContext) {
@@ -66,4 +67,16 @@ test("existing public-mode journal is not silently trusted", t => {
   const f = fixture(t); f.open().close();
   chmodSync(path.join(f.dir, "pending-sends/journal.sqlite"), 0o644);
   assert.throws(() => f.open(), /private regular/);
+});
+
+test("a file beyond the attachment limit is refused before the journal or the upload", async t => {
+  const f = fixture(t), before = process.env.HIVEMIND_HOME;
+  // A temporary home: if the check ever moved after the journal, the journal would open here, never in ~/.hivemind.
+  process.env.HIVEMIND_HOME = f.dir;
+  t.after(() => { if (before === undefined) delete process.env.HIVEMIND_HOME; else process.env.HIVEMIND_HOME = before; });
+  const ids = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await assert.rejects(sendOperation({ channel: "general", body: "five files", attachmentIds: ids,
+    file: { path: path.join(f.dir, "missing.txt"), mime: "text/plain", name: "missing.txt" } }, "token", "five-files"),
+  /at most 4 attachments: with a file, pass at most 3 attachmentIds/);
+  assert.equal(existsSync(path.join(f.dir, "pending-sends")), false, "no journal was opened");
 });
