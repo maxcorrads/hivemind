@@ -127,15 +127,19 @@ export class ProjectService {
 
   /**
    * `maxPermissionProfile` is how far a brain may widen a worker's permission profile without asking Human
-   * (docs/worker-templates.md#permissions); only Human sets it, here.
+   * (docs/worker-templates.md#permissions); only Human sets it, here. `expectedMaxPermissionProfile`, when given, is the
+   * maximum the change was made against: another value now refuses it.
    */
   updateProject(
     actor: Agent,
     slug: string,
-    input: { name?: string; worktree?: string | null; maxPermissionProfile?: unknown },
+    input: { name?: string; worktree?: string | null; maxPermissionProfile?: unknown; expectedMaxPermissionProfile?: unknown },
   ): Project {
     if (actor.role !== "human") throw new HiveError(403, "Only Human can edit projects");
     const project = this.getProjectBySlug(slug);
+    // A sheet opened before another one changed the maximum must not put the old value back.
+    if (input.expectedMaxPermissionProfile !== undefined && input.expectedMaxPermissionProfile !== project.maxPermissionProfile)
+      throw new HiveError(409, "The permission maximum was changed elsewhere; open Project settings again");
     const name = input.name != null ? input.name.trim().slice(0, 80) : project.name;
     if (!name) throw new HiveError(400, "Project name required");
     const worktree = input.worktree === undefined ? project.worktree : canonicalWorktree(input.worktree);

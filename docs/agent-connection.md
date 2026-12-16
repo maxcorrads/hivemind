@@ -308,13 +308,14 @@ which are for the client; the same test reports their bytes apart (2 367 with no
 worker). Whether a host shows them to its model was not checked. Measured with the MCP SDK's own client
 (`src/mcp/role-visibility.test.ts` reports the sizes on every run): on 2026-11-11 before and after the schemas were
 sent lean, on 2026-12-15 after rooms, notification subscriptions, worker matching, advisory claims and project bots
-were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason` and `relaunch_worker` was added.
+were removed, and on 2026-12-16 after `task_event`'s `block` gained its optional `reason`, and `relaunch_worker` and the
+permission notes of `worker_templates` and `fetch_file` were added.
 
 | MCP process | Full schemas (2026-11-11) | Lean schemas (2026-11-11) | 2026-12-15 | Now (2026-12-16) |
 | --- | --- | --- | --- | --- |
-| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 036 bytes |
-| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 036 bytes |
-| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 842 bytes |
+| No role | 37 tools, 46 658 bytes | 37 tools, 38 215 bytes | 26 tools, 24 165 bytes | 27 tools, 25 135 bytes |
+| Brain | 36 tools, 45 301 bytes | 36 tools, 36 910 bytes | 26 tools, 24 165 bytes | 27 tools, 25 135 bytes |
+| Worker | 23 tools, 31 535 bytes | 23 tools, 26 095 bytes | 18 tools, 16 730 bytes | 18 tools, 16 907 bytes |
 
 No tool is a worker's alone any more, so a brain's list is the full one.
 

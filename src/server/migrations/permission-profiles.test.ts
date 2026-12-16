@@ -72,7 +72,8 @@ test("every existing template becomes Unmanaged with nothing else changed, and e
     "the profile is added to each spec; revision, timestamps and every other setting stay");
   assert.deepEqual(listRows(db, "projects", { orderBy: "id" }).map(row => [row.id, row.max_permission_profile]),
     [["p1", "read-only"], ["p2", "read-only"]]);
-  assert.ok(hasColumn(db, "launch_requests", "permission_profile") && hasColumn(db, "launch_requests", "launched_profile"));
+  assert.ok(hasColumn(db, "launch_requests", "permission_profile") && hasColumn(db, "launch_requests", "launched_profile") &&
+    hasColumn(db, "launch_requests", "block_event_id"));
   assert.throws(() => db.prepare("UPDATE projects SET max_permission_profile = 'unmanaged' WHERE id = 'p1'").run(), /CHECK constraint/,
     "a maximum is a profile a brain can widen to");
 
@@ -94,6 +95,7 @@ test("a launch queued before the upgrade starts exactly as it would have, and re
   assert.ok(launch.command.startsWith("HIVEMIND_ROLE='worker' codex --dangerously-bypass-approvals-and-sandbox '"), launch.command.slice(0, 120));
   assert.doesNotMatch(launch.command, / -s | -a never |claude-settings/);
   assert.deepEqual([hive.launcherQueue.get(id).launchedProfile, hive.launcherQueue.get(id).permissionProfile], ["unmanaged", null]);
+  assert.equal(listRows(hive.db, "launch_requests", { where: { id } })[0]!.block_event_id, null, "only a relaunch answers a block");
   assert.equal(hive.workerTemplates.get("t-codex").spec.permissionProfile, "unmanaged");
   assert.equal(hive.projects.getProjectBySlug("project").maxPermissionProfile, "read-only");
 });

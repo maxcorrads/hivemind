@@ -13,7 +13,7 @@ export type AgentLifecycleDeps = Core & {
   readonly files: { deleteUnsentBy(agentId: string): void; collectUnusedBlobs(): number };
   readonly waiters: { evict(agentId: string): void };
   readonly tasks: { closeForRemovedAgent(agent: Agent): { cancelled: number; unreviewed: number } };
-  readonly launcherQueue: { kill(requestId: string): void; expireReservationRequest(requestId: string): void };
+  readonly launcherQueue: { kill(requestId: string): void; expireReservationRequest(requestId: string): void; closeWorker(agentId: string): void };
   readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
     kind: 'removed'; summary: string; source: 'server' }): unknown };
 };
@@ -68,7 +68,8 @@ export class AgentLifecycle {
         ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(target.id) as { id: string } | undefined;
       if (row) {
         if (expired) this.deps.launcherQueue.expireReservationRequest(row.id);
-        else this.deps.launcherQueue.kill(row.id);
+        // Every session of the worker, a relaunch's predecessor whose close failed included.
+        else this.deps.launcherQueue.closeWorker(target.id);
       }
     }
     this.deps.lifecycleLog?.record({ agentId: target.id, projectId: target.projectId, actorId,

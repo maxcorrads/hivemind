@@ -130,6 +130,23 @@ test("Start launches the reserved worker, named after the task, in tmux with its
   assert.match(f.host.textContent!, new RegExp(`Started ${worker!.name}\\.`));
 });
 
+test("a template edited after the sheet read it is not launched from the old copy: Start reserves nothing and says so", async t => {
+  const f = await fixture(t);
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });
+  // Another window narrows the template's permissions after this sheet loaded it.
+  f.hive.workerTemplates.update(f.hive.identity.getAgent("human"), f.template.id, { expectedRevision: f.template.revision,
+    spec: { ...f.template.spec, permissionProfile: "read-only" } });
+  await f.click("Start in background");
+  assert.match(f.host.textContent!, /The template changed since this sheet loaded it, so nothing was started\./);
+  assert.equal(f.posted.find(message => message.type === "terminal-launch"), undefined, "nothing is launched");
+  assert.deepEqual(f.hive.identity.listAgents().filter(agent => agent.templateId === f.template.id), [], "and nothing is reserved");
+});
+
+test("a profile the template's CLI does not get is named as not applied", async t => {
+  const f = await fixture(t, { patch: { software: "agent", permissionProfile: "read-only" } });
+  assert.match(f.host.textContent!, /Read-only permissions \(not applied to agent\)\./);
+});
+
 test("Start under the template's pinned account attaches it, and the notice says which", async t => {
   const f = await fixture(t, { accounts: [account()], pin: true, patch: { software: "codex", environment: {}, secretNames: [] } });
   await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available", broker: "connected" } })); });

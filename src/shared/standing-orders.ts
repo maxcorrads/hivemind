@@ -28,7 +28,11 @@ export const BRAIN_ROLE = "Coordinate and delegate to workers, or do the work yo
 
 const section = (title: string, lines: readonly string[]) => `## ${title}\n${lines.map(line => `- ${line}`).join("\n")}`;
 
-export function standingOrders(agent: Agent): string {
+/**
+ * `readOnly`: a task-bound worker whose session runs with the Read-only permission profile
+ * (docs/worker-templates.md#permissions), which cannot create the worktree the other task-bound workers start with.
+ */
+export function standingOrders(agent: Agent, options: { readOnly?: boolean } = {}): string {
   const isWorker = agent.role === "worker";
   const project = agent.project ?? "your assigned project";
   const focus = agent.focus ? ` Focus: ${agent.focus}.` : "";
@@ -93,7 +97,9 @@ export function standingOrders(agent: Agent): string {
       "On a clear_context control message, discard all task memory, keep this identity and these orders, then wait.",
       "When a piece of work is done, report to the brain that assigned it, then wait.",
     ]), ...(agent.templateId ? [section("Task-bound worker", [
-      "On receiving your task assignment, create a separate git worktree and branch for that task as your first work action.",
+      options.readOnly
+        ? "Your permission profile is Read-only: work in the existing checkout and change no files; create no worktree or branch."
+        : "On receiving your task assignment, create a separate git worktree and branch for that task as your first work action.",
       "Work only on your assigned task; do not take another task or start unrelated work in this identity.",
       "After submitting a result, wait for the assigning brain's review. If changes are requested, continue that task; once the result is accepted, stop acting and wait for release.",
     ])] : [])]

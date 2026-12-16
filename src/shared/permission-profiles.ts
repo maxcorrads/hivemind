@@ -32,8 +32,8 @@ export const PERMISSION_PROFILE_LABELS: Record<TemplatePermissionProfile, string
 
 /** One line each, for the template editor and the docs. */
 export const PERMISSION_PROFILE_DESCRIPTIONS: Record<TemplatePermissionProfile, string> = {
-  "read-only": "Reads and searches the workspace and talks to Hivemind. It cannot change files; whatever else it is not allowed fails without a prompt.",
-  development: "Changes files and runs commands without asking, for routine development, within what the CLI can still guard.",
+  "read-only": "Reads and searches the workspace and talks to Hivemind, without a shell. It cannot change files; whatever else it is not allowed fails without a prompt.",
+  development: "Changes files and runs commands without asking, for routine development. How much the CLI still guards differs by CLI: see below.",
   full: "No permission prompts and no sandbox: everything the CLI can do.",
   unmanaged: "Hivemind passes nothing: the CLI's own configuration and this template's CLI flags decide, as before profiles.",
 };
@@ -57,15 +57,10 @@ export function templatePermissionProfile(spec: { permissionProfile?: TemplatePe
 }
 
 /**
- * The profile a worker's launch runs with: the wider of its template's and the one a relaunch gave it. An unmanaged
- * template stays unmanaged, since Hivemind passes it nothing to widen.
+ * Home folders that hold credentials or Hivemind's own state; a profile below Full keeps Claude's file tools out of
+ * them. Only the file tools: a rule is no sandbox, so Development's Bash still reaches them, and other credential
+ * stores are not listed.
  */
-export function effectivePermissionProfile(template: TemplatePermissionProfile, widened: PermissionProfile | null): TemplatePermissionProfile {
-  if (template === UNMANAGED_PROFILE || widened === null) return template;
-  return permissionProfileRank(widened) > permissionProfileRank(template) ? widened : template;
-}
-
-/** Home folders that hold credentials or Hivemind's own state; a profile below Full keeps Claude's file tools out of them. */
 const PRIVATE_FOLDERS = ["~/.ssh", "~/.aws", "~/.gnupg", "~/.hivemind", "~/Library/Application Support/Hivemind"] as const;
 const privateRules = (tool: "Read" | "Edit") => PRIVATE_FOLDERS.map(folder => `${tool}(${folder}/**)`);
 
@@ -76,15 +71,19 @@ export type ClaudePermissions = { defaultMode: "dontAsk" | "bypassPermissions"; 
  * refused at once instead of asked at a prompt nobody watches, so the worker can report a permission block. Hivemind's
  * own MCP tools are always allowed: without them the worker cannot join. The rules only add to the user's settings;
  * a deny rule of the user's wins over every allow rule and holds in every mode, Full included.
+ *
+ * Read-only denies Bash outright: a command rule cannot tell a reading command from a writing one (`git diff
+ * --output=<file>` writes), and a deny rule also outweighs any allow rule of the user's for Bash. Development allows
+ * Bash whole: its deny rules keep the file tools out of PRIVATE_FOLDERS and refuse `sudo` as a command pattern, which
+ * is no sandbox (docs/worker-templates.md#permissions says so).
  */
 export function claudePermissions(profile: PermissionProfile): ClaudePermissions {
   if (profile === "full") return { defaultMode: "bypassPermissions" };
   if (profile === "read-only") {
     return {
       defaultMode: "dontAsk",
-      allow: ["Read", "Glob", "Grep", "mcp__hivemind", "Bash(git status *)", "Bash(git diff *)", "Bash(git log *)", "Bash(git show *)",
-        "Bash(ls *)"],
-      deny: ["Edit", "Write", "NotebookEdit", ...privateRules("Read")],
+      allow: ["Read", "Glob", "Grep", "mcp__hivemind"],
+      deny: ["Bash", "Edit", "Write", "NotebookEdit", ...privateRules("Read")],
     };
   }
   return {
@@ -144,8 +143,8 @@ export function permissionProfileApplication(family: PermissionSoftwareFamily, p
 }
 
 const CLAUDE_EFFECT: Record<PermissionProfile, string> = {
-  "read-only": "Claude gets a settings file on top of your own settings: the read tools and a few git commands, in the dontAsk mode.",
-  development: "Claude gets a settings file on top of your own settings: file tools, Bash and the web but not sudo or credential folders, in the dontAsk mode.",
+  "read-only": "Claude gets a settings file on top of your own settings: the read tools and Hivemind's, no Bash and no file edits, in the dontAsk mode.",
+  development: "Claude gets a settings file on top of your own settings: file tools, Bash and the web, in the dontAsk mode. Its rules keep the file tools out of a few credential folders and refuse sudo commands, but Bash is not sandboxed: a command reaches every file you can.",
   full: "Claude gets a settings file on top of your own settings, with the bypassPermissions mode. Your own deny rules still apply.",
 };
 const CODEX_EFFECT: Record<PermissionProfile, string> = {
@@ -154,7 +153,7 @@ const CODEX_EFFECT: Record<PermissionProfile, string> = {
   full: "Codex runs without a sandbox and never asks.",
 };
 const CURSOR_EFFECT: Record<PermissionProfile, string> = {
-  "read-only": "Not applied: Cursor's CLI has no read-only setting, so nothing is passed.",
+  "read-only": "Not applied: Cursor's CLI has no read-only sandbox, so nothing is passed and the worker can change files.",
   development: "Cursor runs its commands in its sandbox (--sandbox enabled).",
   full: "Cursor runs every command it is not denied without asking (--force).",
 };
@@ -165,12 +164,27 @@ export function permissionProfileEffect(family: PermissionSoftwareFamily, profil
   if (family === "claude") return CLAUDE_EFFECT[profile];
   if (family === "codex") return CODEX_EFFECT[profile];
   if (family === "cursor") return CURSOR_EFFECT[profile];
-  return "Not applied: Hivemind knows the permission settings of Claude, Codex and Cursor only.";
+  return "Not applied: Hivemind knows the permission settings of Claude, Codex and Cursor only, so nothing is passed.";
+}
+
+/** False for a managed profile its CLI does not get (Cursor at Read-only, an unknown CLI): its launches run as Unmanaged. */
+export function permissionProfileApplied(family: PermissionSoftwareFamily, profile: TemplatePermissionProfile): boolean {
+  return profile === UNMANAGED_PROFILE || permissionProfileApplication(family, profile) !== "none";
+}
+
+/**
+ * A template's profile as a person reads it where templates are picked: `Development permissions`, or
+ * `Read-only permissions (not applied to agent)` when its CLI does not get it.
+ */
+export function permissionProfileSummary(software: string, family: PermissionSoftwareFamily, profile: TemplatePermissionProfile): string {
+  const label = `${PERMISSION_PROFILE_LABELS[profile]} permissions`;
+  return permissionProfileApplied(family, profile) ? label : `${label} (not applied to ${software})`;
 }
 
 /** Flags that set a CLI's permissions themselves, by family: a managed profile and one of them would disagree. */
 const PERMISSION_FLAGS: Record<PermissionSoftwareFamily, readonly string[]> = {
-  claude: ["--permission-mode", "--dangerously-skip-permissions", "--settings"],
+  // --setting-sources would leave out the user's and local settings, and their deny rules with them.
+  claude: ["--permission-mode", "--dangerously-skip-permissions", "--settings", "--setting-sources"],
   codex: ["-s", "--sandbox", "-a", "--ask-for-approval", "--dangerously-bypass-approvals-and-sandbox", "--full-auto", "--yolo", "--approve-for-me"],
   cursor: ["-f", "--force", "--yolo", "--sandbox", "--mode", "--plan", "--auto-review"],
   other: [],

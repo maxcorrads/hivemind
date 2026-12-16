@@ -7,11 +7,12 @@ import { test, type TestContext } from "node:test";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
+import { RELAUNCH_STARTUP_MS } from "./launcher-queue.ts";
 import type { CliConversation } from "../shared/cli-conversations.ts";
 import type { PermissionProfile, TemplatePermissionProfile } from "../shared/permission-profiles.ts";
 import type { TaskEnvelope } from "../shared/tasks.ts";
 import type { WorkerTemplateSpec } from "../shared/worker-templates.ts";
-import type { ConversationFinder } from "./services/worker-orchestration.ts";
+import { cliHome, type ConversationFinder } from "./services/worker-orchestration.ts";
 import { listRows } from "./test-fixtures.ts";
 
 // CLI permission profiles (#426): a template's profile in the launch a brain requests, the project's maximum, the
@@ -30,8 +31,10 @@ const contract = (objective = "Build a settings view") => ({ objective, scope: [
 const status = (code: number, message?: RegExp) => (error: unknown) =>
   error instanceof HiveError && error.status === code && (!message || message.test(error.message));
 const noConversation: ConversationFinder = async () => ({});
-const found = (cli: CliConversation["cli"], software: string): ConversationFinder => async agents =>
-  Object.fromEntries(agents.map(agent => [agent.id, { cli, software, id: CONVERSATION, cwd: agent.worktree, at: 1 }]));
+/** A transcript of the worker's current session (written now), in its project's worktree unless `patch` says otherwise. */
+const found = (cli: CliConversation["cli"], software: string, patch: Partial<CliConversation> = {}): ConversationFinder => async agents =>
+  Object.fromEntries(agents.map(agent => [agent.id, { cli, software, id: CONVERSATION, cwd: agent.worktree, at: Date.now(), ...patch }]));
+const catalogHost = (n: number) => ({ id: `20000000-0000-4000-8000-${String(n).padStart(12, "0")}`, label: `Build Mac ${n}`, online: true });
 
 function fixture(t: TestContext, maximum: PermissionProfile = "development") {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-permission-profiles-"));
@@ -68,7 +71,7 @@ function fixture(t: TestContext, maximum: PermissionProfile = "development") {
     event(started.worker, started.taskId, { type: "block", needed: "git push was refused by the sandbox", ...(reason ? { reason } : {}) });
     return started;
   };
-  const relaunch = (worker: Agent, permissionProfile: string, requestId = randomUUID(), find = noConversation, by = brain) =>
+  const relaunch = (worker: Agent, permissionProfile: string, requestId: string = randomUUID(), find = noConversation, by = brain) =>
     hive.workerOrchestration.relaunch(by, { requestId, worker: worker.name, permissionProfile }, find);
   return { dir, hive, human, project, brain, brainToken: brainSession.token, other, template, event, take, working, blocked, relaunch };
 }
@@ -191,6 +194,7 @@ test("a brain relaunches its blocked worker with a wider profile: the session cl
   assert.equal(again.agent, worker.name);
   assert.ok(again.command.startsWith(`HIVEMIND_ROLE='worker' codex ${CODEX_DEVELOPMENT} resume ${CONVERSATION} '`), again.command.slice(0, 200));
   assert.match(again.command, new RegExp(`You are already a Hivemind worker\\. Call the hivemind MCP tool join with role=worker, seniority=mid, resume=${worker.name}, project=project\\.`));
+  assert.match(again.command, /Your permission profile is Development\./, "the resumed worker learns what it may do now");
   assert.doesNotMatch(again.command, /claim=/);
   f.hive.launcherQueue.result(again.id, { status: "launched", session: again.session });
   assert.equal(f.hive.launcherQueue.get(id).state, "launched");
@@ -231,7 +235,7 @@ test("the project's maximum bounds a relaunch: above it the brain is told to ask
   const launch = f.take("launch");
   f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
   const back = f.hive.identity.join({ role: "worker", seniority: "mid", resumeName: worker.name, project: "project" }).agent;
-  await assert.rejects(f.relaunch(back, "full"), status(409, /needs the worker's task blocked with reason permission/), "the old block was answered");
+  await assert.rejects(f.relaunch(back, "full"), status(409, /A relaunch already answers this block/), "the old block was answered");
   f.event(back, taskId, { type: "accept" });
   f.event(back, taskId, { type: "block", needed: "npm publish needs the network", reason: "permission" });
   await assert.rejects(f.relaunch(back, "development"), status(409, /already runs with the Development profile/));
@@ -243,26 +247,96 @@ test("the project's maximum bounds a relaunch: above it the brain is told to ask
   assert.ok(f.take("launch").command.startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${CODEX_MCP} '`));
 });
 
-test("a template Human edits while its worker runs: the relaunch goes by what the session runs with, and takes the wider", async t => {
+test("a relaunch runs with exactly the profile its brain asked for, whatever Human made the template since", async t => {
   const f = fixture(t);
   const codex = f.template("codex", "codex", "read-only");
   const { worker } = f.blocked("codex");
-  // Human widens the template; the running session keeps the profile it started with.
+  // Human widens the template to Full; the running session keeps Read-only, and the project's maximum is Development.
   f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 1, spec: spec("codex", "full") });
   const result = await f.relaunch(worker, "development");
   const thread = f.hive.messageQueries.listMessages(f.brain, result.task.channelId, { threadId: result.task.id }).messages;
-  assert.equal(thread.at(-1)!.body, `${worker.name} relaunches with the Full permission profile (it had Read-only).`);
+  assert.equal(thread.at(-1)!.body, `${worker.name} relaunches with the Development permission profile (it had Read-only).`);
   f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
   const launch = f.take("launch");
-  assert.ok(launch.command.startsWith(`HIVEMIND_ROLE='worker' codex -s danger-full-access -a never ${CODEX_MCP} '`));
+  assert.ok(launch.command.startsWith(`HIVEMIND_ROLE='worker' codex ${CODEX_DEVELOPMENT} '`), "never the template's Full, above the maximum");
   f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
-  assert.equal(f.hive.launcherQueue.get(result.request.id).launchedProfile, "full");
+  assert.equal(f.hive.launcherQueue.get(result.request.id).launchedProfile, "development");
 
   // Turned Unmanaged meanwhile, a template has nothing for Hivemind to widen.
   const other = f.template("other", "codex", "read-only");
   const second = f.blocked("other");
   f.hive.workerTemplates.update(f.human, other.id, { expectedRevision: 1, spec: spec("codex", "unmanaged") });
   await assert.rejects(f.relaunch(second.worker, "development"), status(409, /has the Unmanaged permission profile/));
+});
+
+test("what allowed a queued relaunch is checked again when it would start: a lowered maximum or an Unmanaged template fail it", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only", { maxConcurrent: 4 });
+  const lowered = f.blocked("codex");
+  const first = await f.relaunch(lowered.worker, "development");
+  // Human lowers the maximum after the brain's relaunch was accepted, before the old session closed.
+  f.hive.projects.updateProject(f.human, "project", { maxPermissionProfile: "read-only" });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  assert.equal(f.hive.launcherQueue.next(URL), null, "no launch is handed out");
+  const failed = f.hive.launcherQueue.get(first.request.id);
+  assert.equal(failed.state, "failed");
+  assert.match(failed.error!, /above the project's maximum now; ask Human/);
+  const events = listRows(f.hive.db, "task_events", { where: { task_id: lowered.taskId } }).map(row => JSON.parse(String(row.envelope)) as TaskEnvelope);
+  assert.deepEqual(events.at(-1)!.action, { type: "launch", state: "failed", requestId: first.request.id }, "the brain sees it in the thread");
+  assert.equal(f.hive.launcherQueue.next(URL), null);
+
+  f.hive.projects.updateProject(f.human, "project", { maxPermissionProfile: "development" });
+  const template = f.hive.workerTemplates.list(f.project.id)[0]!;
+  const unmanaged = f.blocked("codex");
+  const second = await f.relaunch(unmanaged.worker, "development");
+  f.hive.workerTemplates.update(f.human, template.id, { expectedRevision: template.revision, spec: spec("codex", "unmanaged", { maxConcurrent: 4 }) });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  assert.equal(f.hive.launcherQueue.next(URL), null);
+  assert.match(f.hive.launcherQueue.get(second.request.id).error!, /the template is Unmanaged now/);
+});
+
+test("a queued relaunch never overrides a pause, a revision or a newer block: it answers exactly the block it was asked for", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only", { maxConcurrent: 8 });
+  const control = (taskId: string, action: unknown) => f.hive.tasks.control(f.human, taskId, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(f.human, taskId).revision, action });
+  const failedWith = (requestId: string) => {
+    assert.equal(f.hive.launcherQueue.next(URL), null, "no launch is handed out");
+    const request = f.hive.launcherQueue.get(requestId);
+    assert.equal(request.state, "failed");
+    assert.match(request.error!, /the permission block it answered was paused, revised or replaced/);
+  };
+
+  // Human hard-pauses the task: the session closes, the relaunch fails, and Human's resume starts as the template says.
+  const paused = f.blocked("codex");
+  const first = await f.relaunch(paused.worker, "development");
+  control(paused.taskId, { type: "pause", mode: "hard" });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  failedWith(first.request.id);
+  f.hive.tasks.sweepHardPauses(Date.now() + 60_000);
+  assert.ok(f.hive.tasks.get(f.human, paused.taskId).pause?.closedAt, "no other session is left to close");
+  control(paused.taskId, { type: "resume" });
+  const resumed = f.take("launch");
+  assert.ok(resumed.command.startsWith(`HIVEMIND_ROLE='worker' codex -s read-only -a never ${CODEX_MCP} '`), "a relaunch that never started widened nothing");
+  f.hive.launcherQueue.result(resumed.id, { status: "launched", session: resumed.session });
+
+  // A soft pause and resume before the close: the block is over even though the task is blocked again.
+  const soft = f.blocked("codex");
+  const second = await f.relaunch(soft.worker, "development");
+  control(soft.taskId, { type: "pause", mode: "soft" });
+  control(soft.taskId, { type: "resume" });
+  assert.equal(f.hive.tasks.get(f.human, soft.taskId).state, "blocked");
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  failedWith(second.request.id);
+
+  // The worker blocks again, for another reason, before its session closes.
+  const reblocked = f.blocked("codex");
+  const third = await f.relaunch(reblocked.worker, "development");
+  f.event(reblocked.worker, reblocked.taskId, { type: "block", needed: "Which API version?", reason: "human_authorization" });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  failedWith(third.request.id);
+  // Retrying a relaunch that no longer applies settles it rather than closing anything.
+  assert.equal((await f.relaunch(reblocked.worker, "development", third.request.id)).request.state, "failed");
 });
 
 test("only the owning brain relaunches, only a worker blocked on a permission, and only a profile Hivemind manages", async t => {
@@ -302,34 +376,100 @@ test("only the owning brain relaunches, only a worker blocked on a permission, a
     listRows(f.hive.db, "launch_requests").length - 1, "only the Cursor relaunch was queued");
 });
 
-test("a relaunch continues the conversation only of the template's CLI and home, and never guesses on a remote host", async t => {
+test("a relaunch continues only a conversation of this session, in the project, in the CLI home its launch reaches", async t => {
   const f = fixture(t, "full");
   // Each case blocks a worker of its own, and none is released.
   f.template("claude", "claude", "read-only", { maxConcurrent: 8 });
   f.template("alias", "claude-work", "read-only", { maxConcurrent: 8 });
   f.template("codex", "codex", "read-only", { maxConcurrent: 8 });
-  const relaunched = async (slug: string, find: ConversationFinder) => {
+  f.template("cursor", "cursor-agent", "development", { maxConcurrent: 8 });
+  const relaunched = async (slug: string, find: ConversationFinder, profile = "development") => {
     const { worker } = f.blocked(slug);
-    await f.relaunch(worker, "development", randomUUID(), find);
+    await f.relaunch(worker, profile, randomUUID(), find);
     f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
     const launch = f.take("launch");
     f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
-    return launch.command;
+    return launch;
   };
-  // Claude, under an account's home: any home may hold the account's transcripts.
-  const claude = await relaunched("claude", found("claude", "claude-work"));
-  assert.match(claude, / claude-settings development\)" && HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings" --resume 0199a213-81c0-7800-8aa1-bbab2a035a53 --mcp-config /);
-  // An alias reaches only its own home.
-  assert.match(await relaunched("alias", found("claude", "claude-work")), /claude-work --settings "\$hivemind_claude_settings" --resume 0199a213/);
-  assert.doesNotMatch(await relaunched("alias", found("claude", "claude")), /--resume/);
+  // Without an account a command reaches only its own home: `claude` ~/.claude, an alias the home named after it.
+  assert.match((await relaunched("claude", found("claude", "claude"))).command,
+    / claude-settings development\)" && HIVEMIND_ROLE='worker' claude --settings "\$hivemind_claude_settings" --resume 0199a213-81c0-7800-8aa1-bbab2a035a53 --mcp-config /);
+  assert.doesNotMatch((await relaunched("claude", found("claude", "claude-work"))).command, /--resume/, "another home's conversation is not reachable");
+  assert.match((await relaunched("alias", found("claude", "claude-work"))).command, /claude-work --settings "\$hivemind_claude_settings" --resume 0199a213/);
+  assert.doesNotMatch((await relaunched("alias", found("claude", "claude"))).command, /--resume/);
+  // Not of this session, or not in the project's worktree: a new conversation.
+  assert.doesNotMatch((await relaunched("claude", found("claude", "claude", { at: Date.now() - 3_600_000 }))).command, /--resume/);
+  assert.doesNotMatch((await relaunched("claude", found("claude", "claude", { cwd: null }))).command, /--resume/);
+  assert.doesNotMatch((await relaunched("codex", found("codex", "codex", { cwd: "/elsewhere" }))).command, / resume /);
   // Another CLI's conversation, none at all, or a finder that fails: a new conversation.
-  assert.doesNotMatch(await relaunched("codex", found("claude", "claude")), / resume /);
-  assert.doesNotMatch(await relaunched("codex", noConversation), / resume /);
-  assert.doesNotMatch(await relaunched("codex", async () => { throw new Error("transcripts unreadable"); }), / resume /);
+  assert.doesNotMatch((await relaunched("codex", found("claude", "claude"))).command, / resume /);
+  assert.doesNotMatch((await relaunched("codex", noConversation)).command, / resume /);
+  assert.doesNotMatch((await relaunched("codex", async () => { throw new Error("transcripts unreadable"); })).command, / resume /);
   // An ID that is no session ID is left out rather than breaking the launch.
-  const odd: ConversationFinder = async agents => Object.fromEntries(agents.map(agent =>
-    [agent.id, { cli: "codex" as const, software: "codex", id: "not a session; rm -rf", cwd: null, at: 1 }]));
-  assert.doesNotMatch(await relaunched("codex", odd), /rm -rf| resume /);
+  assert.doesNotMatch((await relaunched("codex", found("codex", "codex", { id: "not a session; rm -rf" }))).command, /rm -rf| resume /);
+  // Cursor's chats name no folder, and `cursor-agent` reaches the chats `agent` writes.
+  assert.match((await relaunched("cursor", found("cursor", "agent", { cwd: null }), "full")).command, /cursor-agent --force --resume 0199a213/);
+
+  // Under an account, only that account's home holds the conversation, and the launch keeps that account.
+  const work = f.hive.accounts.create(f.human, { driver: "claude", label: "Work", homePath: path.join(cliHome(), ".claude-work"), shadowPath: "" });
+  const kept = await relaunched("claude", found("claude", "claude-work"));
+  assert.match(kept.command, /--resume 0199a213/);
+  assert.equal(kept.account?.id, work.id);
+  assert.doesNotMatch((await relaunched("claude", found("claude", "claude"))).command, /--resume/, "the default home is not the account's");
+});
+
+test("a worker on a remote host relaunches there in a new conversation: this server cannot read that host's transcripts", async t => {
+  const f = fixture(t);
+  const host = catalogHost(1);
+  f.hive.hosts.replace({ hosts: [host] });
+  f.template("remote", "codex", "read-only", { hostId: host.id });
+  const { worker, launch } = f.blocked("remote");
+  assert.equal(launch.host, host.id);
+  let asked = false;
+  await f.relaunch(worker, "development", randomUUID(), async agents => { asked = true; return found("codex", "codex")(agents); });
+  assert.equal(asked, false, "the finder is not asked for a remote worker");
+  const kill = f.take("kill");
+  f.hive.launcherQueue.result(kill.id, { status: "killed" });
+  const again = f.take("launch");
+  assert.equal(again.host, host.id);
+  assert.ok(again.command.startsWith(`HIVEMIND_ROLE='worker' codex ${CODEX_DEVELOPMENT} '`), again.command.slice(0, 200));
+});
+
+test("a template moved to another host is not relaunched there automatically: its secrets and conversation stay where it ran", async t => {
+  const f = fixture(t);
+  const host = catalogHost(1);
+  f.hive.hosts.replace({ hosts: [host] });
+  const codex = f.template("codex", "codex", "read-only", { maxConcurrent: 4 });
+  const moved = f.blocked("codex");
+  f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 1, spec: spec("codex", "read-only", { maxConcurrent: 4, hostId: host.id }) });
+  await assert.rejects(f.relaunch(moved.worker, "development"), status(409, /template now runs on another host: a relaunch would move it there\. Ask Human\./));
+  assert.equal(f.hive.launcherQueue.next(URL), null, "nothing was closed");
+
+  // Moved after the relaunch was accepted: it fails before anything starts on the new host.
+  f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 2, spec: spec("codex", "read-only", { maxConcurrent: 4 }) });
+  const second = f.blocked("codex");
+  const request = await f.relaunch(second.worker, "development");
+  f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 3, spec: spec("codex", "read-only", { maxConcurrent: 4, hostId: host.id,
+    environment: { TARGET: "elsewhere" } }) });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  assert.equal(f.hive.launcherQueue.next(URL), null);
+  assert.match(f.hive.launcherQueue.get(request.request.id).error!, /the template now runs on another host; ask Human/);
+});
+
+test("a template's CLI changed while its relaunch waited fails that relaunch alone, and the queue goes on", async t => {
+  const f = fixture(t);
+  const codex = f.template("codex", "codex", "read-only", { maxConcurrent: 4 });
+  f.template("other", "codex", "read-only");
+  const { worker } = f.blocked("codex");
+  const request = await f.relaunch(worker, "development", randomUUID(), found("codex", "codex"));
+  f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 1, spec: spec("codex2", "read-only", { maxConcurrent: 4 }) });
+  // An unrelated launch queued behind it.
+  const later = f.hive.workerOrchestration.request(f.brain, { requestId: randomUUID(), template: "other", contract: contract("Later") });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  assert.equal(f.hive.launcherQueue.next(URL), null, "the relaunch is settled");
+  assert.match(f.hive.launcherQueue.get(request.request.id).error!, /the template's CLI changed since it was asked/);
+  const next = f.take("launch");
+  assert.equal(next.requestId, later.request.id, "the next command is handed out");
 });
 
 test("a close that failed is asked again by retrying the request, and a relaunch that fails tells the brain", async t => {
@@ -420,4 +560,195 @@ test("relaunch_worker over HTTP is a brain's call, validated like the others", a
   const templates = await (await app.request("/api/agent/worker-templates", { headers: { authorization: `Bearer ${f.brainToken}` } })).json() as
     { templates: Array<{ permissionProfile: string }>; maxPermissionProfile: string };
   assert.deepEqual([templates.maxPermissionProfile, templates.templates[0]!.permissionProfile], ["development", "read-only"]);
+});
+
+test("a brain whose session key was replaced while its relaunch looked for the conversation closes nothing", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only");
+  const { worker } = f.blocked("codex");
+  const authorize = () => f.hive.identity.agentByToken(f.brainToken);
+  // The brain resumes elsewhere during the transcript lookup: its old key stops working.
+  const rotate: ConversationFinder = async () => {
+    f.hive.identity.join({ role: "brain", resumeName: f.brain.name, project: "project" });
+    return {};
+  };
+  const id = randomUUID();
+  await assert.rejects(f.hive.workerOrchestration.relaunch(f.brain, { requestId: id, worker: worker.name, permissionProfile: "development" },
+    rotate, authorize), status(401));
+  assert.equal(listRows(f.hive.db, "launch_requests", { where: { id } }).length, 0, "no relaunch was queued");
+  assert.equal(f.hive.launcherQueue.next(URL), null, "and no session close");
+  // A retry with the old key is refused before anything is read.
+  await assert.rejects(f.hive.workerOrchestration.relaunch(f.brain, { requestId: id, worker: worker.name, permissionProfile: "development" },
+    noConversation, authorize), status(401));
+});
+
+test("a session started before profiles counts as Unmanaged, whatever its template says now", async t => {
+  const f = fixture(t, "full");
+  const codex = f.template("codex", "codex", "read-only");
+  const { worker, launch } = f.blocked("codex");
+  // What the upgrade leaves for a worker that was running: its launch has no launched_profile.
+  f.hive.db.prepare("UPDATE launch_requests SET launched_profile = NULL WHERE id = ?").run(launch.requestId);
+  f.hive.workerTemplates.update(f.human, codex.id, { expectedRevision: 1, spec: spec("codex", "read-only") });
+  await assert.rejects(f.relaunch(worker, "development"), status(409, /has the Unmanaged permission profile: Hivemind passes it no permissions to widen/));
+  assert.equal(f.hive.launcherQueue.next(URL), null, "its session is left running");
+});
+
+test("a task-bound worker works only on its own task: a task revised away leaves it for release, never for other work", async t => {
+  const f = fixture(t, "full");
+  f.template("codex", "codex", "read-only", { maxConcurrent: 4 });
+  const { worker, taskId } = f.blocked("codex");
+  await f.relaunch(worker, "full");
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  const launch = f.take("launch");
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+  const back = f.hive.identity.join({ role: "worker", seniority: "mid", resumeName: worker.name, project: "project" }).agent;
+  // The brain revises the task to a fixed worker; the widened worker keeps its Full session until it is released.
+  const fixed = f.hive.identity.join({ role: "worker", seniority: "mid", project: "project" }).agent;
+  const channelId = f.hive.tasks.get(f.brain, taskId).channelId;
+  f.hive.channels.invite(f.brain, channelId, [fixed.name]);
+  f.event(f.brain, taskId, { type: "revise", reason: "Reassign", worker: fixed.name, contract: contract() });
+  f.hive.projects.updateProject(f.human, "project", { maxPermissionProfile: "read-only" });
+  // Neither brain can give it other work, in a new task or by revising another task to it.
+  assert.throws(() => f.hive.tasks.assign(f.other, { requestId: randomUUID(), worker: back.name, contract: contract("Other work") }),
+    status(409, /works only on the task it was launched for/));
+  const own = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: fixed.name, channel: channelId, contract: contract("Fixed work") }).task;
+  f.event(fixed, own.id, { type: "reject", reason: "Not mine" });
+  assert.throws(() => f.event(f.brain, own.id, { type: "revise", reason: "Reassign", worker: back.name, contract: contract("Fixed work") }),
+    status(409, /works only on the task it was launched for/));
+  // Its own task may still come back to it.
+  f.event(f.brain, taskId, { type: "revise", reason: "Back to you", worker: back.name, contract: contract() });
+  assert.equal(f.hive.tasks.get(f.brain, taskId).workerId, back.id);
+});
+
+test("a close that failed before the task was cancelled is asked again, so no session and no template slot is left behind", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only", { maxConcurrent: 1 });
+  const { worker, taskId, launch } = f.blocked("codex");
+  const relaunched = await f.relaunch(worker, "development");
+  const kill = f.take("kill");
+  f.hive.launcherQueue.result(kill.id, { status: "failed", error: "tmux did not answer" });
+  // Human cancels the task: the relaunch is called off and the predecessor's session gets a new close.
+  f.hive.tasks.control(f.human, taskId, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, taskId).revision,
+    action: { type: "cancel", reason: "Not needed" } });
+  assert.equal(f.hive.launcherQueue.get(relaunched.request.id).state, "cancelled");
+  const again = f.take("kill");
+  assert.notEqual(again.id, kill.id);
+  assert.equal(again.session, launch.session);
+  assert.equal(f.hive.identity.templateWorkerCount(f.hive.workerTemplates.list(f.project.id)[0]!.id), 1, "the slot is held until the close is confirmed");
+  f.hive.launcherQueue.result(again.id, { status: "killed" });
+  assert.equal(f.hive.identity.templateWorkerCount(f.hive.workerTemplates.list(f.project.id)[0]!.id), 0);
+  assert.equal(f.hive.launcherQueue.next(URL), null);
+  // release_worker afterwards has nothing left to close.
+  assert.equal(f.hive.workerOrchestration.release(f.brain, { worker: worker.name, reason: "Done" }).archived, true);
+  assert.equal(f.hive.launcherQueue.next(URL), null);
+});
+
+test("a hard pause waits for every session of a relaunched worker, and offers to retry the close that failed", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only");
+  const { worker, taskId, launch } = f.blocked("codex");
+  await f.relaunch(worker, "development");
+  const kill = f.take("kill");
+  f.hive.launcherQueue.result(kill.id, { status: "failed", error: "tmux did not answer" });
+  const control = (action: unknown) => f.hive.tasks.control(f.human, taskId, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(f.human, taskId).revision, action });
+  control({ type: "pause", mode: "hard" });
+  f.hive.tasks.sweepHardPauses(Date.now() + 60_000);
+  const retried = f.take("kill");
+  assert.equal(retried.session, launch.session, "the predecessor's session is closed again");
+  f.hive.launcherQueue.result(retried.id, { status: "failed", error: "still no answer" });
+  assert.equal(f.hive.tasks.get(f.human, taskId).pause?.closedAt, undefined);
+  assert.equal(f.hive.taskViews.get(f.human, taskId).controls.retryClose, true, "Human sees the failed close");
+  control({ type: "pause", mode: "hard" });
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  assert.ok(f.hive.tasks.get(f.human, taskId).pause?.closedAt, "closed once every session is");
+});
+
+test("a relaunched session that never rejoins frees its block after the startup window, and a late acknowledgement answers only its own block", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only", { maxConcurrent: 4 });
+  const { worker, taskId } = f.blocked("codex");
+  const first = await f.relaunch(worker, "development");
+  f.hive.launcherQueue.result(f.take("kill").id, { status: "killed" });
+  const launch = f.take("launch");
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+  // tmux started, but the CLI never joined.
+  await assert.rejects(f.relaunch(worker, "development"), status(409, /A relaunch already answers this block/), "within the startup window");
+  // The window passes: the launch was acknowledged long ago, and the worker was last seen before it, in its old session.
+  const acknowledged = Date.now() - RELAUNCH_STARTUP_MS - 1;
+  f.hive.db.prepare("UPDATE launcher_commands SET updated_at = ? WHERE request_id = ? AND kind = 'launch'").run(acknowledged, first.request.id);
+  f.hive.db.prepare("UPDATE agents SET last_seen_at = ? WHERE id = ?").run(acknowledged - 60_000, worker.id);
+  const second = await f.relaunch(worker, "development");
+  assert.notEqual(second.request.id, first.request.id, "the same profile again: the session it blocked in had Read-only");
+  const stale = f.take("kill");
+  assert.equal(stale.session, launch.session, "the session that never joined is closed first");
+  f.hive.launcherQueue.result(stale.id, { status: "killed" });
+
+  // The next launch is acknowledged only after its worker joined and blocked again: that new block is still open.
+  const next = f.take("launch");
+  const back = f.hive.identity.join({ role: "worker", seniority: "mid", resumeName: worker.name, project: "project" }).agent;
+  f.event(back, taskId, { type: "accept" });
+  f.event(back, taskId, { type: "block", needed: "npm publish needs the network", reason: "permission" });
+  await assert.rejects(f.relaunch(back, "full"), status(409, /still in progress/));
+  f.hive.launcherQueue.result(next.id, { status: "launched", session: next.session });
+  f.hive.projects.updateProject(f.human, "project", { maxPermissionProfile: "full" });
+  assert.equal((await f.relaunch(back, "full")).request.permissionProfile, "full", "the late acknowledgement answered only the old block");
+});
+
+test("a worker's permission profile reaches its MCP and its standing orders, and a Read-only worker is told to change nothing", async t => {
+  const f = fixture(t);
+  f.template("codex", "codex", "read-only");
+  f.template("dev", "codex", "development");
+  const app = createApp(f.hive);
+  const me = async (token: string, orders = false) => (await (await app.request(`/api/agent/me${orders ? "?orders=1" : ""}`,
+    { headers: { authorization: `Bearer ${token}` } })).json()) as { you: { permissionProfile?: string }; standingOrders?: string };
+  const readOnly = f.working("codex");
+  assert.equal((await me(readOnly.token)).you.permissionProfile, "read-only");
+  const orders = (await me(readOnly.token, true)).standingOrders!;
+  assert.match(orders, /Your permission profile is Read-only: work in the existing checkout and change no files/);
+  assert.doesNotMatch(orders, /create a separate git worktree/);
+  assert.match(readOnly.launch.command, /Your permission profile is Read-only: when your task arrives, work in the existing checkout and change no files\./);
+  assert.doesNotMatch(readOnly.launch.command, /first create your own git worktree/);
+
+  const development = f.working("dev");
+  assert.equal((await me(development.token)).you.permissionProfile, "development");
+  assert.match((await me(development.token, true)).standingOrders!, /create a separate git worktree and branch/);
+  assert.match(development.launch.command, /Your permission profile is Development\. When your task arrives, first create your own git worktree/);
+  assert.equal((await me(f.brainToken)).you.permissionProfile, undefined, "a brain has none");
+});
+
+test("stale settings never come back: the maximum is changed against the value it was read with, and a launch against the template's revision", async t => {
+  const f = fixture(t, "full");
+  const app = createApp(f.hive);
+  const patch = (body: unknown) => app.request("/api/ui/projects/project", { method: "PATCH", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body) });
+  // Two sheets opened at Full: one lowers it, the other then tries to raise it back.
+  assert.equal((await patch({ maxPermissionProfile: "read-only", expectedMaxPermissionProfile: "full" })).status, 200);
+  const stale = await patch({ name: "Renamed", maxPermissionProfile: "full", expectedMaxPermissionProfile: "full" });
+  assert.equal(stale.status, 409);
+  assert.match((await stale.json() as { error: string }).error, /changed elsewhere/);
+  assert.equal(f.hive.projects.getProjectBySlug("project").maxPermissionProfile, "read-only");
+  assert.equal(f.hive.projects.getProjectBySlug("project").name, "Project", "nothing of the stale change is saved");
+  assert.equal((await patch({ name: "Renamed" })).status, 200, "a change that leaves the maximum out keeps it");
+  assert.equal(f.hive.projects.getProjectBySlug("project").maxPermissionProfile, "read-only");
+
+  const template = f.template("codex", "codex", "full");
+  const reserve = (body: unknown) => app.request(`/api/ui/worker-templates/${template.id}/reserve`, { method: "POST",
+    headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  f.hive.workerTemplates.update(f.human, template.id, { expectedRevision: 1, spec: spec("codex", "read-only") });
+  const refused = await reserve({ label: "Later", revision: 1 });
+  assert.equal(refused.status, 409);
+  assert.match((await refused.json() as { error: string }).error, /Worker template changed/);
+  assert.equal((await reserve({ label: "Later", revision: 2 })).status, 201);
+});
+
+test("worker_templates tells a brain whether each template's CLI applies its profile", t => {
+  const f = fixture(t);
+  f.template("cursor-read", "agent", "read-only");
+  f.template("gemini", "gemini", "development");
+  f.template("codex", "codex", "read-only");
+  f.template("legacy", "codex", "unmanaged");
+  const listed = f.hive.workerOrchestration.templates(f.brain).templates;
+  assert.deepEqual(Object.fromEntries(listed.map(template => [template.slug, template.permissionProfileApplied])),
+    { codex: true, "cursor-read": false, gemini: false, legacy: true });
 });

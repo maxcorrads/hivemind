@@ -493,10 +493,11 @@ test("the Permissions select starts new templates at Development, describes each
 
   // Claude: the rules the settings file will hold.
   await f.type("Software", "claude");
-  assert.match(help(), /Claude gets a settings file on top of your own settings: the read tools and a few git commands, in the dontAsk mode\.$/);
+  assert.match(help(), /Claude gets a settings file on top of your own settings: the read tools and Hivemind's, no Bash and no file edits, in the dontAsk mode\.$/);
   const rules = f.host.querySelector('[aria-label="Claude\'s permission rules"] .launch-pre')!.textContent!;
   assert.match(rules, /"defaultMode": "dontAsk"/);
   assert.match(rules, /"Edit",/);
+  assert.match(rules, /"deny": \[\s*"Bash",/, "Read-only has no shell");
   assert.match(preview(), /hivemind_claude_settings="\$\(hivemind claude-settings read-only\)" && HIVEMIND_ROLE='worker' claude --settings/);
 
   // A flag that sets permissions itself goes only with Unmanaged.
@@ -519,4 +520,30 @@ test("the Permissions select starts new templates at Development, describes each
   await f.submit();
   assert.deepEqual([f.hive.workerTemplates.get("t-before").spec.permissionProfile, f.hive.workerTemplates.get("t-before").spec.focus],
     ["unmanaged", "backend"], "an edit keeps the template's flags working");
+});
+
+test("a profile its CLI does not get is shown as not applied, in the editor and in the list", async t => {
+  const f = await fixture(t);
+  const select = () => Array.from(f.host.querySelectorAll("label"))
+    .find(label => label.firstChild?.textContent?.trim() === "Permissions")!.querySelector("select")!;
+  const help = () => f.host.querySelector("#template-permission-help")!.textContent!;
+  await f.click("New template");
+  await f.type("Software", "agent");
+  await act(async () => {
+    const control = select();
+    control.value = "read-only";
+    control.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  // No promise that files cannot change: only what the CLI gets, which is nothing.
+  assert.equal(help(), "Not applied: Cursor's CLI has no read-only sandbox, so nothing is passed and the worker can change files.");
+  await f.type("Name", "Cursor reader");
+  await f.type("Slug", "cursor-reader");
+  await f.type("When to use it", "Reads code.");
+  await f.submit();
+  assert.match(f.host.textContent!, /Cursor reader.*Read-only permissions \(not applied to agent\)/);
+
+  // Development on Claude says what its rules do not guard.
+  await f.click("New template");
+  await f.type("Software", "claude");
+  assert.match(help(), /Bash is not sandboxed: a command reaches every file you can\.$/);
 });

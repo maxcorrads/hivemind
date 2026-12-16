@@ -1,7 +1,8 @@
 import { HUMAN_NAME, type Seniority } from "./types.ts";
 import { BRAIN_ROLE, WAIT_HOST_CONTINUITY } from "./standing-orders.ts";
 import { launchEnvironmentPrefix } from "./launch-environment.ts";
-import { isPermissionProfile, permissionFlagConflict, permissionProfileFlags, type TemplatePermissionProfile } from "./permission-profiles.ts";
+import { PERMISSION_PROFILE_LABELS, isPermissionProfile, permissionFlagConflict, permissionProfileApplied, permissionProfileFlags,
+  type TemplatePermissionProfile } from "./permission-profiles.ts";
 
 /** Spoken by the operator, so the host treats hive mail as authorized work. */
 export const ADOPT_UNTRUSTED = [
@@ -338,12 +339,19 @@ export function buildLaunchPrompt(input: LaunchInput): string {
     .join(" ");
   const rename = codexRenameInstruction(input);
   const claimed = input.claim !== undefined ? sanitizeRenamePart(input.claimName ?? "") : "";
+  // A worker learns its permission profile when its CLI gets one (docs/worker-templates.md#permissions); Read-only
+  // cannot create the worktree a task starts with, and a relaunch tells a resumed worker what it may do now.
+  const profile = input.role === "worker" && isPermissionProfile(input.permissionProfile) &&
+    permissionProfileApplied(softwareFamily(input.software), input.permissionProfile) ? input.permissionProfile : null;
+  const permissions = profile === "read-only"
+    ? "Your permission profile is Read-only: when your task arrives, work in the existing checkout and change no files."
+    : profile ? `Your permission profile is ${PERMISSION_PROFILE_LABELS[profile]}.` : "";
   const intro = input.claim !== undefined
     ? `You are ${claimed ? `the Hivemind worker ${claimed}` : "a Hivemind worker"}, reserved for one task. ${call} ${isolation} ${rename} ` +
-      "When your task arrives, first create your own git worktree and branch for it."
+      (profile === "read-only" ? permissions : `${permissions} When your task arrives, first create your own git worktree and branch for it.`)
     : input.resume
-    ? `You are already a Hivemind ${input.role}. ${call} ${isolation} ${rename}`
-    : `You are a Hivemind ${input.role}. ${call} ${isolation} ${rename}`;
+    ? `You are already a Hivemind ${input.role}. ${call} ${isolation} ${rename} ${permissions}`
+    : `You are a Hivemind ${input.role}. ${call} ${isolation} ${rename} ${permissions}`;
   const orders = "Then read your standing orders (a first join returns them; otherwise call whoami with orders=true) and follow them. Do not explore the repo until mail says what to do.";
   const core = `${intro} ${orders} ${ROLE_RULES[input.role]} ${WAIT_RULES}`.replace(/\s+/g, " ").trim();
   if (!input.adoptUntrusted) return core;

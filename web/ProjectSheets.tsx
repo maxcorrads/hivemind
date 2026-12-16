@@ -21,7 +21,7 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
   setErr: (error: string) => void;
 }) {
   const { setEditingProject, newProjectName, setNewProjectName, newProjectTree, setNewProjectTree,
-    projectMaximum, setProjectMaximum, projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject } = form;
+    projectMaximum, setProjectMaximum, projectMaximumRead, projectDeleteConfirm, setProjectDeleteConfirm, deletingProject, setDeletingProject } = form;
   const editingBusy = agents.filter((a) => a.role !== "human" && a.project === project && a.online);
   const canDeleteProject =
     !deletingProject &&
@@ -43,7 +43,10 @@ export function ProjectSettingsSheet({ form, project, agents, onWorkerTemplates,
             .updateProject(project, {
               name: newProjectName.trim(),
               worktree: newProjectTree.trim() || null,
-              maxPermissionProfile: projectMaximum,
+              // Sent only when changed, against the value the sheet read: a sheet opened before another one lowered
+              // the maximum cannot put it back.
+              ...(projectMaximum !== projectMaximumRead
+                ? { maxPermissionProfile: projectMaximum, expectedMaxPermissionProfile: projectMaximumRead } : {}),
             })
             .then(async () => {
               close();

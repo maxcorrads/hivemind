@@ -15,6 +15,15 @@ const agent = (role: AgentRole): Agent => ({
 });
 const orders = { brain: standingOrders(agent("brain")), worker: standingOrders(agent("worker")) };
 const templateWorkerOrders = standingOrders({ ...agent("worker"), templateId: "00000000-0000-4000-8000-000000000001" });
+const readOnlyWorkerOrders = standingOrders({ ...agent("worker"), templateId: "00000000-0000-4000-8000-000000000001" }, { readOnly: true });
+
+test("a Read-only task-bound worker's orders replace the worktree rule: it works in the existing checkout and changes nothing", () => {
+  assert.match(templateWorkerOrders, /create a separate git worktree and branch for that task as your first work action/);
+  assert.match(readOnlyWorkerOrders, /Your permission profile is Read-only: work in the existing checkout and change no files; create no worktree or branch\./);
+  assert.doesNotMatch(readOnlyWorkerOrders, /create a separate git worktree/);
+  assert.equal(readOnlyWorkerOrders.split("\n").length, templateWorkerOrders.split("\n").length, "one rule for another, nothing else");
+  assert.equal(standingOrders(agent("worker"), { readOnly: true }), orders.worker, "a fixed worker has no worktree rule to replace");
+});
 
 const launchBase = { software: "codex", workspacePath: null, cdWorktree: false, projectSlug: "acme", hiveName: "Acme",
   passProject: true, adoptUntrusted: true, seniority: "senior", resumeName: "Forge" } as const;

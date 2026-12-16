@@ -1,7 +1,7 @@
 import { ChevronRight, Copy, Pencil, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Project, Seniority } from "../src/shared/types.ts";
-import { buildLaunchCommand, softwareFamily } from "../src/shared/launch-prompt.ts";
+import { buildLaunchCommand, effectiveSoftware, softwareFamily } from "../src/shared/launch-prompt.ts";
 import { launchEnvironmentPrefix, parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { accountDriverForSoftware, autoCommandNote, softwareAliasWarning, type AccountDriver, type AgentAccount } from "../src/shared/accounts.ts";
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
@@ -9,7 +9,7 @@ import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { TEMPLATE_STATS_WINDOWS, TEMPLATE_STATS_WINDOW_LABELS, type TemplateStats, type TemplateStatsMetrics, type TemplateStatsView,
   type TemplateStatsWindow } from "../src/shared/template-stats.ts";
 import { DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS, TEMPLATE_PERMISSION_PROFILES,
-  claudePermissions, isPermissionProfile, permissionProfileEffect, templatePermissionProfile,
+  claudePermissions, isPermissionProfile, permissionProfileApplied, permissionProfileEffect, permissionProfileSummary, templatePermissionProfile,
   type TemplatePermissionProfile } from "../src/shared/permission-profiles.ts";
 import { api, type AccountsView } from "./api.ts";
 import { Modal } from "./Modal.tsx";
@@ -60,7 +60,8 @@ export function templateCommandPreview(spec: WorkerTemplateSpec, project: Pick<P
 
 const describe = (spec: WorkerTemplateSpec) =>
   [spec.software, spec.model && (spec.effort ? `${spec.model} · ${spec.effort}` : spec.model), spec.seniority,
-    `up to ${spec.maxConcurrent} at once`, `${PERMISSION_PROFILE_LABELS[templatePermissionProfile(spec)]} permissions`].filter(Boolean).join(" · ");
+    `up to ${spec.maxConcurrent} at once`,
+    permissionProfileSummary(effectiveSoftware(spec.software), softwareFamily(spec.software), templatePermissionProfile(spec))].filter(Boolean).join(" · ");
 
 type Editing = { template: WorkerTemplate | null; slug: string; spec: WorkerTemplateSpec };
 
@@ -501,7 +502,9 @@ function TemplateEditor({ project, editing, busy, onBusy, statistics, onCancel, 
         </select>
       </label>
       <p className="help-p" id="template-permission-help">
-        {PERMISSION_PROFILE_DESCRIPTIONS[profile]} {permissionProfileEffect(softwareFamily(spec.software), profile)}
+        {/* A profile its CLI does not get promises nothing: only the effect, which says so, is shown. */}
+        {permissionProfileApplied(softwareFamily(spec.software), profile) ? `${PERMISSION_PROFILE_DESCRIPTIONS[profile]} ` : ""}
+        {permissionProfileEffect(softwareFamily(spec.software), profile)}
       </p>
       {isPermissionProfile(profile) && softwareFamily(spec.software) === "claude" && (
         <details className="settings-disclosure sheet-disclosure">

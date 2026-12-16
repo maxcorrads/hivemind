@@ -103,7 +103,7 @@ type CoordinationWriter<K extends "insertCoordinationMessage" | "ensureThread"> 
 export type TaskStoreDeps = TaskCoordinationDeps & ChannelScopes & Agents & Messages<"getMessageById" | "getVisibleMessage"> &
   Poster<"publishTaskMessage"> & CoordinationWriter<"insertCoordinationMessage" | "ensureThread"> & {
     readonly messages: Pick<MessageService, "moveTaskThread">;
-    readonly launcherQueue: Pick<LauncherQueue, "createResume">;
+    readonly launcherQueue: Pick<LauncherQueue, "createResume" | "boundTaskId">;
     readonly workerOrchestration: Pick<WorkerOrchestration, "archiveFinishedTask" | "stopForHardPause" | "retryHardStop">;
     readonly jobs?: { syncForTask(taskId: string): void };
     readonly channels: { openDm(actor: Agent, otherName: string): Channel };

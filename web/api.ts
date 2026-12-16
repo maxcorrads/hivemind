@@ -168,7 +168,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name, slug, worktree }),
     }),
-  updateProject: (slug: string, patch: { name?: string; worktree?: string | null; maxPermissionProfile?: PermissionProfile }) =>
+  /** `expectedMaxPermissionProfile`: the maximum the change was made against; another value now is refused (409). */
+  updateProject: (slug: string, patch: { name?: string; worktree?: string | null; maxPermissionProfile?: PermissionProfile;
+    expectedMaxPermissionProfile?: PermissionProfile }) =>
     req<{ project: Project }>(`/api/ui/projects/${encodeURIComponent(slug)}`, {
       method: "PATCH",
       body: JSON.stringify(patch),

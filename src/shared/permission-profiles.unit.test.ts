@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   DEFAULT_PROJECT_MAXIMUM, DEFAULT_TEMPLATE_PROFILE, PERMISSION_PROFILES, PERMISSION_PROFILE_DESCRIPTIONS, PERMISSION_PROFILE_LABELS,
-  TEMPLATE_PERMISSION_PROFILES, claudePermissions, claudeSettingsWithProfile, effectivePermissionProfile, isPermissionProfile,
-  isTemplatePermissionProfile, permissionFlagConflict, permissionProfileApplication, permissionProfileEffect, permissionProfileFlags,
-  permissionProfileRank, templatePermissionProfile,
+  TEMPLATE_PERMISSION_PROFILES, claudePermissions, claudeSettingsWithProfile, isPermissionProfile,
+  isTemplatePermissionProfile, permissionFlagConflict, permissionProfileApplication, permissionProfileApplied, permissionProfileEffect,
+  permissionProfileFlags, permissionProfileRank, permissionProfileSummary, templatePermissionProfile,
 } from "./permission-profiles.ts";
 
 // CLI permission profiles (#426): the profiles, their order, and what each becomes for Claude, Codex and Cursor.
@@ -26,14 +26,7 @@ test("the profiles are ordered narrowest first, and unmanaged is a template's ch
   assert.equal(templatePermissionProfile({ permissionProfile: "full" }), "full");
 });
 
-test("a relaunch only widens: the wider of the template's profile and the worker's, and never an unmanaged template", () => {
-  assert.equal(effectivePermissionProfile("read-only", null), "read-only");
-  assert.equal(effectivePermissionProfile("read-only", "development"), "development");
-  assert.equal(effectivePermissionProfile("full", "development"), "full", "Human widened the template since");
-  assert.equal(effectivePermissionProfile("unmanaged", "full"), "unmanaged");
-});
-
-test("Claude's permissions: nothing asks below Full, Hivemind's tools are always allowed, and Read-only cannot change files", () => {
+test("Claude's permissions: nothing asks below Full, Hivemind's tools are always allowed, and Read-only has no shell and no file edits", () => {
   const readOnly = claudePermissions("read-only"), development = claudePermissions("development"), full = claudePermissions("full");
   assert.equal(readOnly.defaultMode, "dontAsk");
   assert.equal(development.defaultMode, "dontAsk");
@@ -48,9 +41,15 @@ test("Claude's permissions: nothing asks below Full, Hivemind's tools are always
     assert.ok(readOnly.deny!.includes(tool) && !readOnly.allow!.includes(tool), `Read-only denies ${tool}`);
     assert.ok(development.allow!.includes(tool) && !development.deny!.includes(tool), `Development allows ${tool}`);
   }
-  assert.ok(!readOnly.allow!.includes("Bash") && readOnly.allow!.includes("Bash(git diff *)"), "Read-only runs only a few read commands");
+  // A command rule cannot tell reading from writing (`git diff --output=<file>` writes): Read-only has no Bash at all,
+  // and a deny rule also outweighs any allow rule for Bash, the user's own included.
+  assert.ok(readOnly.deny!.includes("Bash"), "Read-only denies the shell outright");
+  assert.deepEqual(readOnly.allow!.filter(rule => rule.startsWith("Bash")), [], "and allows no command");
+  // Development's limits, as the editor and docs state them: Bash whole, sudo refused only as a command pattern, and the
+  // credential folders kept from the file tools only.
   assert.ok(development.allow!.includes("Bash") && development.deny!.includes("Bash(sudo *)"));
   assert.ok(development.deny!.includes("Edit(~/.ssh/**)"));
+  assert.deepEqual(development.deny!.filter(rule => rule.startsWith("Bash")), ["Bash(sudo *)"], "no other command is refused");
 });
 
 test("the settings file keeps whatever the launch already had and only adds the profile's permissions", () => {
@@ -61,7 +60,8 @@ test("the settings file keeps whatever the launch already had and only adds the 
   assert.deepEqual(tap, original, "the base is not changed");
   assert.deepEqual(merged, { ...tap, permissions: claudePermissions("development") });
 
-  // Rules the base already had stay, ours follow, and the mode is the profile's.
+  // Rules the base already had stay, ours follow, and the mode is the profile's. An allow rule for a command stays
+  // written but cannot run under Read-only: Claude checks the deny rules first, and Read-only denies Bash.
   const withRules = claudeSettingsWithProfile({ permissions: { defaultMode: "plan", allow: ["Bash(make *)", "Read"], deny: ["WebFetch"],
     additionalDirectories: ["/data"] } }, "read-only");
   const permissions = withRules.permissions as { defaultMode: string; allow: string[]; deny: string[]; additionalDirectories: string[] };
@@ -69,7 +69,7 @@ test("the settings file keeps whatever the launch already had and only adds the 
   assert.deepEqual(permissions.allow.slice(0, 2), ["Bash(make *)", "Read"]);
   assert.equal(permissions.allow.filter(rule => rule === "Read").length, 1, "no rule twice");
   assert.equal(permissions.deny[0], "WebFetch");
-  assert.ok(permissions.deny.includes("Edit"));
+  assert.ok(permissions.deny.includes("Edit") && permissions.deny.includes("Bash"), "the inherited Bash(make *) is outweighed");
   assert.deepEqual(permissions.additionalDirectories, ["/data"]);
 
   assert.deepEqual(claudeSettingsWithProfile({ permissions: { deny: ["Bash(curl *)"] } }, "full"),
@@ -102,12 +102,24 @@ test("Codex gets its sandbox and never asks; Cursor what its CLI has; another CL
   }
   for (const profile of PERMISSION_PROFILES)
     assert.match(permissionProfileEffect("claude", profile), new RegExp(`settings file on top of your own settings.*${claudePermissions(profile).defaultMode} mode`));
-  assert.match(permissionProfileEffect("claude", "development"), /not sudo or credential folders/);
+  assert.match(permissionProfileEffect("claude", "development"), /Bash is not sandboxed: a command reaches every file you can/);
+  assert.match(permissionProfileEffect("claude", "read-only"), /no Bash and no file edits/);
   assert.equal(permissionProfileEffect("codex", "full"), "Codex runs without a sandbox and never asks.");
   assert.match(permissionProfileEffect("codex", "development"), /workspace-write sandbox, with the network and the project's \.git folder writable/);
   assert.match(permissionProfileEffect("cursor", "full"), /\(--force\)\.$/);
-  assert.match(permissionProfileEffect("cursor", "read-only"), /^Not applied: Cursor's CLI has no read-only setting/);
+  assert.match(permissionProfileEffect("cursor", "read-only"), /^Not applied: Cursor's CLI has no read-only sandbox, so nothing is passed and the worker can change files\.$/);
   assert.match(permissionProfileEffect("other", "full"), /^Not applied/);
+});
+
+test("where templates are picked, a profile its CLI does not get says so", () => {
+  assert.equal(permissionProfileApplied("cursor", "read-only"), false);
+  assert.equal(permissionProfileApplied("other", "development"), false);
+  assert.equal(permissionProfileApplied("cursor", "development"), true);
+  assert.equal(permissionProfileApplied("codex", "unmanaged"), true, "Unmanaged promises nothing, so nothing is unapplied");
+  assert.equal(permissionProfileSummary("agent", "cursor", "read-only"), "Read-only permissions (not applied to agent)");
+  assert.equal(permissionProfileSummary("gemini", "other", "full"), "Full permissions (not applied to gemini)");
+  assert.equal(permissionProfileSummary("codex", "codex", "read-only"), "Read-only permissions");
+  assert.equal(permissionProfileSummary("codex", "codex", "unmanaged"), "Unmanaged permissions");
 });
 
 test("a managed profile and a CLI flag that sets permissions disagree; without a profile any flag passes", () => {
@@ -115,6 +127,9 @@ test("a managed profile and a CLI flag that sets permissions disagree; without a
   assert.match(conflict("claude", "--verbose --dangerously-skip-permissions")!, /\(--dangerously-skip-permissions\): remove it, or choose the Unmanaged permission profile/);
   assert.match(conflict("claude", "--permission-mode=plan")!, /\(--permission-mode\)/);
   assert.match(conflict("claude", "--settings /tmp/own.json")!, /\(--settings\)/);
+  // Leaving out the user's or local settings would leave out their deny rules too.
+  assert.match(conflict("claude", "--setting-sources project")!, /\(--setting-sources\)/);
+  assert.match(conflict("claude", "--verbose --setting-sources=project,local")!, /\(--setting-sources\)/);
   assert.equal(conflict("claude", "--verbose --add-dir ../shared --allowedTools WebSearch"), null, "flags that only add stay");
   for (const flag of ["-s read-only", "--sandbox=read-only", "-a on-request", "--ask-for-approval never", "--full-auto", "--yolo",
     "--dangerously-bypass-approvals-and-sandbox", "--approve-for-me"]) assert.ok(conflict("codex", flag), flag);

@@ -48,8 +48,12 @@ with a stand-in for the ticket. **Start** reserves the worker ([Reserved workers
 named after the task, and starts it in its own tmux session with the template's environment variables and its id, so
 Hivemind Server adds the template's secrets from its Keychain to the launch file. Like Launch agent, the sheet exists
 only in the apps. The launch prompt joins with `claim=<ticket>` and tells
-the worker to create its own git worktree and branch when its task arrives. A template at its `maxConcurrent` limit
-cannot be launched; a reserved worker whose launch fails gives up after 30 minutes.
+the worker to create its own git worktree and branch when its task arrives (a Read-only worker is told to work in the
+existing checkout instead, [Permissions](#permissions)). A template at its `maxConcurrent` limit
+cannot be launched; a reserved worker whose launch fails gives up after 30 minutes. **Start** reserves against the
+template revision the sheet built the command from: a template edited since, in another window, is refused and
+nothing is reserved; the sheet then shows the template as it is now, so a launch never runs settings (permissions
+included) changed meanwhile.
 
 A template with an **Account** (`accountId`) starts every worker under that account. Without one, a template whose
 Software is exactly `codex` or `claude` follows that driver's policy when it has accounts, as the Launch sheet's Auto
@@ -144,8 +148,8 @@ the template's CLI; the command preview shows it.
 
 | Profile | What the worker may do |
 | --- | --- |
-| **Read-only** | Read and search the workspace and talk to Hivemind. It cannot change files; everything else fails without a prompt. |
-| **Development** (a new template's default) | Change files and run commands without asking, for routine development, within what the CLI can still guard: Claude keeps out of credential folders and `sudo`, Codex stays in its workspace sandbox. |
+| **Read-only** | Read and search the workspace and talk to Hivemind. It cannot change files: Claude gets no shell and no file edits, Codex its read-only sandbox; everything else fails without a prompt. Not applied to Cursor or an unknown CLI. |
+| **Development** (a new template's default) | Change files and run commands without asking, for routine development. Codex stays in its workspace sandbox. Claude's rules keep its file tools out of a few credential folders and refuse `sudo` commands, but Claude's Bash is not sandboxed: a command can still reach every file you can. These are guard rails, not isolation. |
 | **Full** | No permission prompts and no sandbox: everything the CLI can do. Your own Claude deny rules still apply. |
 | **Unmanaged** | Hivemind passes nothing: the CLI's own configuration and the template's CLI flags decide, as before profiles. |
 
@@ -156,7 +160,7 @@ template's launch from **From a template…**, a brain's request, a resume after
 
 | CLI | Read-only | Development | Full |
 | --- | --- | --- | --- |
-| Claude (`claude` and aliases) | settings file, `dontAsk` mode | settings file, `dontAsk` mode | settings file, `bypassPermissions` mode |
+| Claude (`claude` and aliases) | settings file, `dontAsk` mode, no Bash | settings file, `dontAsk` mode | settings file, `bypassPermissions` mode |
 | Codex (`codex` and aliases) | `-s read-only -a never` | `-s workspace-write -a never`, with the network and the project's `.git` folder writable | `-s danger-full-access -a never` |
 | Cursor (`agent`, `cursor-agent`) | not applied | `--sandbox enabled` | `--force` |
 | Any other CLI | not applied | not applied | not applied |
@@ -168,9 +172,16 @@ the profile's `permissions`:
 
 - Read-only and Development use the `dontAsk` mode: a tool that no allow rule covers is refused at once instead of
   asked. Both allow `Read`, `Glob`, `Grep` and Hivemind's own tools (`mcp__hivemind`), and deny the file tools in
-  `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.hivemind` and `~/Library/Application Support/Hivemind`. Read-only also allows
-  `git status`, `git diff`, `git log`, `git show` and `ls`, and denies `Edit`, `Write` and `NotebookEdit`.
-  Development allows the file tools, `Bash`, `WebFetch` and `WebSearch`, and denies `Bash(sudo *)`.
+  `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.hivemind` and `~/Library/Application Support/Hivemind`.
+- Read-only also denies `Bash`, `Edit`, `Write` and `NotebookEdit`. It has no shell at all: a rule for a command cannot
+  tell reading from writing (`git diff --output=<file>` writes a file), and a deny rule outweighs every allow rule, so
+  an allow rule of yours for a command (`Bash(make *)`) does not run either. A Read-only worker reads the repository
+  with the file tools; one that needs `git` blocks with the reason `permission`. An allow rule of yours for another
+  MCP server's tool still applies.
+- Development allows the file tools, `Bash`, `WebFetch` and `WebSearch`, and denies `Bash(sudo *)`. Its limits: the
+  credential folders above are kept from the file tools only, and other credential stores are not listed; `sudo` is
+  refused as a command pattern; and Claude's Bash rules are no filesystem sandbox, so a command run through Bash can
+  read or change any file your user can.
 - Full uses the `bypassPermissions` mode and adds no rule. On an account that never accepted that mode, Claude may ask
   once to confirm it, at the worker's terminal.
 
@@ -191,14 +202,28 @@ the project's worktree, writable (`sandbox_workspace_write.writable_roots`), so 
 inside the project folder and commit there. A worktree outside the project folder stays read-only. Codex's sandbox
 limits writes and the network, not reads. Checked with `codex sandbox` (Codex CLI 0.177).
 
-**Cursor.** Its CLI has no read-only setting, so Read-only passes nothing and the editor says it is not applied.
+**Cursor.** Its CLI has no read-only sandbox, so Read-only passes nothing and its workers can change files. Cursor's
+`--mode=ask` is not used for it: Hivemind has not verified that a worker in that mode can still call Hivemind's tools
+(join, `task_event`), which every worker needs. The editor shows only "Not applied" for it, the template list and
+**From a template…** say `Read-only permissions (not applied to agent)`, and `worker_templates` gives a brain
+`permissionProfileApplied: false`. The same goes for any profile of an unknown CLI.
+
+**A Read-only worker's own work.** Its launch prompt and standing orders tell it to work in the existing checkout and
+change no files, instead of starting with its own git worktree and branch as other task-bound workers do; every other
+worker's launch prompt names its profile too, so a relaunched worker knows what it may do now. `fetch_file` saves a
+Read-only worker's attachments in a private folder of its MCP process outside the workspace (0700, under the system's
+temporary folder), so Hivemind writes nothing into a workspace its worker may not change; other workers get
+`.hivemind-inbox` in the workspace, as before. The MCP reads the profile from `/api/agent/me` (`you.permissionProfile`,
+also in `whoami`): the profile the worker's launch was handed out with, or its template's for a launch from
+**From a template…**.
 
 **Conflicting flags.** With a profile other than Unmanaged, the template's CLI flags may not set permissions
-themselves: `--permission-mode`, `--dangerously-skip-permissions` and `--settings` for Claude; `-s`/`--sandbox`,
-`-a`/`--ask-for-approval`, `--dangerously-bypass-approvals-and-sandbox`, `--full-auto`, `--yolo`, `--approve-for-me` and
-`-c` overrides of `sandbox_mode`, `approval_policy`, `sandbox_workspace_write` or Hivemind's approval mode for Codex;
-`-f`/`--force`, `--yolo`, `--sandbox`, `--mode`, `--plan` and `--auto-review` for Cursor. Such a template is refused,
-with the flag named: remove it, or choose Unmanaged.
+themselves: `--permission-mode`, `--dangerously-skip-permissions`, `--settings` and `--setting-sources` (which would
+leave out your user or local settings, and their deny rules) for Claude; `-s`/`--sandbox`, `-a`/`--ask-for-approval`,
+`--dangerously-bypass-approvals-and-sandbox`, `--full-auto`, `--yolo`, `--approve-for-me` and `-c` overrides of
+`sandbox_mode`, `approval_policy`, `sandbox_workspace_write` or Hivemind's approval mode for Codex; `-f`/`--force`,
+`--yolo`, `--sandbox`, `--mode`, `--plan` and `--auto-review` for Cursor. Such a template is refused, with the flag
+named: remove it, or choose Unmanaged.
 
 ### Templates from before profiles
 
@@ -207,35 +232,68 @@ keep running exactly as before, with the CLI's own configuration and the templat
 do that: each adds settings a running setup did not have, and Codex refuses a sandbox or approval flag given twice, so
 a template that already passes one would stop launching. Unmanaged stays on offer; choose another profile in the editor
 when you want Hivemind to set the permissions. A brain cannot widen an Unmanaged worker, since Hivemind passes it
-nothing to widen.
+nothing to widen. A worker whose session started before the upgrade counts as Unmanaged until a launch with a profile
+replaces that session, even after you give its template a profile.
 
 ### The project's maximum and relaunches
 
 **Project settings → Permission maximum** is how far a brain may widen a worker's profile without asking you. Every
 project starts at Read-only, the narrowest profile, so a brain widens nothing until you raise it. It does not limit
-what a template itself picks.
+what a template itself picks. The sheet sends the maximum only when you changed it, together with the value it read:
+when another window changed it meanwhile, the save is refused ("changed elsewhere"), so an old sheet cannot put back a
+maximum you lowered.
 
 A worker whose CLI refuses something the task needs blocks its task with the reason `permission`
 (`task_event {type: "block", needed, reason: "permission"}`), naming the refused command or file; it never works around
 the refusal. Its brain may then call `relaunch_worker` with a UUID `requestId`, the worker's exact name and a wider
 `permissionProfile`, up to the project's maximum (`worker_templates` returns it as `maxPermissionProfile`, beside each
-template's `permissionProfile`). Above the maximum the call is refused with the advice to ask you, and the brain asks.
+template's `permissionProfile` and `permissionProfileApplied`). Above the maximum the call is refused with the advice
+to ask you, and the brain asks.
 
-A relaunch closes the worker's session and starts it again as the same identity, with the wider profile, once Hivemind
-Server.app confirms the close: on the host where it last ran, holding its template slot, and in the same CLI
-conversation when Hivemind finds it among the CLI's transcripts on this Mac (a worker on a remote host starts a new
-conversation and rereads its handoff). The task stays blocked until the worker continues it, and the relaunch is in the
-task's thread. The wider profile stays with the worker for the rest of its task, a resume after a hard pause included.
-A worker's current profile is the one its session was started with (`launchedProfile` on its launch request), even when
-you edited the template since; a relaunch runs with the wider of the requested profile and the template's current one.
+A relaunch closes the worker's session and starts it again as the same identity, with exactly the profile the brain
+asked for, once Hivemind Server.app confirms the close: on the host where it last ran, holding its template slot. The
+task stays blocked until the worker continues it, and the relaunch is in the task's thread. A worker's current profile
+is the one its session was started with (`launchedProfile` on its launch request), even when you edited the template
+since; a template you widened since does not widen a relaunch beyond what the brain asked for.
+
+A relaunch answers one block, the one it was asked for (`launch_requests.block_event_id`). Right before it starts,
+after the old session closed, it is checked again, and fails with the reason in its request's `error` and in the task's
+thread (a failed launch event) when any of this changed: the task was paused, resumed, revised, cancelled or blocked
+again since; the template became Unmanaged or its CLI no longer gets the profile; the profile is above the project's
+maximum now; the template moved to another host; or the template's command changed after a conversation was found for
+it. A failed relaunch leaves the worker as it was, without a session: the brain may relaunch it again for a block that
+is still current, or the worker blocks again. Retrying the same `requestId` and payload returns the same request; while
+it still applies, it asks again for a session close that failed, and otherwise it is failed with its reason.
 
 A relaunch is refused, with the reason, when the worker is not the brain's own joined task-bound worker, when its task
-is not blocked with the reason `permission`, when a launch of the worker is still in progress, when the worker already
-has that profile or a wider one, when its template is Unmanaged, and when the profile changes nothing for its CLI (Cursor
-at Read-only, an unknown CLI). Each permission block allows one relaunch: once a relaunch has started, the worker blocks
-again if it still lacks something. A relaunch whose launch fails leaves the worker as it was, and the brain may ask
-again. Retrying the same `requestId` and payload returns the same request, and asks again for a session close that
-failed. `POST /api/agent/workers/relaunch` is the same call over HTTP.
+is not blocked with the reason `permission`, when a launch of the worker is still in progress, when a relaunch already
+answers the current block, when the session the worker blocked in already has that profile or a wider one, when its
+template is Unmanaged (or its session started before profiles), when the profile changes nothing for its CLI (Cursor
+at Read-only, an unknown CLI), and when its template now runs on another host than the worker did: a relaunch would
+send the worker, with the template's current variables, secrets and account, to a host it never ran on, so the brain
+asks you. A relaunch whose session Hivemind Server.app acknowledged but whose worker has not rejoined within 10 minutes
+no longer answers its block: the brain may relaunch again, which first closes that session, and the profile is compared
+with the session the worker blocked in. `POST /api/agent/workers/relaunch` is the same call over HTTP. The route reads
+the brain's session key again before it closes anything, since finding the conversation takes a while: a brain that
+resumed elsewhere meanwhile gets `401` and nothing is closed.
+
+**The conversation.** The relaunched worker continues its CLI conversation when Hivemind finds it among the CLI's
+transcripts on this Mac: the worker's newest transcript, written since its current session started, of the template's
+CLI, in the project's worktree (Cursor's chats name no folder; `agent` and `cursor-agent` reach the same chats), and in
+the CLI home the relaunch's launch reaches. For exactly `claude` or `codex` under an [account](accounts.md) that is the
+account's home (its shadow folder, else its home folder), and the launch keeps that account while it can run; without
+an account a command reaches only its own home (`claude` `~/.claude`, `claude-work` `~/.claude-work`). Otherwise, and
+when the launch ends up under another account, the worker starts a new conversation and rereads its handoff. A worker
+on a [remote host](remote-hosts.md#launch) always starts a new conversation: only the apps read a host's transcripts,
+while the Launch sheet asks for them.
+
+**How long a widened profile lasts.** Its task: a resume after a hard pause runs with the widest profile a relaunch
+started for that task, but never above the project's maximum as it is then (nor below the template's own profile). A
+task-bound worker works only on the task it was launched for: a task revised away from it leaves it for
+`release_worker`, and no brain can assign it other work or revise another task to it. Releasing, cancelling, removing or
+hard-pausing a relaunched worker closes every session of it that is not confirmed closed, a predecessor's close that
+failed included; a hard pause counts as closed only once all of them are, and Human's **Retry close** retries each one
+that failed.
 
 The block reasons are `authorization`, `permission`, `environment`, `decision` and `other` ([Statistics](#statistics)). The reason is stored
 in the task event, shown in the thread (`Block reason: permission`) and in the worker's roster status, so statistics can

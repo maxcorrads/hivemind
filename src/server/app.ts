@@ -139,7 +139,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.patch("/projects/:slug", async c => {
     const body = await requestJson(c.req.raw);
     return c.json({ project: hive.projects.updateProject(hive.identity.getAgent('human'), c.req.param('slug'), { name: body.name, worktree: body.worktree,
-      maxPermissionProfile: body.maxPermissionProfile }) });
+      maxPermissionProfile: body.maxPermissionProfile, expectedMaxPermissionProfile: body.expectedMaxPermissionProfile }) });
   });
   ui.delete("/agents/:name", (c) => {
     const human = hive.identity.getAgent("human");
@@ -370,13 +370,18 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
       token: bearer || body.token || null, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
-    return c.json({ ...result, describe: describeAgent(result.agent), standingOrders: result.created ? standingOrders(result.agent) : undefined,
+    const readOnly = hive.workerOrchestration.sessionProfile(result.agent) === 'read-only';
+    return c.json({ ...result, describe: describeAgent(result.agent),
+      standingOrders: result.created ? standingOrders(result.agent, { readOnly }) : undefined,
       ordersRef: result.created ? undefined : 'unchanged', handoffs: hive.tasks.handoffs(result.agent) });
   });
   agent.get('/me', c => {
     const me = c.get('me');
-    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project };
-    if (c.req.query('orders') === '1') return c.json({ you, standingOrders: standingOrders(me) });
+    // A task-bound worker's permission profile: fetch_file keeps a Read-only worker's downloads out of its workspace.
+    const permissionProfile = hive.workerOrchestration.sessionProfile(me);
+    const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
+      ...(permissionProfile ? { permissionProfile } : {}) };
+    if (c.req.query('orders') === '1') return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only' }) });
     return c.json({ you, ordersRef: 'unchanged' });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
@@ -384,7 +389,9 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.post('/jobs/events', async c => c.json({ job: hive.jobs.event(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/worker-templates', c => c.json(hive.workerOrchestration.templates(c.get('me'))));
   agent.post('/workers/request', async c => c.json(hive.workerOrchestration.request(c.get('me'), await requestJson(c.req.raw))));
-  agent.post('/workers/relaunch', async c => c.json(await hive.workerOrchestration.relaunch(c.get('me'), await requestJson(c.req.raw))));
+  // The transcript lookup is asynchronous: the session key is read again before anything is closed (docs/api-boundaries.md).
+  agent.post('/workers/relaunch', async c => c.json(await hive.workerOrchestration.relaunch(c.get('me'), await requestJson(c.req.raw),
+    undefined, () => hive.identity.agentByToken(c.get('token')))));
   agent.post('/workers/release', async c => c.json(hive.workerOrchestration.release(c.get('me'), await requestJson(c.req.raw))));
   agent.get('/search', c => {
     const me = c.get('me');

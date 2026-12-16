@@ -75,6 +75,23 @@ test("an unmanaged, missing or unknown profile leaves every command exactly as i
     /\(--permission-mode\)/);
 });
 
+test("a worker's prompt names a profile its CLI gets, and a Read-only worker is not told to create a worktree", () => {
+  const claimed = { ...worker, claim: `hmc_${"0".repeat(48)}`, claimName: "Forge" };
+  const readOnly = buildLaunchPrompt({ ...claimed, permissionProfile: "read-only" });
+  assert.match(readOnly, /Your permission profile is Read-only: when your task arrives, work in the existing checkout and change no files\./);
+  assert.doesNotMatch(readOnly, /git worktree/);
+  assert.match(buildLaunchPrompt({ ...claimed, permissionProfile: "development" }),
+    /Your permission profile is Development\. When your task arrives, first create your own git worktree and branch for it\./);
+  // A relaunch resumes the worker: it learns its new profile.
+  assert.match(buildLaunchPrompt({ ...worker, resume: true, resumeName: "Forge", permissionProfile: "full" }), /Your permission profile is Full\./);
+  // Nothing is said of a profile the CLI does not get, nor for Unmanaged or a brain: those prompts are as before profiles.
+  const before = buildLaunchPrompt(claimed);
+  assert.equal(buildLaunchPrompt({ ...claimed, software: "agent", permissionProfile: "read-only" }), buildLaunchPrompt({ ...claimed, software: "agent" }));
+  assert.equal(buildLaunchPrompt({ ...claimed, permissionProfile: "unmanaged" }), before);
+  assert.match(before, /When your task arrives, first create your own git worktree and branch for it\./);
+  assert.doesNotMatch(buildLaunchPrompt({ ...worker, role: "brain", seniority: undefined, permissionProfile: "read-only" }), /permission profile/);
+});
+
 test("Claude starts with the one settings file Hivemind's CLI wrote, tap or not, and does not start without it", t => {
   const dir = temp(t);
   // Stands in for Hivemind's CLI: records how it was called and prints the file it "wrote". Its path needs quoting.

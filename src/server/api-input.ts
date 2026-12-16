@@ -62,7 +62,8 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
   if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH')
-    return project.pick({ name: true, worktree: true }).partial().extend({ maxPermissionProfile: z.enum(PERMISSION_PROFILES).optional() });
+    return project.pick({ name: true, worktree: true }).partial().extend({ maxPermissionProfile: z.enum(PERMISSION_PROFILES).optional(),
+      expectedMaxPermissionProfile: z.enum(PERMISSION_PROFILES).optional() });
   if (path === '/api/ui/read') return read;
   if (path === '/api/ui/unread') return unread;
   if (path === '/api/ui/mentions/seen') return z.object({ project: z.string().min(1).max(32).optional() }).strict();

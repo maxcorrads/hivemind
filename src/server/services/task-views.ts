@@ -112,8 +112,12 @@ export class TaskViews {
       }
     }
     const hardPause = task.state === 'paused' && task.pause?.mode === 'hard';
-    const retryClose = Boolean(hardPause && task.pause?.stopRequestedAt &&
-      saved?.kill_state === 'failed');
+    // Any session of the worker whose close failed, a relaunch's predecessor included, not only the newest launch's.
+    const failedClose = hardPause && task.pause?.stopRequestedAt ? this.db.prepare(`SELECT 1 FROM launch_requests r
+      WHERE r.agent_id=? AND r.session IS NOT NULL
+        AND (SELECT k.state FROM launcher_commands k WHERE k.request_id=r.id AND k.kind='kill' ORDER BY k.rowid DESC LIMIT 1)='failed'
+      LIMIT 1`).get(task.workerId) : undefined;
+    const retryClose = Boolean(hardPause && task.pause?.stopRequestedAt && (saved?.kill_state === 'failed' || failedClose));
     let resume = task.state === 'paused' && task.pause?.mode === 'soft';
     if (hardPause && task.pause?.closedAt && !task.pause.resumeRequestId) {
       const unsafe = this.db.prepare(`SELECT 1 FROM launch_requests r WHERE r.agent_id=? AND r.session IS NOT NULL

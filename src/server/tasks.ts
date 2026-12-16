@@ -117,6 +117,10 @@ export class TaskStore {
       throw new HiveError(403, 'Reserved worker belongs to another brain');
     if (worker.templateId && this.taskBoundAssignmentCount(worker.id, exceptTaskId) > 0)
       throw new HiveError(409, 'A task-bound worker can work on only one task');
+    // Its launches belong to one task, and so does whatever a relaunch widened them to: a task revised away from it
+    // leaves it for release_worker, never for other work (docs/worker-templates.md#permissions).
+    const bound = worker.templateId ? this.deps.launcherQueue.boundTaskId(worker.id) : null;
+    if (bound !== null && bound !== exceptTaskId) throw new HiveError(409, 'A task-bound worker works only on the task it was launched for');
     return worker;
   }
   private taskBoundAssignmentCount(workerId: string, exceptTaskId?: string): number {
@@ -473,18 +477,24 @@ export class TaskStore {
     });
   }
   /**
-   * Why the worker last blocked the task, while it is blocked, when it said and while no relaunch with a wider profile
-   * has started since (docs/worker-templates.md#permissions): each permission block allows one relaunch, and the
-   * worker blocks again if it still lacks something.
+   * The block the task waits on while it is blocked: the worker's latest block event (its message id) and the reason it
+   * gave, if any. A relaunch with a wider profile answers one block (docs/worker-templates.md#permissions): a later
+   * block replaces it, and a pause or resume by Human since (the task may be blocked again after a resume) or a
+   * revision ends it, so the worker blocks again if it still needs something.
    */
+  currentBlock(taskId: string): { messageId: string; reason: BlockReason | null } | null {
+    const block = this.db.prepare(`SELECT json_extract(t.snapshot,'$.state') AS state, e.rowid AS at, e.message_id,
+        json_extract(e.envelope,'$.action.reason') AS reason
+      FROM task_records t JOIN task_events e ON e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
+      WHERE t.id=? ORDER BY e.rowid DESC LIMIT 1`).get(taskId) as { state: string; at: number; message_id: string; reason: unknown } | undefined;
+    if (block?.state !== 'blocked') return null;
+    const ended = this.db.prepare(`SELECT 1 FROM task_events WHERE task_id=? AND rowid>?
+      AND json_extract(envelope,'$.action.type') IN ('pause','resume','revise','cancel') LIMIT 1`).get(taskId, block.at);
+    return ended ? null : { messageId: block.message_id, reason: blockReason(block.reason) };
+  }
+  /** Why the worker blocked the task, while it is blocked and when it said. */
   pendingBlockReason(taskId: string): BlockReason | null {
-    const row = this.db.prepare(`SELECT json_extract(t.snapshot,'$.state') AS state,
-      (SELECT CASE WHEN json_extract(e.envelope,'$.action.type')='block' THEN json_extract(e.envelope,'$.action.reason') END
-        FROM task_events e WHERE e.task_id=t.id AND (json_extract(e.envelope,'$.action.type')='block'
-          OR (e.actor_id=? AND e.request_id LIKE '%.relaunch.launched'))
-        ORDER BY e.rowid DESC LIMIT 1) AS reason
-      FROM task_records t WHERE t.id=?`).get(HUMAN_ID, taskId) as { state: string; reason: unknown } | undefined;
-    return row?.state === 'blocked' ? blockReason(row.reason) : null;
+    return this.currentBlock(taskId)?.reason ?? null;
   }
   /** True when the task is assigned to the worker and not finished (accepted-complete, rejected or cancelled). */
   isOpenFor(taskId: string, workerId: string): boolean {
