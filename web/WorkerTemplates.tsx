@@ -410,7 +410,7 @@ function TemplateStatsDetails({ statistics, currentRevision }: { statistics: Sta
             settings.</p>
         )}
         {stats.mixed && (
-          <p className="help-p">{MIXED_REVISIONS_LABEL}: tasks whose workers ran more than one revision (a hard resume after an edit,
+          <p className="help-p">{MIXED_REVISIONS_LABEL}: tasks whose workers ran more than one revision (a relaunch after an edit,
             or a replacement started from another revision). They count once in All revisions and in no revision row.</p>
         )}
       </>}

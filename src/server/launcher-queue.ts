@@ -117,9 +117,9 @@ export class LauncherQueue {
   /**
    * After a restore into a data folder whose launcher-queue.key did not seal them (`hivemind restore`): settles every
    * queued or dispatched command that no key here can open, in one transaction, as Hivemind Server.app's failure
-   * report would. A launch fails with its request, its task's launch, resume or relaunch (a hard-paused task can be
-   * resumed again) and its reserved worker, and a session it may have started gets a close; a close is queued again
-   * under this folder's key, from the session its request names. Returns how many commands it settled.
+   * report would. A launch fails with its request, its task's launch or relaunch and its reserved worker, and a session
+   * it may have started gets a close; a close is queued again under this folder's key, from the session its request
+   * names. Returns how many commands it settled.
    */
   settleLost(): number {
     return this.deps.storage.transaction(() => {

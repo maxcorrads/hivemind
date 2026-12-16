@@ -1055,7 +1055,7 @@ struct RemoteHostLaunchTests {
     let adapter = InProcessLauncherBroker(current: { r.h.broker })
     let service = LauncherService(server: { nil }, http: NoHTTP(), broker: adapter, journal: FileLauncherJournal(folder: journal))
     #expect(try await adapter.launch(try r.launch()) == atlas)
-    // The connection drops between the launch and the hard-pause's kill: the session runs on, unlisted.
+    // The connection drops between the launch and its kill: the session runs on, unlisted.
     let online = r.hosts.hosts
     r.hosts.hosts = online.map { BrokerRemoteHost(id: $0.id, label: $0.label, ready: false, runtimeFolder: $0.runtimeFolder) }
     let kill = LauncherCommand(id: "44444444-4444-4444-8444-444444444444", kind: .kill, session: atlas.rawValue)

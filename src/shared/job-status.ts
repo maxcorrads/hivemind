@@ -69,9 +69,9 @@ export type JobTaskStatus = {
 /** At most this many of a job's finished tasks are listed, the newest. */
 export const JOB_FINISHED_LIMIT = 50;
 
-/** An open job (active or paused, not closed by Human) with its tasks. */
+/** An open job (active: one of its tasks is unfinished) with its tasks. */
 export type JobStatus = {
-  id: string; projectId: string; title: string; state: "active" | "paused"; createdAt: number;
+  id: string; projectId: string; title: string; state: "active"; createdAt: number;
   brain: { id: string; name: string };
   /** Every task of the job: accepted, cancelled or rejected (counted as cancelled), and all of them. */
   counts: { accepted: number; cancelled: number; total: number };

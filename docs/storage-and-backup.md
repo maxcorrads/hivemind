@@ -153,8 +153,8 @@ Hivemind Server menu if it is not on your `PATH`. For a data folder chosen in th
    Attachment files are not in the backup, so restored messages keep their attachments' names but not their content.
    Launches and session closes that were waiting when the backup was taken were encrypted with the old folder's
    `launcher-queue.key`, which no backup holds. The restore settles them as Hivemind Server.app's failure report would,
-   and says how many: a waiting launch fails, with its request, its task (a hard-paused task can be resumed again) and
-   its reserved worker; a session close is queued again under the new key. The server then makes a new key at its start.
+   and says how many: a waiting launch fails, with its request, its task's launch or relaunch and its reserved worker;
+   a session close is queued again under the new key. The server then makes a new key at its start.
 5. **Start Hivemind Server.** The server applies any pending [migration](#schema-migrations) and checks the schema, as at
    every start. Agents rejoin with `resume=Name`; nothing agent-specific has to be restored.
 
