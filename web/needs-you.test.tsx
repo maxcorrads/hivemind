@@ -77,7 +77,7 @@ test("picking another project shows everything again, and a kind that left the v
   const host = (id: string) => ({ kind: "host", id: `host:${id}`, since: now - HOUR, host: { id, label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }) as NeedsYouView["hosts"][number];
   let view = { count: 2, revision: "r.1", hosts: [host("h1")], projects: [group("alpha", { items: [blocked("a1")] }), group("beta")],
-    settings: { disconnectedAfterMs: 6 * HOUR, stalledAfterMs: 10 * 60_000 }, sessionsKnown: true, at: now } as unknown as NeedsYouView;
+    settings: { disconnectedAfterMs: 6 * HOUR, stalledAfterMs: 10 * 60_000 }, sessionsKnown: true, at: now, finished: [] } as unknown as NeedsYouView;
   const original = api.needsYou;
   api.needsYou = async () => view;
   const root = createRoot(document.body.appendChild(document.createElement("div")) as unknown as Element);
@@ -275,6 +275,105 @@ test("mounted app: Needs you shows the count in the sidebar and every item with 
   // Open thread goes to the blocked task's thread.
   await ui.click("Open thread", card("Blocked task"));
   assert.equal(location.hash, `#/c/${encodeURIComponent(f.task.channelId)}/t/${encodeURIComponent(f.task.id)}`);
+});
+
+test("mounted app: a finished job is listed under Finished, not counted; Close job closes it; it is seen once its thread is shown, by any route", async t => {
+  const f = seed();
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const request = f.hive.messages.postMessage(f.human, { channel: dm.id, body: "Please release 2.0" });
+  const openJob = (title: string, originMessageId?: string) =>
+    f.hive.jobs.resolve(f.brain, { title, ...(originMessageId ? { originMessageId } : {}) }, randomUUID());
+  /** A task of the job; `finish` has it accepted with its result (`summary`), or cancelled by Human (no summary). */
+  const task = (jobId: string, objective: string) => {
+    const assigned = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), worker: f.worker.name, contract: { objective,
+      scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] } }).task as TaskSnapshot;
+    f.hive.jobs.attach(f.brain, assigned.id, jobId);
+    const step = (actor: typeof f.brain, action: unknown) => f.hive.tasks.event(actor, assigned.id, { requestId: randomUUID(),
+      expectedRevision: f.hive.tasks.get(f.human, assigned.id).revision, action });
+    const finish = (summary?: string) => {
+      if (summary === undefined) {
+        f.hive.tasks.control(f.human, assigned.id, { requestId: randomUUID(), expectedRevision: f.hive.tasks.get(f.human, assigned.id).revision,
+          action: { type: "cancel", reason: "Not needed" } });
+        return;
+      }
+      step(f.worker, { type: "accept" });
+      step(f.worker, { type: "result", result: { summary, artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+      step(f.brain, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] });
+    };
+    return { assigned, finish };
+  };
+  const release = openJob("Release 2.0", request.id), docs = openJob("Refresh the docs"), tag = openJob("Tag the release");
+  task(release.id, "Write the changelog").finish("Changelog merged");
+  task(release.id, "Record the demo").finish();
+  task(docs.id, "Rewrite the setup guide").finish();
+  // Tag the release has no Human request: its thread is its one task's. It still runs.
+  const tagging = task(tag.id, "Tag 2.0");
+  markInboxRead(f.hive);
+
+  // The request's thread is held on its way, as on a slow connection; the answer to the first mark is lost.
+  let showRequest = () => {};
+  const held = new Promise<void>(resolve => { showRequest = resolve; });
+  let marks = 0;
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => url.includes(`threadId=${request.id}`) ? held
+    : /\/api\/ui\/jobs\/[^/]+\/seen$/.test(url) && marks++ === 0 ? Promise.reject(new TypeError("Load failed")) : null);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const finished = () => desk().querySelector('section[aria-label="Finished"]');
+  const listed = () => f.hive.needsYou.view(f.human).finished.map(item => item.job.id);
+  // A finished job's own mark (POST /api/ui/jobs/<id>/seen), not the open jobs' seen markers (POST /api/ui/jobs/seen, #462).
+  const seen = () => ui.requests.filter(entry => /\/api\/ui\/jobs\/[^/]+\/seen$/.test(entry));
+  await ui.until(() => Boolean(finished()), "the view loads");
+  const entry = Array.from(ui.host.querySelectorAll("aside.rail button.nav")).find(item => item.textContent?.includes("Needs you"))!;
+  assert.equal(entry.querySelector("em")?.textContent, "4", "a finished job waits for nothing: it is not counted");
+  assert.match(desk().querySelector("h1 + p")!.textContent!, /^4 things need you/);
+  const card = (title: string) => finished()?.querySelector(`article[aria-label="Finished job: ${title}"]`);
+  assert.match(finished()!.querySelector(".needs-you-group-head p")!.textContent!, /2 jobs done or cancelled/);
+  assert.match(card("Release 2.0")!.textContent!, /^Doneacme.*Job Release 2\.0 finished1 of 2 tasks accepted: Write the changelog · 1 cancelled/);
+  assert.match(card("Refresh the docs")!.textContent!, /Cancelled.*Cancelled: its task was not accepted\./);
+  const result = ui.button("Write the changelog", card("Release 2.0")!)!;
+  assert.equal(result.getAttribute("title"), "Result: Changelog merged", "the link goes to the task's thread, where its result is");
+
+  // Close job closes it at the card's revision, and it leaves.
+  await ui.click("Close job", card("Refresh the docs")!);
+  await ui.until(() => !card("Refresh the docs"), "the closed job leaves the view");
+  assert.ok(f.hive.jobs.get(f.human, docs.id).closedAt);
+
+  // Open thread opens the thread of the Human request the job was opened for. Nothing is marked on the way: only once
+  // the thread is shown is the finish seen.
+  await ui.click("Open thread", card("Release 2.0")!);
+  assert.equal(location.hash, `#/c/${encodeURIComponent(dm.id)}/t/${encodeURIComponent(request.id)}`);
+  for (let i = 0; i < 5; i++) await ui.settle();
+  assert.equal(ui.host.querySelector("aside.thread"), null, "the thread is still on its way");
+  assert.deepEqual([seen(), listed()], [[], [release.id]]);
+  showRequest();
+  await ui.until(() => seen().length === 1, "the finish is marked once its thread is shown");
+  const alert = () => ui.host.querySelector('.err[role="alert"]')?.textContent ?? "";
+  await ui.until(() => alert().includes("A finished job could not be marked seen: Load failed"), "a lost answer is reported");
+  // It is marked again on the next update of the open thread.
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => seen().length === 2, "marked again");
+  assert.deepEqual(seen(), [`POST /api/ui/jobs/${release.id}/seen`, `POST /api/ui/jobs/${release.id}/seen`]);
+  assert.deepEqual(listed(), []);
+  assert.equal(f.hive.jobs.get(f.human, release.id).closedAt, null, "seen, not closed");
+
+  // A finish that comes while its thread is open waits for the next time Human opens it: the app may stay on a thread
+  // nobody is looking at. Opened by its address while the job still runs, then finished:
+  const tagThread = `/c/${encodeURIComponent(tagging.assigned.channelId)}/t/${encodeURIComponent(tagging.assigned.id)}`;
+  await act(async () => { window.location.hash = tagThread; });
+  await ui.until(() => Boolean(ui.host.querySelector("aside.thread")?.textContent?.includes("Tag 2.0")), "the task's thread is shown");
+  for (let i = 0; i < 5; i++) await ui.settle();
+  tagging.finish("Tagged v2.0");
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  for (let i = 0; i < 5; i++) await ui.settle();
+  assert.deepEqual([seen().length, listed()], [2, [tag.id]], "finished while its thread was open: not seen yet");
+  // Back in Needs you, the result link opens that same thread: now it is seen.
+  await act(async () => { window.location.hash = "/needs-you"; });
+  await ui.until(() => Boolean(card("Tag the release")), "the finished job is listed");
+  await ui.click("Tag 2.0", card("Tag the release")!);
+  assert.equal(location.hash, `#${tagThread}`);
+  await ui.until(() => listed().length === 0, "opened from its result link, its thread is seen");
+  assert.deepEqual(seen().slice(2), [`POST /api/ui/jobs/${tag.id}/seen`]);
 });
 
 test("mounted app: a disconnected agent's session is stopped through the broker, and Resume stops it before Launch agent", async t => {

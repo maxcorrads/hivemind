@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { ACTIVITY_STALL_MS, ACTIVITY_TURN_END_STALL_MS } from "../shared/agent-activity.ts";
-import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
+import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, doneOutcome, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
   NEEDS_YOU_QUESTION_LIMIT, noticeText, type NeedsYouStalled, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
 import { HiveError, WAIT_SCAN_MAX, type Agent } from "../shared/types.ts";
@@ -423,7 +423,7 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   assert.equal(got.status, 200);
   assert.equal((got.data as NeedsYouView).count, 1);
   const snapshot = await request("GET", "/api/ui/snapshot");
-  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, projects: { [f.alpha.id]: 1 } });
+  assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision, projects: { [f.alpha.id]: 1 }, finishedThreads: [] });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
   assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: DEFAULT_STALLED_AFTER_MS }]);
   const stalled = await request("PUT", "/api/ui/needs-you/settings", { stalledAfterMs: 30 * MINUTE });
@@ -474,6 +474,154 @@ test("launcher channel: Server.app reports its sessions and long-polls the notic
   assert.equal((await signed("GET", "/api/launcher/needs-you?timeoutMs=31000")).status, 400);
 });
 
+/**
+ * A job brainA opens in Alpha, with tasks for workerA attached to it; `origin` opens it for a Human request in their DM.
+ * `finish` gets a task accepted with a result, `cancel` has Human cancel one.
+ */
+function jobOf(f: ReturnType<typeof fixture>, title: string, objectives: string[], origin = true) {
+  const dm = f.hive.channels.openDm(f.human, f.brainA.name);
+  const request = origin ? f.hive.messages.postMessage(f.human, { channel: dm.id, body: `Please: ${title}` }) : null;
+  const job = f.hive.jobs.resolve(f.brainA, { title, ...(request ? { originMessageId: request.id } : {}) }, randomUUID());
+  const tasks = objectives.map(objective => {
+    const task = f.assign(f.brainA, f.workerA, objective);
+    f.hive.jobs.attach(f.brainA, task.id, job.id);
+    return task;
+  });
+  const finish = (task: TaskSnapshot, summary: string) => {
+    f.event(f.workerA, task, { type: "accept" });
+    f.event(f.workerA, task, { type: "result", result: { summary, artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+    f.event(f.brainA, task, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] });
+  };
+  const cancel = (task: TaskSnapshot) => f.hive.tasks.control(f.human, task.id, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(f.human, task.id).revision, action: { type: "cancel", reason: "No longer needed" } });
+  const current = () => f.hive.jobs.get(f.human, job.id);
+  return { dm, request, job, tasks, finish, cancel, current };
+}
+
+test("a finished job is listed apart and not counted until Human sees it; a late write keeps it, a new finish is a new item", t => {
+  const f = fixture(t);
+  const { dm, request, job, tasks: [built, dropped], finish, cancel, current } = jobOf(f, "Ship the settings page",
+    ["Build the form", "Write the help page"]);
+  finish(built!, "The form saves and validates");
+  assert.deepEqual(f.view().finished, [], "a task still runs: the job is not finished");
+  cancel(dropped!);
+  const done = current();
+  assert.equal(done.state, "done");
+  const result = f.view();
+  assert.equal(result.count, 0, "a finished job waits for nothing");
+  assert.deepEqual(result.finished, [{ kind: "done", id: `done:${job.id}:${done.revision}`, since: result.finished[0]!.since,
+    project: { id: f.alpha.id, slug: "alpha", name: "Alpha" },
+    job: { id: job.id, title: "Ship the settings page", state: "done", revision: done.revision, finishedRevision: done.revision },
+    brain: { id: f.brainA.id, name: f.brainA.name },
+    accepted: [{ id: built!.id, channelId: built!.channelId, objective: "Build the form", summary: "The form saves and validates" }],
+    cancelled: 1, total: 2, thread: { channelId: dm.id, threadId: request!.id } }]);
+  assert.ok(Math.abs(result.finished[0]!.since - done.updatedAt) < 1000, "since it finished");
+  assert.deepEqual(f.group(result, "alpha").items, [], "not among what waits in its project");
+  const notices = f.hive.needsYou.notices();
+  const notice = notices.notices.find(entry => entry.id === result.finished[0]!.id);
+  assert.deepEqual(notice && [notice.title, notice.body],
+    ["Job Ship the settings page finished · Alpha", "1 of 2 tasks accepted: Build the form. 1 cancelled."]);
+  assert.ok(notices.active.includes(result.finished[0]!.id));
+  assert.deepEqual(f.hive.needsYou.refresh().finishedThreads,
+    [{ jobId: job.id, finishedRevision: done.revision, channelId: dm.id, threadId: request!.id }],
+    "the summary names its thread, for the app to mark the finish seen when it shows it");
+
+  // A late launch outcome on its cancelled task moves the job's revision, not its finish: the same item, notified once.
+  f.hive.tasks.launchOutcome(dropped!.id, "late-launch", f.workerA.id, "launched");
+  const late = f.view().finished;
+  assert.equal(current().revision, done.revision + 1);
+  assert.deepEqual(late.map(item => [item.id, item.job.revision, item.job.finishedRevision]),
+    [[`done:${job.id}:${done.revision}`, done.revision + 1, done.revision]], "Close job is fenced by the current revision");
+
+  // Seen (its thread opened from Needs you), it leaves; the job itself does not change.
+  assert.throws(() => f.hive.jobs.seen(f.human, job.id, done.revision + 1), status(409), "not this finish");
+  assert.throws(() => f.hive.jobs.seen(f.brainA, job.id, done.revision), status(403));
+  const before = f.hive.needsYou.refresh();
+  f.hive.jobs.seen(f.human, job.id, done.revision);
+  assert.deepEqual(f.view().finished, []);
+  assert.notEqual(f.hive.needsYou.refresh().revision, before.revision, "the view changed");
+  assert.equal(current().revision, done.revision + 1, "seeing a job is not a change of the job");
+  f.hive.jobs.seen(f.human, job.id, done.revision);
+
+  // Revised, the job runs again; finished again, it is a new item.
+  f.event(f.brainA, f.hive.tasks.get(f.human, dropped!.id), { type: "revise", reason: "Needed after all", worker: f.workerA.name,
+    contract: contract("Write the help page") });
+  assert.equal(current().state, "active");
+  assert.throws(() => f.hive.jobs.seen(f.human, job.id, done.revision), status(409), "no finish to see while it runs");
+  finish(f.hive.tasks.get(f.human, dropped!.id), "The help page is up");
+  const again = f.view().finished;
+  assert.equal(again.length, 1);
+  assert.notEqual(again[0]!.id, result.finished[0]!.id);
+  assert.deepEqual([again[0]!.accepted.map(task => task.objective), again[0]!.cancelled], [["Build the form", "Write the help page"], 0]);
+  assert.equal(doneOutcome(again[0]!), "2 of 2 tasks accepted: Build the form; Write the help page.");
+
+  // Closed by Human, it leaves for good.
+  f.hive.jobs.close(f.human, job.id, current().revision);
+  assert.deepEqual(f.view().finished, []);
+  assert.match(queryPlan(f.hive, `SELECT j.id FROM jobs j WHERE j.closed_at IS NULL AND j.finished_revision IS NOT NULL
+    AND j.seen_revision IS NOT j.finished_revision AND j.state IN ('done','cancelled') ORDER BY j.finished_at, j.id`), /idx_jobs_finished/);
+});
+
+test("a cancelled job says none of its tasks was accepted, and without a Human request opens its last task's thread", t => {
+  const f = fixture(t);
+  const { job, tasks: [only], cancel } = jobOf(f, "Try the new parser", ["Prototype the parser"], false);
+  cancel(only!);
+  const [item] = f.view().finished;
+  assert.deepEqual(item && [item.job.id, item.job.state, item.accepted, item.cancelled, item.total, item.thread],
+    [job.id, "cancelled", [], 1, 1, { channelId: only!.channelId, threadId: only!.id }]);
+  assert.equal(f.hive.needsYou.notices().notices.find(notice => notice.id === item!.id)?.body, "Cancelled: its task was not accepted.");
+  assert.equal(doneOutcome({ accepted: [], cancelled: 3, total: 3 }), "Cancelled: none of its 3 tasks was accepted.");
+  // A job a brain closes no task of, or one Human already closed, is never listed.
+  const empty = jobOf(f, "Nothing yet", []);
+  assert.equal(empty.current().state, "active");
+  f.hive.jobs.close(f.human, empty.job.id, empty.current().revision);
+  assert.deepEqual(f.view().finished.map(entry => entry.job.id), [job.id]);
+});
+
+test("HTTP: Human marks a finished job seen; the body is checked and agents are refused", async t => {
+  const f = fixture(t), app = createApp(f.hive);
+  const post = async (url: string, body: unknown, token?: string) => (await app.request(url, { method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) })).status;
+  const { job, tasks: [only], finish, current } = jobOf(f, "Tag the release", ["Tag it"]);
+  finish(only!, "Tagged");
+  const finishedRevision = current().revision;
+  const brain = f.hive.identity.join({ role: "brain", project: f.alpha.slug });
+  assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, { finishedRevision }, brain.token), 403);
+  assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, {}), 400);
+  assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, { finishedRevision: "1" }), 400);
+  assert.equal(await post(`/api/ui/jobs/${randomUUID()}/seen`, { finishedRevision }), 404);
+  assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, { finishedRevision: finishedRevision + 1 }), 409);
+  assert.equal(f.view().finished.length, 1);
+  assert.equal(await post(`/api/ui/jobs/${job.id}/seen`, { finishedRevision }), 200);
+  assert.deepEqual(f.view().finished, []);
+});
+
+test("finished jobs have their own bound among the notices: a backlog of them never pushes out an item that waits", t => {
+  const f = fixture(t), now = Date.now();
+  // Forge left 7 hours ago, over the 6-hour threshold now; since then, more jobs finished than one answer carries.
+  f.lastSeen(f.workerA, now - 7 * HOUR);
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: f.workerA.name, createdAt: 0 }] });
+  const insert = f.hive.db.prepare(`INSERT INTO jobs(id, project_id, brain_id, title, state, revision, created_at, updated_at,
+    finished_revision, finished_at) VALUES (?, ?, ?, ?, 'done', 2, ?, ?, 2, ?)`);
+  const backlog = NEEDS_YOU_NOTICE_LIMIT + 20;
+  for (let i = 0; i < backlog; i++) {
+    const at = now - 6 * HOUR + i * 60_000;
+    insert.run(`job-${String(i).padStart(3, "0")}`, f.alpha.id, f.brainA.id, `Job ${i}`, at, at, at);
+  }
+  const view = f.view(now);
+  assert.equal(view.finished.length, backlog);
+  const disconnected = `disconnected:${f.workerA.id}:${now - 7 * HOUR}`;
+  assert.deepEqual(f.group(view, "alpha").items.map(item => item.id), [disconnected]);
+  const answer = f.hive.needsYou.notices(now);
+  const finished = answer.notices.filter(notice => notice.id.startsWith("done:"));
+  assert.equal(finished.length, NEEDS_YOU_NOTICE_LIMIT, "the newest finished jobs, up to their own bound");
+  assert.equal(finished[0]!.id, `done:job-${String(backlog - NEEDS_YOU_NOTICE_LIMIT).padStart(3, "0")}:2`);
+  assert.equal(answer.notices[0]?.id, disconnected, "older than every finished job, and still carried with its text");
+  assert.match(answer.notices[0]!.title, /is disconnected · Alpha$/);
+  assert.equal(answer.notices.length, NEEDS_YOU_NOTICE_LIMIT + 1);
+  assert.deepEqual([answer.active.length, answer.active.includes(disconnected), answer.truncated], [backlog + 1, true, false]);
+});
+
 test("the running server recomputes after task events and forwards needs-you to the web UI", async t => {
   const f = fixture(t);
   const started = startServer({ port: 0, hive: f.hive, shutdownGraceMs: 1_000 });
@@ -486,6 +634,19 @@ test("the running server recomputes after task events and forwards needs-you to 
   for (let i = 0; i < 100 && f.hive.needsYou.summary().count === before.count; i++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(f.hive.needsYou.summary().count, 1);
   assert.equal(f.events.at(-1)?.count, 1);
+
+  // Seeing a finished job is a job event alone, and it is recomputed after it too.
+  const { job, tasks: [only], finish, current } = jobOf(f, "Rotate the keys", ["Rotate them"]);
+  finish(only!, "Rotated");
+  const listed = () => f.hive.needsYou.view(f.human).finished.length;
+  // Past the recomputation the task events asked for, so only the job event can ask for the next one.
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.equal(listed(), 1);
+  const shown = f.hive.needsYou.summary().revision;
+  f.hive.jobs.seen(f.human, job.id, current().revision);
+  for (let i = 0; i < 100 && f.hive.needsYou.summary().revision === shown; i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.notEqual(f.events.at(-1)?.revision, shown, "a needs-you event went out");
+  assert.equal(listed(), 0);
 });
 
 /**

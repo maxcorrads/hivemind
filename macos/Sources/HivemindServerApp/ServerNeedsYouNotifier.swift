@@ -4,9 +4,9 @@ import UserNotifications
 
 /// Needs you's macOS notifications (docs/needs-you.md#notifications). Server.app stays up without a Hivemind.app
 /// window, so it posts them itself, through NeedsYouNotificationPoster: one per item, with the text the server wrote,
-/// none while Hivemind.app is in front. A click opens Hivemind.app on Needs you through `hivemind://needs-you`, the
-/// only URL it opens. macOS asks for permission on the first notice, and a refusal is respected: nothing is posted
-/// until it is allowed in System Settings.
+/// none while Hivemind.app is in front but for finished jobs, which the sidebar's count leaves out. A click opens
+/// Hivemind.app on Needs you through `hivemind://needs-you`, the only URL it opens. macOS asks for permission on the
+/// first notice, and a refusal is respected: nothing is posted until it is allowed in System Settings.
 @MainActor
 final class ServerNeedsYouNotifier: NSObject, NeedsYouPresenting, NeedsYouNotificationCenter, UNUserNotificationCenterDelegate {
   private lazy var poster = NeedsYouNotificationPoster(center: self, suppressed: {

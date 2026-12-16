@@ -41,6 +41,7 @@ import { supervisionStatistics } from './supervision-statistics.ts';
 import { dropThreadStatus } from './drop-thread-status.ts';
 import { uiUsage } from './ui-usage.ts';
 import { jobStatus } from './job-status.ts';
+import { jobFinishes } from './job-finishes.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -137,6 +138,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 62, name: "drop_thread_status", up: dropThreadStatus },
   { version: 63, name: "ui_usage", up: uiUsage },
   { version: 64, name: "job_status", up: jobStatus },
+  { version: 65, name: "job_finishes", up: jobFinishes },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

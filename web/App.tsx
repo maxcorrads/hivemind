@@ -34,6 +34,7 @@ import { TopBar } from "./TopBar.tsx";
 import { useChannelPane } from "./use-channel-pane.ts";
 import { useConversationLoads } from "./use-conversation-loads.ts";
 import { useDmNav } from "./use-dm-nav.ts";
+import { useFinishedJobsSeen } from "./use-finished-jobs-seen.ts";
 import { useHiveSnapshot } from "./use-hive-snapshot.ts";
 import { useInbox } from "./use-inbox.ts";
 import { useLayout } from "./use-layout.ts";
@@ -134,6 +135,8 @@ export function App() {
   const [startSettled, setStartSettled] = useState(false);
   useConversationLoads({ selectedChannelId, threadId, missingChannel, query: search.query, hive,
     channel: channelPane, thread: threadState, setErr, receipts: startSettled });
+  useFinishedJobsSeen({ finished: snap?.needsYou?.finishedThreads, selectedChannelId, threadId, missingChannel,
+    thread: threadState, reconnectTick: hive.reconnectTick, setErr });
   const [theme, setTheme] = useTheme();
   const { layout, setLayout, unified } = useLayout();
   const { stickBottom, threadOpenAnchor } = useThreadScrollAnchor({ channelStream: channelPane.channelStream,

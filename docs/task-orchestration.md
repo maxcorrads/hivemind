@@ -6,7 +6,8 @@ opened a job on its own, was removed in #473; the jobs it opened are unchanged.)
 sees all jobs; a brain sees only its own. Job metadata never grants access to a private conversation.
 
 Task changes update job counts and state in the same transaction: active work wins, then paused work; once every task
-is terminal the job is done or cancelled. Human can close a settled job; a closed job cannot receive another task.
+is terminal the job is done or cancelled. Human can close a settled job (`POST /api/ui/jobs/:id/close` with its
+`expectedRevision`); a closed job cannot receive another task.
 Migration 36 adds `jobs`, its request ledger `job_events`, task job links and the launch attempt kind.
 
 Each open job's status, with what changed since Human last looked, shows in [Needs you](needs-you.md#jobs) and at the
@@ -14,6 +15,10 @@ top of the assigning brain's DM: the tasks accepted out of all, and each open ta
 action and last progress line. Migration 64 adds each job task's status row (kept by every change of the task, a
 reserved worker joining and a removed worker's task cancelled included), Human's seen marker per job and the indexes it
 reads.
+
+A job that becomes done or cancelled is listed in [Needs you](needs-you.md#finished-jobs), under Finished, until Human
+closes it or opens its thread; the job records the revision and time of that finish (migration 65). A task that
+runs again (a revise) ends the finish, and the next one is listed anew.
 
 ## Human actions
 
@@ -97,6 +102,7 @@ it does not send a message. Removed brains remain visible in task history but ca
 
 A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each
 project's active tasks and newest checkpoint next to what waits: the place to look first, with Tasks for the detail.
+A finished job is listed there too, apart from what waits, with **Close job** and **Open thread**.
 The checkpoint is shown with the worker that saved it and the objective it was saved for, and marked as saved before
 the task was revised or reassigned when it was (the same freshness as `get_handoffs`).
 
