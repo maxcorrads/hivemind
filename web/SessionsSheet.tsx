@@ -5,7 +5,7 @@ import { agentRuntime } from "./agent-runtime.ts";
 import { Avatar } from "./Avatar.tsx";
 import { focusFirstMenuItem, menuKeyDown } from "./menu-keys.ts";
 import { Modal } from "./Modal.tsx";
-import { onMacDesktop, type TerminalSessionInfo } from "./native-bridge.ts";
+import type { TerminalSessionInfo } from "./native-bridge.ts";
 import { RelativeTime } from "./RelativeTime.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { TerminalPanel, type ScreenFactory } from "./TerminalView.tsx";
@@ -32,7 +32,7 @@ export function sessionProject(session: TerminalSessionInfo, agents: Agent[]): s
 
 /**
  * A row's state. Running: an agent joined from it. Waiting to join: alive, no agent mapped to it yet. Reconnecting: the
- * broker (or the gateway to it) is gone for now, so the list is the last one known and the agent keeps running. Ended:
+ * broker is gone for now, so the list is the last one known and the agent keeps running. Ended:
  * the broker says the pane is dead.
  */
 export type SessionStatus = "running" | "waiting" | "reconnecting" | "ended";
@@ -77,8 +77,8 @@ export function SessionsSheet({ agents, projects, onClose, loadScreen, initialSe
 }) {
   const state = useTerminalState();
   const hub = terminalHub();
-  // The iPhone/iPad app has no Terminal.app: its sessions show only here, in the page.
-  const terminalApp = onMacDesktop(state.platform);
+  // Terminal.app is there whenever the page is in Hivemind.app.
+  const terminalApp = state.native;
   const [open, setOpen] = useState<string | null>(initialSession);
   // The session last shown here, highlighted in the list once back from its terminal.
   const [current, setCurrent] = useState<string | null>(initialSession);

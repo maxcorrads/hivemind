@@ -15,7 +15,7 @@ test("real stdio MCP never auto-ACKs; replacement sessions replay and reject sta
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-mcp-receipts-"));
   const hive = new Hive(path.join(dir, "data", "hive.db"));
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   const port = await started.ready;
   const clients: Array<{ client: Client; transport: StdioClientTransport }> = [];
   const connect = async (token = "") => {

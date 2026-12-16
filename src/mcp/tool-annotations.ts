@@ -12,8 +12,7 @@ import type { ToolName } from "./tool-text.ts";
  * - Destructive: the call can end, cancel or discard something that is not the caller's own to set again: another
  *   session, a worker's terminal, open tasks, a worker's task memory.
  * - Repeatable: the same call again succeeds, answers the same and changes nothing more.
- * - Outside: the call reaches a system of the agent's choosing outside the hive. The Telegram mirror the Human set up
- *   relays hive content to a group the Human chose and does not count.
+ * - Outside: the call reaches a system of the agent's choosing outside the hive.
  */
 const READS: ToolAnnotations = { readOnlyHint: true, openWorldHint: false };
 const writes = ({ destructive = false, repeatable = false, outside = false } = {}): ToolAnnotations =>

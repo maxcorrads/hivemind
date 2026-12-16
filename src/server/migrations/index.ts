@@ -7,6 +7,7 @@ import { agentTerminalSession } from "./agent-terminal-session.ts";
 import { agentTombstones } from "./agent-tombstones.ts";
 import { dropDecisionRequests } from "./drop-decision-requests.ts";
 import { dropJev } from "./drop-jev.ts";
+import { dropTelegram } from "./drop-telegram.ts";
 import { botCapabilities } from './bot-capabilities.ts';
 import { jevAdvisory } from "./jev-advisory.ts";
 import { performanceRetention } from "./performance-retention.ts";
@@ -23,7 +24,7 @@ import { agentAccountUsage } from './agent-account-usage.ts';
 import { messageThreadAuthorIndex } from './message-thread-author-index.ts';
 import { messageUnreadCoverIndex } from './message-unread-cover-index.ts';
 import { launchRequestHost } from './launch-request-host.ts';
-import { schemaShape, validateCoreStorage, validateSchema, type SchemaShape } from "./validate.ts";
+import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
  * Versioned SQLite migrations: the single source of the hive schema.
@@ -101,6 +102,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 44, name: "message_unread_cover_index", up: messageUnreadCoverIndex },
   { version: 45, name: "launch_request_host", up: launchRequestHost },
   { version: 46, name: "drop_jev", up: dropJev },
+  { version: 47, name: "drop_telegram", up: dropTelegram },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */
@@ -114,6 +116,11 @@ export function schemaVersion(db: DatabaseSync): number {
 
 function isPending(current: number, migration: Migration): boolean {
   return LEGACY_VERSIONS.includes(current) || migration.version > current;
+}
+
+/** Whether a database at `version` still has migrations to apply. */
+export function hasPendingMigrations(version: number): boolean {
+  return MIGRATIONS.some(migration => isPending(version, migration));
 }
 
 /** Rejects a database this code cannot migrate, before anything writes to it. */
@@ -159,7 +166,7 @@ export function applyMigrations(db: DatabaseSync, options: MigrationOptions = {}
   const target = options.target ?? LATEST_VERSION;
   const initial = assertSupportedVersion(db);
   // A versioned but partial legacy schema must not be silently bootstrapped.
-  if (initial === LEGACY_PROJECT_STORAGE_VERSION) storage.transaction(() => validateCoreStorage(db), { immediate: false });
+  if (initial === LEGACY_PROJECT_STORAGE_VERSION) storage.transaction(() => validateBaselineStorage(db), { immediate: false });
   const applied: Migration[] = [];
   for (const migration of MIGRATIONS) {
     if (migration.version > target) break;
@@ -177,5 +184,3 @@ export function applyMigrations(db: DatabaseSync, options: MigrationOptions = {}
   }
   return applied;
 }
-
-export { initTelegramRouting } from "./telegram-routing.ts";

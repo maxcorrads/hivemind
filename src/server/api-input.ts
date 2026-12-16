@@ -30,12 +30,6 @@ const expand = z.object({ channel: referenceSchema, messageIds: z.array(z.string
   afterSeq: cursorSchema.optional() }).strict();
 const wait = z.object({ sessionId: z.string().uuid().optional(), compact: z.boolean().optional(), timeoutMs: waitDurationSchema.optional() }).strict();
 const join = joinInputSchema.extend({ resume: nameSchema.nullish() });
-const telegramId = z.union([z.number().int().safe(), z.string().regex(/^-?[0-9]+$/)]);
-const telegram = z.object({ botToken: z.string().max(512).optional(),
-  projects: z.record(z.string().max(32), z.union([telegramId, z.object({ groupChatId: telegramId }).strict()]))
-    .refine(value => Object.keys(value).length <= 128).optional(),
-  allowUserIds: z.union([z.array(telegramId).max(128), z.string().max(4096)]).optional(),
-}).strict();
 
 const workerTemplateEnvelope = z.object({ slug: z.unknown().optional(), expectedRevision: z.unknown().optional(),
   spec: z.record(z.string(), z.unknown()) }).strict();
@@ -77,7 +71,6 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/\/threads\/[^/]+\/status$/.test(path)) return z.object({ status: z.enum(['open','in_progress','blocked','done']).nullable() }).strict();
   if (path.endsWith('/api/ui/projects')) return project;
   if (/\/api\/ui\/projects\/[^/]+$/.test(path) && method === 'PATCH') return project.pick({ name: true, worktree: true }).partial();
-  if (path === '/api/ui/telegram') return telegram;
   if (path === '/api/ui/read') return read;
   if (path === '/api/ui/unread') return unread;
   if (path === '/api/ui/mentions/seen') return z.object({ project: z.string().min(1).max(32).optional() }).strict();

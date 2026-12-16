@@ -40,7 +40,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
   });
   const database = new Hive(path.join(dir, "hive.db"));
   hive = database;
-  server = startServer({ hive: database, port: 0, telegram: false });
+  server = startServer({ hive: database, port: 0 });
   const port = await server.ready;
   const transport = new StdioClientTransport({
     command: process.execPath,

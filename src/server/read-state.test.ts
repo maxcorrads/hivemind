@@ -416,7 +416,7 @@ test("Activity pages newest first through read and unread entries, per project a
 
 test("the running server publishes every committed For you message on the bus as activity", async (t) => {
   const f = fixture(t);
-  const server = startServer({ hive: f.hive, port: 0, telegram: false });
+  const server = startServer({ hive: f.hive, port: 0 });
   t.after(() => server.shutdown());
   await server.ready;
   const published: ActivityItem[] = [];

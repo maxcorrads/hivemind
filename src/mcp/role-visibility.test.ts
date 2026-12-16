@@ -45,7 +45,7 @@ test('real SDK tools/list is static per role; unknown credentials keep server au
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-role-tools-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const service = startServer({ hive, port: 0, telegram: false });
+  const service = startServer({ hive, port: 0 });
   t.after(async () => { await service.shutdown(); hive.db.close(); rmSync(dir, { recursive: true, force: true }); });
   const url = `http://127.0.0.1:${await service.ready}`;
 

@@ -20,7 +20,7 @@ export const WAIT_LOOP = [
   "Handle mail when wait returns, then call wait again and continue awaiting its result.",
   WAIT_HOST_CONTINUITY,
   "If your inbox session was superseded, stop waiting and acting on its mail; rejoin only when explicitly asked. On a protocol-upgrade error, stop; the MCP client must be restarted before rejoining.",
-  "Never ask the person at this terminal prompt: they are not Human. Human and brains speak only in Hivemind (web UI or Telegram).",
+  "Never ask the person at this terminal prompt: they are not Human. Human and brains speak only in Hivemind.",
 ] as const;
 
 /** Every brain text carries it (#149): a brain may always do the work itself. */

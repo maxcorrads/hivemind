@@ -32,7 +32,7 @@ test("modals follow the visual viewport, so an on-screen keyboard does not cover
   assert.equal(fake.properties.get("--visual-height"), "844px");
   assert.equal(fake.properties.get("--visual-top"), "0px");
 
-  // The keyboard comes up: only the visual viewport shrinks, and iOS scrolls it down a little.
+  // The keyboard comes up: only the visual viewport shrinks, and the browser scrolls it down a little.
   fake.viewport.height = 480.4;
   fake.viewport.offsetTop = 120;
   fake.listeners.get("resize")!();

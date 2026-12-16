@@ -38,7 +38,7 @@ test("real MCP fetch_file reads large image headers rather than a synthetic plac
   const dir = workspace(t);
   const hive = new Hive(path.join(dir, "hive.db"));
   t.after(() => hive.db.close());
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const port = await server.ready;
   t.after(async () => { const closed = once(server.server, "close"); server.shutdown(); server.server.closeAllConnections(); await closed; });
   const joined = hive.identity.join({ role: "worker", seniority: "mid" });

@@ -27,7 +27,7 @@ async function fixture(t: TestContext) {
       finally { hive.db.close(); rmSync(dir, { recursive: true, force: true }); }
     }
   });
-  started = startServer({ port: 0, hive, telegram: false });
+  started = startServer({ port: 0, hive });
   const requests: string[] = [];
   started.server.on("request", request => requests.push(`${request.method} ${request.url}`));
   const port = await started.ready;

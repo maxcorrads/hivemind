@@ -8,9 +8,9 @@ import { launchBlockText, type LaunchContext } from "../src/shared/launch-prompt
 import { ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import type { DesktopNotifications } from "./desktop-notifications.ts";
 import {
-  appLinks, badgeSync, inNativeApp, nativeBridge, notifyNative, parseTerminalEvent, postNative, reportedNativePlatform, resetNativePlatform, runNativeCommand,
+  appLinks, badgeSync, inNativeApp, nativeBridge, notifyNative, parseTerminalEvent, postNative, runNativeCommand,
   startHivemindServer, terminalLaunchItems, terminalSessionLaunchProblem, useNativeBridge,
-  BROKER_UNAVAILABLE_HINT, NATIVE_EVENT, REMOTE_BROKER_UNAVAILABLE_HINT, REMOTE_TMUX_INSTALL_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT,
+  BROKER_UNAVAILABLE_HINT, NATIVE_EVENT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT,
   OPENCODE_API_KEY_PROBLEM, TMUX_INSTALL_HINT, type NativeCommandHandlers, type NativeMessage,
   type TerminalSessionLaunch,
 } from "./native-bridge.ts";
@@ -54,7 +54,6 @@ beforeEach(() => {
   focused = false;
   delete win.webkit;
   resetTerminalHub();
-  resetNativePlatform();
   win.Notification = FakeNotification;
   (globalThis as { Notification?: unknown }).Notification = FakeNotification;
   localStorage.clear();
@@ -141,7 +140,7 @@ test("every native command reaches its handler; malformed ones are ignored", () 
 
   for (const detail of [null, "jump", {}, { command: "reload" }, { command: "navigate" }, { command: "navigate", hash: 7 },
     { command: "navigate", hash: "/c/general" }, { command: "navigate", hash: "#/" }, { command: "navigate", hash: "#/c/a b" },
-    { command: "navigate", hash: "https://example.com/#/c/x" }])
+    { command: "navigate", hash: "https://example.com/#/c/x" }, { command: "ready", platform: "ios" }])
     assert.equal(runNativeCommand(detail, handlers), false, JSON.stringify(detail));
   assert.equal(calls.length, 6);
 });
@@ -228,8 +227,8 @@ test("in a browser notices keep the opt-in, permission and focus rules of the No
 });
 
 const menuProps = (notifications: Partial<DesktopNotifications>, openRequest?: number) => ({
-  theme: "light" as const, onToggleTheme() {}, layout: "rail" as const, onLayout() {}, telegram: undefined as never,
-  onTelegram() {}, onAccounts() {}, onLaunch() {}, onHelp() {}, openRequest,
+  theme: "light" as const, onToggleTheme() {}, layout: "rail" as const, onLayout() {},
+  onAccounts() {}, onLaunch() {}, onHelp() {}, openRequest,
   notifications: { supported: true, native: false, enabled: false, blocked: false, toggle: async () => {}, onLiveEvent() {},
     ...notifications },
 });
@@ -252,27 +251,6 @@ test("the app's Settings… command opens the menu, and a remounted copy does no
 
   const fresh = await mount(() => createElement(SettingsMenu, menuProps({}, request)));
   assert.equal((fresh.host.querySelector("details") as unknown as HTMLDetailsElement).open, false);
-});
-
-test("Switch Mac… shows only in the iPhone/iPad app, also when its ready answer comes after the menu, and asks the app", async () => {
-  const handlers = { jump() {}, forYou() {}, newChannel() {}, settings() {}, toggleTheme() {}, navigate() {} };
-  const entry = (host: HTMLElement) => Array.from(host.querySelectorAll(".tool-action")).find(button => button.textContent === "Switch Mac…");
-  const browser = await mount(() => createElement(SettingsMenu, menuProps({})));
-  assert.equal(entry(browser.host as unknown as HTMLElement), undefined, "not in a browser");
-  browser.unmount();
-
-  installBridge();
-  const mac = await mount(() => createElement(SettingsMenu, menuProps({ native: true })));
-  assert.equal(entry(mac.host as unknown as HTMLElement), undefined, "not in Hivemind.app on the Mac");
-  await act(async () => { runNativeCommand({ command: "ready", platform: "ios" }, handlers); });
-  const button = entry(mac.host as unknown as HTMLElement) as unknown as HTMLButtonElement | undefined;
-  assert.ok(button, "the iOS app's answer to ready shows it");
-  await act(async () => { button.click(); });
-  assert.deepEqual(posted, [{ type: "switch-mac" }]);
-  mac.unmount();
-
-  const later = await mount(() => createElement(SettingsMenu, menuProps({ native: true })));
-  assert.ok(entry(later.host as unknown as HTMLElement), "a menu mounted after the answer shows it at once");
 });
 
 let opened: string[] = [];
@@ -404,80 +382,6 @@ test("the launch buttons wait for Hivemind Server and tmux, and say what is miss
   assert.equal(sheet.view.host.querySelector(".term-notice"), null);
 });
 
-// The iPhone/iPad app (docs/remote-access.md): the same launches, started on the Mac, with no Terminal.app.
-const readyOnIos = () => fromApp({ type: "terminal-status", tmux: "available", broker: "connected", platform: "ios" });
-
-test("on iOS the Launch agent sheet starts sessions on the Mac and opens the in-app terminal, never Terminal.app", async () => {
-  installBridge();
-  const sheet = await mountLaunchSheet();
-  await readyOnIos();
-  assert.equal(sheet.button(/Terminal/), undefined, "no Open in Terminal on iOS");
-  assert.ok(sheet.button(/^Copy command$/), "Copy stays");
-  assert.match(sheet.view.host.textContent ?? "", /tmux session on your Mac/);
-  const start = sheet.button(/^Start on Mac$/)!;
-  assert.equal(start.disabled, false);
-  assert.equal(start.className, "primary launch-background");
-  await act(async () => { start.click(); });
-  const [message] = launchesPosted();
-  assert.equal(message.openInTerminal, false);
-  assert.ok(sheet.button(/^Launching…$/)?.disabled);
-  await fromApp({ type: "terminal-launched", id: message.id, names: ["hm-acme-new-1"], created: ["hm-acme-new-1"], errors: [] });
-  // The sheet gives way to the session's terminal.
-  assert.equal(sheet.view.host.querySelector(".launch-sheet"), null);
-  const sessions = sheet.view.host.querySelector("[aria-label='Terminals']");
-  assert.ok(sessions, "the sessions sheet replaces the launch sheet");
-  assert.equal(sessions.querySelector(".sheet-head h2")?.textContent, "hm-acme-new-1");
-  assert.equal(Array.from(sessions.querySelectorAll("button")).some(b => /Open in Terminal/.test(b.textContent ?? "")), false);
-});
-
-test("the iOS app's answer to ready names the platform before any terminal status", async () => {
-  const { calls, handlers } = recorder();
-  assert.equal(runNativeCommand({ command: "ready" }, handlers), false, "a ready answer names its platform");
-  assert.equal(reportedNativePlatform(), null);
-  assert.equal(runNativeCommand({ command: "ready", platform: "ios" }, handlers), true);
-  assert.deepEqual(calls, [], "no handler runs");
-  assert.equal(reportedNativePlatform(), "ios");
-
-  installBridge();
-  const sheet = await mountLaunchSheet();
-  assert.equal(sheet.button(/Terminal/), undefined, "never shown on iOS, not even before the first status");
-  assert.equal(sheet.button(/^Start on Mac$/)?.disabled, true);
-});
-
-test("on iOS a failed launch stays on the sheet, and several open the session list", async () => {
-  localStorage.setItem("hivemind-launch", JSON.stringify({ resume: true }));
-  installBridge();
-  const sheet = await mountLaunchSheet([seat("a1", "Atlas", "brain"), seat("a2", "Bea", "worker")]);
-  await readyOnIos();
-  assert.equal(sheet.button(/terminals/), undefined);
-  await act(async () => { sheet.button(/^Start 2 on Mac$/)!.click(); });
-  await fromApp({ type: "terminal-launched", id: launchesPosted()[0].id, names: ["hm-acme-atlas", null], created: ["hm-acme-atlas"],
-    errors: [{ index: 1, code: "cwd-missing", message: "No such folder" }] });
-  assert.match(sheet.view.host.querySelector("[role=alert]")?.textContent ?? "", /Acme - Bea: No such folder/);
-  assert.ok(sheet.view.host.querySelector(".launch-sheet"), "an error keeps the sheet");
-
-  await act(async () => { sheet.button(/^Start 2 on Mac$/)!.click(); });
-  await fromApp({ type: "terminal-launched", id: launchesPosted()[1].id, names: ["hm-acme-atlas", "hm-acme-bea"], created: ["hm-acme-bea"],
-    errors: [] });
-  assert.equal(sheet.view.host.querySelector(".launch-sheet"), null);
-  assert.equal(sheet.view.host.querySelector("[aria-label='Terminals'] .sheet-head h2")?.textContent, "Terminals");
-});
-
-test("on iOS the launch notice names the Mac and offers no Start Hivemind Server", async () => {
-  installBridge();
-  const sheet = await mountLaunchSheet();
-  await fromApp({ type: "terminal-status", tmux: "unknown", broker: "unavailable", platform: "ios" });
-  const start = sheet.button(/^Start on Mac$/)!;
-  assert.equal(start.disabled, true);
-  assert.equal(start.title, REMOTE_BROKER_UNAVAILABLE_HINT);
-  assert.equal(sheet.view.host.querySelector(".term-notice button"), null);
-  await fromApp({ type: "terminal-status", tmux: "missing", broker: "connected", platform: "ios" });
-  assert.equal(start.title, REMOTE_TMUX_INSTALL_HINT);
-  const notice = sheet.view.host.querySelector(".term-notice");
-  assert.equal(notice?.textContent, "Install tmux on your Mac: brew install tmux");
-  assert.equal(notice?.querySelector("code")?.textContent, "brew install tmux");
-});
-
 test("a workspace path the app cannot cd into disables the launch buttons but not Copy", async () => {
   installBridge();
   const sheet = await mountLaunchSheet();
@@ -493,7 +397,6 @@ test("a workspace path the app cannot cd into disables the launch buttons but no
   assert.match(open.title, /absolute workspace path/);
   assert.equal(sheet.button(/^Copy command$/)!.disabled, false);
 });
-
 
 // The OpenCode Go API key (docs/terminal-broker.md#launch-secrets): pasted per launch, sent only with it.
 const OPENCODE_KEY = "sk-go-TEST_s3cr3t_VALUE";
@@ -543,12 +446,6 @@ test("the OpenCode Go API key field shows only for OpenCode, and only where the 
     for (const unmount of unmounts.splice(0).reverse()) unmount();
   }
 
-  // The iPhone/iPad app launches on the Mac: the field is there too.
-  resetTerminalHub();
-  localStorage.setItem("hivemind-launch", JSON.stringify({ software: "opencode" }));
-  const ios = await mountLaunchSheet();
-  await readyOnIos();
-  assert.ok(keyInput(ios.view.host));
 });
 
 test("the Codex env_vars hint shows under Software for Codex, and only where the page can launch", async () => {

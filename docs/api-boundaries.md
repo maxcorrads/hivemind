@@ -9,7 +9,7 @@ server clamp to 200. Optional null values retained for native join compatibility
 mean absence, not an invalid enum value. MCP arguments remain explicit optionals.
 
 Message bodies are at most 20,000 UTF-16 units (`BODY_MAX`) for every sender:
-Human UI, Telegram, agents via MCP/HTTP/CLI and bots. One more unit is rejected
+Human UI, agents via MCP/HTTP/CLI and bots. One more unit is rejected
 with 400 `Invalid request field: body` (or `Message too long (n > 20000)` from the
 service layer). A JSON-escaped body costs at most 6 bytes per unit (120,000 bytes),
 so the JSON caps below keep headroom for the other request fields.

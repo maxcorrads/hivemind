@@ -3,17 +3,13 @@ import { EventEmitter } from "node:events";
 import type { Agent, Channel, InboxStatus, Message, QueueEstimate, Thread } from "../shared/types.ts";
 import type { AgentWork, TaskSnapshot } from "../shared/tasks.ts";
 import type { ActivityItem } from "../shared/read-state.ts";
-import type { TelegramAdminService } from "./services/telegram-admin.ts";
 import type { LaunchRequestView } from "./launcher-queue.ts";
 import { runEffect, type Storage } from "./storage.ts";
 
-/** Telegram delivery and polling health as published to the UI. */
-export type TelegramHealthEvent = ReturnType<TelegramAdminService["health"]>;
-
 /**
  * Every event published on `Hive.bus`, keyed by name, with its payload type.
- * Most are forwarded verbatim to the web UI's realtime stream by serve.ts; the
- * `telegram-*-wake` signals are server-internal. HiveBus defers every emit made
+ * Most are forwarded verbatim to the web UI's realtime stream by serve.ts;
+ * `launcher-queue` is server-internal. HiveBus defers every emit made
  * inside a transaction until the outermost commit (see storage.ts), so
  * subscribers may read the database immediately and never see rolled-back state.
  */
@@ -34,12 +30,6 @@ export type HiveEvents = {
   queued: { agentId: string; n: number; inbox: InboxStatus & { queued: QueueEstimate } };
   /** A project was deleted (`deleted`: slug) or an agent was removed from the hive (`removed`: name). */
   project: { deleted: string } | { removed: string };
-  /** Telegram health changed (only published when the status differs from the last broadcast). */
-  "telegram-health": TelegramHealthEvent;
-  /** A quarantined Telegram update was retried or discarded; the inbound retry pump should run. */
-  "telegram-inbox-wake": void;
-  /** A failed Telegram delivery was re-queued; the outbound dispatcher should run. */
-  "telegram-outbox-wake": void;
   /** A task was assigned, changed state, or recorded a delivery receipt: its Human view. */
   task: TaskSnapshot;
   job: JobView;
@@ -55,18 +45,6 @@ export type HiveEvents = {
   accounts: Record<string, never>;
   "launch-requests": { request: LaunchRequestView };
   "launcher-queue": void;
-};
-
-/**
- * Durable-outbox hooks (see `HiveBus.outbox`): published inside the transaction that
- * inserts a message or changes a reaction, so a consumer's outbox row commits, or rolls
- * back, together with the change itself.
- */
-export type HiveOutboxEvents = {
-  /** A message row was inserted (chat, system, control or coordination). */
-  message: { seq: number; id: string; kind: Message["kind"] };
-  /** A reaction was added to or removed from the message with this seq. */
-  reaction: { seq: number };
 };
 
 type EventMap = { [event: string]: unknown };
@@ -125,9 +103,8 @@ export class TypedEmitter<Events extends EventMap> {
 }
 
 /**
- * Per-event listener budget for `Hive.bus`, applied to events and outbox hooks alike.
- * Production peaks at two per event (an outbox hook of the running Telegram bridge plus
- * a draining bridge's capture during reload); the rest is headroom for tests that
+ * Per-event listener budget for `Hive.bus`. Production peaks at one per event (the
+ * running server's web socket fan-out); the rest is headroom for tests that
  * observe events. Node warns (MaxListenersExceededWarning) past this, which is how
  * a subscriber that is never removed on stop/reconnect shows up.
  */
@@ -135,7 +112,6 @@ export const HIVE_BUS_MAX_LISTENERS = 10;
 
 export class HiveBus extends TypedEmitter<HiveEvents> {
   #storage: Storage | undefined;
-  readonly #outbox = new TypedEmitter<HiveOutboxEvents>(HIVE_BUS_MAX_LISTENERS);
   constructor() { super(HIVE_BUS_MAX_LISTENERS); }
 
   /**
@@ -166,40 +142,5 @@ export class HiveBus extends TypedEmitter<HiveEvents> {
     }
     storage.afterCommit(deliver);
     return this.listenerCount(event) > 0;
-  }
-
-  /** Subscribes a durable-outbox hook; it runs inside the publishing transaction. */
-  onOutbox<K extends keyof HiveOutboxEvents & string>(event: K, listener: EventListener<HiveOutboxEvents[K]>): this {
-    this.#outbox.on(event, listener);
-    return this;
-  }
-
-  offOutbox<K extends keyof HiveOutboxEvents & string>(event: K, listener: EventListener<HiveOutboxEvents[K]>): this {
-    this.#outbox.off(event, listener);
-    return this;
-  }
-
-  outboxListenerCount(event: keyof HiveOutboxEvents & string): number {
-    return this.#outbox.listenerCount(event);
-  }
-
-  override totalListenerCount(): number {
-    return super.totalListenerCount() + this.#outbox.totalListenerCount();
-  }
-
-  /**
-   * Runs the durable-outbox hooks for a change. Callers publish from inside the
-   * transaction that writes the change, so the hooks' rows commit atomically with it
-   * (outside a transaction each hook opens its own). Each hook runs in its own
-   * savepoint: a failing hook is logged and rolled back alone, never the change.
-   */
-  outbox<K extends keyof HiveOutboxEvents & string>(event: K, payload: HiveOutboxEvents[K]): void {
-    const storage = this.#storage;
-    for (const listener of this.#outbox.listeners(event)) {
-      runEffect(() => {
-        if (storage) storage.transaction(() => listener(payload));
-        else listener(payload);
-      }, `${event} outbox hook`);
-    }
   }
 }

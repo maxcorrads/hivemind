@@ -1,12 +1,9 @@
 import Foundation
 
-/// Bundle identifiers the two macOS apps use to find and launch each other,
-/// and the iOS app's.
+/// Bundle identifiers the two macOS apps use to find and launch each other.
 public enum BundleID {
   public static let ui = "com.maxcorrads.hivemind"
   public static let server = "com.maxcorrads.hivemind.server"
-  /// The iOS/iPadOS app (ios/project.yml sets the same; ios/build.sh checks).
-  public static let ios = "com.maxcorrads.hivemind.ios"
   /// The UI app's narrow route for opening its approval inbox.
   public static let uiURLScheme = "hivemind"
   /// The server app's URL scheme (CFBundleURLTypes, written by build.sh).

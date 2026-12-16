@@ -17,7 +17,7 @@ type TaskReply = { task: TaskSnapshot; message: Message; duplicate: boolean };
 async function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-coordination-wire-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const sockets: WebSocket[] = [], frames: Array<{ type: string; payload: unknown }> = [];
   const events = new EventEmitter();
   t.after(async () => {

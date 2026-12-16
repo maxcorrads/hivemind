@@ -41,7 +41,7 @@ async function fixture(page: Page, inThread: boolean) {
   let socket: WebSocketRoute | undefined, eventSequence = 0;
   const snap = (): Snapshot => ({ you: human, projects: [project], agents: [human], channels: [a, b],
     readInstance: 'post-send-fixture', readSeq: seq, readRevision: revision, unread: {}, mentionCounts: {},
-    mentions: [], mentionsHasMore: false, queued: {}, telegram: { configured: false, running: false } });
+    mentions: [], mentionsHasMore: false, queued: {} });
   const data = (messages: Message[], tid = threadId, ch = a): ChannelPayload => ({ channel: ch, threadId: tid, messages,
     threads: [{ id: root.id, channelId: a.id, status: 'open' }], replyCounts: {},
     snapshotSeq: Math.max(0, ...messages.map(m => m.seq)), hasOlder: false, hasNewer: false,

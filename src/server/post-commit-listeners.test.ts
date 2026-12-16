@@ -16,7 +16,7 @@ test("a throwing post-commit listener neither fails the committed send nor skips
   const later = (message: Message) => { seen.push(message.body); };
   // Registered before the server's web socket fan-out, so a rethrow would also skip it.
   hive.bus.on("message", throwing);
-  const started = startServer({ port: 0, hive, telegram: false });
+  const started = startServer({ port: 0, hive });
   hive.bus.on("message", later);
   t.after(async () => {
     hive.bus.off("message", throwing);

@@ -43,6 +43,8 @@ with upstream 38 or an older fork build. Keep the complete stopped-home backup f
 
 The migration runner applies pending versions when the new server opens the database. Do not open a migrated home with
 an older build; restore its matching backup instead. See [Storage and backup](storage-and-backup.md).
+A CLI command that opens the database itself, such as `hivemind gc`, applies pending versions only while
+no server holds the home: with an older server still running, it stops with an error and leaves the database unmodified.
 
 ## Production upgrade, to be run later by Human
 
@@ -51,7 +53,7 @@ an older build; restore its matching backup instead. See [Storage and backup](st
 2. Back up the **complete stopped `~/.hivemind` home**, including database/WAL/SHM, files, configuration and
    `launcher-queue.key` if present. Preserve the native `launcher-journal` directory alongside the matching backup
    when it exists. Preserve the existing Keychain; template secrets are not in the Node database.
-3. Install the reviewed merged build and matching Mac/iPhone/iPad clients using the normal release procedure.
+3. Install the reviewed merged build and matching Mac apps using the normal release procedure.
 4. Start Hivemind Server.app once. Check migration/startup results before opening new launch requests.
 5. Restart **every agent's MCP client**, then resume the intended identities. New tools, standing orders and role
    visibility require fresh MCP processes. Mail alone must never relaunch an agent.
@@ -64,8 +66,8 @@ mix a database with WAL/SHM files or encryption keys from another snapshot.
 These checks require the installed native apps and real hosts; unit/browser fixtures cannot prove them.
 
 - Define a project template with a Keychain secret and a low concurrent cap. A new brain defaults to Approval. Request
-  a worker, receive the Mac native notification and approve/change template/reject from the Mac and iPhone/iPad cards.
-  On iOS, foreground delivery is supported; background APNs delivery is not implemented. Reopening shows pending cards.
+  a worker, receive the Mac native notification and approve/change template/reject from the Mac cards. Reopening shows
+  pending cards.
 - Repeat the same request ID: one identity/task/launch remains. Test the cap, launch failure, expiry and explicit cleanup
   retry. Restart Server.app around a pending command and verify no duplicate process is launched. Never log secret values.
 - A task-bound worker joins, creates its own worktree/branch and reports progress. Accept/cancel archives it, retains
@@ -73,7 +75,7 @@ These checks require the installed native apps and real hosts; unit/browser fixt
 - Soft pause asks for a checkpoint and stops work while retaining the session. Hard pause waits for checkpoint/grace and
   closes the session. Resume uses the same identity and handoff; a failed/rejected resume remains paused. A saved
   checkpoint is a worker report, not proof that later unsaved work survived.
-- Open project/global Tasks on Mac and iPhone/iPad: job counts, latest checkpoint, approvals, terminal, thread and brain
+- Open project/global Tasks on the Mac: job counts, latest checkpoint, approvals, terminal, thread and brain
   DM draft. Byte counters are agent-wide API response bytes since server start, not model tokens or per-task usage.
 - With queued mail, stop host wait/action progress while heartbeats continue: after the stall window the UI must show a
   stall hint. This verifies visibility; it does not fix or qualify an external host's MCP timeout behavior (#258).
@@ -83,8 +85,8 @@ These checks require the installed native apps and real hosts; unit/browser fixt
   historical messages retain their original text. Change focus/seniority and verify stale launch settings do not reset
   them. Edit a capability card and confirm stale revisions are rejected.
 - Resume a fixed agent with explicit host settings; Stop only a broker-verified session. Review Remove's task impact,
-  including jobs losing a reviewer, and test optional Stop failure separately from removal. Native labels and existing
-  Telegram topic titles may retain a former name until recreated.
+  including jobs losing a reviewer, and test optional Stop failure separately from removal. Native labels may retain a
+  former name until recreated.
 
 - Update each Codex profile's MCP `env_vars` to include `HIVEMIND_ROLE` alongside `HIVEMIND_TMUX_SESSION` (the generated
   `mcp-config --codex` block shows both). Generated launches set the role; a manual configuration may omit it and retain
@@ -94,6 +96,6 @@ These checks require the installed native apps and real hosts; unit/browser fixt
 ## Validation boundaries
 
 Each continuation PR records its exact tested commit and full local check counts. Hosted CI runs Node22/24, coverage,
-Chromium fixtures and macOS/iOS builds; CodeQL runs separately. Native Swift unit tests use fakes. Local browser tests
+Chromium fixtures and macOS builds; CodeQL runs separately. Native Swift unit tests use fakes. Local browser tests
 use mocked APIs with no production proxy. These checks do not prove installed-app notifications, Keychain/broker
 integration, actual model-host behavior or production migration execution; use the manual list above after upgrading.

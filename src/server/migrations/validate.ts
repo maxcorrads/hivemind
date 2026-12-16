@@ -2,9 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import { columns, hasUniqueKey, requireKey, requireShape } from "./schema.ts";
 
 /**
- * The invariants of the core and Telegram tables that migrations never repair by
- * data loss: required columns, primary keys (either the unrouted or the per-bot
- * routed Telegram shape), NOT NULL keys and no leftover staging tables.
+ * The invariants of the core tables that migrations never repair by data loss:
+ * required columns, primary keys, a unique project slug and no leftover staging tables.
  */
 export function validateCoreStorage(db: DatabaseSync): void {
   for (const [table, required, keys] of [
@@ -17,6 +16,23 @@ export function validateCoreStorage(db: DatabaseSync): void {
     ["reads", ["agent_id", "channel_id", "last_read_seq"], ["agent_id,channel_id"]],
     ["attachments", ["id", "message_id", "name", "mime", "bytes", "sha256", "created_by", "created_at"], ["id"]],
     ["reactions", ["message_id", "agent_id", "emoji", "created_at"], ["message_id,agent_id,emoji"]],
+  ] as const) {
+    requireKey(requireShape(db, table, [...required]), table, [...keys]);
+  }
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB '_hive_migrate_*'").get()) {
+    throw new Error("Invalid storage schema: leftover migration staging table");
+  }
+  if (!hasUniqueKey(db, "projects", ["slug"])) throw new Error("Invalid storage schema: projects.slug must be unique");
+}
+
+/**
+ * A legacy hive as the baseline migrations expect it: the core tables and the Telegram
+ * tables of that time (either the unrouted or the per-bot routed shape), which
+ * project_storage reshapes and drop_telegram later drops with their rows.
+ */
+export function validateBaselineStorage(db: DatabaseSync): void {
+  validateCoreStorage(db);
+  for (const [table, required, keys] of [
     ["telegram_in", ["update_id"], ["update_id", "bot_key,update_id"]],
     ["telegram_state", ["key", "value"], ["key"]],
     ["telegram_pending", ["seq", "kind"], ["seq,kind"]],
@@ -39,10 +55,6 @@ export function validateCoreStorage(db: DatabaseSync): void {
     const botKey = columns(db, table).find(col => col.name === "bot_key");
     if (botKey && !botKey.notnull) throw new Error(`Invalid storage schema: ${table}.bot_key must be NOT NULL`);
   }
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name GLOB '_hive_migrate_*'").get()) {
-    throw new Error("Invalid storage schema: leftover migration staging table");
-  }
-  if (!hasUniqueKey(db, "projects", ["slug"])) throw new Error("Invalid storage schema: projects.slug must be unique");
   if (hasUniqueKey(db, "telegram_topics", ["telegram_thread_id"])) {
     throw new Error("Invalid storage schema: Telegram thread IDs must not be globally unique");
   }
@@ -69,7 +81,7 @@ export function schemaShape(db: DatabaseSync): SchemaShape {
 /**
  * A database at the current version must contain every table (with every column),
  * index and trigger that the migrations create on a fresh database. Extra objects
- * and columns are allowed: the deferred Telegram routing migration adds some.
+ * and columns are allowed.
  */
 export function validateSchema(db: DatabaseSync, reference: SchemaShape): void {
   validateCoreStorage(db);

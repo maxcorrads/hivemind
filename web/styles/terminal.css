@@ -28,8 +28,6 @@
   border-radius: 8px; background: var(--sunk); color: var(--ink); font-family: var(--mono); font-size: 13px; touch-action: manipulation; }
 .term-keys > button[aria-pressed="true"] { background: var(--accent); border-color: transparent; color: var(--accent-ink); }
 @media (pointer: coarse) { .term-keys { display: flex; } }
-/* The iPhone/iPad app always: an iPad with a trackpad reports a fine pointer, and its keyboard may have no Esc. */
-.term[data-platform="ios"] .term-keys { display: flex; }
 
 .term-empty { flex: 1 1 auto; display: grid; place-items: center; padding: 24px; }
 
@@ -146,7 +144,5 @@
 
 @media (max-width: 960px) {
   .rail > .sessions-cta { display: none; }
-  /* The iPhone/iPad app has no other way to its terminals on a phone; a phone browser has no terminals at all. */
-  .rail > .sessions-cta[data-platform="ios"] { display: flex; height: 44px; font-size: 14px; }
   .sessions-sheet { height: calc(var(--visual-height, 100dvh) - 2rem); }
 }

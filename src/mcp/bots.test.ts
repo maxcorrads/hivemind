@@ -15,7 +15,7 @@ test("direct bot HTTP → real stdio MCP delivers deduplicated context/files, th
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-mcp-bot-"));
   const hive = new Hive(path.join(dir, "data", "hive.db"));
-  const server = startServer({ port: 0, hive, telegram: false });
+  const server = startServer({ port: 0, hive });
   const port = await server.ready;
   const client = new Client({ name: "local-bot-fixture", version: "1" });
   const transport = new StdioClientTransport({

@@ -15,7 +15,7 @@ import { childEnv } from '../test-support/child-process.ts';
 test('real stdio MCP preserves HTTP task/room payloads across client reconnect and enforces project/actor scope', { timeout: 20000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-coordination-mcp-'));
-  const hive = new Hive(path.join(dir, 'hive.db')), server = startServer({ port: 0, hive, telegram: false });
+  const hive = new Hive(path.join(dir, 'hive.db')), server = startServer({ port: 0, hive });
   const clients: Client[] = [];
   t.after(async () => {
     for (const client of clients) await client.close();

@@ -203,7 +203,7 @@ function SecretValues({ template }: { template: WorkerTemplate }) {
 
   if (declared.length === 0) return null;
   if (!terminals.native) {
-    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac or in the iPhone/iPad app, and kept in Hivemind
+    return <p className="help-p">Secret values are entered in Hivemind.app on the Mac, and kept in Hivemind
       Server's Keychain. Hivemind never stores them.</p>;
   }
   const run = async (work: () => Promise<string[]>) => {

@@ -61,17 +61,14 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
     tables: ["worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events", "agent_accounts", "agent_account_policies",
       "agent_account_usage"] },
   notifications: { modules: ["notifications.ts"], tables: ["notification_subscriptions"] },
-  // The removed Jev advice: shipped migrations still create these tables and migration 46 drops them. No module owns them.
+  // Removed features: shipped migrations still create these tables and a later one drops them (drop_jev for the Jev
+  // advice, drop_telegram for Telegram). No module owns them.
   removed: {
     modules: [],
     tables: ["adaptive_topology_executions", "adaptive_topology_locks", "adaptive_topology_events", "adaptive_topology_evaluated",
-      "adaptive_topology_tasks", "adaptive_topology_messages", "adaptive_evidence_runs", "adaptive_evidence_attempts", "jev_calls"],
-  },
-  telegram: {
-    modules: ["telegram-store.ts", "telegram-inbox.ts", "telegram-outbox.ts", "telegram-routing.ts"],
-    tables: ["telegram_state", "telegram_bot_state", "telegram_bot_identities", "telegram_routing_migrations", "telegram_topics",
-      "telegram_out", "telegram_in", "telegram_hold", "telegram_pending", "telegram_delivery_parts", "telegram_failures",
-      "telegram_update_failures"],
+      "adaptive_topology_tasks", "adaptive_topology_messages", "adaptive_evidence_runs", "adaptive_evidence_attempts", "jev_calls",
+      "telegram_state", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
+      "telegram_delivery_parts", "telegram_failures", "telegram_update_failures"],
   },
 };
 

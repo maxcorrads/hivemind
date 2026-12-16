@@ -13,7 +13,7 @@ export const DEFAULT_WAIT_MS = 1_500_000;
 export const MCP_WAIT_POLL_MS = 20_000;
 /**
  * Maximum message body length in UTF-16 code units, for every sender (Human UI,
- * Telegram, agents via MCP/HTTP/CLI, bots and task events). Dependent byte caps
+ * agents via MCP/HTTP/CLI, bots and task events). Dependent byte caps
  * derive from it: a JSON-escaped body is at most 6 bytes per unit (\uXXXX), so
  * JSON ingress caps must exceed BODY_MAX * 6 plus metadata headroom.
  */
@@ -33,7 +33,7 @@ export const WAIT_NEXT = "Call ack_delivery with delivery.id before acting. A di
 
 export const REACTION_EMOJIS = ["👍", "👎", "👀", "🚩", "✅", "❓"] as const;
 export type ReactionEmoji = (typeof REACTION_EMOJIS)[number];
-/** Picker-only extras: accepted like the core set, but not mirrored to Telegram and carrying no protocol meaning. */
+/** Picker-only extras: accepted like the core set, but carrying no protocol meaning. */
 export const EXTRA_REACTION_EMOJIS = ["🎉", "❤️", "😂", "🙏", "🔥", "🚀", "👏", "🙌", "💡", "🐛", "⏳", "😅"] as const;
 export function isReactionEmoji(emoji: string): boolean {
   return (REACTION_EMOJIS as readonly string[]).includes(emoji) || (EXTRA_REACTION_EMOJIS as readonly string[]).includes(emoji);
@@ -48,7 +48,8 @@ export type MessageKind = "chat" | "system" | "control";
 export const MESSAGE_EVENT_TYPES = ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"] as const;
 export type MessageEventType = typeof MESSAGE_EVENT_TYPES[number];
 export type ControlAction = "clear_context";
-export type MessageSource = "hive" | "telegram" | "bot";
+/** Where a message came from: posted through Hivemind (Human UI, agents) or by a bot. */
+export type MessageSource = "hive" | "bot";
 
 /** Provider-neutral observation metadata; never an agent assignment. */
 export type BotEvent = {

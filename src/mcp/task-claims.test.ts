@@ -18,7 +18,7 @@ test('real MCP claim retries and CLI release share one versioned advisory ledger
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-claim-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ hive, port: 0, telegram: false });
+  const server = startServer({ hive, port: 0 });
   const client = new Client({ name: 'claim-fixture', version: '1' });
   let transport: StdioClientTransport | undefined;
   try {

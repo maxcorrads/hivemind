@@ -144,7 +144,7 @@ test('an explicit override records one inspectable note and never assigns or pun
 
 test('actual HTTP capability races have one winner and validate before mutation', { timeout: 15000 }, async t => {
   const f = fixture(t), worker = f.workers[0]!, task = f.assign();
-  const server = startServer({ hive: f.hive, port: 0, telegram: false }); const port = await server.ready;
+  const server = startServer({ hive: f.hive, port: 0 }); const port = await server.ready;
   const send = (body: unknown, endpoint = '/capabilities', token = worker.token) => fetch(`http://127.0.0.1:${port}/api/agent${endpoint}`, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body), signal: t.signal });
   try {

@@ -9,7 +9,7 @@ For new messages Hivemind keeps a small provenance row:
 - trace ID;
 - thread parent ID;
 - optional explicit causal message ID;
-- transport source (`hive`, `telegram`, `bot`);
+- transport source (`hive`, `bot`);
 - creation timestamp.
 
 Structured task roots already use UUID task IDs, so their task ID is also the default trace ID. Replies inherit the root trace. Ordinary sends may opt into an unrelated trace with `traceId`.
@@ -50,7 +50,7 @@ Replay is pure local state reconstruction:
 npm run replay:timeline -- ./hivemind-timeline-<task>.json
 ```
 
-It never sends Telegram messages, opens network connections, launches agents or executes task code. It reports task-transition order, delivery/ACK counts, duplicate message IDs and orphan ACKs.
+It never sends messages, opens network connections, launches agents or executes task code. It reports task-transition order, delivery/ACK counts, duplicate message IDs and orphan ACKs.
 
 ## Retention and bounds
 
@@ -63,7 +63,7 @@ The ledger has explicit hard bounds:
 
 Startup pruning and explicit pruning protect provenance for unfinished structured tasks. Deleting old observability metadata never deletes messages, task records, task events, attachments, or delivery receipts, so cleanup cannot complete/alter live work.
 
-Old databases remain readable: when a provenance row is absent, task/thread structure is inferred from the authoritative message/task tables. Pre-feature Telegram origin cannot be reconstructed retroactively.
+Old databases remain readable: when a provenance row is absent, task/thread structure is inferred from the authoritative message/task tables.
 
 ## Diagnosis evaluation bridge to #29
 

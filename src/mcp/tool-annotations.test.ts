@@ -19,7 +19,7 @@ test('a tool declared read-only leaves the hive as it was', { timeout: 30_000 },
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-read-only-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
-  const server = startServer({ hive, port: 0, telegram: false });
+  const server = startServer({ hive, port: 0 });
   const client = new Client({ name: 'read-only-fixture', version: '1' });
   let transport: StdioClientTransport | undefined;
   t.after(async () => {

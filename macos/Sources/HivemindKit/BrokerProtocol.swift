@@ -2,8 +2,8 @@ import Foundation
 
 // The terminal broker's wire protocol: newline-delimited JSON objects, one
 // per line, each with a "type"; binary terminal data is base64. It is the
-// same over every transport (a Unix socket now, TLS for an iOS client later),
-// so nothing here knows how the bytes travel. docs/terminal-broker.md is the
+// independent of the transport (a Unix socket), so nothing here knows how the
+// bytes travel. docs/terminal-broker.md is the
 // reference; keep the two in step.
 //
 // Every value is validated on decode, and a frame with anything off is

@@ -23,8 +23,6 @@ import { QuickSwitcher } from "./QuickSwitcher.tsx";
 import { SearchDesk } from "./SearchDesk.tsx";
 import { hashFor, type Sel } from "./selection.ts";
 import { Sidebar } from "./Sidebar.tsx";
-import { newerTelegramHealth } from "./telegram-health.ts";
-import { TelegramSheet } from "./TelegramSheet.tsx";
 import { TaskViews } from "./TaskViews.tsx";
 import { ThreadAside } from "./ThreadAside.tsx";
 import { ThreadResizer } from "./ThreadResizer.tsx";
@@ -39,7 +37,7 @@ import { useRealtime } from "./use-realtime.ts";
 import { useSearch } from "./use-search.ts";
 import { useChangeSelection, useSelection, useSelectionRepair } from "./use-selection.ts";
 import { useSend } from "./use-send.ts";
-import { useAgentConfirm, useChannelSheets, useProjectSheets, useTelegramSheet } from "./use-sheets.ts";
+import { useAgentConfirm, useChannelSheets, useProjectSheets } from "./use-sheets.ts";
 import { useTheme } from "./use-theme.ts";
 import { useThreadPane } from "./use-thread-pane.ts";
 import { useThreadScrollAnchor } from "./use-thread-scroll-anchor.ts";
@@ -53,7 +51,7 @@ export function App() {
   const selection = useSelection();
   const { sel, threadId, setThreadId, selRef } = selection;
   const hive = useHiveSnapshot(setErr);
-  const { snap, setSnap, refreshSnap, latestTelegramHealth } = hive;
+  const { snap, setSnap, refreshSnap } = hive;
   const channelPane = useChannelPane(selRef, selection.unreadLookup);
   const threadState = useThreadPane(selection, setErr);
   const { pane } = channelPane;
@@ -82,7 +80,7 @@ export function App() {
     go(next);
   };
   const notifications = useDesktopNotifications(channels, navigate);
-  const launchRequests = useLaunchRequests(projects, snap?.agents ?? []);
+  const launchRequests = useLaunchRequests();
   const [taskTick, setTaskTick] = useState(0);
   const taskRefreshTimer = useRef<number | null>(null);
   const requestTaskRefresh = () => {
@@ -129,7 +127,6 @@ export function App() {
     clearSearch: () => search.setQuery(''), refreshSnap, setErr });
   const compose = useSend({ sel, selection, channel: channelPane, thread: threadState, setErr });
 
-  const telegramSheet = useTelegramSheet(setErr);
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
   const [botProject, setBotProject] = useState<string | null>(null);
   const [credentialBot, setCredentialBot] = useState<Agent | null>(null);
@@ -245,7 +242,6 @@ export function App() {
 
   const settings = {
     theme, onToggleTheme: toggleTheme, layout, onLayout: setLayout, notifications, openRequest: settingsRequest,
-    telegram: snap.telegram, onTelegram: () => telegramSheet.openTelegram(snap?.projects ?? []),
     onAccounts: () => setAccountsOpen(true),
     onLaunch: () => openLaunch(), onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
@@ -439,15 +435,6 @@ export function App() {
       )}
 
       {accountsOpen && <AccountsSheet tick={accountsTick} onClose={() => setAccountsOpen(false)} />}
-
-      {telegramSheet.telegramOpen && telegramSheet.telegram && (
-        <TelegramSheet form={telegramSheet} telegram={telegramSheet.telegram} projects={projects}
-          onSaved={(t) => {
-            latestTelegramHealth.current = newerTelegramHealth(latestTelegramHealth.current, t);
-            setSnap((s) => (s ? { ...s, telegram: { running: t.running, configured: t.configured, ...latestTelegramHealth.current } } : s));
-          }}
-          setErr={setErr} />
-      )}
 
       {launchOpen && (
         <LaunchSheet

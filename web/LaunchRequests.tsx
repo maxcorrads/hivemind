@@ -3,26 +3,19 @@ import type { Agent, Project } from "../src/shared/types.ts";
 import type { WorkerTemplate } from "../src/shared/worker-templates.ts";
 import { api, type LaunchRequestView } from "./api.ts";
 import { decideLaunch, type LaunchDecision } from "./launch-approval.ts";
-import { inNativeApp, notifyNative, reportedNativePlatform } from "./native-bridge.ts";
+import { inNativeApp } from "./native-bridge.ts";
 
 type LiveEvent = { type: string; payload: unknown };
 
-function eventRequest(payload: unknown): LaunchRequestView | null {
-  if (!payload || typeof payload !== "object") return null;
-  const candidate = ("request" in payload ? payload.request : payload) as Partial<LaunchRequestView> | undefined;
-  return candidate && typeof candidate.id === "string" && typeof candidate.projectId === "string" &&
-    candidate.state === "awaiting_approval" ? candidate as LaunchRequestView : null;
-}
-
-/** Fetches the durable queue on opening/reconnect and after every queue event. Only new live approvals notify. */
-export function useLaunchRequests(projects: Project[], agents: Agent[]) {
+/**
+ * Fetches the durable queue on opening/reconnect and after every queue event. Hivemind Server.app notifies new
+ * approvals itself, even when the UI window is closed.
+ */
+export function useLaunchRequests() {
   const [requests, setRequests] = useState<LaunchRequestView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const generation = useRef(0);
-  const notified = useRef(new Set<string>());
-  const context = useRef({ projects, agents });
-  context.current = { projects, agents };
 
   const refresh = useCallback(async () => {
     const ticket = ++generation.current;
@@ -45,17 +38,6 @@ export function useLaunchRequests(projects: Project[], agents: Agent[]) {
   const onLiveEvent = useCallback((event: LiveEvent) => {
     if (event.type === "hello") { void refresh(); return; }
     if (event.type !== "launch-requests") return;
-    const request = eventRequest(event.payload);
-    // Server.app owns macOS approval notifications even when the UI window is closed.
-    if (request && inNativeApp() && reportedNativePlatform() === "ios" && !notified.current.has(request.id)) {
-      notified.current.add(request.id);
-      const project = context.current.projects.find(item => item.id === request.projectId);
-      const brain = context.current.agents.find(item => item.id === request.brainId);
-      const detail = request.reason?.trim();
-      notifyNative({ title: `Worker approval · ${project?.name ?? "Hivemind"}`,
-        body: `${brain?.name ?? "A brain"} requests a worker${detail ? `: ${detail.slice(0, 140)}` : "."}`,
-        tag: `launch-${request.id}`, target: { kind: "inbox", project: project?.slug ?? "" } });
-    }
     void refresh();
   }, [refresh]);
 
@@ -117,7 +99,7 @@ export function LaunchRequests({ requests, projects, agents, launcherAvailable, 
     {!launcherAvailable && pending.length > 0 && <p className="help-p" role="status">
       Launches need Hivemind Server.app running with its verified server connection.
     </p>}
-    {!native && pending.length > 0 && <p className="help-p">Open Hivemind.app on the Mac or the iPhone/iPad app to approve or reject requests.</p>}
+    {!native && pending.length > 0 && <p className="help-p">Open Hivemind.app on the Mac to approve or reject requests.</p>}
     <div className="launch-requests-list">
       {pending.map(request => <LaunchRequestCard key={request.id} request={request}
         project={projects.find(item => item.id === request.projectId)}

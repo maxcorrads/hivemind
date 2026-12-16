@@ -37,7 +37,7 @@ process.stdin.on('end', () => {
 });
 `, { mode: 0o700 });
   registerBotDefinition(home, manifest);
-  let hive = new Hive(db), started = startServer({ port: 0, hive, telegram: false });
+  let hive = new Hive(db), started = startServer({ port: 0, hive });
   t.after(async () => {
     try { await started.shutdown(); } finally { hive.db.close(); rmSync(home, { recursive: true, force: true }); }
   });
@@ -71,7 +71,7 @@ process.stdin.on('end', () => {
     get hive() { return hive; },
     async restart() {
       await started.shutdown(); hive.db.close();
-      hive = new Hive(db); started = startServer({ port, hive, telegram: false });
+      hive = new Hive(db); started = startServer({ port, hive });
       assert.equal(await started.ready, port);
     },
   };

@@ -3,11 +3,9 @@
 Agents launched from Hivemind run in **tmux sessions**. Hivemind Server.app runs
 a **terminal broker** inside its own process. The broker owns a dedicated tmux
 server and the PTYs attached to it, and it serves clients over a small,
-versioned JSON protocol. Hivemind.app is the first client. It relays the
+versioned JSON protocol. Hivemind.app is its client. It relays the
 broker to the page (the Launch sheet, the Sessions panel and the in-app
-terminal) through the WebKit bridge. The iPhone/iPad app is the second: it
-speaks the same protocol through Hivemind Server.app's
-[remote gateway](remote-access.md#terminal-broker), over TLS.
+terminal) through the WebKit bridge.
 
 The Node server never runs a command or touches a terminal. It stores the
 session name an agent reports on join as a label (`agent.terminalSession`),
@@ -62,13 +60,11 @@ request does not authenticate the server's answer: the Swift service also
 checks the existing instance-proof challenge before accepting commands.
 Ordinary browser pages can read pending requests with their Human session,
 but approval mutations travel through the verified native bridge and broker
-to this signed channel. The iOS gateway carries the same broker messages;
-an unverified page cannot send a sensitive approval operation.
+to this signed channel; an unverified page cannot send a sensitive approval
+operation.
 
 Server.app deduplicates Mac notifications by request ID. Activating one opens
 Hivemind.app's inbox through the narrowly validated `hivemind://inbox` URL.
-The iOS app uses its existing native notification bridge while active; there
-is no background push transport for a suspended iOS app.
 
 Commands keep a stable ID across polling and Node restarts. Server.app writes
 a private journal entry before a broker side effect and records its result
@@ -270,7 +266,7 @@ The protocol is the same over every transport. It is a byte stream carrying
 newline-delimited JSON, and nothing in HivemindKit's protocol code knows which
 transport carries it.
 
-- **Now: a local Unix socket** at `~/Library/Application Support/Hivemind/broker.sock`
+- **A local Unix socket** at `~/Library/Application Support/Hivemind/broker.sock`
   (`HivemindPaths.brokerSocket`). The broker creates the folder at mode 0700 and
   the socket at 0600, and replaces a stale socket file on start. It refuses to
   start when the path is not a socket, or when another broker still answers on
@@ -279,14 +275,6 @@ transport carries it.
   `sockaddr_un` allows (103 bytes, `BrokerPaths.fitsSocketAddress`) is reported
   as an error, never truncated. Each accepted connection must come from the
   same user (`getpeereid`); any other is closed at once.
-- **Through the remote gateway** (off by default), for the iPhone/iPad app: a
-  WebSocket at `wss://<gateway>/_hivemind/broker`, one frame per text
-  message, with the same frames and the same `hello`. The broker still
-  listens on nothing but the Unix socket: the gateway, inside Hivemind
-  Server.app, is a local client of it that holds `broker.token` itself and
-  puts it into the device's `hello`, so no device ever sees the token. A
-  device is let in by its pairing and device session instead
-  ([Remote access](remote-access.md#terminal-broker)).
 
 ## Authentication
 
@@ -443,9 +431,7 @@ On its way:
 2. **App.** `terminal-launch` parses `secrets` strictly (`TerminalSessionLaunch`,
    `LaunchSecrets`): only `OPENCODE_API_KEY`, a string of 1–512 printable ASCII
    bytes without whitespace. Anything else drops the whole message. The app
-   passes it on in the broker's `launch`. On iOS the frame goes through the
-   remote gateway unchanged ([Remote access](remote-access.md#terminal-broker)),
-   inside its TLS connection; the gateway reads only the first frame, `hello`.
+   passes it on in the broker's `launch`.
 3. **Broker.** The frame is checked again. `LaunchSecrets` prints as
    `LaunchSecrets(OPENCODE_API_KEY: <redacted>)` in every description, debug
    description and `dump`, so a launch that reaches a log shows no value; the
@@ -705,9 +691,7 @@ A bad `account` is refused with `bad-message`, as in a launch.
 ## Clients
 
 `BrokerClient` (HivemindKit, `ClientBroker.swift`) is the client Hivemind.app
-uses, over `UnixSocketBrokerConnector` (`ClientTransport.swift`). The iOS app
-reuses it over `WebSocketBrokerConnector` (`GatewayBrokerTransport.swift`),
-which sends the placeholder token the gateway replaces.
+uses, over `UnixSocketBrokerConnector` (`ClientTransport.swift`).
 
 - It reads `broker.token` before every connection (refusing a symlink or a file
   over 256 bytes) and sends `hello{version: 1, token, client: "Hivemind.app"}`
@@ -765,12 +749,9 @@ reported on join, stored as `agent.terminalSession` (migration 31,
 
 ## Bridge (Hivemind.app ↔ page)
 
-Only the apps have the bridge: Hivemind.app on the Mac, and the iPhone/iPad
-app with the differences listed in
-[Remote access](remote-access.md#terminal-broker) (no Terminal.app, a
-`platform` of `ios`). In a browser none of this exists, and the page
-shows no terminal UI. The app takes these messages only from the main frame of
-the pinned loopback origin (on iOS, the paired Mac's gateway origin), parses them strictly, and drops a message as a
+Only Hivemind.app on the Mac has the bridge. In a browser none of this exists,
+and the page shows no terminal UI. The app takes these messages only from the
+main frame of the pinned loopback origin, parses them strictly, and drops a message as a
 whole if any part is wrong. Each window keeps its own broker connection, so the
 page's stream ids are that connection's ids. Input, resize and detach go only to
 streams this page attached, and a reload, navigation or the connect screen
@@ -803,7 +784,7 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 
 | type | fields |
 | --- | --- |
-| `terminal-status` | `tmux`: `available` \| `missing` \| `unknown`; `broker`: `connected` \| `connecting` \| `unavailable` \| `unverified`; `platform`?: `ios` from the iPhone/iPad app, absent from Hivemind.app (read as `macos`) |
+| `terminal-status` | `tmux`: `available` \| `missing` \| `unknown`; `broker`: `connected` \| `connecting` \| `unavailable` \| `unverified` |
 | `sessions` | `items` as the broker sends them, with `null` for a missing project or agent, and `host` only on a host's session |
 | `terminal-launched` | `id`, `names`, `created`, `errors` |
 | `terminal-attached` | `id`, `stream`, `session` |
@@ -822,7 +803,7 @@ change once the page has sent any terminal message.
 
 A stream that ends without an exit status the page did not ask for is
 **lost**, not ended: the app's broker connection dropped (Hivemind Server
-restarted, a network blip, on iOS the gateway going away), or the broker no
+restarted), or the broker no
 longer knows the stream (`no-such-stream`). The in-app terminal then keeps its
 screen under **Reconnecting…** and, once `terminal-status` says the broker is
 `connected` again and the session list shows the session alive, attaches the

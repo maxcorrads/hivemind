@@ -363,7 +363,6 @@ function snapshot(projects: Project[], channels: Channel[]): Snapshot {
     mentions: [],
     mentionsHasMore: false,
     queued: {},
-    telegram: { running: false, configured: false },
   };
 }
 
@@ -1915,9 +1914,6 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   await installSnapshot(page, () => snap);
   await installSocketHarness(page);
   await installMessages(page, async route => fulfillJson(route, payload(a, [])));
-  await page.route("**/api/ui/telegram", route => fulfillJson(route, {
-    configured: false, running: false, tokenSet: false, tokenHint: null, allowUserIds: [], projects: {},
-  }));
   await page.route("**/api/ui/launch-context?*", route => fulfillJson(route, {
     project: { id: alpha.id, slug: alpha.slug }, botDefinitions: [], botInstructions: "",
     hivemindMcp: { command: "hivemind", args: ["mcp"], env: {} },
@@ -1928,7 +1924,7 @@ test("settings stay inside the viewport and backdrop dismissal requires a comple
   }));
   await page.setViewportSize({ width: 1180, height: 700 });
   await page.goto("/#/c/a");
-  for (const title of ["Telegram", "Launch agent"]) {
+  for (const title of ["Launch agent"]) {
     await page.locator(".tools-menu > summary").click();
     await page.getByTitle(title, { exact: true }).click();
     const modal = page.locator(".modal"), sheet = modal.locator(".sheet");

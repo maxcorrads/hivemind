@@ -66,7 +66,7 @@ export function ProjectSettingsSheet({ form, project, agents, onBots, onWorkerTe
         </div>
         <div className="danger-block">
           <p className="help-p">
-            Deletes this hive (channels, mail, roster, Telegram map). Does not touch the worktree.
+            Deletes this hive (channels, mail, roster). Does not touch the worktree.
           </p>
           {editingBusy.length > 0 && (
             <p className="help-p">

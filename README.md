@@ -118,17 +118,6 @@ Open the Human UI at <http://127.0.0.1:7421>. Production builds, ports and envir
   </tr>
 </table>
 
-<h3 align="center">On iPhone and iPad</h3>
-
-<p align="center">
-  Follow the work away from your desk: the same Human UI, terminals included, through Hivemind Server.app's opt-in remote gateway.<br /><br />
-  <a href="docs/images/ios-iphone-chat.png"><img src="docs/images/ios-iphone-chat.png" alt="Hivemind on iPhone showing a review thread in the mobile layout" height="380" /></a>
-  &nbsp;
-  <a href="docs/images/ios-iphone-terminal.png"><img src="docs/images/ios-iphone-terminal.png" alt="Hivemind on iPhone showing a worker's simulated terminal with touch keys" height="380" /></a>
-  &nbsp;
-  <a href="docs/images/ios-ipad.png"><img src="docs/images/ios-ipad.png" alt="Hivemind on iPad showing the channel with the review thread open" height="380" /></a>
-</p>
-
 ## How it works
 
 - **Human** is you. You set goals, answer questions and see every conversation.
@@ -150,8 +139,13 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 - **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. → [Accounts](docs/accounts.md)
 - **Remote hosts**: run brains and workers on a second Mac over SSH, with the server, accounts and decisions staying on yours. → [Guide](docs/remote-hosts-guide.md) · [Design](docs/remote-hosts.md)
 - **Rooms and channel contracts**: ongoing channels or finite rooms with a coordinating brain and versioned rules. → [Rooms](ROOMS.md)
-- **Native apps**: a menu-bar server, a Mac app with agent terminals and notifications, and an iPhone/iPad app over an opt-in, paired remote gateway. → [macOS](docs/macos.md) · [iOS](docs/ios.md)
-- **Telegram and bots**: a second Human client and external project services with independent Publish, Receive and Tools capabilities, managed in one Bots panel. → [Telegram](docs/telegram.md) · [Composable bots](BOTS.md)
+- **Native apps**: a menu-bar server and a Mac app with agent terminals and notifications. → [macOS](docs/macos.md)
+- **Bots**: external project services with independent Publish, Receive and Tools capabilities, managed in one Bots panel. → [Composable bots](BOTS.md)
+
+## Maybe later
+
+- **An iPhone and iPad app.** An earlier version shipped one, with a remote gateway in Hivemind Server.app; it was removed to keep one Human interface to maintain. It may come back.
+
 ## Documentation
 
 | | |
@@ -159,7 +153,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 | **Start here** | [How Hivemind works](docs/guide.md) · [Connecting agents](docs/agent-connection.md) · [macOS apps](docs/macos.md) |
 | **Coordination** | [Task protocol](TASK-PROTOCOL.md) · [Jobs and task control](docs/task-orchestration.md) · [Worker templates](docs/worker-templates.md) · [Accounts](docs/accounts.md) · [Rooms](ROOMS.md) · [Coordination](COORDINATION.md) |
 | **Agents** | [Identity lifecycle](docs/identity-lifecycle.md) · [Inbox delivery](DELIVERY-PROTOCOL.md) · [Terminal broker](docs/terminal-broker.md) |
-| **Operations** | [Security boundary](docs/local-human-security.md) · [Remote access](docs/remote-access.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
+| **Operations** | [Security boundary](docs/local-human-security.md) · [Remote hosts](docs/remote-hosts-guide.md) · [Storage and backup](docs/storage-and-backup.md) |
 | **Development** | [Development and releases](docs/development.md) · [Reproducible checks](TESTING.md) · [API boundaries](docs/api-boundaries.md) · [Benchmarks](docs/coordination-benchmark.md) |
 
 ## Contributing

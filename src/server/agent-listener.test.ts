@@ -35,7 +35,7 @@ function hiveDir(t: TestContext, stop: () => Promise<unknown> = async () => {}) 
 async function serve(t: TestContext, agentPort: number | null | undefined, secret = false) {
   const { hive, onStop } = hiveDir(t);
   if (secret) process.env[INSTANCE_SECRET_ENV] = SECRET.toString("hex");
-  const started = startServer({ port: 0, hive, telegram: false, ...(agentPort === undefined ? {} : { agentPort }) });
+  const started = startServer({ port: 0, hive, ...(agentPort === undefined ? {} : { agentPort }) });
   onStop(() => started.shutdown());
   const port = await started.ready, agent = await started.agentReady;
   return { hive, started, port, agent, human: `http://127.0.0.1:${port}`, agentOrigin: `http://127.0.0.1:${agent}` };
@@ -181,7 +181,7 @@ test("an agent port already in use fails the start, and shutdown closes both lis
   t.after(() => new Promise<void>(resolve => blocker.close(() => resolve())));
   const taken = (blocker.address() as { port: number }).port;
   const { hive, onStop } = hiveDir(t);
-  const failed = startServer({ port: 0, hive, telegram: false, agentPort: taken });
+  const failed = startServer({ port: 0, hive, agentPort: taken });
   onStop(() => failed.shutdown());
   await assert.rejects(failed.ready, { code: "EADDRINUSE" });
   await assert.rejects(failed.agentReady, { code: "EADDRINUSE" });

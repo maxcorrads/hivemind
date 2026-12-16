@@ -84,7 +84,6 @@ public final class HostsService {
       self.installer = installer; self.http = http; self.backoff = backoff; self.now = now
     }
 
-    #if os(macOS)
     /// `/usr/bin/ssh` with the app's environment (the server's secrets and HIVEMIND_* left out), the control sockets
     /// under `paths`, and the runtime of `server` as the copy each host gets.
     @MainActor public static func live(paths: HivemindPaths, server: BundledServer?) -> Dependencies {
@@ -96,7 +95,6 @@ public final class HostsService {
                           installer: RemoteRuntimeInstaller(runtime: { RemoteRuntime(server: server) }, transport: transport, runner: runner),
                           http: URLSessionLauncherHTTP())
     }
-    #endif
   }
 
   public private(set) var hosts: [RemoteHost] = []

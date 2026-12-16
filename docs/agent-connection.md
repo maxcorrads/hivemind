@@ -275,15 +275,10 @@ worker to discard its task memory; `room_event` can archive a channel, which can
 archives a worker and closes its terminal; `task_event` can cancel a task, and an accepted review archives a
 task-bound worker; `call_bot_tool` runs a project bot's executable, and what that does is the bot's own.
 
-Two things are left out on purpose:
-
-- **Bookkeeping.** Every request records its caller's presence (`last_seen_at`, `online`) and its activity and traffic
-  counters, which live in memory. A read-only tool does that and nothing else.
-  `src/mcp/tool-annotations.test.ts` calls every read-only tool against a real server and compares the whole database
-  before and after.
-- **The mirror the Human set up.** A message can be relayed to a project's Telegram group. It goes to a group the
-  Human chose, with hive content only, so it is not "open world". Only `call_bot_tool` reaches a system of the
-  agent's choosing.
+One thing is left out on purpose: **bookkeeping.** Every request records its caller's presence (`last_seen_at`,
+`online`) and its activity and traffic counters, which live in memory. A read-only tool does that and nothing else.
+`src/mcp/tool-annotations.test.ts` calls every read-only tool against a real server and compares the whole database
+before and after.
 
 Adding a tool means adding its entry: `ToolName` is the key type, `src/mcp/tool-annotations.unit.test.ts` names the
 destructive and open-world tools, and `src/mcp/role-visibility.test.ts` checks the annotations as a client receives

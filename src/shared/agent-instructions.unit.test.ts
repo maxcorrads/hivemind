@@ -101,7 +101,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "launch", phrase: "If your inbox session was superseded, stop waiting and acting on its mail; rejoin only when explicitly asked." }],
   "wait.protocol-stop": [{ where: "orders", phrase: "On a protocol-upgrade error, stop; the MCP client must be restarted before rejoining." },
     { where: "launch", phrase: "On a protocol-upgrade error, stop; the MCP client must be restarted before rejoining." }],
-  "wait.never-ask-prompt": [{ where: "orders", phrase: "Never ask the person at this terminal prompt: they are not Human. Human and brains speak only in Hivemind (web UI or Telegram)." },
+  "wait.never-ask-prompt": [{ where: "orders", phrase: "Never ask the person at this terminal prompt: they are not Human. Human and brains speak only in Hivemind." },
     { where: "launch", phrase: "Never ask the person at this prompt." }],
   "delivery.ack-first": [{ where: "orders", phrase: "When wait returns delivery.id, call ack_delivery with that exact ID before acting." },
     { where: "launch", phrase: "When wait returns delivery.id, call ack_delivery with that exact ID before acting." },

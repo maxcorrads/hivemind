@@ -119,12 +119,6 @@ export function inboxCursor(owner: DbOwner, agentId: string): number {
   return Number(readValue(owner, "agents", "inbox_cursor", { id: agentId }));
 }
 
-/** The Telegram inbound polling offset, or undefined when never stored. */
-export function telegramOffset(owner: DbOwner): string | undefined {
-  const value = readValue(owner, "telegram_bot_state", "value", { key: "offset" });
-  return value === undefined ? undefined : String(value);
-}
-
 // ---------------------------------------------------------------------------
 // Seeding and direct mutation
 // ---------------------------------------------------------------------------
@@ -263,9 +257,24 @@ export function seedAgedInboxReceipts(owner: DbOwner, agentId: string, sessionId
 /**
  * Marks the database as a pre-migration (legacy) hive, so the next Hive reruns the
  * whole idempotent baseline. Use it after reshaping a schema into a legacy layout.
+ * Every legacy hive also has the Telegram tables that drop_telegram removes later: a
+ * current hive gets them back, empty, in the shape the project-storage schema left them.
  */
 export function markLegacyStorage(owner: DbOwner, version = LEGACY_PROJECT_STORAGE_VERSION): void {
-  dbOf(owner).exec(`PRAGMA user_version = ${Number(version)}`);
+  dbOf(owner).exec(`
+    CREATE TABLE IF NOT EXISTS telegram_topics (channel_id TEXT PRIMARY KEY, telegram_thread_id INTEGER NOT NULL, telegram_chat_id INTEGER);
+    CREATE TABLE IF NOT EXISTS telegram_out (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL, seq INTEGER NOT NULL,
+      channel_id TEXT NOT NULL, thread_id TEXT, PRIMARY KEY (telegram_chat_id, telegram_message_id));
+    CREATE TABLE IF NOT EXISTS telegram_hold (telegram_chat_id INTEGER NOT NULL, telegram_message_id INTEGER NOT NULL,
+      telegram_thread_id INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (telegram_chat_id, telegram_message_id));
+    CREATE TABLE IF NOT EXISTS telegram_in (update_id INTEGER PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS telegram_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS telegram_pending (seq INTEGER NOT NULL, kind TEXT NOT NULL, PRIMARY KEY (seq, kind));
+    CREATE TABLE IF NOT EXISTS telegram_delivery_parts (seq INTEGER NOT NULL, part_key TEXT NOT NULL, telegram_chat_id INTEGER NOT NULL,
+      telegram_message_id INTEGER NOT NULL, completed_at INTEGER NOT NULL, PRIMARY KEY (seq, part_key, telegram_chat_id));
+    CREATE TABLE IF NOT EXISTS telegram_failures (id TEXT PRIMARY KEY, seq INTEGER NOT NULL, kind TEXT NOT NULL, telegram_chat_id INTEGER,
+      reason TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL, resolved_at INTEGER, resolution TEXT);
+    PRAGMA user_version = ${Number(version)};`);
 }
 
 /** Re-runs one named baseline migration in its own transaction without changing the version. */

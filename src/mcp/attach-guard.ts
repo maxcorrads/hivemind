@@ -5,7 +5,7 @@ import { hiveHome } from "../server/paths.ts";
 
 /**
  * Credential stores under the home directory that `attach` never uploads (#218). A prompt-injected agent
- * could otherwise post them to a channel, and from there they may leave the machine (e.g. via Telegram).
+ * could otherwise post them to a channel, and from there they may leave the machine (e.g. via a bot).
  * Everything outside this denylist stays attachable.
  */
 const SENSITIVE_HOME_DIRS = [".ssh", ".aws", ".gnupg", ".config/gcloud", ".hivemind", ".kube", ".docker", ".azure",

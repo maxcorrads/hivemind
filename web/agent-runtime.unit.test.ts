@@ -11,7 +11,7 @@ const agent = (name: string, patch: Partial<Agent> = {}): Agent => ({ id: name.t
 const session = (name: string, patch: Partial<TerminalSessionInfo> = {}): TerminalSessionInfo =>
   ({ name, project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 0, ...patch });
 const terminals = (sessions: TerminalSessionInfo[] | null, patch: Partial<TerminalState> = {}): TerminalState =>
-  ({ native: true, platform: "macos", tmux: "available", broker: "connected", sessions,
+  ({ native: true, tmux: "available", broker: "connected", sessions,
     lastKnownSessions: sessions, lastError: null, ...patch });
 
 test("reported session wins; a missing or ambiguous fallback never claims another agent's terminal", () => {

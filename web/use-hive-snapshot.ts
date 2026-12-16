@@ -3,7 +3,6 @@ import type { ReadSnapshot } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import { createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
 import { api, type Snapshot } from "./api.ts";
-import { newerTelegramHealth, type TelegramHealth } from "./telegram-health.ts";
 
 /**
  * The least time between two read-state refetches. Every message asks for the read state again, and with a long
@@ -18,7 +17,6 @@ const READ_REFRESH_GAP_MS = 2000;
  */
 export function useHiveSnapshot(setErr: (error: string) => void) {
   const [snap, setSnap] = useState<Snapshot | null>(null);
-  const latestTelegramHealth = useRef<TelegramHealth | null>(null);
   const readFence = useRef(createReadFence());
   const snapshotLoad = useRef(createRequestGate());
   const workEvent = useRef<{ version: number; value: Record<string, AgentWork> | null }>({ version: 0, value: null });
@@ -122,10 +120,8 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     const request = ++archivedRequest.current;
     const ticket = readFence.current.ticket();
     const raw = await api.snapshot(load.signal);
-    latestTelegramHealth.current = newerTelegramHealth(latestTelegramHealth.current, raw.telegram);
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
-      ? workEvent.current.value ?? {} : raw.agentWork ?? {},
-      telegram: { running: false, configured: false, ...raw.telegram, ...latestTelegramHealth.current } };
+      ? workEvent.current.value ?? {} : raw.agentWork ?? {} };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
     // A pending/failed room request cannot invalidate usable archive metadata.
     // Only a newer successfully accepted result supersedes this response.
@@ -144,7 +140,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, [acceptRead]);
 
   return {
-    snap, setSnap, latestTelegramHealth, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
+    snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
     setArchivedChannel, receiveAgentWork,
   };

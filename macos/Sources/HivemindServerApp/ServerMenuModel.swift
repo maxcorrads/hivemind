@@ -9,9 +9,6 @@ final class ServerMenuModel: ObservableObject {
   /// The terminal broker: tmux sessions and the PTYs attached to them. It
   /// runs for the life of the app, whether or not the server does.
   let terminals: TerminalBrokerService
-  /// Remote access for paired iPhones and iPads (off by default). It
-  /// forwards to this app's server and terminal broker.
-  let remote: RemoteAccessService
   let approvalNotifier = ServerApprovalNotifier()
   lazy var launcher = LauncherService(
     server: { [weak self] in self?.launcherServer },
@@ -51,28 +48,18 @@ final class ServerMenuModel: ObservableObject {
     installer = CommandLineInstaller(paths: paths)
     let terminals = TerminalBrokerService(paths: paths)
     self.terminals = terminals
-    let controller = self.controller
-    remote = RemoteAccessService(
-      paths: paths,
-      // Only a server this app runs and that is up, with its secret: the
-      // gateway never forwards to whatever else might listen on the port.
-      server: { controller.gatewayUpstream },
-      brokerRunning: { terminals.isRunning })
     terminals.launcherDecision = { [weak self] requestId, templateId, approve in
       guard let self else { return .failure(.init(.internal, "launcher approval is unavailable")) }
       return await self.launcher.decide(requestId: requestId, templateId: templateId, approve: approve)
     }
-    // The moment the supervisor sees the server exit or stop being ready,
-    // the gateway stops forwarding to it (docs/remote-access.md#verified-server).
+    // The moment the supervisor sees the server exit or become ready.
     controller.onStateChange = { [weak self] _ in
-      self?.remote.serverChanged()
       self?.launcher.serverChanged()
       self?.usage.serverChanged()
       self?.hosts.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
     terminals.onChange = { [weak self] in self?.objectWillChange.send() }
-    remote.onChange = { [weak self] in self?.objectWillChange.send() }
     hosts.onChange = { [weak self] in self?.objectWillChange.send() }
     // Launches on a host, and its sessions, go over its connection (docs/remote-hosts.md#launch).
     terminals.remoteHosts = hosts

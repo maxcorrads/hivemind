@@ -12,6 +12,7 @@ import {
   type BotEvent,
   type DigestExpansionResult,
   type Message,
+  type MessageSource,
   type ReactionCount,
   type Role,
   type SearchHit,
@@ -67,7 +68,7 @@ export class MessageQueries implements MessageReader {
     }
     for (const ids of batches(rows.map(row => row.id))) {
       const found = this.db.prepare(`SELECT message_id, source FROM message_provenance WHERE message_id IN (${ids.map(() => "?").join(",")})`)
-        .all(...ids) as Array<{ message_id: string; source: "hive" | "telegram" | "bot" }>;
+        .all(...ids) as Array<{ message_id: string; source: MessageSource }>;
       for (const item of found) if (item.source !== "hive") sources.set(item.message_id, item.source);
     }
     for (const ids of batches([...new Set(rows.map((row) => row.author_id))])) {

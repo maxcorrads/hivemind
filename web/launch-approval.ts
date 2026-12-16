@@ -8,7 +8,7 @@ export type LaunchDecision = "approve" | "reject";
  */
 export function decideLaunch(requestId: string, action: LaunchDecision, templateId?: string,
   win: Window = window, timeoutMs = 15_000): Promise<void> {
-  if (!inNativeApp(win)) return Promise.reject(new Error("Open Hivemind.app or the iPhone/iPad app to decide launches."));
+  if (!inNativeApp(win)) return Promise.reject(new Error("Open Hivemind.app to decide launches."));
   const id = `approval-${crypto.randomUUID()}`;
   return new Promise((resolve, reject) => {
     const finish = (error?: Error) => {

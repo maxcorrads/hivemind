@@ -1,16 +1,16 @@
 import { createHash } from 'node:crypto';
-import type { InboxDelivery, Agent, Channel, Message } from '../shared/types.ts';
+import type { InboxDelivery, Agent, Channel } from '../shared/types.ts';
 import {
   TIMELINE_EVENT_LIMIT, TIMELINE_MAX_DELIVERY_ROWS, TIMELINE_MAX_PROVENANCE_ROWS, TIMELINE_RETENTION_MS,
   traceMetadataSchema, type RedactedTimelineEvent, type TimelineDeliveryEvent, type TimelineExport,
   type TimelineMessageEvent, type TimelineView,
 } from '../shared/timeline.ts';
-import { agentLabel, HiveError } from '../shared/types.ts';
+import { agentLabel, HiveError, type MessageSource } from '../shared/types.ts';
 import type { TimelineDeps } from './services/ports.ts';
 
 type ProvenanceRow = {
   message_id: string; trace_id: string; parent_message_id: string | null; cause_message_id: string | null;
-  source: 'hive' | 'telegram' | 'bot'; created_at: number;
+  source: MessageSource; created_at: number;
 };
 type DeliveryRow = {
   delivery_id: string; agent_id: string; message_seq: number; wake_reason: string;
@@ -35,7 +35,7 @@ export class TimelineStore {
     return { traceId, causeMessageId: parsed.data.causeMessageId ?? null };
   }
 
-  recordMessage(messageId: string, input: { source?: 'hive' | 'telegram' | 'bot'; traceId?: string | null; causeMessageId?: string | null } = {}) {
+  recordMessage(messageId: string, input: { source?: MessageSource; traceId?: string | null; causeMessageId?: string | null } = {}) {
     const ref = this.deps.messageQueries.messageRef(messageId);
     if (!ref) throw new HiveError(404, 'Message not found');
     const row = { id: ref.id, thread_id: ref.threadId, created_at: ref.createdAt };
@@ -77,12 +77,6 @@ export class TimelineStore {
   recordAcknowledgement(actor: Agent, deliveryId: string, at: number) {
     this.deps.storage.db.prepare(`UPDATE timeline_deliveries SET acknowledged_at=COALESCE(acknowledged_at,?)
       WHERE delivery_id=? AND agent_id=?`).run(at, deliveryId, actor.id);
-  }
-
-  source(messageId: string): Message['source'] {
-    const row = this.deps.storage.db.prepare('SELECT source FROM message_provenance WHERE message_id=?').get(messageId) as
-      { source: 'hive'|'telegram'|'bot' } | undefined;
-    return row?.source === 'hive' ? undefined : row?.source;
   }
 
   private references(envelope: any): TimelineMessageEvent['references'] {

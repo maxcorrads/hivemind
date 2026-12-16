@@ -689,7 +689,7 @@ export async function botsMain(args: string[]) {
     const { Hive } = await import("./hive.ts");
     if (!statSync(path.join(home, "hive.db")).isFile())
       throw new Error("Bind requires an existing Hivemind database");
-    const hive = new Hive(path.join(home, "hive.db"));
+    const hive = new Hive(path.join(home, "hive.db"), { standalone: true });
     try {
       const project = hive.projects.getProjectBySlug(values.project);
       const configHome = realpathSync(values["config-home"]);

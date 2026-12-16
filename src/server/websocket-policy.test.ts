@@ -85,7 +85,7 @@ test("real authenticated sockets isolate backpressure and heartbeat, and shutdow
   const cleared: unknown[] = [];
   const clear = globalThis.clearInterval;
   t.mock.method(globalThis, "clearInterval", (timer: ReturnType<typeof setInterval>) => { cleared.push(timer); clear(timer); });
-  const service = startServer({ hive, port: 0, telegram: false });
+  const service = startServer({ hive, port: 0 });
   t.after(async () => {
     for (const client of clients) client.terminate();
     await service.shutdown(); hive.db.close(); rmSync(dir, { recursive: true, force: true });

@@ -6,9 +6,8 @@ import { api, type AccountsView } from "./api.ts";
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
 import { ModelSelect } from "./ModelSelect.tsx";
 import {
-  inNativeApp, onMacDesktop, terminalSecretProblem, terminalSessionLaunchProblem, type TerminalLaunchSecrets, type TerminalSessionLaunch,
+  inNativeApp, terminalSecretProblem, terminalSessionLaunchProblem, type TerminalLaunchSecrets, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
-import { SessionsSheet } from "./SessionsSheet.tsx";
 import { accountOutcome, TemplateLaunchSheet } from "./TemplateLaunch.tsx";
 import { TerminalNotice } from "./TerminalNotice.tsx";
 import { agentTerminalSession, terminalBlocker, terminalHub, useTerminalState, type TerminalLaunched } from "./use-terminal.ts";
@@ -256,10 +255,6 @@ export function LaunchSheet({
   // never in the copied text, cleared after a launch that started and when the sheet closes.
   const [opencodeKey, setOpencodeKey] = useState("");
   const terminals = useTerminalState();
-  // Terminal.app is the Mac's. The iPhone/iPad app starts sessions on the Mac and shows them in the page instead.
-  const terminalApp = native && onMacDesktop(terminals.platform);
-  // Off the Mac, after a launch: the sheet gives way to the sessions, opened on the one it started.
-  const [started, setStarted] = useState<{ session: string | null } | null>(null);
   const [fromTemplate, setFromTemplate] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState<{ error: boolean; text: string } | null>(null);
@@ -641,8 +636,7 @@ export function LaunchSheet({
   const terminalKey = resume ? "terminal-all" : "terminal-one";
   const backgroundKey = resume ? "background-all" : "background-one";
   const terminalLabel = copied === terminalKey ? "Opened" : many ? `Open ${terminalLaunches.length} terminals` : "Open in Terminal";
-  const backgroundLabel = !terminalApp ? (launching ? "Launching…" : many ? `Start ${terminalLaunches.length} on Mac` : "Start on Mac")
-    : copied === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
+  const backgroundLabel = copied === backgroundKey ? "Started" : many ? `Start ${terminalLaunches.length} in background` : "Start in background";
   const describeLaunch = (launches: TerminalSessionLaunch[], result: TerminalLaunched) => {
     if (result.errors.length) {
       return { error: true, text: result.errors.map((e) => `${launches[e.index]?.title ?? "Launch"}: ${e.message}`).join("\n") };
@@ -679,12 +673,6 @@ export function LaunchSheet({
             setLaunchNote(note);
             if (note?.error) return;
             setOpencodeKey("");
-            if (!terminalApp) {
-              // One session opens in its terminal; several open the list, each a tap away.
-              const names = result.names.filter((name): name is string => name !== null);
-              setStarted({ session: names.length === 1 ? names[0]! : null });
-              return;
-            }
             markCopied(openInTerminal ? terminalKey : backgroundKey);
           });
       })
@@ -713,9 +701,6 @@ export function LaunchSheet({
     parsedEnv.errors.length > 0 && "env variables to fix",
   ].filter(Boolean).join(" · ") || "defaults off";
 
-  if (started) {
-    return <SessionsSheet agents={agents} projects={projects} onClose={close} initialSession={started.session} />;
-  }
   if (fromTemplate) {
     return <TemplateLaunchSheet projects={projects} agents={agents} defaultProject={project?.slug ?? projectSlug}
       onBack={() => setFromTemplate(false)} onClose={close} />;
@@ -729,10 +714,8 @@ export function LaunchSheet({
           <div>
             <h2>Launch agent</h2>
             <p>
-              {terminalApp
+              {native
                 ? "Choose an agent, then start it in its own tmux session, or copy its launch command. One session = one employee."
-                : native
-                ? "Choose an agent, then start it in its own tmux session on your Mac, or copy its launch command. One session = one employee."
                 : "Choose an agent, then paste its launch command into a new terminal. One terminal = one employee."}
             </p>
           </div>
@@ -1240,18 +1223,16 @@ export function LaunchSheet({
           {native && (
             <button
               type="button"
-              className={terminalApp ? "btn launch-background" : "primary launch-background"}
+              className="btn launch-background"
               disabled={!canLaunchTerminal}
-              title={terminalProblem ?? (terminalApp
-                ? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"
-                : "Start in tmux on your Mac and open its terminal here")}
+              title={terminalProblem ?? "Start in tmux without a window; open it later from Terminal sessions or the agent’s Terminal tab"}
               onClick={() => onLaunchTerminal(false)}
             >
               <Play size={14} aria-hidden="true" />
               {backgroundLabel}
             </button>
           )}
-          {terminalApp && (
+          {native && (
             <button
               type="button"
               className="primary launch-terminal"

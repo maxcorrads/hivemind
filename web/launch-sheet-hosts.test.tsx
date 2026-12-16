@@ -65,7 +65,7 @@ hive.db.close(); rmSync(dir, { recursive: true, force: true });
   await settle();
   if (native) {
     await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "terminal-status", tmux: "available",
-      broker: "connected", platform: "macos" } })); });
+      broker: "connected" } })); });
     await settle();
   }
   const labelled = (label: string) => Array.from(host.querySelectorAll("label")).find(item => item.firstChild?.textContent?.trim() === label);

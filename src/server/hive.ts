@@ -18,7 +18,8 @@ import { HiveBus } from "./hive-events.ts";
 import { InboxDeliveryStore } from "./inbox-delivery.ts";
 import { InboxReader } from "./inbox-reader.ts";
 import { removeLegacyIdentityDirs } from "./legacy-identities.ts";
-import { applyMigrations, assertSupportedVersion } from "./migrations/index.ts";
+import { InstanceLockError, acquireInstanceLock, type InstanceLock } from "./instance-lock.ts";
+import { applyMigrations, assertSupportedVersion, hasPendingMigrations, LATEST_VERSION } from "./migrations/index.ts";
 import { NotificationStore } from "./notifications.ts";
 import { hiveHome } from "./paths.ts";
 import { preparePrivateDatabase } from "./private-database.ts";
@@ -28,8 +29,6 @@ import { RoutingStore } from "./routing.ts";
 import { SendRequests } from "./send-requests.ts";
 import { Storage } from "./storage.ts";
 import { TaskStore } from "./tasks.ts";
-import { pruneTelegramUpdates } from "./telegram-inbox.ts";
-import { pruneTelegramFailures } from "./telegram-outbox.ts";
 import { TimelineStore } from "./timeline.ts";
 import { UploadBudget, type UploadLimits } from "./upload-budget.ts";
 import { AgentLifecycle } from "./services/agent-lifecycle.ts";
@@ -43,7 +42,6 @@ import { MessageService } from "./services/messages.ts";
 import type { Core } from "./services/ports.ts";
 import { ProjectService } from "./services/projects.ts";
 import { ReadService } from "./services/reads.ts";
-import { TelegramAdminService } from "./services/telegram-admin.ts";
 import { Waiters } from "./services/waiters.ts";
 
 export { hiveHome } from "./paths.ts";
@@ -74,7 +72,6 @@ type ServiceRegistry = Core & {
   lifecycleLog: AgentLifecycleLog;
   management: AgentManagement;
   routing: RoutingStore;
-  telegramAdmin: TelegramAdminService;
   files: FileService;
   projects: ProjectService;
   identity: IdentityService;
@@ -94,6 +91,17 @@ type ServiceRegistry = Core & {
   timeline: TimelineStore;
 };
 
+/** The home's instance lock, for a standalone upgrade; refused while a (necessarily older) server serves the home. */
+function ownHomeForUpgrade(home: string, version: number): InstanceLock {
+  try {
+    return acquireInstanceLock(home);
+  } catch (error) {
+    if (!(error instanceof InstanceLockError)) throw error;
+    throw new InstanceLockError(`This Hivemind must upgrade the database in ${home} from schema ${version} to ${LATEST_VERSION}, ` +
+      `and a running older server would fail on the new schema; the database was not modified. ${error.message}`);
+  }
+}
+
 /**
  * The hive: opens and migrates the database, wires the domain services
  * (src/server/services/) and the coordination stores, and closes the database.
@@ -112,7 +120,6 @@ export class Hive {
   readonly hosts = new HostCatalog();
   readonly home: string;
 
-  readonly telegramAdmin!: TelegramAdminService;
   readonly files!: FileService;
   readonly projects!: ProjectService;
   readonly identity!: IdentityService;
@@ -142,7 +149,13 @@ export class Hive {
   readonly notifications!: NotificationStore;
   readonly timeline!: TimelineStore;
 
-  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits> } = {}) {
+  /**
+   * `standalone` is for a command that opens the hive outside the server (`hivemind gc`, `bots bind`). It applies
+   * pending migrations only while it owns the home: an older server still running on it would query tables a
+   * migration dropped or changed. While such a server holds the home it throws InstanceLockError instead, with the
+   * database unmodified. With nothing pending it never takes the lock, so it still runs beside a current server.
+   */
+  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits>; standalone?: boolean } = {}) {
     this.home = path.dirname(dbPath);
     mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     preparePrivateDatabase(dbPath);
@@ -153,15 +166,20 @@ export class Hive {
     const services = partial as ServiceRegistry;
     try {
       // Refuse a newer or unknown schema before anything (even the journal mode) writes to the file.
-      assertSupportedVersion(this.db);
-      this.db.exec("PRAGMA journal_mode = WAL");
-      this.db.exec("PRAGMA foreign_keys = ON");
-      this.db.exec("PRAGMA busy_timeout = 5000");
-      // Every table, index and trigger comes from the versioned migrations; stores only prepare statements.
-      applyMigrations(this.db);
+      const version = assertSupportedVersion(this.db);
+      const upgrade = options.standalone && hasPendingMigrations(version) ? ownHomeForUpgrade(this.home, version) : null;
+      try {
+        this.db.exec("PRAGMA journal_mode = WAL");
+        this.db.exec("PRAGMA foreign_keys = ON");
+        this.db.exec("PRAGMA busy_timeout = 5000");
+        // Every table, index and trigger comes from the versioned migrations; stores only prepare statements.
+        applyMigrations(this.db);
+      } finally {
+        // Once migrated, an older server refuses this schema at startup, so the lock is no longer needed.
+        upgrade?.release();
+      }
       // Constructing a domain service has no side effects.
       this.uploads = services.uploads = new UploadBudget({ db: this.db, transaction: work => this.storage.transaction(work) }, options.uploadLimits);
-      this.telegramAdmin = services.telegramAdmin = new TelegramAdminService(services);
       this.files = services.files = new FileService(services);
       this.workerTemplates = services.workerTemplates = new WorkerTemplateStore(services);
       this.accountUsage = services.accountUsage = new AccountUsageStore(services);
@@ -180,7 +198,6 @@ export class Hive {
       this.reads = new ReadService(services);
       this.bots = services.bots = new BotService(services);
       this.storage.transaction(() => this.bootstrap());
-      this.storage.transaction(() => { pruneTelegramUpdates(this.db); pruneTelegramFailures(this.db); });
       services.readState = new ReadState(this.db);
       services.sendRequests = new SendRequests(this.db);
       // The coordination stores take the same registry, each typed down to its slice (services/ports.ts).
@@ -215,7 +232,7 @@ export class Hive {
     this.channels.addHumanToAllChannels();
   }
 
-  /** Closes the database. Stop the runtimes that use it (HTTP, Telegram) first. */
+  /** Closes the database. Stop the runtimes that use it (HTTP) first. */
   close() {
     this.db.close();
   }

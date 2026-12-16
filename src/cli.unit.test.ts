@@ -2,10 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { after, beforeEach, test, type TestContext } from "node:test";
 import { arg, argRest, codexMcpConfig, isCliEntrypoint, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC, mcpLauncher, runCli, serveOptions, stopOnSignals } from "./cli.ts";
 import { BODY_MAX } from "./shared/types.ts";
+import { InstanceLockError, acquireInstanceLock } from "./server/instance-lock.ts";
+import { applyMigrations, LATEST_VERSION } from "./server/migrations/index.ts";
 
 // Every command runs in-process against a mocked fetch; HIVEMIND_HOME is a
 // throwaway directory so send journals and gc never touch a real hive.
@@ -488,6 +491,22 @@ test("gc collects unreferenced files in the local hive", async (t) => {
   const { out } = harness(t);
   await runCli(["gc"]);
   assert.deepEqual(out, ["gc attachments=0 blobs=0"]);
+});
+
+test("gc does not upgrade the schema under a running older server", async (t) => {
+  const { out } = harness(t);
+  const served = mkdtempSync(path.join(os.tmpdir(), "hivemind-cli-served-"));
+  const db = new DatabaseSync(path.join(served, "hive.db"));
+  try { applyMigrations(db, { target: LATEST_VERSION - 1, validate: false }); } finally { db.close(); }
+  const server = acquireInstanceLock(served);
+  process.env.HIVEMIND_HOME = served;
+  t.after(() => {
+    process.env.HIVEMIND_HOME = home;
+    server.release();
+    rmSync(served, { recursive: true, force: true });
+  });
+  await assert.rejects(runCli(["gc"]), InstanceLockError);
+  assert.deepEqual(out, []);
 });
 
 test("search prints hits, DM names and the next page hint", async (t) => {

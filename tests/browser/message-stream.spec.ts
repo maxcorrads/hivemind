@@ -37,8 +37,7 @@ async function json(route: Route, body: unknown) {
 test("the stream groups, dividers, cards and system rows, and Mark unread moves the divider", async ({ page }) => {
   const reads = { readInstance: "stream-fixture", readRevision: 0, readSeq: 7, unread: { room: 2 }, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
-  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge], channels: [room], queued: {},
-    telegram: { running: false, configured: false } };
+  const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge], channels: [room], queued: {} };
   const unread: unknown[] = [];
   await page.route("**/api/**", route => route.fulfill({ status: 501, body: "{}" }));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));

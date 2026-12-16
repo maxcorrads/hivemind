@@ -143,7 +143,7 @@ test('worker capability editor sends the complete validated card and creation re
 
 test('stop requires a connected broker and unique live project/name ownership', () => {
   const session = { name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas', alive: true, attached: 0, createdAt: 0 };
-  const state: TerminalState = { native: true, platform: 'macos', tmux: 'available', broker: 'connected',
+  const state: TerminalState = { native: true, tmux: 'available', broker: 'connected',
     sessions: [session], lastKnownSessions: [session], lastError: null };
   const seat = { ...agent, terminalSession: session.name };
   assert.equal(verifiedStopSession(seat, [seat], state), session.name);
@@ -160,7 +160,7 @@ test('fixed Stop waits for native kill acknowledgement before logging the observ
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
   try {
-    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected', platform: 'macos' });
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
     await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
       alive: true, attached: 0, createdAt: 0 }] });
     await f.click('Stop session…'); await f.click('Confirm Stop');
@@ -180,7 +180,7 @@ test('a session on a remote host shows its host, and Stop ends it through the sa
   const withSession = { ...agent, terminalSession: 'hm-acme-atlas' };
   const f = await mount(() => overview({ agent: withSession }), true);
   try {
-    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected', platform: 'macos' });
+    await f.fromApp({ type: 'terminal-status', tmux: 'available', broker: 'connected' });
     await f.fromApp({ type: 'sessions', items: [{ name: 'hm-acme-atlas', project: 'acme', agent: 'Atlas',
       alive: true, attached: 0, createdAt: 0 }] });
     assert.match(f.host.textContent!, /Session: running · hm-acme-atlas(?! on)/);
