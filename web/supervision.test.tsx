@@ -76,7 +76,7 @@ async function fixture(t: TestContext) {
   const opened: string[] = [];
   let needsYou = 0;
   t.after(async () => { await act(async () => root.unmount()); host.remove(); hive.close(); rmSync(dir, { recursive: true, force: true }); });
-  await act(async () => root.render(<Supervision onOpenTemplates={slug => { opened.push(slug); }} onNeedsYou={() => { needsYou++; }} />));
+  await act(async () => root.render(<Supervision onOpenTemplates={id => { opened.push(id); }} onNeedsYou={() => { needsYou++; }} />));
   const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
   const until = async (ready: () => boolean, what: string) => {
     for (let i = 0; i < 100 && !ready(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
@@ -132,7 +132,7 @@ test("the view shows each window side by side, over all projects or one, and ope
   const templates = f.button("Statistics per worker template in Alpha");
   assert.ok(templates);
   await act(async () => templates.click());
-  assert.deepEqual(f.opened, ["alpha"]);
+  assert.deepEqual(f.opened, [f.alpha.id], "by its id, as the templates sheet expects");
 
   // Refresh asks the server again; Needs you is one click back.
   f.hive.messages.postMessage(f.hive.identity.getAgent("human"), { channel: f.hive.channels.openDm(f.hive.identity.getAgent("human"),

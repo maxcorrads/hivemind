@@ -288,7 +288,15 @@ test("Statistics opens supervision statistics, over all projects or one, and the
   await expectNoAxeViolations(page, "supervision");
   await page.getByRole("combobox", { name: /Projects/ }).selectOption({ label: "Alpha" });
   await expect(page.getByRole("region", { name: "Left Needs you otherwise" })).not.toContainText("Host problems");
-  await expect(page.getByRole("button", { name: "Statistics per worker template in Alpha" })).toBeVisible();
+  // The project's worker templates open, their statistics per template with them.
+  await page.route(`**/api/ui/projects/${hive.id}/worker-templates`, route => json(route, { templates: [] }));
+  await page.route(`**/api/ui/projects/${hive.id}/worker-templates/stats?*`, route => json(route, { projectId: hive.id, window: "30d",
+    since: 1, computedAt: now, accountUsage: { available: false, reason: "Not available." }, templates: [] }));
+  await page.getByRole("button", { name: "Statistics per worker template in Alpha" }).click();
+  const templates = page.getByRole("dialog", { name: "Worker templates for Alpha" });
+  await expect(templates).toBeVisible();
+  await templates.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(templates).toHaveCount(0);
   await page.getByRole("button", { name: "Needs you", exact: true }).first().click();
   await expect(page).toHaveURL(/#\/needs-you$/);
 });

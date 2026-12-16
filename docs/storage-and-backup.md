@@ -139,8 +139,9 @@ Hivemind Server menu if it is not on your `PATH`. For a data folder chosen in th
    during it. It checks the backup first (complete, a schema this Hivemind can open). It then moves the current
    database, with its `-wal`, `-shm` and `-journal` files, into a new private folder of its own,
    `~/.hivemind-backups/before-restore-<UTC time>/`, so that no file of another database stays beside the restored one
-   (SQLite would apply it to the restored file and damage it) and no earlier restore's folder is touched. If a move or
-   the copy fails, it puts back what it moved and nothing is restored. Then it copies the backup's `hive.db` in, private
+   (SQLite would apply it to the restored file and damage it) and no earlier restore's folder is touched. If a move, a
+   folder sync or the copy fails, it puts back what it moved and nothing is restored; a file it cannot put back is
+   named, with the folder it is still in. Then it copies the backup's `hive.db` in, private
    (`0600`), and opens it once as the server will. It prints where the replaced database went: keep that folder until the
    restored hive works as you expect; no backup run removes it.
 4. **Leave the rest of the data folder as it is**, `launcher-queue.key` and `files/` above all: the attachments of

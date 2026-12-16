@@ -83,6 +83,44 @@ test("a move that fails puts back what was moved and restores nothing", t => {
   assert.deepEqual(readdirSync(aside), ["hive.db-wal"]);
 });
 
+test("a folder sync that fails once the database is set aside puts it back, or says where what could not go back is", { skip }, async t => {
+  const f = await fixture(t);
+  const database = path.join(f.home, "hive.db");
+  const original = readFileSync(database);
+  const eio = () => Object.assign(new Error("EIO: i/o error, fsync"), { code: "EIO" });
+  const setAsideFolders = () => readdirSync(backupsFolder(f.home)).filter(name => name.startsWith("before-restore-"));
+  // The set-aside folder's sync fails: the database goes back, and the empty folder goes.
+  assert.throws(() => runRestore({ home: f.home, backup: f.backup, syncFolder: folder => { if (folder !== f.home) throw eio(); } }),
+    /^Error: EIO: i\/o error, fsync\. Nothing was restored; the files are where they were\.$/);
+  assert.deepEqual(readFileSync(database), original);
+  assert.deepEqual(setAsideFolders(), []);
+  // The data folder's sync fails after the copy: the copy goes and the database it would have replaced comes back.
+  assert.throws(() => runRestore({ home: f.home, backup: f.backup, syncFolder: folder => { if (folder === f.home) throw eio(); } }),
+    /Nothing was restored; the files are where they were\./);
+  assert.deepEqual(readFileSync(database), original);
+  assert.deepEqual(readdirSync(f.home).filter(name => name.startsWith("hive.db")), ["hive.db"]);
+  assert.deepEqual(setAsideFolders(), []);
+  // A file of that name appeared meanwhile: it is not overwritten, and the error says where the database is.
+  let aside = "";
+  const error = (() => {
+    try {
+      runRestore({ home: f.home, backup: f.backup, syncFolder: folder => {
+        if (folder === f.home) return;
+        aside = folder;
+        writeFileSync(database, "another database");
+        throw eio();
+      } });
+    } catch (failure) { return failure as Error; }
+    assert.fail("the restore went on");
+  })();
+  assert.equal(error.message, `EIO: i/o error, fsync. Nothing was restored; hive.db could not be moved back and is still in ${aside}: `
+    + `move it back into ${f.home} before starting Hivemind.`);
+  assert.equal(readFileSync(database, "utf8"), "another database");
+  assert.deepEqual(readFileSync(path.join(aside, "hive.db")), original);
+  // The data folder's lock was released either way.
+  acquireInstanceLock(f.home).release();
+});
+
 test("a restore refuses a running server, an incomplete backup and a newer schema, changing nothing", { skip }, async t => {
   const f = await fixture(t);
   const original = readFileSync(path.join(f.home, "hive.db"));
@@ -108,7 +146,7 @@ const spec: WorkerTemplateSpec = { label: "Worker", description: "Task worker", 
 const contract = { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] };
 const URL = "http://127.0.0.1:7480";
 /** Queued or dispatched launcher commands; `sealed: false`, those with no payload. */
-const pendingCommands = (hive: Hive, sealed = true) => listRows(hive, "launcher_commands", { columns: ["state", "payload"] })
+const pendingCommands = (hive: Hive, sealed = true) => listRows(hive, "launcher_commands")
   .filter(row => (row.state === "queued" || row.state === "dispatched") && (row.payload !== "") === sealed).length;
 
 test("into an empty data folder, the launches and closes waiting at backup time are settled and the hive works on", { skip }, async t => {

@@ -1,4 +1,5 @@
 import os from "node:os";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { Hono, type Context, type ErrorHandler } from "hono";
 import { requestJson, validateRequest } from "./api-input.ts";
@@ -470,12 +471,15 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
       ...(permissionProfile ? { permissionProfile } : {}) };
     const authorization = hive.authorization.snapshot(me.projectId);
+    // This server's data folder: a file upload refuses it and the backups beside it, whatever the MCP's own config says
+    // (src/mcp/attach-guard.ts).
+    const dataFolder = path.resolve(hive.home);
     if (c.req.query('orders') === '1') {
       hive.authorization.recordRead(me, authorization.revision);
       return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only', authorization }),
-        authorizationRevision: authorization.revision });
+        authorizationRevision: authorization.revision, dataFolder });
     }
-    return c.json({ you, authorizationRevision: authorization.revision });
+    return c.json({ you, authorizationRevision: authorization.revision, dataFolder });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
   agent.get('/agents', c => c.json({ agents: hive.workerOrchestration.roster(c.get('me')).map(agent => { const { createdAt: _c, terminalSession: _t, ...a } = agent; return { ...a, activity: hive.activity.forAgent(agent) }; }) }));

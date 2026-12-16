@@ -15,7 +15,7 @@ type Row = { id: string; project_id: string; slug: string; revision: number; spe
 
 export type WorkerTemplateDeps = Core & {
   readonly identity: { templateWorkerCount(templateId: string): number };
-  readonly launcherQueue: { hasActiveTemplateRequests(templateId: string): boolean };
+  readonly launcherQueue: { hasActiveTemplateRequests(templateId: string): boolean; cancelTemplateLaunches(templateId: string): number };
   readonly accounts: Pick<AccountStore, "list">;
   readonly hosts: Pick<HostCatalog, "get">;
 };
@@ -137,6 +137,8 @@ export class WorkerTemplateStore {
       if (this.slugTaken(row.project_id, slug, id)) throw new HiveError(409, `A worker template named ${slug} already exists`);
       this.db.prepare("UPDATE worker_templates SET slug = ?, spec = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
         .run(slug, JSON.stringify(input.spec), Date.now(), id);
+      // Disabled: its launches still waiting to start are cancelled now, with the tasks waiting for them.
+      if (saved.enabled && !input.spec.enabled) this.deps.launcherQueue.cancelTemplateLaunches(id);
       this.changed(row.project_id);
       return this.get(id);
     });

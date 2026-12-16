@@ -158,6 +158,7 @@ test("the summary lists the slowest statements of the period, slowest first, the
   assert.equal(empty.statements, 0);
   assert.deepEqual(empty.slowest, []);
   assert.equal(f.lines.length, 1 + report.slowest.length, "an empty period writes nothing");
+  assert.deepEqual(f.diagnostics.snapshot().previous, report, "and leaves the last summary written in place");
 });
 
 test("an event-loop stall is logged with the work that ran and its SQL", async t => {
@@ -189,18 +190,21 @@ test("blocks the event loop turned between are not added up into one stall", asy
   const f = fixture(t, { slowQueryMs: 10_000, stallMs: 150 });
   t.after(f.diagnostics.start({ summaryMs: 3_600_000 }));
   await sleep(50);
-  // Three 90 ms blocks, each a timer set by the one before: 270 ms of busy loop, never 150 ms without a turn.
+  // Four 60 ms blocks, each a timer set by the one before: 240 ms of busy loop, never 150 ms without a turn. A beat
+  // sees one block and at most a quarter threshold (38 ms) before it, which leaves room for a loaded machine.
   await new Promise<void>(resolve => {
-    let left = 3;
-    const step = () => runWork(`burst ${left}`, () => { block(90); if (--left) setTimeout(step, 0); else resolve(); });
+    let left = 4;
+    const step = () => runWork(`burst ${left}`, () => { block(60); if (--left) setTimeout(step, 0); else resolve(); });
     setTimeout(step, 1);
   });
   // Then one block over the threshold, which is a stall.
   await new Promise<void>(resolve => setTimeout(() => { runWork("long block", () => block(200)); resolve(); }, 1));
   await sleep(100);
   const stalls = f.lines.filter(line => line.startsWith("hivemind stall:"));
-  // A loaded machine can add stalls of its own: look only at the ones naming this test's work.
-  assert.deepEqual(stalls.filter(line => line.includes("burst")), [], stalls.join("\n"));
+  // A loaded machine can add stalls of its own: look only at the ones naming this test's work. Blocks added up would
+  // have used the threshold's CPU; a beat the machine kept waiting reports far less, and is not what this test checks.
+  const cpu = (line: string) => Number(line.match(/process CPU ([\d.]+) ms/)?.[1] ?? Infinity);
+  assert.deepEqual(stalls.filter(line => line.includes("burst") && cpu(line) >= 150), [], stalls.join("\n"));
   assert.ok(stalls.some(line => line.includes("during long block")), stalls.join("\n"));
 });
 

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { attachRoots, attachablePath } from "./attach-guard.ts";
+import { attachRoots, attachableForServer, attachablePath } from "./attach-guard.ts";
 import { launchContext } from "../server/launch-context.ts";
 
 function fixture(t: TestContext) {
@@ -107,4 +107,21 @@ test("symlinks cannot bypass the denylist in either direction", t => {
   // A harmless link to a harmless file resolves to the target.
   const link = path.join(f.work, "alias.txt"); symlinkSync(harmless, link);
   assert.equal(attachablePath(link, f.roots), harmless);
+});
+
+test("a file to send is checked against the data folder the server reports, an absolute path only", async t => {
+  const f = fixture(t);
+  const data = path.join(f.work, "Server Data");
+  mkdirSync(data);
+  const database = f.file(path.join(data, "hive.db"));
+  const roots = { home: f.home, hiveHome: path.join(f.work, "client") };
+  let asked = 0;
+  const reports = (value: unknown) => async () => { asked++; return value; };
+  await assert.rejects(attachableForServer(database, reports(data), roots), /inside the Hivemind data directory/);
+  assert.equal(await attachableForServer(database, reports("Server Data"), roots), database, "a relative path is no data folder");
+  assert.equal(await attachableForServer(database, reports(undefined), roots), database, "an older server reports none");
+  // A file refused by this process's own roots is refused before the server is asked.
+  const key = f.file(path.join(f.work, "id_ed25519"));
+  await assert.rejects(attachableForServer(key, reports(data), roots), /looks like a secret/);
+  assert.equal(asked, 3);
 });

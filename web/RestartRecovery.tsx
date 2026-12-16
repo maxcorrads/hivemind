@@ -101,8 +101,11 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setBusy(null));
   };
-  /** Resumes `entries` where they ran; the ones that could not start stay offered, with why. */
-  const resume = (entries: RecoveredAgent[]) => {
+  /**
+   * Resumes `entries` where they ran; the ones that could not start stay offered, with why. A row's Resume (`"row"`)
+   * leaves the others offered; Resume N agents (`"checklist"`) stops offering those left unchecked, even when one was chosen.
+   */
+  const resume = (entries: RecoveredAgent[], from: "row" | "checklist") => {
     const hub = terminalHub();
     if (!hub || entries.length === 0) return;
     setError(null);
@@ -115,11 +118,11 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
       .then(async (result) => {
         rememberTunes(result.tunes);
         setFailed(result.failed);
-        // The ones that could not start stay offered, still selected, to try again; a single resume leaves the others offered.
+        // The ones that could not start stay offered, still selected, to try again; a row's Resume leaves the others offered.
         const resumed = new Set(entries.map(entry => entry.session.name));
         const others = offered.map(entry => entry.session.name).filter(name => !resumed.has(name));
         const keep = new Set([...entries.filter(entry => result.failed[entry.agent.id]).map(entry => entry.session.name),
-          ...(entries.length === 1 ? others : [])]);
+          ...(from === "row" ? others : [])]);
         await dismissAllBut(keep, new Set(result.started));
       })
       .catch((reason: Error) => setError(reason.message))
@@ -173,7 +176,7 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
                     <AgentActionBar className="recovery-actions" actions={[
                       // Resumes this one now, where it ran, with its account and its last conversation, as Resume N agents.
                       { id: "resume", label: "Resume", busy: Boolean(busy), hint: `Resume ${agent.name} alone, where it ran`,
-                        onClick: () => resume([{ agent, session }]) },
+                        onClick: () => resume([{ agent, session }], "row") },
                       { id: "open", label: AGENT_ACTION_LABELS.open, onClick: () => onOpenAgent(agent) },
                     ]} />
                     {failed[agent.id] && <p className="err" role="alert">{agent.name}: {failed[agent.id]}</p>}
@@ -192,7 +195,7 @@ function RecoveryOffer({ projects, agents, agentWork = {}, onOpenAgent }: Props)
           <div className="row sheet-footer recovery-footer">
             <button type="button" className="recovery-dismiss" disabled={Boolean(busy)} onClick={dismiss}>Don't resume</button>
             <button type="button" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>Not now</button>
-            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={() => resume(picked)}>
+            <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={() => resume(picked, "checklist")}>
               {resumeLabel}
             </button>
           </div>

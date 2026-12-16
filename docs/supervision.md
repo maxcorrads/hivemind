@@ -59,7 +59,9 @@ it out of blocked for good, and its time includes the pause. A pause that stays 
 task paused) ends it as yours.
 
 A not-listening episode that left Needs you only because you raised the threshold, or because its agent went offline, is
-unresolved: the agent did not start listening, whatever Wake up did before.
+unresolved: the agent did not start listening, whatever Wake up did before. Any other request from the agent (reading its
+identity, posting) takes it off Needs you as working, but it has not listened: its episode goes on, still waiting, until
+the agent calls `wait` or its mail is read, and ends then (or unresolved, as above).
 
 ### Authorization requests
 

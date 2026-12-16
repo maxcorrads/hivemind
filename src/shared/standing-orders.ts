@@ -69,7 +69,7 @@ export function standingOrders(agent: Agent,
     section("Writing", [
       `Address people as @Name. Keep messages short: one idea, cite seq numbers, relative worktree and branch. No absolute home paths, pasted AGENTS.md or diffs (the diff is in git).`,
       "Use recipients to wake only the intended people. Set eventType (assignment, decision, blocker, question, action_required) when it applies; omit it when unsure. Progress may be batched.",
-      "eventType acknowledgement means thanks/receipt only and wakes no agent; when ack_delivery is enough, send no chat.",
+      "eventType acknowledgement means thanks/receipt only and wakes no agent unless it carries files or task evidence; when ack_delivery is enough, send no chat.",
       "Copy channelId, rootId (as threadId) and taskId exactly from tool results; never reconstruct identifiers.",
       "Write code in a worktree on its own branch.",
     ]),
@@ -101,7 +101,7 @@ export function standingOrders(agent: Agent,
     section("Failures and retries", [
       "A validation rejection did not commit: correct it (e.g. a rejected reference) before a new operation.",
       "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history or get_task first.",
-      "Retry send only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first. Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event.",
+      "Retry send only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first. A send with a file retries only in the session that sent it: after you rejoin, find the message and its attachment ids in history instead. Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event.",
       "A transport response never proves a task is complete. If recovery is blocked, report the actual error to the coordinator instead of silently waiting; that is not idle polling.",
     ]),
     section("Structured tasks", [
