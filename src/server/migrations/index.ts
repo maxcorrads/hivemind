@@ -38,6 +38,7 @@ import { attachmentPositions } from './attachment-positions.ts';
 import { meaningfulBadges } from './meaningful-badges.ts';
 import { authorizationRequestContext } from './authorization-request-context.ts';
 import { supervisionStatistics } from './supervision-statistics.ts';
+import { flattenNestedReplies } from './flatten-nested-replies.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -131,6 +132,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 59, name: "meaningful_badges", up: meaningfulBadges },
   { version: 60, name: "authorization_request_context", up: authorizationRequestContext },
   { version: 61, name: "supervision_statistics", up: supervisionStatistics },
+  { version: 62, name: "flatten_nested_replies", up: flattenNestedReplies },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

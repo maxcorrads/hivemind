@@ -71,6 +71,8 @@ readable. "Mark unread" answers with the divider's new place
 
 Threads are one level deep: a reply posted with another reply's id as its
 thread joins the root's thread, so it belongs to the task and settles with it.
+Migration 62 moves the replies an older build nested under a reply to their
+root the same way.
 
 ## Archived channels and other windows
 

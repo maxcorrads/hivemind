@@ -188,6 +188,12 @@ The schema has a single source: the ordered, versioned migrations in `src/server
   events (with each decision) and `idx_task_events_block` on block events. It writes no row and changes no existing
   one. Building the index on messages reads the whole `messages` table once, so the upgrade of a large hive takes a few
   seconds more.
+- Migration 62 (`flatten_nested_replies`) moves each reply an older build stored under another reply (any depth down) to
+  its thread's root, as replies are posted since #461 ([threads are one level deep](unread-navigation.md#settled-task-threads)):
+  such a reply now settles with its root's task and opens in the root's thread, where the jump to it lands. Only
+  `messages.thread_id` changes; ids, sequence numbers, read receipts and the timeline's provenance stay. It changes no
+  schema. An older build refuses the upgraded database: to go back, stop Hivemind and restore the home backed up
+  before the upgrade.
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
