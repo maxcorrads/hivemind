@@ -230,6 +230,32 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(last.url?.port == 7521 && !(last.url?.query ?? "").contains("after="))
   }
 
+  @Test func anAgentNotListeningIsNotifiedOncePerStallAndWithdrawnWhenItListensAgain() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    // The server knows stalls from its own state: what already waited at start is learned, also before the session list.
+    await http.answer(200, notices("s1.1", [("stalled:a:100", "Atlas is not listening · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(NeedsYouNotice.kind(of: "stalled:a:100") == .stalled)
+    await http.answer(200, notices("s1.2", [("stalled:a:100", "Atlas is not listening · Alpha"),
+                                            ("stalled:b:200", "Forge is not listening · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["stalled:b:200"], "a new stall is notified, the one that waited at start is not")
+    // Listening again, the agent's item leaves and its notification goes, though the session list is still unknown.
+    await http.answer(200, notices("s1.3", [("stalled:b:200", "Forge is not listening · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["stalled:a:100"]])
+    // It stops listening again: a new stall, a new item, notified once more.
+    await http.answer(200, notices("s1.4", [("stalled:b:200", "Forge"), ("stalled:a:900", "Atlas is not listening · Alpha")],
+                                   sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.5", [("stalled:b:200", "Forge"), ("stalled:a:900", "Atlas")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["stalled:b:200", "stalled:a:900"], "each stall once")
+  }
+
   @Test func whatWaitedBeforeTheSessionListAndHostCatalogArrivedIsLearnedNotNotifiedAndNotWithdrawnMeanwhile() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let current = Box<LauncherService.Server?>(server())

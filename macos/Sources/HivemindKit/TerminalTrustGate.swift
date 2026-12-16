@@ -86,7 +86,7 @@ public struct TerminalTrustGate: Equatable, Sendable {
          .terminalKillMany(let id, _), .templateSecretsList(let id, _), .templateSecretsSet(let id, _, _, _),
          .templateSecretsDelete(let id, _, _),
          .accountPrepare(let id, _, _), .conversationsFind(let id, _, _, _, _, _), .recoveryList(let id), .recoveryDismiss(let id, _),
-         .hostRetry(let id, _):
+         .hostRetry(let id, _), .terminalWake(let id, _, _):
       return error(id)
     case .projectClone(let id, _, _): return error(id)
     case .terminalOpen: return error(nil)

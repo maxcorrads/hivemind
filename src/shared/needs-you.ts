@@ -9,12 +9,20 @@ import type { Agent, Message } from "./types.ts";
  * terminal broker's sessions); no model is called.
  */
 
-const HOUR_MS = 60 * 60_000;
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
 
 /** An open session is listed once its agent has been disconnected from Hivemind this long, unless Human set another. */
 export const DEFAULT_DISCONNECTED_AFTER_MS = 6 * HOUR_MS;
 /** The thresholds Human may choose, in whole hours. */
 export const DISCONNECTED_AFTER_HOURS = [1, 2, 3, 6, 12, 24, 48] as const;
+/**
+ * An agent that is not listening (its activity `stalled`: mail queued, no wait in flight) is listed once it has been so
+ * this long, unless Human set another.
+ */
+export const DEFAULT_STALLED_AFTER_MS = 10 * MINUTE_MS;
+/** The thresholds Human may choose for agents that are not listening, in whole minutes. */
+export const STALLED_AFTER_MINUTES = [2, 5, 10, 30, 60] as const;
 /** A host problem is listed once it has lasted this long, so a reconnect after a short drop raises nothing. */
 export const HOST_PROBLEM_GRACE_MS = 2 * 60_000;
 /** The most notices (with their text) one answer to Hivemind Server.app carries, oldest dropped first. */
@@ -27,10 +35,14 @@ export const NEEDS_YOU_ACTIVE_LIMIT = 4096;
 /** The most question sets each project lists inline at first; the view loads the next ones on demand. The count stays exact. */
 export const NEEDS_YOU_QUESTION_LIMIT = 20;
 
+/** Human's thresholds (`PUT /api/ui/needs-you/settings`): either or both, each one of its choices; the other stays as it was. */
 export const needsYouSettingsSchema = z.object({
-  disconnectedAfterMs: z.number().int().refine(ms => (DISCONNECTED_AFTER_HOURS as readonly number[]).includes(ms / HOUR_MS)),
-}).strict();
-export type NeedsYouSettings = z.infer<typeof needsYouSettingsSchema>;
+  disconnectedAfterMs: z.number().int().refine(ms => (DISCONNECTED_AFTER_HOURS as readonly number[]).includes(ms / HOUR_MS)).optional(),
+  stalledAfterMs: z.number().int().refine(ms => (STALLED_AFTER_MINUTES as readonly number[]).includes(ms / MINUTE_MS)).optional(),
+}).strict().refine(input => input.disconnectedAfterMs !== undefined || input.stalledAfterMs !== undefined,
+  { message: "Set disconnectedAfterMs, stalledAfterMs or both" });
+export type NeedsYouSettingsInput = z.infer<typeof needsYouSettingsSchema>;
+export type NeedsYouSettings = { disconnectedAfterMs: number; stalledAfterMs: number };
 
 /**
  * One tmux session the terminal broker lists, as Server.app reports it: its name, its host, its launch labels and when
@@ -76,7 +88,29 @@ export type NeedsYouDisconnected = {
   agent: Agent;
   session: { name: string; host: { id: string; label: string } | null; createdAt: number };
 };
-export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected;
+/**
+ * An agent that is not listening: online, with mail queued and no wait in flight (its activity `stalled`), for longer
+ * than the threshold. `since` is when the server saw it stop listening; `queued` how much mail waits for it. `session`
+ * is the exact session the broker lists as the agent's (host, name and creation time), null when none is known: Open
+ * terminal, Wake up and Resume act on that session only.
+ */
+export type NeedsYouStalled = {
+  kind: "stalled"; id: string; since: number;
+  agent: Agent;
+  queued: number;
+  session: { name: string; host: { id: string; label: string } | null; createdAt: number } | null;
+};
+export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled;
+
+/**
+ * The one line Wake up types into a stalled agent's terminal, followed by Return (docs/needs-you.md): what waits and
+ * what to do, in fixed words. It names nothing but the count.
+ */
+export function wakeUpLine(queued: number): string {
+  const count = Math.max(1, Math.floor(queued));
+  return `Hivemind: you have ${count} queued message${count === 1 ? "" : "s"} and no wait in flight. ` +
+    "Call the Hivemind wait tool now to read them, then keep waiting for mail.";
+}
 
 /** A remote host that needs Human; hosts belong to no project. */
 export type NeedsYouHost = {

@@ -3,7 +3,8 @@ import Testing
 @testable import HivemindKit
 
 // Needs you's actions through the terminal broker (docs/needs-you.md): a Stop that ends only the exact session Human
-// confirmed, and a host's Retry, on the wire, through Hivemind.app's bridge and in the broker.
+// confirmed, a host's Retry, and Wake up, which types one line and Return into exactly the stalled agent's session, on
+// the wire, through Hivemind.app's bridge and in the broker.
 
 private let hostID = "20000000-0000-4000-8000-000000000001"
 private let atlas = SessionName("hm-acme-atlas")!
@@ -33,6 +34,12 @@ private final class RetryHosts: BrokerRemoteHosts {
 private func errorCode(_ event: BrokerEvent?) -> BrokerErrorCode? {
   if case .error(let code, _, _) = event { return code }
   return nil
+}
+
+private let line = "Hivemind: you have 2 queued messages and no wait in flight. Call the Hivemind wait tool now to read them, then keep waiting for mail."
+
+private func wake(host: String? = nil, createdAt: Int64, project: String = "acme", agent: String = "Atlas", text: String = line) throws -> BrokerWake {
+  try BrokerWake(expect: BrokerSessionExpectation(host: host, createdAt: createdAt), project: project, agent: agent, text: text)
 }
 
 struct NeedsYouWireTests {
@@ -75,6 +82,71 @@ struct NeedsYouWireTests {
       == .answer(.error(id: "r", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
     let detail = BridgeTerminalEvent.hostRetried(id: "r", host: hostID).detail
     #expect(detail["type"] as? String == "host-retried" && detail["host"] as? String == hostID && detail["id"] as? String == "r")
+  }
+
+  @Test func aWakeNamesTheExactSessionItsOwnerAndOneLineOfPrintableText() throws {
+    let decode = { (json: String) throws(BrokerProtocolError) in try BrokerRequestFrame.decode(Data(json.utf8)) }
+    let request = BrokerRequestFrame(id: "w", .wake(session: atlas, try wake(host: hostID, createdAt: 5)))
+    #expect(try decode(String(decoding: try request.line().dropLast(), as: UTF8.self)) == request, "it round-trips")
+    #expect(try decode(#"{"type":"wake","session":"hm-acme-atlas","createdAt":5,"project":"acme","agent":"Atlas","text":"Hi"}"#)
+      == .init(.wake(session: atlas, try wake(createdAt: 5, text: "Hi"))))
+    #expect(throws: BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")) {
+      try decode(#"{"type":"wake","session":"hm-acme-atlas","project":"acme","agent":"Atlas","text":"Hi"}"#)
+    }
+    #expect(throws: BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)")) {
+      try decode(#"{"type":"wake","session":"hm-acme-atlas","createdAt":5,"host":"mini.local","project":"acme","agent":"Atlas","text":"Hi"}"#)
+    }
+    let textError = BrokerProtocolError.invalid("text", "must be 1–\(BrokerWake.maxText) printable ASCII characters")
+    for text in ["", "line\nbreak", "esc\u{1b}[2J", "tab\there", "caf\u{e9}", String(repeating: "a", count: BrokerWake.maxText + 1)] {
+      #expect(throws: textError, "\(text.debugDescription)") { _ = try wake(createdAt: 5, text: text) }
+    }
+    #expect(throws: BrokerProtocolError.invalid("project", "must be a project slug (lowercase letters, digits and dashes, at most 32)")) {
+      _ = try wake(createdAt: 5, project: "Acme Inc")
+    }
+    #expect(throws: BrokerProtocolError.invalid("agent", "must be 1–\(BrokerLimits.maxAgentCharacters) characters, no control characters")) {
+      _ = try wake(createdAt: 5, agent: " ")
+    }
+    #expect(try wake(createdAt: 5, text: String(repeating: "a", count: BrokerWake.maxText)).text.count == BrokerWake.maxText)
+    let woken = BrokerEventFrame(id: "w", .woken(session: atlas))
+    #expect(try BrokerEventFrame.decode(try woken.line().dropLast()) == woken)
+  }
+
+  @Test func thePageAsksToWakeAnExactSessionAndHearsItWasWoken() throws {
+    let body: [String: Any] = ["type": "terminal-wake", "id": "w", "session": "hm-acme-atlas",
+                               "expect": ["host": NSNull(), "createdAt": 1_700_000_001_000], "project": "acme", "agent": "Atlas", "text": line]
+    #expect(BridgeMessage(body: body) == .terminalWake(id: "w", session: atlas, wake: try wake(createdAt: 1_700_000_001_000)))
+    var remote = body
+    remote["expect"] = ["host": hostID, "createdAt": 5]
+    #expect(BridgeMessage(body: remote) == .terminalWake(id: "w", session: atlas, wake: try wake(host: hostID, createdAt: 5)))
+    let changes: [(String, Any?)] = [("expect", ["createdAt": 5]), ("expect", ["host": NSNull(), "createdAt": -1]),
+      ("expect", ["host": "mini.local", "createdAt": 5]), ("expect", nil), ("text", "two\nlines"), ("text", "\u{1b}[A"), ("text", ""),
+      ("text", 5), ("project", "Not a slug"), ("agent", nil), ("session", "atlas")]
+    for (key, value) in changes {
+      var bad = body
+      bad[key] = value
+      #expect(BridgeMessage(body: bad) == nil, "\(key): \(String(describing: value))")
+    }
+    #expect(TerminalTrustGate.refusal(.terminalWake(id: "w", session: atlas, wake: try wake(createdAt: 5)))
+      == .answer(.error(id: "w", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)),
+      "a page of an unverified server types into nothing")
+    let detail = BridgeTerminalEvent.woken(id: "w", session: atlas).detail
+    #expect(detail["type"] as? String == "terminal-woken" && detail["session"] as? String == "hm-acme-atlas" && detail["id"] as? String == "w")
+  }
+
+  @Test @MainActor func theRouterRelaysAWakeWithThePagesIDAtMostOnceASecond() throws {
+    let client = FakeBrokerClient()
+    let recorder = RouterRecorder()
+    let router = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
+      deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
+    let request = try wake(createdAt: 5)
+    router.handle(.terminalWake(id: "w1", session: atlas, wake: request))
+    #expect(client.sent == [.wake(session: atlas, request)])
+    client.answer(.woken(session: atlas))
+    #expect(recorder.delivered.last == .woken(id: "w1", session: atlas))
+    router.handle(.terminalWake(id: "w2", session: atlas, wake: request))
+    #expect(client.sent.count == 1, "a second wake within the second is not sent")
+    #expect(recorder.delivered.last == .error(id: "w2", code: .internal, message: TerminalBridgeRouter.throttledMessage, stream: nil))
   }
 
   @Test @MainActor func theRouterRelaysTheExpectationAndTheRetryWithThePagesIDs() {
@@ -131,5 +203,44 @@ struct NeedsYouBrokerTests {
     #expect(hosts.reconnects == [hostID])
     await h.send(connection, .hostRetry(host: "20000000-0000-4000-8000-00000000ffff"), id: "r3")
     #expect(errorCode(transport.events().first) == .badMessage, "an unknown host is refused")
+  }
+}
+
+@MainActor
+struct NeedsYouWakeBrokerTests {
+  @Test func aWakeTypesItsLineThenReturnIntoExactlyTheAgentsRunningSession() async throws {
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: "Atlas")
+    h.tmux.add("hm-acme-new-1", agent: nil)
+    h.tmux.add("hm-beta-forge", project: "beta", agent: "Forge")
+    await h.start()
+    let created = { (name: String) in Int64(h.tmux.sessions[name]!.created) * 1000 }
+    let (transport, connection) = await h.client()
+    let refused = { (name: String, request: BrokerWake, why: Comment) async in
+      await h.send(connection, .wake(session: SessionName(name)!, request), id: "w")
+      #expect(errorCode(transport.events().first) == .noSuchSession, why)
+      #expect(h.tmux.calls("send-keys").isEmpty, "nothing is typed: \(why)")
+    }
+    let atlasCreated = created("hm-acme-atlas")
+    await refused("hm-acme-atlas", try wake(createdAt: atlasCreated - 1000), "another session took the name since")
+    await refused("hm-acme-atlas", try wake(createdAt: atlasCreated, agent: "Forge"), "it is another agent's session")
+    await refused("hm-beta-forge", try wake(createdAt: created("hm-beta-forge"), agent: "Forge"), "it is another project's session")
+    await refused("hm-acme-gone", try wake(createdAt: atlasCreated), "it ended")
+    h.tmux.sessions["hm-acme-atlas"]!.dead = true
+    await refused("hm-acme-atlas", try wake(createdAt: atlasCreated), "its pane is dead: the agent's CLI exited")
+    h.tmux.sessions["hm-acme-atlas"]!.dead = false
+    await h.send(connection, .wake(session: atlas, try wake(host: hostID, createdAt: atlasCreated)), id: "w")
+    #expect(errorCode(transport.events().first) == .internal, "a host this broker does not have is not this Mac's session")
+
+    await h.send(connection, .wake(session: atlas, try wake(createdAt: atlasCreated, agent: "ATLAS")), id: "w1")
+    #expect(transport.take().first == BrokerEventFrame(id: "w1", .woken(session: atlas)))
+    #expect(h.tmux.calls("send-keys") == [["send-keys", "-t", "=hm-acme-atlas:", "-l", "--", line,
+                                           ";", "run-shell", "sleep \(TmuxCommand.wakeReturnDelay)", ";", "send-keys", "-t", "=hm-acme-atlas:", "Enter"]])
+    #expect(h.logs.contains("[broker] typed a wake-up line into hm-acme-atlas") && !h.logs.contains { $0.contains("queued messages") },
+            "the log names the session, never the line")
+    // A session launched as a new agent (no agent recorded) that the agent reported: the page vouched for it.
+    let newAgent = SessionName("hm-acme-new-1")!
+    await h.send(connection, .wake(session: newAgent, try wake(createdAt: created("hm-acme-new-1"))), id: "w2")
+    #expect(transport.take().first == BrokerEventFrame(id: "w2", .woken(session: newAgent)))
   }
 }

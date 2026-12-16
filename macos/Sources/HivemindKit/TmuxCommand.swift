@@ -123,6 +123,22 @@ public struct TmuxCommand: Equatable, Sendable {
     baseArguments + ["kill-session", "-t", name.target]
   }
 
+  /// How long Wake up waits between its line and its Return, in seconds: a TUI takes keys that arrive in one burst for
+  /// a paste (Codex and Claude Code then insert a Return as a new line), so the Return comes on its own a moment later.
+  public static let wakeReturnDelay = "0.5"
+
+  /// Needs you's Wake up (docs/needs-you.md): `text` typed into the session's active pane as literal keys (`-l`, so no
+  /// word of it is read as a key name), then, after `wakeReturnDelay`, one Return. One tmux call: the `run-shell` of
+  /// a fixed `sleep` holds the command queue between the two, here and on a host alike. The caller checked that `text`
+  /// is one line of printable ASCII (BrokerWake).
+  public func wake(_ name: SessionName, text: String) -> [String] {
+    baseArguments + [
+      "send-keys", "-t", name.windowTarget, "-l", "--", Self.argument(text),
+      ";", "run-shell", "sleep \(Self.wakeReturnDelay)",
+      ";", "send-keys", "-t", name.windowTarget, "Enter",
+    ]
+  }
+
   /// What the broker runs in a PTY (forkpty) for one stream, and what the
   /// Terminal.app .command file execs. Several clients may attach one session.
   public func attach(_ name: SessionName) -> [String] {

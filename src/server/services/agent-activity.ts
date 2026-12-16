@@ -119,6 +119,21 @@ export class AgentActivityService {
     return { state: "offline" };
   }
 
+  /**
+   * Whether `agent` is not listening (Needs you, docs/needs-you.md): online, its mail queued and no wait in flight, so
+   * its activity is `stalled` with the queued-mail hint (a launched worker that never joined is not this). Gives since
+   * when this server has seen it so, and the queued count; null otherwise. It reads the projection as of `at` without
+   * moving it, so the next refresh still publishes the change.
+   */
+  stall(agent: Agent, at = Date.now()): { since: number; queued: number } | null {
+    const entry = this.observations.get(agent.id);
+    if (!entry || agent.pending || entry.queued <= 0) return null;
+    const next = this.classify(agent, entry, at);
+    if (next.state !== "stalled" || next.hint !== ACTIVITY_STALL_HINT) return null;
+    const current = entry.current;
+    return { since: current?.state === next.state && current.hint === next.hint ? current.since : at, queued: entry.queued };
+  }
+
   /** Current projection. `queued` may come from a snapshot to avoid rescanning the inbox. */
   forAgent(agent: Agent, queued = this.observation(agent.id).queued, at = Date.now()): AgentActivity {
     const entry = this.observation(agent.id);

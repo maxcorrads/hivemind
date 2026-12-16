@@ -4,8 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT,
-  noticeText, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
+import { ACTIVITY_STALL_MS } from "../shared/agent-activity.ts";
+import { currentNeedsYou, DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_NOTICE_LIMIT,
+  NEEDS_YOU_QUESTION_LIMIT, noticeText, type NeedsYouStalled, type NeedsYouSummary, type NeedsYouView } from "../shared/needs-you.ts";
 import type { TaskSnapshot } from "../shared/tasks.ts";
 import { HiveError, type Agent } from "../shared/types.ts";
 import { createApp } from "./app.ts";
@@ -14,7 +15,8 @@ import { launcherSignature } from "./launcher-channel.ts";
 import { startServer } from "./serve.ts";
 import { markInboxRead, queryPlan, updateRows } from "./test-fixtures.ts";
 
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const HOST = "4f1c2b8e-1d2a-4c3b-9e8f-0a1b2c3d4e5f";
 const SECRET = Buffer.alloc(32, 0x62);
 const contract = (objective: string) => ({ objective, scope: [], nonGoals: [], acceptanceCriteria: ["Done"], dependencies: [], evidenceSeqs: [] });
@@ -145,7 +147,8 @@ test("an open session whose agent has been disconnected past the threshold is li
   f.lastSeen(f.workerA, now - 5 * HOUR);
   assert.equal(f.group(f.view(now), "alpha").items.length, 0);
   f.lastSeen(f.workerA, now - 7 * HOUR);
-  assert.deepEqual(f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: 12 * HOUR }), { disconnectedAfterMs: 12 * HOUR });
+  assert.deepEqual(f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: 12 * HOUR }),
+    { disconnectedAfterMs: 12 * HOUR, stalledAfterMs: DEFAULT_STALLED_AFTER_MS });
   assert.equal(f.group(f.view(now), "alpha").items.length, 0);
   assert.throws(() => f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: 5 * HOUR }), status(400));
   assert.throws(() => f.hive.needsYou.setSettings(f.human, { disconnectedAfterMs: HOUR, extra: true }), status(400));
@@ -384,8 +387,14 @@ test("HTTP: Human reads Needs you and sets the threshold; the snapshot carries t
   const snapshot = await request("GET", "/api/ui/snapshot");
   assert.deepEqual(snapshot.data.needsYou, { count: 1, revision: got.data.revision });
   const set = await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: 24 * HOUR });
-  assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR }]);
+  assert.deepEqual([set.status, set.data.settings], [200, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: DEFAULT_STALLED_AFTER_MS }]);
+  const stalled = await request("PUT", "/api/ui/needs-you/settings", { stalledAfterMs: 30 * MINUTE });
+  assert.deepEqual([stalled.status, stalled.data.settings], [200, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: 30 * MINUTE }],
+    "one threshold leaves the other as it was");
+  assert.deepEqual((await request("GET", "/api/ui/needs-you")).data.settings, { disconnectedAfterMs: 24 * HOUR, stalledAfterMs: 30 * MINUTE });
   assert.equal((await request("PUT", "/api/ui/needs-you/settings", { disconnectedAfterMs: "6h" })).status, 400);
+  assert.equal((await request("PUT", "/api/ui/needs-you/settings", { stalledAfterMs: 3 * MINUTE })).status, 400, "only the listed choices");
+  assert.equal((await request("PUT", "/api/ui/needs-you/settings", {})).status, 400, "a threshold to set");
   const joined = f.hive.identity.join({ role: "brain", project: f.alpha.slug });
   assert.equal((await request("GET", "/api/ui/needs-you", undefined, joined.token)).status, 403);
   assert.equal((await request("GET", "/api/agent/needs-you", undefined, joined.token)).status, 404);
@@ -439,4 +448,138 @@ test("the running server recomputes after task events and forwards needs-you to 
   for (let i = 0; i < 100 && f.hive.needsYou.summary().count === before.count; i++) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal(f.hive.needsYou.summary().count, 1);
   assert.equal(f.events.at(-1)?.count, 1);
+});
+
+/**
+ * workerA online, with its mail queued and no wait in flight: a DM from Human that it never reads. `stalledAt` is when
+ * the activity projection first saw it stalled (the sweep after ACTIVITY_STALL_MS), its heartbeat going on meanwhile.
+ */
+function stalledWorker(t: TestContext) {
+  // One clock for the hive and the test, so mail queued "now" and the sweeps after it agree on the time.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const f = fixture(t);
+  const dm = f.hive.channels.openDm(f.human, f.workerA.name);
+  const mail = (body: string) => f.hive.messages.postMessage(f.human, { channel: dm.id, body });
+  /** At `at`: the agents' MCP heartbeats, which keep them online, then the server's sweep. */
+  const sweep = (at: number) => {
+    t.mock.timers.setTime(at);
+    for (const agent of [f.brainA, f.workerA, f.brainB, f.workerB]) updateRows(f.hive, "agents", { last_seen_at: at }, { id: agent.id });
+    f.hive.activity.sweep(at);
+  };
+  const stalled = (at: number) => {
+    sweep(at);
+    return f.view(at).projects.flatMap(group => group.items).filter((item): item is NeedsYouStalled => item.kind === "stalled");
+  };
+  mail("Where are you with the migration?");
+  const stalledAt = Date.now() + ACTIVITY_STALL_MS;
+  sweep(stalledAt);
+  assert.equal(f.hive.activity.forAgent(f.hive.identity.getAgent(f.workerA.id), undefined, stalledAt).state, "stalled");
+  return { ...f, dm, mail, sweep, stalled, stalledAt };
+}
+
+test("an agent not listening past the threshold is listed with its queued mail, its session and since when", t => {
+  const f = stalledWorker(t), at = f.stalledAt;
+  assert.deepEqual(f.stalled(at + DEFAULT_STALLED_AFTER_MS - 1), [], "under the threshold");
+  const [item, ...more] = f.stalled(at + DEFAULT_STALLED_AFTER_MS);
+  assert.deepEqual(more, []);
+  assert.deepEqual([item!.id, item!.since, item!.queued, item!.agent.id, item!.session],
+    [`stalled:${f.workerA.id}:${at}`, at, 1, f.workerA.id, null], "no session is known before Server.app reports them");
+  const view = f.view(at + DEFAULT_STALLED_AFTER_MS);
+  assert.equal(view.count, 1);
+  assert.equal(f.group(view, "alpha").running.workers, 1, "still online, so still counted as running");
+  assert.equal(view.settings.stalledAfterMs, DEFAULT_STALLED_AFTER_MS);
+
+  // Its session, matched as a disconnected agent's is, once Server.app reported the broker's list; on a host with its label.
+  f.hive.hosts.replace({ hosts: [{ id: HOST, label: "Build Mac", online: true }] });
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", host: HOST, project: "alpha", agent: f.workerA.name, createdAt: 5 }] });
+  const [named] = f.stalled(at + DEFAULT_STALLED_AFTER_MS + 1);
+  assert.deepEqual(named!.session, { name: "hm-alpha-forge", host: { id: HOST, label: "Build Mac" }, createdAt: 5 });
+  assert.equal(named!.id, item!.id, "the same stall is the same item");
+  f.hive.terminalSessions.replace({ sessions: [{ name: "hm-alpha-forge", project: "alpha", agent: "Somebody", createdAt: 5 }] });
+  assert.equal(f.stalled(at + DEFAULT_STALLED_AFTER_MS + 2)[0]!.session, null, "a session the broker records for another agent is not its");
+
+  // More mail raises the count of the same item, and moves the revision.
+  const before = f.hive.needsYou.refresh(at + DEFAULT_STALLED_AFTER_MS + 2);
+  f.mail("And the rollback plan?");
+  const [more2] = f.stalled(at + DEFAULT_STALLED_AFTER_MS + 3);
+  assert.deepEqual([more2!.id, more2!.queued], [item!.id, 2]);
+  assert.notEqual(f.hive.needsYou.refresh(at + DEFAULT_STALLED_AFTER_MS + 3).revision, before.revision);
+
+  // The notice says who and how much waits, in fixed words.
+  const notice = f.hive.needsYou.notices(at + DEFAULT_STALLED_AFTER_MS + 3).notices.find(entry => entry.id === item!.id);
+  assert.deepEqual(notice && [notice.title, notice.body], [`${f.workerA.name} is not listening · Alpha`,
+    "2 messages wait for it, and it is not waiting for mail. Wake it up or resume it in Needs you."]);
+
+  // A shorter threshold lists it sooner; only the listed choices, and the other threshold stays.
+  assert.deepEqual(f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 2 * MINUTE }),
+    { disconnectedAfterMs: DEFAULT_DISCONNECTED_AFTER_MS, stalledAfterMs: 2 * MINUTE });
+  assert.equal(f.stalled(at + 2 * MINUTE).length, 1);
+  assert.equal(f.stalled(at + 2 * MINUTE - 1).length, 0);
+  assert.throws(() => f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 3 * MINUTE }), status(400));
+  assert.throws(() => f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 2 * HOUR }), status(400));
+  assert.throws(() => f.hive.needsYou.setSettings(f.human, {}), status(400));
+  assert.throws(() => f.hive.needsYou.setSettings(f.workerA, { stalledAfterMs: 2 * MINUTE }), status(403));
+});
+
+test("a stalled agent leaves Needs you when it listens again, and a new stall is a new item", t => {
+  const f = stalledWorker(t);
+  f.hive.needsYou.setSettings(f.human, { stalledAfterMs: 2 * MINUTE });
+  const first = f.stalledAt + 2 * MINUTE;
+  const [item] = f.stalled(first);
+  assert.ok(item);
+  // A wait in flight: listening again, however much mail is queued.
+  const events = f.events.length;
+  const token = f.hive.activity.waitStarted(f.workerA.id, "session-1", first + 1);
+  assert.deepEqual(f.stalled(first + 2), []);
+  assert.ok(f.events.length > events, "its leaving is a change Server.app hears of");
+  // The wait is interrupted (as a client's restart does) and the mail waits again: a new stall, a new item to notify.
+  f.hive.activity.waitEnded(f.workerA.id, token, "aborted", first + 3);
+  const again = first + 3 + ACTIVITY_STALL_MS;
+  f.sweep(again);
+  const [next] = f.stalled(again + 2 * MINUTE);
+  assert.deepEqual([next?.since, next?.id], [again, `stalled:${f.workerA.id}:${again}`]);
+  assert.notEqual(next!.id, item!.id);
+  const ids = f.hive.needsYou.notices(again + 2 * MINUTE).active;
+  assert.ok(ids.includes(next!.id) && !ids.includes(item!.id));
+});
+
+test("a stalled agent leaves Needs you when its mail is read, it goes offline, or it is archived or removed", async t => {
+  const at = (f: ReturnType<typeof stalledWorker>) => f.stalledAt + DEFAULT_STALLED_AFTER_MS;
+  const items = (f: ReturnType<typeof stalledWorker>, when: number) => f.view(when).projects.flatMap(group => group.items);
+  await t.test("its queue empties (the mail read elsewhere, or withdrawn): nothing waits for it", t => {
+    const f = stalledWorker(t);
+    assert.equal(f.stalled(at(f)).length, 1);
+    markInboxRead(f.hive, f.workerA.id);
+    assert.deepEqual(f.stalled(at(f) + 1), []);
+  });
+  await t.test("offline: its heartbeat stopped, or its client said goodbye (Disconnected has its own threshold)", t => {
+    const f = stalledWorker(t);
+    assert.equal(f.stalled(at(f)).length, 1);
+    updateRows(f.hive, "agents", { online: 0 }, { id: f.workerA.id });
+    f.hive.activity.sweep(at(f) + 1);
+    assert.deepEqual(items(f, at(f) + 1), []);
+  });
+  await t.test("removed or archived: nobody to wake", t => {
+    const f = stalledWorker(t);
+    assert.equal(f.stalled(at(f)).length, 1);
+    f.hive.identity.removeAgent(f.human, f.workerA.name);
+    assert.deepEqual(items(f, at(f) + 1), []);
+  });
+  await t.test("archived", t => {
+    const f = stalledWorker(t);
+    assert.equal(f.stalled(at(f)).length, 1);
+    updateRows(f.hive, "agents", { archived_at: at(f) }, { id: f.workerA.id });
+    assert.deepEqual(items(f, at(f) + 1), []);
+  });
+});
+
+test("Human, a reserved worker that never joined and an agent with no mail are never listed as not listening", t => {
+  const f = stalledWorker(t);
+  const later = f.stalledAt + DEFAULT_STALLED_AFTER_MS;
+  // The brains never got mail: no wait in flight, but nothing waits for them either.
+  assert.deepEqual(f.stalled(later).map(item => item.agent.id), [f.workerA.id]);
+  assert.equal(f.hive.activity.stall(f.hive.identity.getAgent("human"), later), null);
+  // A pending (reserved, unjoined) agent's stall is the launch's, not Needs you's.
+  updateRows(f.hive, "agents", { pending_until: later + HOUR }, { id: f.workerA.id });
+  assert.equal(f.hive.activity.stall(f.hive.identity.getAgent(f.workerA.id), later), null);
 });

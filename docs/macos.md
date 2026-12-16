@@ -146,7 +146,9 @@ handler exists, so a normal browser behaves exactly as before. The contract is
   not a bridge message. Needs you's **Show Hosts Log** opens
   `hivemind-server://hosts-log` the same way, which the app forwards to
   Hivemind Server. Needs you's **Retry** of a host is a bridge message
-  (`host-retry`), which goes to the broker over its authenticated socket.
+  (`host-retry`), which goes to the broker over its authenticated socket, and
+  so is its **Wake up** of an agent that is not listening (`terminal-wake`),
+  which types one line and Return into that agent's own session.
 
 ### Verifying the server
 

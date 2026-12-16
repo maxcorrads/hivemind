@@ -294,7 +294,7 @@ export function App() {
         {wasLive && !live && <div className="conn-banner" role="status">Reconnecting… Live updates are paused.</div>}
         {sel.kind === "needs-you" && !search.searching ? (
           // Needs you belongs to no project: host problems are listed even before the first project exists.
-          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents}
+          <NeedsYou revision={snap.needsYou?.revision} current={selectedProject} agents={snap.agents} projects={projects}
             onOpenThread={(channelId, threadId) => navigate({ kind: "channel", id: channelId, thread: threadId ?? undefined })}
             onMessageBrain={item => void messageBrain(item.brain.name, item.task)}
             onResume={resumeAgent} onOpenAgent={agent => setAgentPanelId(agent.id)} />

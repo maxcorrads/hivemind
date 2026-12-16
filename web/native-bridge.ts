@@ -287,7 +287,19 @@ export type TerminalMessage =
    * Needs you's Retry of one remote host (docs/needs-you.md): a failed list is asked again over its connection, a host
    * that cannot be reached reconnects. Answered with host-retried.
    */
-  | { type: "host-retry"; id: string; host: string };
+  | { type: "host-retry"; id: string; host: string }
+  /**
+   * Needs you's Wake up (docs/needs-you.md): `text` (one line of printable ASCII, at most WAKE_TEXT_MAX characters), then
+   * Return, typed into exactly the session `expect` names, which the broker must list running and recorded for `project`
+   * and `agent` (or for no agent). Answered with terminal-woken, or no-such-session when it is another session now.
+   */
+  | { type: "terminal-wake"; id: string; session: string; expect: { host: string | null; createdAt: number }; project: string;
+      agent: string; text: string };
+
+/** The longest line Wake up types (HivemindKit BrokerWake.maxText). */
+export const WAKE_TEXT_MAX = 300;
+/** What Wake up may type: printable ASCII only, so no control key, escape sequence or newline (BrokerWake). */
+export const WAKE_TEXT = /^[\x20-\x7e]+$/;
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };
@@ -351,6 +363,8 @@ export type TerminalEvent =
   | { type: "clone-progress"; id: string; text: string }
   /** The answer to host-retry. */
   | { type: "host-retried"; id: string | null; host: string }
+  /** The answer to terminal-wake: the line and its Return were typed into the session. */
+  | { type: "terminal-woken"; id: string | null; session: string }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
 
@@ -513,6 +527,10 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       return id && typeof detail.text === "string" ? { type: "clone-progress", id, text: detail.text } : null;
     case "host-retried":
       return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) ? { type: "host-retried", id, host: detail.host } : null;
+    case "terminal-woken": {
+      const session = terminalSessionName(detail.session);
+      return session ? { type: "terminal-woken", id, session } : null;
+    }
     case "terminal-error": {
       const stream = nullableStream(detail.stream);
       return typeof detail.code === "string" && typeof detail.message === "string" && stream !== undefined

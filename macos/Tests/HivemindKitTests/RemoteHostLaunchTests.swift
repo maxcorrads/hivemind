@@ -11,8 +11,8 @@ private let thread = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
 private let runtimeFolder = "Library/Application Support/Hivemind/remote/9.9.9"
 
 /// A tmux in the fake host's files: its sessions in `~/.fake-tmux/sessions` (list-sessions' lines), the script each
-/// new session would run in `~/.fake-tmux/script-<name>`, and every call in `~/.fake-tmux/calls`. Its attach-session
-/// prints the session and TERM, then echoes one line typed into it.
+/// new session would run in `~/.fake-tmux/script-<name>`, the keys sent to one in `~/.fake-tmux/keys-<name>`, and every
+/// call in `~/.fake-tmux/calls`. Its attach-session prints the session and TERM, then echoes one line typed into it.
 private let fakeTmuxScript = #"""
   #!/bin/sh
   state="$HOME/.fake-tmux"
@@ -36,6 +36,11 @@ private let fakeTmuxScript = #"""
       grep -q "^$name|" "$state/sessions" 2>/dev/null || { echo "can't find session: $name" >&2; exit 1; }
       printf 'attached %s TERM=%s\n' "$name" "$TERM"
       IFS= read -r line && printf 'typed %s\n' "$line"
+      exit 0 ;;
+    send-keys)
+      name=$(target "$@"); name=${name%:}
+      grep -q "^$name|" "$state/sessions" 2>/dev/null || { echo "can't find session: $name" >&2; exit 1; }
+      printf '%s\n' "$*" >> "$state/keys-$name"
       exit 0 ;;
     kill-session)
       name=$(target "$@")
@@ -625,6 +630,26 @@ struct RemoteHostLaunchTests {
     #expect(r.h.tmux.calls("kill-session").isEmpty, "never on this Mac")
     await r.h.send(connection, .kill(session: atlas), id: "again")
     #expect(transport.take().first.map { errorCode($0.event) } == .noSuchSession)
+  }
+
+  @Test func aWakeOfAHostSessionListsItThereAgainThenTypesItsLineAndReturnThere() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    try r.seed(["hm-acme-atlas|1700000000|0|0|acme|Atlas"])
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    let wake = try BrokerWake(expect: BrokerSessionExpectation(host: fakeHost.id, createdAt: 1_700_000_000_000), project: "acme",
+                              agent: "Atlas", text: "Hivemind: wake up; read your mail")
+    await r.h.send(connection, .wake(session: atlas, wake), id: "w")
+    #expect(transport.take().first == BrokerEventFrame(id: "w", .woken(session: atlas)))
+    #expect(r.read(r.state + "/keys-hm-acme-atlas")
+      == "-t =hm-acme-atlas: -l -- Hivemind: wake up; read your mail ; run-shell sleep 0.5 ; send-keys -t =hm-acme-atlas: Enter\n")
+    #expect(r.h.tmux.calls("send-keys").isEmpty, "never on this Mac")
+    // Another session took the name on the host since: listed again first, it is refused and nothing is typed.
+    try r.seed(["hm-acme-atlas|1700000099|0|0|acme|Atlas"])
+    await r.h.send(connection, .wake(session: atlas, wake), id: "again")
+    #expect(transport.take().first.map { errorCode($0.event) } == .noSuchSession)
+    #expect(r.read(r.state + "/keys-hm-acme-atlas")?.split(separator: "\n").count == 1)
   }
 
   @Test func aHostSessionNotListedYetIsFoundThereAndOneThatEndedIsNoSuchSession() async throws {

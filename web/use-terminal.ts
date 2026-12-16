@@ -6,7 +6,8 @@ import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
-  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, decodeTerminalData, encodeTerminalInput, inNativeApp,
+  BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, WAKE_TEXT, WAKE_TEXT_MAX, decodeTerminalData,
+  encodeTerminalInput, inNativeApp,
   launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
   templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
   TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
@@ -97,6 +98,7 @@ type Pending =
   | { kind: "recovery"; resolve: (items: RecoveredSession[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "clone"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number; progress: (text: string) => void }
   | { kind: "host-retry"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
+  | { kind: "wake"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "attach"; stream: StreamEntry };
 type StreamEntry = {
   handlers: TerminalStreamHandlers;
@@ -307,6 +309,14 @@ export function createTerminalHub(win: Win,
         request.resolve();
         return;
       }
+      case "terminal-woken": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "wake") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve();
+        return;
+      }
       case "host-retried": {
         const request = detail.id ? pending.get(detail.id) : undefined;
         if (request?.kind !== "host-retry") return;
@@ -389,7 +399,8 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry",
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone" | "host-retry" |
+    "wake",
     message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
       const id = message.id!;
@@ -442,6 +453,20 @@ export function createTerminalHub(win: Win,
     retryHost(host: string): Promise<void> {
       if (!HOST_ID_PATTERN.test(host)) return Promise.reject(new TerminalRequestError("bad-message", "Not a host id"));
       return request<void>("host-retry", { type: "host-retry", id: newId(), host });
+    },
+    /**
+     * Needs you's Wake up (docs/needs-you.md): types `text` and one Return into exactly `session` as `expect` names it
+     * (host, null for this Mac, and tmux creation time), which the broker lists again first and must find running and
+     * recorded for `owner`'s project and name (or for no agent). Resolves once typed; rejects with no-such-session when
+     * it is another session now, and nothing is typed.
+     */
+    wake(session: string, expect: { host: string | null; createdAt: number }, owner: { project: string; agent: string },
+      text: string): Promise<void> {
+      if (!terminalSessionName(session)) return Promise.reject(new TerminalRequestError("bad-message", "Not a Hivemind session"));
+      if (text.length > WAKE_TEXT_MAX || !WAKE_TEXT.test(text))
+        return Promise.reject(new TerminalRequestError("bad-message", "Wake up types one line of printable ASCII"));
+      return request<void>("wake", { type: "terminal-wake", id: newId(), session, expect: { host: expect.host, createdAt: expect.createdAt },
+        project: owner.project, agent: owner.agent, text });
     },
     /**
      * Terminate all: ends every one of `sessions` with batch terminal-kills of at most TERMINAL_BROKER_LIMITS.kills,

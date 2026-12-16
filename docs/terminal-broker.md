@@ -332,6 +332,7 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `clone` | `host`: a remote host id; `cwd`: the absolute project folder (≤1024 bytes); `tag`: 1–64 characters, no control characters | `cloned` once the folder is there, after `clone.progress` pushes; an `error` when it failed or was stopped ([Clone](remote-hosts.md#launch)) |
 | `clone.cancel` | `tag` | none: the clone's own answer says it stopped |
 | `host.retry` | `host`: a remote host id ([Needs you](needs-you.md)'s Retry) | `host.retried`. A ready host (only its list can have failed) is listed again over its connection; any other is reconnected by Server.app's HostsService when it cannot be reached or its runtime failed. An unknown host is `bad-message`. |
+| `wake` | `session` name, `createdAt` (Unix ms), `host`? (a host id), `project` (a project slug), `agent` (1–64 characters, not blank, no control characters), `text` (1–300 printable ASCII characters) | `woken`. [Needs you](needs-you.md)'s Wake up: the broker lists the session's host (or this Mac) again first, and types nothing, answering `no-such-session`, unless the session of that name still has that creation time, its pane runs, and its launch recorded `project` and `agent` (any case) or no agent. Then it runs one tmux call on the session's host: `send-keys -l` of `text` into the session's active pane, `run-shell` of `sleep 0.5`, and `send-keys Enter`, so a CLI does not take the line and its Return for one paste. The text cannot hold a control key, escape sequence or newline; the log names the session only. |
 
 A launch is:
 
@@ -366,6 +367,7 @@ A launch is:
 | `cloned` | `host`, `cwd` |
 | `clone.progress` | `tag`, `text`: one line of git's progress (≤300 characters), pushed at most twice a second |
 | `host.retried` | `host` |
+| `woken` | `session`: the line and its Return were typed into it |
 | `error` | `code`, `message`, `stream`? |
 
 Error codes (`BrokerErrorCode`):
@@ -876,6 +878,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `project-clone` | `id` (required), `host`, `cwd` (absolute) | A clone Human confirmed ([Clone](remote-hosts.md#launch)): answered with `project-cloned` or `terminal-error`, git's progress coming as `clone-progress` with the same `id`. At most 1 per second per window. A reload, navigation or the window closing stops it. |
 | `project-clone-cancel` | `id` | Stops that clone; its own answer follows. |
 | `host-retry` | `id`?, `host` | [Needs you](needs-you.md)'s Retry of one host: the broker's `host.retry`; answered with `host-retried`. A page of an unverified server is answered `unauthorized`. |
+| `terminal-wake` | `id`?, `session`, `expect`: `{host, createdAt}` (`host` null for this Mac), `project`, `agent`, `text` | [Needs you](needs-you.md)'s Wake up, after its confirmation: the broker's `wake`; answered with `terminal-woken`. A message with anything off in it is dropped whole. At most 1 per second per window. A page of an unverified server is answered `unauthorized`. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -896,6 +899,7 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | `project-cloned` | `id`, `host`, `cwd` |
 | `clone-progress` | `id`, `text` |
 | `host-retried` | `id`, `host` |
+| `terminal-woken` | `id`, `session` |
 | `terminal-error` | `id`, `code`, `message`, `stream` |
 
 `terminal-status` is sent on every `sessions-subscribe`, and then on every

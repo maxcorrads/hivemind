@@ -6,14 +6,15 @@ import path from "node:path";
 import { after, test, type TestContext } from "node:test";
 import { Window } from "happy-dom";
 import { act, createElement } from "react";
-import type { NeedsYouProject, NeedsYouView } from "../src/shared/needs-you.ts";
+import { ACTIVITY_STALL_MS } from "../src/shared/agent-activity.ts";
+import { wakeUpLine, type NeedsYouProject, type NeedsYouView } from "../src/shared/needs-you.ts";
 import type { TaskSnapshot } from "../src/shared/tasks.ts";
 import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
 import { markInboxRead, updateRows } from "../src/server/test-fixtures.ts";
 import { App } from "./App.tsx";
 import { appLinks, TERMINAL_EVENT, type NativeMessage } from "./native-bridge.ts";
-import { needsYouGroups, runningLine } from "./NeedsYou.tsx";
+import { needsYouGroups, runningLine, WAKE_PAUSE_MS } from "./NeedsYou.tsx";
 import { resetTerminalHub } from "./use-terminal.ts";
 
 const window = new Window({ url: "http://localhost/" });
@@ -377,4 +378,142 @@ test("mounted app: an authorization request waits in Needs you as one, and Human
   const answered = hive.messageQueries.getMessageById(asked.id).questionSet!;
   assert.deepEqual([answered.status, answered.answers], ["answered", [{ selected: ["Approve"] }]]);
   assert.equal(hive.messageQueries.getMessageById(answered.answerMessageId!).questionAnswer!.authorization!.decision, "approved");
+});
+
+/**
+ * A brain online in its session hm-acme-atlas that stopped listening: Human's DM waits for it, and the activity projection
+ * has seen it stalled (mail queued, no wait in flight) for 15 minutes, past the default threshold.
+ */
+function stalledSeed(session = true) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "needs-you-stalled-ui-"));
+  const hive = new Hive(path.join(dir, "hive.db"), { routineBatchMs: 0 }), human = hive.identity.getAgent("human");
+  const atlas = hive.identity.join({ role: "brain", terminalSession: "hm-acme-atlas" }).agent;
+  markInboxRead(hive);
+  const dm = hive.channels.openDm(human, atlas.name);
+  hive.messages.postMessage(human, { channel: dm.id, body: "Where is the release?" });
+  const past = Date.now() - 20 * 60_000;
+  hive.activity.queueChanged(atlas.id, 0, past - 1);
+  hive.activity.queueChanged(atlas.id, 1, past);
+  hive.activity.sweep(past + ACTIVITY_STALL_MS);
+  if (session) hive.terminalSessions.replace({ sessions: [{ name: "hm-acme-atlas", project: "acme", agent: atlas.name, createdAt: 0 }] });
+  return { dir, hive, human, atlas };
+}
+
+const wakesOf = (posted: NativeMessage[]) =>
+  posted.filter(message => message.type === "terminal-wake") as Array<Extract<NativeMessage, { type: "terminal-wake" }>>;
+
+test("mounted app: an agent not listening is listed with its mail, and Wake up types one line into its exact session after a confirmation", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  assert.match(card().textContent!, new RegExp(`1 message queued for ${f.atlas.name}, and no wait in flight\\.`));
+  assert.match(card().textContent!, /Session hm-acme-atlas/);
+  // No broker yet: nothing vouches for the session, so nothing can be typed into it, stopped or shown.
+  for (const label of ["Wake up…", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, true, label);
+  assert.equal(ui.button("Wake up…", card())!.title, "Wake up needs Hivemind Server's terminal broker");
+
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  const listed = (createdAt: number) => ui.fromApp({ type: "sessions",
+    items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt }] });
+  await listed(0);
+  for (const label of ["Wake up…", "Resume…", "Open terminal"]) assert.equal(ui.button(label, card())!.disabled, false, label);
+
+  // The confirmation shows the exact line and what Return may answer; cancelled, nothing is sent.
+  await ui.click("Wake up…", card());
+  const confirm = () => card().querySelector('[aria-label="Confirm wake up"]');
+  assert.equal(confirm()!.querySelector("blockquote")!.textContent, wakeUpLine(1));
+  assert.match(confirm()!.textContent!, /a permission prompt, Return answers it/);
+  await ui.click("Cancel", card());
+  assert.deepEqual(wakesOf(ui.posted), []);
+
+  // A confirmation goes stale when another session takes the name.
+  await ui.click("Wake up…", card());
+  await listed(5_000);
+  await ui.settle();
+  assert.equal(confirm(), null);
+  assert.match(card().textContent!, /The session changed while you were asked\. Check it again before typing into it\./);
+  assert.equal(ui.button("Wake up…", card())!.disabled, true, "it is no longer this agent's session as the card names it");
+  await listed(0);
+
+  // The broker refuses (the session changed under it): reported, and Wake up stays available.
+  await ui.click("Wake up…", card());
+  await ui.click("Type it", card());
+  await ui.until(() => wakesOf(ui.posted).length === 1, "the wake is sent");
+  const [first] = wakesOf(ui.posted);
+  assert.deepEqual({ ...first, id: undefined }, { type: "terminal-wake", id: undefined, session: "hm-acme-atlas",
+    expect: { host: null, createdAt: 0 }, project: "acme", agent: f.atlas.name, text: wakeUpLine(1) });
+  await ui.fromApp({ type: "terminal-error", id: first!.id, code: "no-such-session", stream: null,
+    message: `hm-acme-atlas is no longer ${f.atlas.name}'s session you saw; nothing was typed` });
+  await ui.until(() => new RegExp(`Could not wake ${f.atlas.name}: hm-acme-atlas is no longer`).test(card().textContent!), "the refusal is shown");
+  assert.equal(ui.button("Wake up…", card())!.disabled, false);
+
+  // Typed: the card says so, and Wake up pauses so one click sends one line.
+  await ui.click("Wake up…", card());
+  await ui.click("Type it", card());
+  await ui.until(() => wakesOf(ui.posted).length === 2, "the second wake is sent");
+  await ui.fromApp({ type: "terminal-woken", id: wakesOf(ui.posted)[1]!.id, session: "hm-acme-atlas" });
+  await ui.until(() => /Typed the wake-up line into hm-acme-atlas/.test(card().textContent!), "the card says it was typed");
+  assert.equal(ui.button("Woken", card())!.disabled, true, `paused for ${WAKE_PAUSE_MS} ms`);
+
+  // Listening again, the agent leaves the view.
+  f.hive.activity.waitStarted(f.atlas.id, "session-1");
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(), "the agent that listens again leaves Needs you");
+  assert.match(ui.host.querySelector("main.desk h1 + p")!.textContent!, /Nothing waits for you/);
+});
+
+test("mounted app: Resume stops a stalled agent's session before Launch agent, and Open terminal shows that session", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 }] });
+
+  await ui.click("Open terminal", card());
+  const sheet = () => ui.host.querySelector('[role="dialog"][aria-label="Terminals"]');
+  await ui.until(() => Boolean(sheet()), "the Terminals sheet opens");
+  assert.match(sheet()!.querySelector(".sheet-head h2")!.textContent!, new RegExp(f.atlas.name), "on the agent's own session");
+  await act(async () => (sheet()!.querySelector('button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
+  await ui.settle();
+
+  await ui.click("Resume…", card());
+  assert.match(card().querySelector('[aria-label="Confirm resume"]')!.textContent!,
+    new RegExp(`Resuming stops hm-acme-atlas first, then opens Launch agent for ${f.atlas.name}`));
+  await ui.click("Stop and resume", card());
+  await ui.until(() => killOf(ui.posted).length === 1, "the kill is sent");
+  const [kill] = killOf(ui.posted);
+  assert.deepEqual([kill!.session, kill!.expect], ["hm-acme-atlas", { host: null, createdAt: 0 }], "only the exact session");
+  assert.equal(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]'), null, "Launch agent waits for the stop");
+  await ui.fromApp({ type: "terminal-killed", id: kill!.id, session: "hm-acme-atlas" });
+  await ui.until(() => Boolean(ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')), "Launch agent opens to resume it");
+});
+
+test("mounted app: with no session known, a stalled agent's actions say why they are off, and its threshold is set in the view", async t => {
+  const f = stalledSeed(false);
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [] });
+  assert.match(card().textContent!, /No terminal session known/);
+  for (const label of ["Wake up…", "Resume…", "Open terminal"]) {
+    assert.equal(ui.button(label, card())!.disabled, true, label);
+    assert.match(ui.button(label, card())!.title, new RegExp(`Hivemind knows no terminal session of ${f.atlas.name}`));
+  }
+
+  const settings = ui.host.querySelector('section[aria-label="Needs you settings"]')!;
+  const [stalled, disconnected] = Array.from(settings.querySelectorAll("select")) as unknown as HTMLSelectElement[];
+  assert.match(settings.textContent!, /List an agent that is not listening \(mail queued, no wait in flight\) once it has been so for/);
+  assert.deepEqual([stalled!.value, disconnected!.value], ["10", "6"]);
+  assert.deepEqual(Array.from(stalled!.options).map(option => option.textContent), ["2 minutes", "5 minutes", "10 minutes", "30 minutes", "60 minutes"]);
+  await act(async () => {
+    stalled!.value = "30";
+    stalled!.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  await ui.until(() => f.hive.needsYou.settings().stalledAfterMs === 30 * 60_000, "the threshold is saved");
+  assert.equal(f.hive.needsYou.settings().disconnectedAfterMs, 6 * HOUR, "the other one stays");
+  await ui.until(() => !card(), "15 minutes is under the new threshold: the item leaves");
 });

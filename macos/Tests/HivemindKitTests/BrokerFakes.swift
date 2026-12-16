@@ -63,6 +63,11 @@ final class FakeTmux: TmuxRunning {
         return TmuxResult(status: 1, stderr: "can't find session: \(target(args))\n")
       }
       return TmuxResult(status: 0)
+    case "send-keys":
+      // A pane target: "=name:".
+      guard serverRunning else { return TmuxResult(status: 1, stderr: "no server running on /private/tmp/tmux-501/hivemind\n") }
+      let name = String(target(args).dropLast())
+      return sessions[name] != nil ? TmuxResult(status: 0) : TmuxResult(status: 1, stderr: "can't find session: \(name)\n")
     default:
       return TmuxResult(status: 1, stderr: "unknown command: \(command)\n")
     }

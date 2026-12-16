@@ -348,6 +348,11 @@ public enum BrokerRequest: Equatable, Sendable {
   /// connection, which stays up; a host that cannot be reached or whose runtime failed reconnects. Answered with
   /// `host.retried`.
   case hostRetry(host: String)
+  /// Needs you's Wake up (docs/needs-you.md): types `wake.text` into exactly the session the client saw, then Return.
+  /// The broker lists the session's host (or this Mac) again first, and answers `no-such-session`, typing nothing, when
+  /// the session of that name has another creation time, has ended, or is recorded for another project or agent.
+  /// Answered with `woken`.
+  case wake(session: SessionName, BrokerWake)
   /// The shell line that attaches a Terminal.app window to a running session, wherever it runs (docs/remote-hosts.md#sessions-and-terminals);
   /// answered with `attach.command`.
   case attachCommand(session: SessionName)
@@ -401,6 +406,7 @@ public enum BrokerRequest: Equatable, Sendable {
     case .clone: "clone"
     case .cloneCancel: "clone.cancel"
     case .hostRetry: "host.retry"
+    case .wake: "wake"
     }
   }
 }
@@ -435,7 +441,7 @@ extension BrokerRequestFrame: Codable {
   private enum Key: String, CodingKey {
     case type, id, version, token, client, launches, session, cols, rows, stream, data
     case project, agent, title, cwd, command, environment
-    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since, createdAt
+    case template, account, name, value, host, agents, homes, accounts, sessions, tag, since, createdAt, text
   }
 
   public init(from decoder: any Decoder) throws {
@@ -588,6 +594,15 @@ extension BrokerRequestFrame: Codable {
       let host = try BrokerCoding.string(c, .host)
       guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
       request = .hostRetry(host: host)
+    case "wake":
+      let session = try BrokerCoding.session(c, .session)
+      let createdAt: Int64
+      do { createdAt = try c.decode(Int64.self, forKey: .createdAt) } catch {
+        throw BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")
+      }
+      request = .wake(session: session, try BrokerWake(
+        expect: BrokerSessionExpectation(host: try BrokerCoding.optionalString(c, .host), createdAt: createdAt),
+        project: try BrokerCoding.string(c, .project), agent: try BrokerCoding.string(c, .agent), text: try BrokerCoding.string(c, .text)))
     default:
       throw BrokerProtocolError(.unknownType, "unknown message type \(BrokerText.quoted(type))")
     }
@@ -669,6 +684,13 @@ extension BrokerRequestFrame: Codable {
       try c.encode(tag, forKey: .tag)
     case .hostRetry(let host):
       try c.encode(host, forKey: .host)
+    case .wake(let session, let wake):
+      try c.encode(session, forKey: .session)
+      try c.encode(wake.expect.createdAt, forKey: .createdAt)
+      try c.encodeIfPresent(wake.expect.host, forKey: .host)
+      try c.encode(wake.project, forKey: .project)
+      try c.encode(wake.agent, forKey: .agent)
+      try c.encode(wake.text, forKey: .text)
     }
   }
 }
@@ -687,6 +709,46 @@ public struct BrokerSessionExpectation: Equatable, Sendable {
   /// Whether `session` is the expected one.
   public func matches(_ session: BrokerSession) -> Bool {
     session.host == host && session.createdAt == createdAt
+  }
+}
+
+/// Needs you's Wake up (docs/needs-you.md): the line to type into a stalled agent's own session, and whose session that
+/// must be. The session is exactly the one the client saw listed (`expect`); its launch recorded `project` and either
+/// `agent` (any case) or no agent (a session launched as a new agent, which the agent reported on join); and its pane
+/// still runs. The line is printable ASCII only, so it can carry no control key, escape sequence or newline: the broker
+/// adds the one Return itself.
+public struct BrokerWake: Equatable, Sendable {
+  /// The longest line, in characters.
+  nonisolated public static let maxText = 300
+
+  public let expect: BrokerSessionExpectation
+  public let project: String
+  public let agent: String
+  public let text: String
+
+  public init(expect: BrokerSessionExpectation, project: String, agent: String, text: String) throws(BrokerProtocolError) {
+    guard expect.createdAt >= 0 else { throw .invalid("createdAt", "must be a Unix time in milliseconds") }
+    if let host = expect.host, !RemoteHost.isID(host) { throw .invalid("host", "must be a host id (a lowercase UUID)") }
+    guard BrokerLaunch.isProjectSlug(project) else {
+      throw .invalid("project", "must be a project slug (lowercase letters, digits and dashes, at most 32)")
+    }
+    guard !agent.isEmpty, agent.count <= BrokerLimits.maxAgentCharacters, !BrokerText.hasControlCharacters(agent),
+          !agent.trimmingCharacters(in: .whitespaces).isEmpty else {
+      throw .invalid("agent", "must be 1–\(BrokerLimits.maxAgentCharacters) characters, no control characters")
+    }
+    guard (1...Self.maxText).contains(text.utf8.count), text.utf8.allSatisfy({ (0x20...0x7e).contains($0) }) else {
+      throw .invalid("text", "must be 1–\(Self.maxText) printable ASCII characters")
+    }
+    self.expect = expect
+    self.project = project
+    self.agent = agent
+    self.text = text
+  }
+
+  /// Whether `session` is the one to type into: the expected one, running, and recorded for this agent.
+  public func matches(_ session: BrokerSession) -> Bool {
+    expect.matches(session) && session.alive && session.project == project
+      && (session.agent == nil || session.agent?.lowercased() == agent.lowercased())
   }
 }
 
@@ -729,6 +791,8 @@ public enum BrokerEvent: Equatable, Sendable {
   case cloneProgress(tag: String, text: String)
   /// The answer to `host.retry`: the host is being listed again or reconnected.
   case hostRetried(host: String)
+  /// The answer to `wake`: the line and its Return were typed into the session.
+  case woken(session: SessionName)
   /// `stream` is set when the error is about one stream.
   case error(code: BrokerErrorCode, message: String, stream: BrokerStreamID?)
 
@@ -749,6 +813,7 @@ public enum BrokerEvent: Equatable, Sendable {
     case .cloned: "cloned"
     case .cloneProgress: "clone.progress"
     case .hostRetried: "host.retried"
+    case .woken: "woken"
     case .error: "error"
     }
   }
@@ -865,6 +930,8 @@ extension BrokerEventFrame: Codable {
       let host = try BrokerCoding.string(c, .host)
       guard RemoteHost.isID(host) else { throw BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)") }
       event = .hostRetried(host: host)
+    case "woken":
+      event = .woken(session: try BrokerCoding.session(c, .session))
     case "error":
       let code: BrokerErrorCode
       do { code = try c.decode(BrokerErrorCode.self, forKey: .code) } catch {
@@ -927,6 +994,8 @@ extension BrokerEventFrame: Codable {
       try c.encode(text, forKey: .text)
     case .hostRetried(let host):
       try c.encode(host, forKey: .host)
+    case .woken(let session):
+      try c.encode(session, forKey: .session)
     case .error(let code, let message, let stream):
       try c.encode(code, forKey: .code)
       try c.encode(message, forKey: .message)

@@ -167,6 +167,19 @@ extension TerminalBroker {
     return killed
   }
 
+  /// Needs you's Wake up on `host` (TmuxCommand.wake): tmux's status; nil when the host could not be asked.
+  func wakeOnHost(_ session: SessionName, text: String, host: BrokerRemoteHost) async -> TmuxResult? {
+    guard let remoteHosts = deps.remoteHosts, host.ready, let folder = host.runtimeFolder else { return nil }
+    let scripts = RemoteHostScripts(runtimeFolder: folder, tmux: deps.remoteTmux)
+    var found = remoteListings[host.id]?.probe
+    if found?.tmux == nil { found = await probe(host) }
+    guard let probe = found, let tmux = scripts.tmuxCommand(probe) else { return nil }
+    let result = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.wake(session, text: text, tmux: tmux), stdin: Data(),
+                                       timeout: RemoteHostScripts.stepTimeout)
+    guard result.succeeded else { return nil }
+    return RemoteHostScripts.parseStatus(result.stdout)
+  }
+
   // MARK: Terminals
 
   /// What runs a terminal attached to `session` on `host` (docs/remote-hosts.md#sessions-and-terminals): `ssh -tt` over

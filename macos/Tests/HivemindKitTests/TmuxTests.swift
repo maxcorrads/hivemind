@@ -19,6 +19,9 @@ struct TmuxCommandTests {
   @Test func everyCallGoesToHivemindsOwnServer() {
     #expect(tmux.hasSession(atlas) == base + ["has-session", "-t", "=hm-acme-atlas"])
     #expect(tmux.killSession(atlas) == base + ["kill-session", "-t", "=hm-acme-atlas"])
+    // Wake up: the line as literal keys (a trailing ";" escaped, a leading "-" after "--"), then Return on its own.
+    #expect(tmux.wake(atlas, text: "-wake up;") == base + ["send-keys", "-t", "=hm-acme-atlas:", "-l", "--", "-wake up\\;",
+                                                         ";", "run-shell", "sleep 0.5", ";", "send-keys", "-t", "=hm-acme-atlas:", "Enter"])
     #expect(tmux.attach(atlas) == base + ["attach-session", "-t", "=hm-acme-atlas"])
     #expect(tmux.listSessions() == base + ["list-sessions", "-F",
       "#{session_name}|#{session_created}|#{session_attached}|#{pane_dead}|#{@hivemind_project}|#{@hivemind_agent}"])

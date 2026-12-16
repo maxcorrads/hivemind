@@ -620,7 +620,7 @@ public final class BrokerConnection {
       } else {
         send(.error(BrokerProtocolError(.badMessage, "no such host")), id: id)
       }
-    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
+    case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand, .wake:
       enqueue(frame)
     }
   }
@@ -725,6 +725,8 @@ public final class BrokerConnection {
       await kill(session, expect: expect, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
+    case .wake(let session, let wake):
+      await self.wake(session, wake, id: id)
     case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind,
          .recoveryList, .recoveryDismiss, .clone, .cloneCancel, .hostRetry:
       break
@@ -1143,6 +1145,44 @@ public final class BrokerConnection {
       return send(.error(changed), id: id)
     }
     answerKill(session, await broker.run(tmux, tmux.killSession(session)), id: id)
+  }
+
+  /// Needs you's Wake up: the line and one Return, typed into exactly the session the client saw (BrokerWake). Listed
+  /// again on its host now, it must still have the expected creation time, run, and be recorded for the agent's project
+  /// and no other agent; otherwise nothing is typed and the answer is no-such-session.
+  private func wake(_ session: SessionName, _ wake: BrokerWake, id: String?) async {
+    guard let broker else { return }
+    let changed = BrokerProtocolError(.noSuchSession, "\(session) is no longer \(wake.agent)'s session you saw; nothing was typed")
+    let listed = { (sessions: [BrokerSession]) in sessions.contains { $0.name == session && wake.matches($0) } }
+    if let hostID = wake.expect.host {
+      guard let host = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == hostID }), host.ready else {
+        return send(.error(code: .internal, message: "cannot reach the host of \(session) to type into it", stream: nil), id: id)
+      }
+      await broker.listInBackground(host, again: true).value
+      guard isOpen else { return }
+      guard listed(broker.remoteListings[hostID]?.sessions ?? []) else { return send(.error(changed), id: id) }
+      guard let result = await broker.wakeOnHost(session, text: wake.text, host: host) else {
+        return send(.error(code: .internal, message: "cannot reach \(host.label) to type into \(session)", stream: nil), id: id)
+      }
+      return answerWake(session, result, id: id)
+    }
+    guard let tmux = broker.tmux else { return send(.error(Self.tmuxMissing), id: id) }
+    let found = await broker.listLocalSessions()
+    guard isOpen else { return }
+    guard case .success(let sessions) = found, listed(sessions) else { return send(.error(changed), id: id) }
+    answerWake(session, await broker.run(tmux, tmux.wake(session, text: wake.text)), id: id)
+  }
+
+  private func answerWake(_ session: SessionName, _ result: TmuxResult, id: String?) {
+    if result.succeeded {
+      // The line is the page's fixed words; the log names the session only.
+      broker?.deps.log("[broker] typed a wake-up line into \(session)")
+      send(.woken(session: session), id: id)
+    } else if Self.noSuchSession(result) {
+      send(.error(code: .noSuchSession, message: "no session \(session)", stream: nil), id: id)
+    } else {
+      send(.error(code: .tmuxFailed, message: result.firstErrorLine, stream: nil), id: id)
+    }
   }
 
   private func kill(_ session: SessionName, on host: BrokerRemoteHost, id: String?) async {

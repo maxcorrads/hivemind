@@ -3,15 +3,16 @@ import { validated } from "../../shared/api-contract.ts";
 import type { HostProblemKind } from "../../shared/hosts.ts";
 import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
-  DEFAULT_DISCONNECTED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT, NEEDS_YOU_QUESTION_LIMIT,
-  needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouHost, type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices,
-  type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary, type NeedsYouView,
-  type ReportedSession,
+  DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT,
+  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouDisconnected, type NeedsYouHost,
+  type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
+  type NeedsYouView, type ReportedSession,
 } from "../../shared/needs-you.ts";
 import type { TaskEnvelope, TaskSnapshot } from "../../shared/tasks.ts";
 import { HiveError, type Agent } from "../../shared/types.ts";
 import type { HostCatalog } from "../host-catalog.ts";
 import type { TerminalSessionCatalog } from "../session-catalog.ts";
+import type { AgentActivityService } from "./agent-activity.ts";
 import type { AgentDirectory, Core, ProjectDirectory } from "./ports.ts";
 import type { QuestionService } from "./questions.ts";
 
@@ -21,12 +22,17 @@ export type NeedsYouDeps = Core & {
   readonly questions: Pick<QuestionService, "open" | "openDigest">;
   readonly hosts: Pick<HostCatalog, "list" | "known">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
+  /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
+  readonly activity: Pick<AgentActivityService, "stall">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
 type QuestionDigest = ReturnType<QuestionService["openDigest"]>[number];
 /** The view, plus every open question set in brief: notices and the revision follow all of them, not only those listed. */
 type Computed = Omit<NeedsYouView, "revision"> & { digest: QuestionDigest[] };
+/** The broker's sessions as Needs you matches them to agents, once Server.app has reported them. */
+type SessionMatch = { sessions: ReportedSession[]; claims: Map<string, ReportedSession | undefined>; claimed: Set<string>;
+  labels: Map<string, string> };
 
 const HOST_TITLE: Record<HostProblemKind, (label: string) => string> = {
   unreachable: label => `${label} is unreachable`,
@@ -58,15 +64,24 @@ export class NeedsYouService {
   private get db() { return this.deps.storage.db; }
 
   settings(): NeedsYouSettings {
-    const row = this.db.prepare("SELECT disconnected_after_ms AS ms FROM needs_you_policy WHERE id = 1").get() as { ms: number } | undefined;
-    return { disconnectedAfterMs: row ? Number(row.ms) : DEFAULT_DISCONNECTED_AFTER_MS };
+    const row = this.db.prepare("SELECT disconnected_after_ms AS disconnected, stalled_after_ms AS stalled FROM needs_you_policy WHERE id = 1")
+      .get() as { disconnected: number; stalled: number | null } | undefined;
+    return { disconnectedAfterMs: row ? Number(row.disconnected) : DEFAULT_DISCONNECTED_AFTER_MS,
+      stalledAfterMs: row?.stalled == null ? DEFAULT_STALLED_AFTER_MS : Number(row.stalled) };
   }
 
+  /** Sets either threshold or both; the one not named keeps its value. */
   setSettings(actor: Agent, raw: unknown): NeedsYouSettings {
     assertHuman(actor);
     const input = validated(needsYouSettingsSchema, raw);
-    this.db.prepare(`INSERT INTO needs_you_policy(id, disconnected_after_ms) VALUES (1, ?)
-      ON CONFLICT(id) DO UPDATE SET disconnected_after_ms = excluded.disconnected_after_ms`).run(input.disconnectedAfterMs);
+    this.deps.storage.transaction(() => {
+      const current = this.settings();
+      const next = { disconnectedAfterMs: input.disconnectedAfterMs ?? current.disconnectedAfterMs,
+        stalledAfterMs: input.stalledAfterMs ?? current.stalledAfterMs };
+      this.db.prepare(`INSERT INTO needs_you_policy(id, disconnected_after_ms, stalled_after_ms) VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET disconnected_after_ms = excluded.disconnected_after_ms, stalled_after_ms = excluded.stalled_after_ms`)
+        .run(next.disconnectedAfterMs, next.stalledAfterMs);
+    });
     this.refresh();
     return this.settings();
   }
@@ -157,7 +172,10 @@ export class NeedsYouService {
       }
       const digest = this.deps.questions.openDigest();
       this.questions(human, groups, digest);
-      this.disconnected(agents, groups, settings, at);
+      const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
+      const match = this.matchSessions(live);
+      this.disconnected(live, groups, settings, at, match);
+      this.stalled(live, groups, settings, at, match);
       const hosts = this.hostProblems(at);
       const list = [...groups.values()];
       for (const group of list) group.items.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
@@ -224,23 +242,46 @@ export class NeedsYouService {
    * unclaimed session launched for its project and name stands in for it, as in the Sessions sheet. A label the broker
    * contradicts claims nothing, so it never hides the session from the agent it was launched for.
    */
-  private disconnected(agents: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number): void {
-    if (!this.deps.terminalSessions.known) return;
-    const sessions = this.deps.terminalSessions.list();
-    const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
-    const claims = new Map(live.map(agent => [agent.id, claimedSession(agent, sessions)]));
-    const claimed = new Set([...claims.values()].filter((session): session is ReportedSession => Boolean(session)).map(sessionKey));
-    const labels = new Map(this.deps.hosts.list().map(host => [host.id, host.label]));
+  private disconnected(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
+    match: SessionMatch | null): void {
+    if (!match) return;
     for (const agent of live) {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId ||
         at - agent.lastSeenAt < settings.disconnectedAfterMs) continue;
       const group = groups.get(agent.projectId);
-      const session = agent.terminalSession ? claims.get(agent.id) : recorded(agent, sessions, claimed);
+      const session = agentSession(agent, match);
       if (!group || !session) continue;
       group.items.push({ kind: "disconnected", id: `disconnected:${agent.id}:${agent.lastSeenAt}`, since: agent.lastSeenAt, agent,
-        session: { name: session.name, createdAt: session.createdAt,
-          host: session.host ? { id: session.host, label: labels.get(session.host) ?? "a remote host" } : null } });
+        session: shownSession(session, match) });
     }
+  }
+
+  /**
+   * Agents that are not listening: online, with mail queued and no wait in flight (their activity `stalled`), for at
+   * least the threshold. Each stall is an item of its own (`stalled:<agent>:<since>`): an agent that listens again and
+   * stops again is a new one. The stall is what this server observed, so a restart starts it again. The agent's session,
+   * matched as for a disconnected agent, is named when the broker lists it; without one the card can only resume.
+   */
+  private stalled(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
+    match: SessionMatch | null): void {
+    for (const agent of live) {
+      if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
+      const group = groups.get(agent.projectId);
+      const stall = group ? this.deps.activity.stall(agent, at) : null;
+      if (!group || !stall || at - stall.since < settings.stalledAfterMs) continue;
+      const session = match ? agentSession(agent, match) : undefined;
+      group.items.push({ kind: "stalled", id: `stalled:${agent.id}:${stall.since}`, since: stall.since, agent, queued: stall.queued,
+        session: session && match ? shownSession(session, match) : null });
+    }
+  }
+
+  /** Each live agent's claim on the broker's sessions (see `disconnected`); null until Server.app reported them. */
+  private matchSessions(live: Agent[]): SessionMatch | null {
+    if (!this.deps.terminalSessions.known) return null;
+    const sessions = this.deps.terminalSessions.list();
+    const claims = new Map(live.map(agent => [agent.id, claimedSession(agent, sessions)]));
+    const claimed = new Set([...claims.values()].filter((session): session is ReportedSession => Boolean(session)).map(sessionKey));
+    return { sessions, claims, claimed, labels: new Map(this.deps.hosts.list().map(host => [host.id, host.label])) };
   }
 
   /** Hosts whose problem has lasted the grace period. */
@@ -279,6 +320,17 @@ function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** `agent`'s session: the one its label names when the broker agrees, else the only unclaimed one recorded for it. */
+function agentSession(agent: Agent, match: SessionMatch): ReportedSession | undefined {
+  return agent.terminalSession ? match.claims.get(agent.id) : recorded(agent, match.sessions, match.claimed);
+}
+
+/** A matched session as a card names it: its name, creation time and host with the host's label. */
+function shownSession(session: ReportedSession, match: SessionMatch): NeedsYouDisconnected["session"] {
+  return { name: session.name, createdAt: session.createdAt,
+    host: session.host ? { id: session.host, label: match.labels.get(session.host) ?? "a remote host" } : null };
+}
+
 function questionNotice(set: QuestionDigest, project: string): NeedsYouNotice {
   const first = set.questions[0] ?? set.body;
   // An authorization request's one question is the action and what the agent wants to do with it.
@@ -290,6 +342,11 @@ function itemNotice(item: Exclude<NeedsYouItem, { kind: "question" }>, project: 
   const title = (text: string) => noticeText(`${text} · ${project}`, 120);
   if (item.kind === "blocked")
     return { id: item.id, title: title(`${item.worker.name} is blocked`), body: noticeText(item.needed || item.task.objective, 240) };
+  if (item.kind === "stalled") {
+    const mail = `${item.queued} message${item.queued === 1 ? " waits" : "s wait"} for it`;
+    return { id: item.id, title: title(`${item.agent.name} is not listening`),
+      body: noticeText(`${mail}, and it is not waiting for mail. Wake it up or resume it in Needs you.`, 240) };
+  }
   const where = item.session.host ? ` on ${item.session.host.label}` : "";
   return { id: item.id, title: title(`${item.agent.name} is disconnected`),
     body: noticeText(`Its session ${item.session.name}${where} is still open. Resume or stop it in Needs you.`, 240) };

@@ -317,6 +317,11 @@ public struct RemoteHostScripts: Sendable {
 
   public static func kill(_ name: SessionName, tmux: TmuxCommand) -> String { status(of: tmux.killSession(name), tmux: tmux) }
 
+  /// Needs you's Wake up on the host: its line, then Return, typed into the session (TmuxCommand.wake).
+  public static func wake(_ name: SessionName, text: String, tmux: TmuxCommand) -> String {
+    status(of: tmux.wake(name, text: text), tmux: tmux)
+  }
+
   /// Whether the session is there, before a terminal is attached to it.
   public static func hasSession(_ name: SessionName, tmux: TmuxCommand) -> String { status(of: tmux.hasSession(name), tmux: tmux) }
 

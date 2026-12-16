@@ -24,7 +24,8 @@ const question: Message = { id: "q1", seq: 2, channelId: room.id, threadId: null
       { label: "Ship", description: "Tag and publish now" }, { label: "Hold", description: "Wait for the fix" }] }] } };
 
 const view = (revision: string, withQuestion = true): NeedsYouView => ({
-  count: withQuestion ? 4 : 3, revision, at: now, sessionsKnown: true, settings: { disconnectedAfterMs: 6 * 3_600_000 },
+  count: withQuestion ? 5 : 4, revision, at: now, sessionsKnown: true,
+  settings: { disconnectedAfterMs: 6 * 3_600_000, stalledAfterMs: 10 * 60_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
   projects: [{ project: { id: hive.id, slug: hive.slug, name: hive.name }, moreQuestions: 0,
@@ -36,7 +37,9 @@ const view = (revision: string, withQuestion = true): NeedsYouView => ({
         worker: { id: forge.id, name: forge.name }, brain: { id: atlas.id, name: atlas.name } },
       ...(withQuestion ? [{ kind: "question" as const, id: "question:q1", since: question.createdAt, message: question }] : []),
       { kind: "disconnected", id: "disconnected:idle:1", since: now - 8 * 3_600_000, agent: idle,
-        session: { name: "hm-alpha-quill", host: null, createdAt: 1 } }] }],
+        session: { name: "hm-alpha-quill", host: null, createdAt: 1 } },
+      { kind: "stalled", id: "stalled:atlas:1", since: now - 15 * 60_000, agent: atlas, queued: 2,
+        session: { name: "hm-alpha-atlas", host: null, createdAt: 1 } }] }],
 });
 
 const json = (route: Route, body: unknown, status = 200) =>
@@ -46,7 +49,7 @@ async function install(page: Page) {
   const reads = { readInstance: "needs-you-fixture", readRevision: 0, readSeq: 2, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
   const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge, idle], channels: [room], queued: {},
-    needsYou: { count: 4, revision: "r.1" } };
+    needsYou: { count: 5, revision: "r.1" } };
   const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[] } = { current: view("r.1"), sockets: [], settings: [] };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
@@ -78,7 +81,7 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   const state = await install(page);
   await page.goto("/#/c/room");
   const entry = page.getByRole("button", { name: /Needs you/ });
-  await expect(entry).toContainText("4");
+  await expect(entry).toContainText("5");
   await entry.click();
   await expect(page).toHaveURL(/#\/needs-you$/);
   await expect(page.getByRole("heading", { level: 1, name: "Needs you" })).toBeVisible();
@@ -90,6 +93,12 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(page.getByRole("article", { name: "Disconnected: Quill" }).getByRole("button", { name: "Stop…" })).toBeDisabled();
   await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Retry" })).toHaveCount(0);
   await expect(page.getByRole("article", { name: "Host Build Mac" }).getByRole("button", { name: "Show Hosts Log" })).toHaveCount(0);
+  // An agent that is not listening: its mail and session; Wake up, Resume and Open terminal need Hivemind.app's broker.
+  const stalled = page.getByRole("article", { name: "Not listening: Atlas" });
+  await expect(stalled).toContainText("2 messages queued for Atlas, and no wait in flight.");
+  await expect(stalled).toContainText("Session hm-alpha-atlas");
+  for (const name of ["Wake up…", "Resume…", "Open terminal"]) await expect(stalled.getByRole("button", { name })).toBeDisabled();
+  await expect(stalled.getByRole("button", { name: "Wake up…" })).toHaveAttribute("title", "Wake up needs Hivemind.app");
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -97,13 +106,16 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await card.getByRole("radio", { name: /Hold/ }).check();
   await card.getByRole("button", { name: "Submit" }).click();
   state.current = view("r.2", false);
-  for (const socket of state.sockets) socket.send(JSON.stringify({ type: "needs-you", payload: { count: 3, revision: "r.2" },
+  for (const socket of state.sockets) socket.send(JSON.stringify({ type: "needs-you", payload: { count: 4, revision: "r.2" },
     streamId: "needs-you", sequence: 2 }));
   await expect(page.getByRole("region", { name: "Question from Atlas" })).toHaveCount(0);
-  await expect(entry).toContainText("3");
+  await expect(entry).toContainText("4");
 
-  await page.getByRole("combobox").selectOption("12");
+  await page.getByRole("combobox", { name: /disconnected for/ }).selectOption("12");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }]);
+  // Each threshold is saved alone.
+  await page.getByRole("combobox", { name: /not listening/ }).selectOption("30");
+  await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }, { stalledAfterMs: 30 * 60_000 }]);
 });
 
 test("Needs you is reachable with no project, for a host problem", async ({ page }) => {
