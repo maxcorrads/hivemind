@@ -1,16 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Writable } from "node:stream";
 import { test, type TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
 import { Hono } from "hono";
 import { createApp } from "./app.ts";
-import { currentWork, DEFAULT_SLOW_QUERY_MS, DEFAULT_STALL_MS, Diagnostics, diagnosticsSettings, runWork, sqlShape, workLabel,
-  type DiagnosticsSettings } from "./diagnostics.ts";
+import { currentWork, DEFAULT_SLOW_QUERY_MS, DEFAULT_STALL_MS, Diagnostics, diagnosticsSettings, heartbeatMs, runWork, sqlShape,
+  streamLog, workLabel, type DiagnosticsSettings } from "./diagnostics.ts";
 import { Hive } from "./hive.ts";
 import { startServer } from "./serve.ts";
+import { Storage } from "./storage.ts";
+import { childEnv } from "../test-support/child-process.ts";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 const SECRET = "private message body 7f3a";
 /** A statement that takes a few milliseconds on any machine; `n` makes its SQL (and shape) distinct. */
@@ -35,6 +44,8 @@ function block(ms: number) {
   while (performance.now() - start < ms) { /* blocking on purpose */ }
 }
 
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
 test("settings come from the environment: whole milliseconds, 0 turns a part off, anything else stops serve", () => {
   assert.deepEqual(diagnosticsSettings({}), { slowQueryMs: DEFAULT_SLOW_QUERY_MS, stallMs: DEFAULT_STALL_MS });
   assert.deepEqual(diagnosticsSettings({ HIVEMIND_SLOW_QUERY_MS: " 20 ", HIVEMIND_STALL_MS: "" }), { slowQueryMs: 20, stallMs: 100 });
@@ -45,12 +56,35 @@ test("settings come from the environment: whole milliseconds, 0 turns a part off
   }
 });
 
-test("the logged SQL is its shape: literals masked, placeholder lists folded, whitespace collapsed, first characters only", () => {
+test("a statement's shape: literals masked, placeholder lists folded, whitespace collapsed, never cut", () => {
   assert.equal(sqlShape("SELECT *\n    FROM messages WHERE body = 'secret ''quoted''' AND id IN (?, ?,?)"),
     "SELECT * FROM messages WHERE body = '…' AND id IN (?,…)");
-  const long = sqlShape(`SELECT ${"a, ".repeat(100)}b FROM t`);
-  assert.equal(long.length, 121);
-  assert.ok(long.endsWith("…"));
+  assert.equal(sqlShape(`SELECT ${"a, ".repeat(100)}b FROM t`), `SELECT ${"a, ".repeat(100)}b FROM t`);
+});
+
+test("statements that begin alike are told apart by their whole shape; the line cuts it and adds a fingerprint", t => {
+  const f = fixture(t, { slowQueryMs: 1, stallMs: 0 });
+  // The same first 120 characters, a different predicate after them, run from one line of code.
+  const alike = (bound: number) => f.connection.prepare(`${slowSql()} AND 1=1 AND 1=1 AND 1=1 AND x>${bound}`).get(null);
+  alike(0);
+  alike(1);
+  const runs = f.lines.filter(line => line.startsWith("hivemind slow query:") && !line.includes(" prepare \""));
+  assert.equal(runs.length, 2, "neither is taken for a repeat of the other");
+  const label = (line: string) => line.match(/ ms (".*?…" #[0-9a-f]{8}) at /)?.[1];
+  assert.ok(label(runs[0]!) && label(runs[1]!), runs.join("\n"));
+  assert.notEqual(label(runs[0]!), label(runs[1]!));
+  assert.equal(label(runs[0]!)!.slice(0, 122), label(runs[1]!)!.slice(0, 122), "the logged text alone is the same");
+  assert.equal(label(runs[0]!)!.length, 133, "quote, 120 characters, ellipsis, quote, fingerprint");
+
+  // Placeholder lists of any length are still one statement: the second list is a repeat, not a line.
+  const listed = (ids: number[]) => f.connection.prepare(`${slowSql()} AND x IN (${ids.map(() => "?").join(", ")})`).get(null, ...ids);
+  listed([1, 2]);
+  listed([1, 2, 3]);
+  assert.equal(f.lines.filter(line => line.startsWith("hivemind slow query:") && !line.includes(" prepare \"")).length, 3);
+  const report = f.diagnostics.summarize();
+  const statements = report.slowest.filter(entry => !entry.sql.startsWith("prepare "));
+  assert.equal(statements.length, 3, "two alike statements and one listed one");
+  assert.deepEqual(statements.map(entry => entry.slow).sort(), [1, 1, 2]);
 });
 
 test("a slow statement is logged with its shape, duration, caller and plan, never its parameters", t => {
@@ -150,6 +184,26 @@ test("an event-loop stall is logged with the work that ran and its SQL", async t
     "stopping writes the summary");
 });
 
+test("blocks the event loop turned between are not added up into one stall", async t => {
+  assert.deepEqual([40, 100, 150, 60_000].map(heartbeatMs), [10, 25, 38, 250], "a quarter of the threshold, within 10 to 250 ms");
+  const f = fixture(t, { slowQueryMs: 10_000, stallMs: 150 });
+  t.after(f.diagnostics.start({ summaryMs: 3_600_000 }));
+  await sleep(50);
+  // Three 90 ms blocks, each a timer set by the one before: 270 ms of busy loop, never 150 ms without a turn.
+  await new Promise<void>(resolve => {
+    let left = 3;
+    const step = () => runWork(`burst ${left}`, () => { block(90); if (--left) setTimeout(step, 0); else resolve(); });
+    setTimeout(step, 1);
+  });
+  // Then one block over the threshold, which is a stall.
+  await new Promise<void>(resolve => setTimeout(() => { runWork("long block", () => block(200)); resolve(); }, 1));
+  await sleep(100);
+  const stalls = f.lines.filter(line => line.startsWith("hivemind stall:"));
+  // A loaded machine can add stalls of its own: look only at the ones naming this test's work.
+  assert.deepEqual(stalls.filter(line => line.includes("burst")), [], stalls.join("\n"));
+  assert.ok(stalls.some(line => line.includes("during long block")), stalls.join("\n"));
+});
+
 test("a request is named by its method and route pattern, across awaits", async t => {
   const f = fixture(t);
   const app = new Hono();
@@ -217,8 +271,160 @@ test("serve times the hive and answers the read-only diagnostics endpoint; witho
   assert.equal(lines.length, logged, "nothing more is logged");
 });
 
+test("a failure in diagnostics or their sink never changes what a statement or a transaction does", t => {
+  const said = t.mock.method(console, "error", () => {});
+  // Where the failure strikes: the sink on each kind of line a transaction writes, or the clock while recording.
+  const failures = ['"BEGIN IMMEDIATE"', '"INSERT', '"COMMIT"', '"ROLLBACK"', "clock"];
+  for (const failure of failures) {
+    const db = new DatabaseSync(":memory:");
+    db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY, body TEXT)");
+    let clockFails = false;
+    // Every statement is slow, so each writes its line.
+    const diagnostics = new Diagnostics({ slowQueryMs: Number.MIN_VALUE, stallMs: 0 }, {
+      log: line => { if (line.includes(failure)) throw new Error(`sink failed on ${failure}`); },
+      now: () => { if (clockFails) throw new Error("clock failed"); return 0; },
+    });
+    clockFails = failure === "clock";
+    const storage = Storage.for(db);
+    const undo = storage.instrument(diagnostics);
+    t.after(() => { undo(); db.close(); });
+
+    let effects = 0;
+    assert.equal(storage.transaction(() => {
+      db.prepare("INSERT INTO items (id, body) VALUES (?, ?)").run(1, "kept");
+      storage.afterCommit(() => effects++);
+      return "committed";
+    }), "committed", failure);
+    assert.equal(effects, 1, `the commit's effects ran (${failure})`);
+    assert.throws(() => storage.transaction(() => {
+      db.prepare("INSERT INTO items (id, body) VALUES (?, ?)").run(2, "dropped");
+      throw new Error("work failed");
+    }), /work failed/, failure);
+    assert.throws(() => db.prepare("INSERT INTO items (id, body) VALUES (?, ?)").run(1, "again"), /UNIQUE constraint failed/, failure);
+    assert.throws(() => db.exec("INSERT INTO missing VALUES (1)"), /no such table/, failure);
+    assert.equal(storage.active, false, failure);
+    // No transaction was left open on the connection: a new one begins, and only the committed row is there.
+    assert.deepEqual(storage.transaction(() => db.prepare("SELECT id FROM items").all().map(row => row.id)), [1], failure);
+  }
+  assert.equal(said.mock.callCount(), failures.length, "each failure is said once");
+  assert.match(String(said.mock.calls[0]!.arguments[0]), /^hivemind diagnostics failed and are off until restart: sink failed on "BEGIN IMMEDIATE"$/);
+  assert.match(String(said.mock.calls.at(-1)!.arguments[0]), /clock failed/);
+});
+
+test("the stdout sink never takes the server down: a reader gone turns it off, a reader behind leaves lines out", async () => {
+  // A reader that went away: the write fails afterwards, as EPIPE does, and the stream emits the error.
+  const gone = new Writable({ write: (_chunk, _encoding, callback) => setImmediate(() => callback(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))) });
+  const toGone = streamLog(gone);
+  // No other error listener here (events.once would add one): with none, an unhandled error would end the test process.
+  const closed = new Promise(resolve => gone.on("close", resolve));
+  assert.equal(toGone("first"), true);
+  await closed;
+  assert.equal(toGone("second"), false, "off for good");
+
+  // A reader that is behind: past the stream's buffer, lines are left out rather than queued.
+  const behind = new Writable({ highWaterMark: 64, write: () => { /* never drains */ } });
+  const diagnostics = new Diagnostics({ slowQueryMs: 1, stallMs: 0 }, { log: streamLog(behind) });
+  for (let i = 0; i < 5; i++) diagnostics.statement(`SELECT ${i} FROM items WHERE body = ?`, 5, () => {});
+  const report = diagnostics.summarize();
+  assert.equal(report.slowStatements, 5);
+  assert.equal(report.droppedLines, 4, "the first line filled the buffer; the other four were left out");
+});
+
+test("a closed stdout pipe does not stop the server's process", async () => {
+  const script = `
+    const { Diagnostics } = await import(${JSON.stringify(pathToFileURL(path.join(root, "src/server/diagnostics.ts")).href)});
+    const diagnostics = new Diagnostics({ slowQueryMs: 1, stallMs: 0 });
+    setTimeout(() => {
+      for (let i = 0; i < 5; i++) diagnostics.statement("SELECT " + i, 5, () => {});
+      diagnostics.summarize();
+      setTimeout(() => { process.stderr.write("still running\\n"); }, 100);
+    }, 100);`;
+  const child = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: root, stdio: ["ignore", "pipe", "pipe"], env: childEnv() });
+  child.stdout.destroy(); // the reader goes away before the first line
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const [code] = await once(child, "exit");
+  assert.equal(code, 0, stderr);
+  assert.match(stderr, /still running/);
+  assert.doesNotMatch(stderr, /EPIPE/);
+});
+
+test("a transaction's statements name the code that opened it, from the sources and in the packaged build", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hive-diagnostics-bundle-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const entry = path.join(dir, "callers.ts"), bundle = path.join(dir, "callers.mjs");
+  writeFileSync(entry, `
+    import { DatabaseSync } from "node:sqlite";
+    import { Diagnostics } from ${JSON.stringify(path.join(root, "src/server/diagnostics.ts"))};
+    import { Storage } from ${JSON.stringify(path.join(root, "src/server/storage.ts"))};
+    export function run(): string[] {
+      const db = new DatabaseSync(":memory:");
+      const lines: string[] = [];
+      const storage = Storage.for(db);
+      const undo = storage.instrument(new Diagnostics({ slowQueryMs: Number.MIN_VALUE, stallMs: 0 }, { log: line => lines.push(line) }));
+      function createTable() { db.exec("CREATE TABLE items (id INTEGER PRIMARY KEY)"); }
+      function nested() { storage.transaction(() => createTable()); }
+      function openTransaction() { storage.transaction(() => nested()); }
+      function tidyUp() { storage.optimize(); }
+      openTransaction();
+      tidyUp();
+      undo();
+      db.close();
+      return lines;
+    }`);
+  // scripts/build-server.mjs's options that shape the code; npm packages are bundled too, as the temporary folder has none.
+  await build({ absWorkingDir: root, entryPoints: [entry], outfile: bundle, bundle: true, format: "esm", platform: "node", target: "node22.13",
+    legalComments: "none", logLevel: "silent" });
+  for (const [module, file] of [[entry, "callers.ts"], [bundle, "callers.mjs"]] as const) {
+    const { run } = await import(pathToFileURL(module).href) as { run: () => string[] };
+    const callers = Object.fromEntries(run().map(line => {
+      const [, sql, caller] = line.match(/ ms "(.+?)" at (.+?) \(/)!;
+      assert.ok(line.includes(`(${file}:`), line);
+      return [sql, caller];
+    }));
+    assert.deepEqual(callers, {
+      "BEGIN IMMEDIATE": "openTransaction", "SAVEPOINT storage_1": "nested", "CREATE TABLE items (id INTEGER PRIMARY KEY)": "createTable",
+      "RELEASE storage_1": "nested", "COMMIT": "openTransaction", "PRAGMA optimize": "tidyUp",
+    }, file);
+  }
+});
+
+test("a shutdown that misses its drain deadline still removes its timing before a restart on the same hive", async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "hive-diagnostics-"));
+  const hive = new Hive(path.join(home, "hive.db"));
+  t.after(() => { hive.close(); rmSync(home, { recursive: true, force: true }); });
+  const firstLines: string[] = [], secondLines: string[] = [];
+  const settings = { slowQueryMs: 10_000, stallMs: 10_000 };
+  const first = startServer({ hive, port: 0, shutdownGraceMs: 50, diagnostics: { ...settings, log: line => firstLines.push(line) } });
+  const port = await first.ready;
+  // A WebSocket client that never answers the close frame: the drain finishes only after the deadline terminated it,
+  // in a later turn of the loop than the one that released the lock.
+  const origin = `http://127.0.0.1:${port}`;
+  const session = await fetch(`${origin}/api/ui/session`, { method: "POST", headers: { origin, "content-type": "application/json" }, body: "{}" });
+  const cookie = session.headers.get("set-cookie")!.split(";", 1)[0]!;
+  const silent = net.connect(port, "127.0.0.1").on("error", () => { /* the deadline resets it */ });
+  t.after(() => silent.destroy());
+  await once(silent, "connect");
+  silent.write(`GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nOrigin: ${origin}\r\nCookie: ${cookie}\r\nUpgrade: websocket\r\n`
+    + "Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+  assert.match(String((await once(silent, "data"))[0]), /^HTTP\/1\.1 101 /);
+  hive.storage.transaction(() => {});
+  await assert.rejects(first.shutdown(), /drain deadline exceeded/);
+  assert.equal(Object.hasOwn(hive.db, "prepare"), false, "instrumentation removed before the lock was released");
+  assert.ok(firstLines.some(line => line.startsWith("hivemind diagnostics: last ")), "the period's summary was written");
+  const firstLogged = firstLines.length;
+
+  const second = startServer({ hive, port: 0, diagnostics: { ...settings, log: line => secondLines.push(line) } });
+  await second.ready;
+  assert.equal(Object.hasOwn(hive.db, "prepare"), true);
+  hive.storage.transaction(() => {});
+  await second.shutdown();
+  assert.equal(Object.hasOwn(hive.db, "prepare") || Object.hasOwn(hive.db, "exec"), false, "nothing left in place");
+  assert.match(secondLines[0]!, /^hivemind diagnostics: last 1 min: [\d,]+ statements?/);
+  assert.equal(firstLines.length, firstLogged, "the first server stopped once: its late drain wrote nothing more");
+});
+
 test("server code runs statements through run, get and all, which diagnostics time", () => {
-  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
   const sources = (dir: string): string[] => readdirSync(path.join(root, dir), { withFileTypes: true }).flatMap(entry => {
     const relative = `${dir}/${entry.name}`;
     if (entry.isDirectory()) return sources(relative);

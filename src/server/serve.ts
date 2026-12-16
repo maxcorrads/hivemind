@@ -64,6 +64,15 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
     ? new Diagnostics(opts.diagnostics, opts.diagnostics) : null;
   const uninstrument = diagnostics ? hive.storage.instrument(diagnostics) : () => {};
   const stopDiagnostics = diagnostics?.start() ?? (() => {});
+  let diagnosticsStopped = false;
+  // Exactly once, before the lock is released and before the database closes (the last summary reads query plans):
+  // a server restarted on the same Hive must not time its statements on top of this one.
+  const stopTiming = () => {
+    if (diagnosticsStopped) return;
+    diagnosticsStopped = true;
+    stopDiagnostics();
+    uninstrument();
+  };
   const { app, agentApp } = createApps(hive, {
     serverOrigin: () => {
       const address = server.address();
@@ -224,15 +233,17 @@ export function startServer(opts: { port?: number; agentPort?: number | null; hi
       }, grace);
     });
     const drained = Promise.allSettled([httpClosed, wsClosed]).then(results => {
-      // The last summary reads query plans, so it goes before the database closes.
-      stopDiagnostics();
-      uninstrument();
+      stopTiming();
       // An injected Hive belongs to its caller and may be reused by another server.
       if (!opts.hive) hive.close();
       const failed = results.find(result => result.status === "rejected");
       if (failed?.status === "rejected") throw failed.reason;
     });
-    shutdownTask = Promise.race([drained, deadline]).finally(() => { clearTimeout(timer); lock.release(); });
+    // Also when the drain deadline wins the race: the drain may finish after the lock is free.
+    shutdownTask = Promise.race([drained, deadline]).finally(() => {
+      clearTimeout(timer);
+      try { stopTiming(); } finally { lock.release(); }
+    });
     return shutdownTask;
   };
   return { server, agentServer, hive, port, agentPort, shutdown, ready, agentReady };

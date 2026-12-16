@@ -36,10 +36,16 @@ hivemind slow query: 212 ms "SELECT m.id, m.seq FROM messages m WHERE m.channel_
 
 - **The SQL's first 120 characters**, with whitespace collapsed, every string literal
   masked as `'…'` and placeholder lists folded to `?,…`. A compile is marked `prepare "…"`.
+  A longer statement is cut there and followed by a fingerprint of the whole statement
+  (`"SELECT … WHERE …" #3f9a2c1d`), so two statements that begin alike stay apart: each has
+  its own lines, repeat count and summary entry. Statements that differ only in the length
+  of a placeholder list are one statement.
 - **The duration** in milliseconds.
 - **The caller**: the function and line that ran the statement. A transaction statement
-  names the code that opened the transaction. Paths start at the package (`src/` in a
-  checkout, `dist/` in an installed package), never at your home folder.
+  (`BEGIN`, `COMMIT`, `ROLLBACK`, a savepoint) names the code that opened the transaction,
+  and `PRAGMA optimize` the code that asked for it, in a checkout and in an installed
+  package alike. Paths start at the package (`src/` in a checkout, `dist/` in an installed
+  package), never at your home folder.
 - **The plan's first line**: the first line of SQLite's `EXPLAIN QUERY PLAN` for the
   statement, and how many more lines the plan has. `SCAN` means a full table scan. The plan
   is computed once per statement text and cached. An `exec` script has no single plan (`-`).
@@ -54,20 +60,33 @@ plan lines.
 once a minute; the next line for it says how many were left out since and the worst of
 them (`; 14 more since 09:12:03Z, worst 340 ms`). Across all statements, at most 20
 slow-query lines are written per minute, and at most 20 stall lines; the summary counts
-what that budget left out.
+what that budget left out, together with the lines the log could not take (below).
+
+**The log never holds up or stops the server.** While whatever reads the standard output
+is behind, lines are left out rather than queued in memory. If the reader goes away (the
+pipe is closed), the lines stop until the next start; the server goes on. A failure in
+the diagnostics themselves never reaches the statement, request or timer they observe:
+the statement keeps its result or its error, and a transaction commits or rolls back as it
+would have. The failure is written once to the standard error, and the diagnostics stay
+off until the next start.
 
 ## Event-loop stalls
 
-A timer ticks once per threshold (every 100 ms by default). At each tick the server reads
-how long the event loop was busy since the previous one. When that is the threshold or
-longer, the loop could not answer anything else for that long:
+A heartbeat timer beats four times per threshold (every 25 ms by default). At each beat
+the server reads how long the event loop was busy since the previous one. When that is the
+threshold or longer, the loop could not answer anything else for that long:
 
 ```text
 hivemind stall: event loop blocked 1840 ms (process CPU 1795 ms) during activity sweep, presence sweep; SQL 1702 ms in 1,194 statements
 ```
 
-- **Blocked**: the busy time between the two ticks. It is busy time, not the timer's
-  lateness, so a Mac waking from sleep does not count as a stall.
+- **Blocked**: the busy time between two beats. It is busy time, not the timer's
+  lateness, so a Mac waking from sleep does not count as a stall. The beat runs as soon as
+  the loop turns, so blocks the loop turned between (to answer a request, to run a timer)
+  are never added up: several short callbacks under load are not a stall. A block adds up
+  only with what ran in the quarter threshold before it, and with what ran in the same
+  turn (callbacks due at the same moment, requests read together), when nothing else
+  could run either.
 - **Process CPU**: the CPU time the server used meanwhile. Close to the blocked time, the
   server was running its own code. Far below it, the machine kept the process waiting
   (other processes, memory pressure) and the cause is outside Hivemind.
@@ -92,8 +111,8 @@ Every 10 minutes, and when the server stops, the server writes a summary of the 
 
 ```text
 hivemind diagnostics: last 10 min: 48,210 statements, 9120 ms in SQL; 6 slow (>= 50 ms), 2 event-loop stalls (>= 100 ms)
-hivemind diagnostics:   slowest 1109 ms (5 slow) "SELECT * FROM (SELECT m.id, m.seq, m.channel_id, …" at ReadState.feed (src/server/read-state.ts:120); plan: SEARCH c USING INDEX sqlite_autoindex_channels_1 (id=?) (+32 lines)
-hivemind diagnostics:   slowest 38 ms "SELECT id FROM task_records WHERE …" at TaskStore.sweepHardPauses (src/server/tasks.ts:379); plan: SCAN task_records
+hivemind diagnostics:   slowest 1109 ms (5 slow) "SELECT * FROM (SELECT m.id, m.seq, m.channel_id, …" #5be04a17 at ReadState.feed (src/server/read-state.ts:120); plan: SEARCH c USING INDEX sqlite_autoindex_channels_1 (id=?) (+32 lines)
+hivemind diagnostics:   slowest 38 ms "SELECT id FROM task_records WHERE …" #c41d9e02 at TaskStore.sweepHardPauses (src/server/tasks.ts:379); plan: SCAN task_records
 hivemind diagnostics:   stall 1840 ms at 09:14:22Z (process CPU 1795 ms) during activity sweep, presence sweep; SQL 1702 ms in 1,194 statements
 ```
 
@@ -117,7 +136,8 @@ on a copy of a real database (about 180,000 messages) on Apple Silicon under hea
   12 channel pages, the feeds and the 15-second sweeps) the difference stayed below the
   measurement noise: its 2,391 statements, each prepared and run, add about 0.6 ms to a
   round that took about 3 s.
-- **Event-loop monitor**: one timer wake-up per tick, about 0.07% of one core on an idle server.
+- **Event-loop monitor**: one timer wake-up per beat (40 a second by default), about 0.2%
+  of one core on an idle server, measured on the same machine.
 
 ## Limits
 

@@ -55,9 +55,12 @@ export class Storage {
     return this.depth > 0;
   }
 
-  /** Times every statement on this connection (docs/diagnostics.md) until the returned function is called. */
+  /**
+   * Times every statement on this connection (docs/diagnostics.md) until the returned function is called.
+   * BEGIN, COMMIT and PRAGMA optimize name the code that called transaction or optimize, not Storage.
+   */
   instrument(diagnostics: Diagnostics): () => void {
-    return diagnostics.instrument(this.db);
+    return diagnostics.instrument(this.db, [Storage.prototype.transaction, Storage.prototype.optimize]);
   }
 
   /** Lets SQLite refresh the planner statistics it considers stale (cheap; run periodically, never inside a transaction). */
