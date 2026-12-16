@@ -32,6 +32,8 @@ import { conversationProblem, findLastConversations, resolvedAccountProblem, res
 import { launchWithClone, useCloneFlow } from "./CloneLaunch.tsx";
 import { recordedHost } from "./restart-recovery.ts";
 import { rememberSessionPlaces } from "./launch-memory.ts";
+import { conversationSize } from "./agent-conversation.ts";
+import { RelativeTime } from "./RelativeTime.tsx";
 
 /** The Hivemind connection of a project on a host ("" for this Mac): each host's launches get its own MCP. */
 const contextKey = (slug: string, host: string) => `${slug}|${host}`;
@@ -52,6 +54,8 @@ type LaunchSheetProps = {
    * sheet also looks up the agent's last conversation and the account that holds it as soon as it opens.
    */
   resumeHost?: string | null;
+  /** Opens an agent's panel, for the worker From a template… started; the sheet closes first. */
+  onOpenAgent?: (agentId: string) => void;
 };
 
 /**
@@ -95,7 +99,7 @@ function LaunchNeedsApp({ onClose }: { onClose: () => void }) {
   );
 }
 
-function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId, resumeHost }: LaunchSheetProps) {
+function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgentId, resumeHost, onOpenAgent }: LaunchSheetProps) {
   const [initial] = useState(loadLaunchSettings);
   const [software, setSoftware] = useState(resumeAgentId ? '' : initial.software);
   const [extraFlags, setExtraFlags] = useState(initial.extraFlags);
@@ -695,7 +699,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
 
   if (fromTemplate) {
     return <TemplateLaunchSheet projects={projects} agents={agents} defaultProject={project?.slug ?? projectSlug}
-      onBack={() => setFromTemplate(false)} onClose={onClose} />;
+      onBack={() => setFromTemplate(false)} onClose={onClose} onOpenAgent={onOpenAgent} />;
   }
 
   return (
@@ -1142,11 +1146,19 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                     {kept ? (
                       <p className="help-p">Running{block.host ? ` on ${hostLabel(block.host)}` : ""}: it keeps its session, host and account.</p>
                     ) : found && (
-                      <p className="help-p" id={`launch-card-where-${block.agent.id}`}>
+                      <p className="help-p launch-card-found" id={`launch-card-where-${block.agent.id}`}>
                         Last conversation on {hostLabel(found.host)}{found.folder ? `, in ${found.folder}` : ""}
                         {found.accounts?.length && accounts
                           ? ` (${accounts.accounts.filter((account) => found.accounts!.includes(account.id)).map((account) => account.label).join(", ")})`
                           : ""}.
+                        {/* Its size and age as the agent panel shows them (docs/terminal-broker.md#conversation-size): information only. */}
+                        {(found.size !== undefined || found.at !== undefined) && (
+                          <span className="launch-card-size">
+                            {" "}{found.size !== undefined ? conversationSize(found.size) : null}
+                            {found.size !== undefined && found.at !== undefined ? " · " : null}
+                            {found.at !== undefined ? <>last written <RelativeTime at={found.at} /></> : null}
+                          </span>
+                        )}
                       </p>
                     )}
                     {problem && <p className="err" role="alert">{problem}</p>}
@@ -1170,7 +1182,12 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                       onChange={(next) => setTune(block.agent.name, next)}
                     />
                     {resumeAgentId && !software.trim() ? <p className="help-p">Choose software to build this launch.</p> :
-                      block.ok ? <pre className="launch-pre">{block.text}</pre> : <p className="help-p">{block.error}</p>}
+                      block.ok ? (
+                        <details className="settings-disclosure sheet-disclosure launch-card-preview">
+                          <summary><ChevronRight size={14} aria-hidden="true" /><span>Command and prompt</span></summary>
+                          <pre className="launch-pre" tabIndex={0}>{block.text}</pre>
+                        </details>
+                      ) : <p className="help-p">{block.error}</p>}
                   </article>
                   );
                 })}

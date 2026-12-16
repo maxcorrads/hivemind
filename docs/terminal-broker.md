@@ -490,10 +490,22 @@ employee's that reported it (`agent.terminalSession`). The label alone never
 maps a session recorded for another employee: any agent can report any session
 name. A reserved worker that never joined is not offered (only its launch, with
 its ticket, can join it), and an agent that runs again is left out. When any remain, the app shows **N agents were running before
-Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
-**Dismiss**:
+Hivemind stopped**, with a checklist and **Don't resume**, **Not now** and
+**Resume N agents**. Each row names the employee, its role, project, host and
+account, its open task (the task it holds, with its state when it is blocked,
+in review or not started, else how many tasks it coordinates and results it
+has to review, else "No open task") and when that open work last changed, by
+anyone (`AgentWork.updatedAt` of the snapshot's `agentWork`), and on every row
+when it stopped, as two facts: when Hivemind last heard from it (`lastSeenAt`,
+its last contact, with "before this session started" when that came before the
+lost session's creation) and, when the broker recorded it, when the broker found
+the session gone (`lostAt`, after its restart, so later than the stop itself).
+Brains, and workers with an open task, are selected; idle workers are offered
+unselected. A choice is about one lost session, by its name, host, creation and
+loss: a later session that reuses the name is offered afresh, with its own
+default.
 
-- **Resume selected** resumes each selected employee where it ran, through the
+- **Resume N agents** resumes each selected employee where it ran, through the
   same path as **Resume same employees** ([Resuming conversations](#resuming-conversations)):
   its last conversation is looked for on the host it ran on only (this Mac's
   scan on the server, a host's through `conversations.find`), as far back as a
@@ -517,11 +529,12 @@ Hivemind stopped**, with a checklist, all selected, and **Resume selected** and
   was removed, or its config folder changed since) does not start without it.
   Its host offline, its account used up, its conversation in no account's
   folder are refused the same way.
-- **Dismiss** stops offering all of them; nothing starts. Each employee's
-  Resume card keeps where it ran, so Resume same employees still starts it
-  there.
-- Closing the dialog (**Not now**, Escape) hides it until the offer changes or
-  the app opens again.
+- **Don't resume** stops offering all of them; nothing starts. The dialog says
+  so, and that Launch agent → Resume same employees can still start them: each
+  employee's Resume card keeps where it ran, so it starts there.
+- **Not now** (or the close button, or Escape) hides the dialog until the offer
+  changes (another session lost, even under the same name) or the app opens
+  again.
 
 Every window of the app shows the same offer, and a choice in one closes it in
 the others (the broker pushes `recovery` to every subscriber). A plain browser
@@ -1110,7 +1123,11 @@ name is one the agent talked about. Nothing else of a transcript is read or
 returned, but the file's size ([Conversation size](#conversation-size)).
 
 Each conversation also says the folder it was found in (`~/.claude2`) and the
-accounts whose config folder holds it, and its card follows it
+accounts whose config folder holds it. The card says where it was found, with
+the transcript's size and when it was last written ("Last conversation on This
+Mac, in ~/.claude (Team). 2.1 MB · last written 3h ago"; information only, as
+the agent panel's [Conversation size](#conversation-size)), keeps both with its
+Resume card in this browser, and follows it
 ([Resuming a conversation](accounts.md#resuming-a-conversation)):
 
 - **Host.** The card's **Host** becomes the host whose transcripts hold it

@@ -1,6 +1,7 @@
 import { RotateCcw, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
+import type { AgentWork } from "../src/shared/tasks.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import { api, type AccountsView } from "./api.ts";
 import { useCloneFlow } from "./CloneLaunch.tsx";
@@ -8,14 +9,17 @@ import { useLaunchMemory } from "./launch-memory.ts";
 import { loadLaunchSettings, rememberPlaces, rememberTunes, type Place } from "./launch-settings.ts";
 import { Modal } from "./Modal.tsx";
 import { inNativeApp } from "./native-bridge.ts";
-import { recoveredAgents, resumeRecovered } from "./restart-recovery.ts";
+import { recoveredAgents, recoveryKey, recoveryRow, resumeRecovered, resumedByDefault } from "./restart-recovery.ts";
+import { RelativeTime } from "./RelativeTime.tsx";
 import { terminalHub, useTerminalState } from "./use-terminal.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): after Hivemind Server.app, the Mac or a remote host
-// restarted, Hivemind.app offers the agents whose sessions were running before, all selected. Resume selected starts
-// each where it ran; Dismiss, and resuming, stop offering the rest. Only the apps have the broker that records them.
+// restarted, Hivemind.app offers the agents whose sessions were running before: brains and workers with an open task
+// selected, idle workers not. Resume N agents starts each selected one where it ran; Don't resume, and resuming, stop
+// offering the rest; Not now asks again when the offer changes or the app opens again. Only the apps have the broker
+// that records them.
 
-type Props = { projects: Project[]; agents: Agent[] };
+type Props = { projects: Project[]; agents: Agent[]; agentWork?: Record<string, AgentWork> };
 
 export function RestartRecovery(props: Props) {
   // Hivemind.app registers the bridge before the page loads, so this never changes.
@@ -23,7 +27,7 @@ export function RestartRecovery(props: Props) {
   return native ? <RecoveryOffer {...props} /> : null;
 }
 
-function RecoveryOffer({ projects, agents }: Props) {
+function RecoveryOffer({ projects, agents, agentWork = {} }: Props) {
   const terminals = useTerminalState();
   // Where each employee runs is kept on its Resume card, whatever launched it (docs/remote-hosts.md#launch).
   useLaunchMemory(agents);
@@ -33,8 +37,15 @@ function RecoveryOffer({ projects, agents }: Props) {
     if (connected) terminalHub()?.recovery().catch(() => undefined);
   }, [connected]);
   const offered = useMemo(() => recoveredAgents(terminals.recovery, agents, terminals), [terminals.recovery, terminals.sessions, agents]);
-  const offerKey = offered.map(entry => entry.session.name).join(" ");
-  const [unchecked, setUnchecked] = useState<Set<string>>(() => new Set());
+  // Each lost session by its name, host, creation and loss: a name reused by a later session is another occurrence.
+  const offerKey = offered.map(entry => recoveryKey(entry.session)).join(" ");
+  // Human's own choices by occurrence; the others follow resumedByDefault. One that left the offer is forgotten.
+  const [choices, setChoices] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    const live = new Set(offered.map(entry => recoveryKey(entry.session)));
+    setChoices(old => Object.keys(old).every(key => live.has(key)) ? old
+      : Object.fromEntries(Object.entries(old).filter(([key]) => live.has(key))));
+  }, [offerKey]);
   // Closed without a choice: hidden until the offer changes, or the app opens again.
   const [notNow, setNotNow] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -56,7 +67,8 @@ function RecoveryOffer({ projects, agents }: Props) {
 
   const hostLabel = (id: string | undefined) => id ? hosts.find(entry => entry.id === id)?.label ?? "a remote host" : "This Mac";
   const accountLabel = (id: string | undefined) => id ? accounts?.accounts.find(account => account.id === id)?.label : undefined;
-  const picked = offered.filter(entry => !unchecked.has(entry.session.name));
+  const chosen = (entry: (typeof offered)[number]) => choices[recoveryKey(entry.session)] ?? resumedByDefault(entry.agent, agentWork[entry.agent.id]);
+  const picked = offered.filter(chosen);
   const count = offered.length;
 
   /**
@@ -75,7 +87,7 @@ function RecoveryOffer({ projects, agents }: Props) {
   };
   const dismiss = () => {
     setError(null);
-    setBusy("Dismissing…");
+    setBusy("Stopping the offer…");
     dismissAllBut(new Set())
       .catch((reason: Error) => setError(reason.message))
       .finally(() => setBusy(null));
@@ -101,6 +113,7 @@ function RecoveryOffer({ projects, agents }: Props) {
       .finally(() => setBusy(null));
   };
 
+  const resumeLabel = picked.length === 1 ? "Resume 1 agent" : `Resume ${picked.length} agents`;
   return (
     <>
       <Modal onClose={busy ? undefined : () => setNotNow(offerKey)}>
@@ -111,41 +124,56 @@ function RecoveryOffer({ projects, agents }: Props) {
               <h2 id="recovery-title">{count === 1 ? "1 agent was running" : `${count} agents were running`} before Hivemind stopped</h2>
               <p>Choose the ones to resume. Each one resumes where it ran, with its account and its last conversation.</p>
             </div>
-            <button type="button" className="icon-btn" aria-label="Not now" title="Not now" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>
+            <button type="button" className="icon-btn" aria-label="Close dialog" title="Not now" disabled={Boolean(busy)}
+              onClick={() => setNotNow(offerKey)}>
               <X size={16} aria-hidden="true" />
             </button>
           </header>
           <div className="sheet-body">
             <ul className="recovery-list" aria-label="Agents to resume">
-              {offered.map(({ agent, session }) => {
+              {offered.map(entry => {
+                const { agent, session } = entry;
                 const project = projects.find(item => item.slug === agent.project);
                 const account = accountLabel(session.account);
                 const where = [project?.name ?? agent.project, hosts.length > 0 || session.host ? hostLabel(session.host) : null, account]
                   .filter(Boolean).join(" · ");
+                const row = recoveryRow(agent, session, agentWork[agent.id]);
                 return (
                   <li key={session.name}>
                     <label className="check">
-                      <input type="checkbox" checked={!unchecked.has(session.name)} disabled={Boolean(busy)}
-                        onChange={event => setUnchecked(old => {
-                          const next = new Set(old);
-                          if (event.target.checked) next.delete(session.name); else next.add(session.name);
-                          return next;
-                        })} />
-                      <span><strong>{agent.name}</strong> <span className="recovery-where">{agent.role} · {where}</span></span>
+                      <input type="checkbox" checked={chosen(entry)} disabled={Boolean(busy)}
+                        onChange={event => setChoices(old => ({ ...old, [recoveryKey(session)]: event.target.checked }))} />
+                      <span className="recovery-row">
+                        <span><strong>{agent.name}</strong> <span className="recovery-where">{agent.role} · {where}</span></span>
+                        <span className="recovery-task">
+                          {row.task ?? "No open task"}
+                          {row.taskChangedAt !== null && <> · last changed <RelativeTime at={row.taskChangedAt} /></>}
+                        </span>
+                        {/* It stopped between its last contact and when the broker found its session gone. */}
+                        <span className="recovery-when">
+                          {row.heardAt === null ? "Never heard from"
+                            : <>Last heard from <RelativeTime at={row.heardAt} />{row.heardBeforeSession ? ", before this session started" : ""}</>}
+                          {row.lostAt !== null && <> · session found gone <RelativeTime at={row.lostAt} /></>}
+                        </span>
+                      </span>
                     </label>
                     {failed[agent.id] && <p className="err" role="alert">{agent.name}: {failed[agent.id]}</p>}
                   </li>
                 );
               })}
             </ul>
-            <p className="help-p">Those you leave unchecked are not offered again; Launch agent → Resume same employees can still start them.</p>
+            <p className="help-p">
+              <strong>Don't resume</strong> stops offering them, as resuming does for those left unchecked; Launch agent → Resume same
+              employees can still start them. <strong>Not now</strong> asks again the next time Hivemind.app opens.
+            </p>
             {busy && <p className="help-p" role="status">{busy}</p>}
             {error && <p className="err" role="alert">{error}</p>}
           </div>
-          <div className="row sheet-footer">
-            <button type="button" className="launch-close" disabled={Boolean(busy)} onClick={dismiss}>Dismiss</button>
+          <div className="row sheet-footer recovery-footer">
+            <button type="button" className="recovery-dismiss" disabled={Boolean(busy)} onClick={dismiss}>Don't resume</button>
+            <button type="button" disabled={Boolean(busy)} onClick={() => setNotNow(offerKey)}>Not now</button>
             <button type="button" className="primary" disabled={Boolean(busy) || picked.length === 0} onClick={resume}>
-              Resume selected
+              {resumeLabel}
             </button>
           </div>
         </div>

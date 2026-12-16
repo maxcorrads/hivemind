@@ -1,4 +1,5 @@
 import type { Agent, Project } from "../src/shared/types.ts";
+import { blockReasonLabel, type AgentWork, type TaskState } from "../src/shared/tasks.ts";
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import {
   accountDriverForSoftware, accountEnvironmentConflict, type AccountDriver, type AgentAccount, type LaunchAccount,
@@ -48,6 +49,57 @@ export function recoveredAgents(items: readonly RecoveredSession[] | null | unde
     out.push({ agent, session: item });
   }
   return out;
+}
+
+const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+/** A task's state where it says more than "in progress". */
+const STATE_NOTE: Partial<Record<TaskState, string>> = { result_submitted: "in review", changes_requested: "changes requested",
+  paused: "paused", sent: "not started", delivered: "not started" };
+
+/**
+ * One lost session as the offer shows it: the same name comes back for another session (named sessions reuse their
+ * names), so a choice or a Not now is about this session only — its name, host, creation and loss.
+ */
+export function recoveryKey(session: RecoveredSession): string {
+  return [session.name, session.host ?? "", session.createdAt, session.lostAt ?? ""].join("\u0000");
+}
+
+/** What the offer says of each lost session (docs/terminal-broker.md#restart-recovery). */
+export type RecoveryRow = {
+  /** Its open task (held, else what it coordinates), or null. */
+  task: string | null;
+  /** When that open work last changed, by anyone: the task's time, not the agent's. */
+  taskChangedAt: number | null;
+  /** When Hivemind last heard from the agent (its last contact), or null when never. */
+  heardAt: number | null;
+  /** Its last contact came before the lost session started: it was not heard from in that session. */
+  heardBeforeSession: boolean;
+  /** When the broker found the session gone, after its restart: the observed loss, later than the stop itself. */
+  lostAt: number | null;
+};
+
+/**
+ * Each row's open task and times. The agent stopped between when Hivemind last heard from it and when the broker found
+ * its session gone; both are shown as they are, and the task's last change apart from them.
+ */
+export function recoveryRow(agent: Agent, session: RecoveredSession, work: AgentWork | undefined): RecoveryRow {
+  let task: string | null = null;
+  if (work?.task) {
+    const { state, objective, blockReason } = work.task;
+    const note = state === "blocked" ? `blocked${blockReason ? ` (${blockReasonLabel(blockReason)})` : ""}` : STATE_NOTE[state];
+    task = `Task: ${objective}${note ? ` · ${note}` : ""}${work.assigned > 1 ? ` · +${work.assigned - 1} more` : ""}`;
+  } else if (work?.delegated || work?.toReview) {
+    task = [work.delegated ? `Coordinating ${plural(work.delegated, "task")}` : "",
+      work.toReview ? `${plural(work.toReview, "result")} to review` : ""].filter(Boolean).join(" · ");
+  }
+  const heardAt = agent.lastSeenAt > 0 ? agent.lastSeenAt : null;
+  return { task, taskChangedAt: task !== null ? work?.updatedAt ?? null : null, heardAt,
+    heardBeforeSession: heardAt !== null && heardAt < session.createdAt, lostAt: session.lostAt ?? null };
+}
+
+/** Offered selected: every brain, and a worker with an open task; an idle worker is offered unselected. */
+export function resumedByDefault(agent: Agent, work: AgentWork | undefined): boolean {
+  return agent.role === "brain" || Boolean(work?.task || work?.assigned);
 }
 
 /** How each employee's resume went, by agent id, and the cards to remember for the ones that started. */

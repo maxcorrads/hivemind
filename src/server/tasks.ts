@@ -510,14 +510,16 @@ export class TaskStore {
   }
   /**
    * Current work per agent id: unfinished tasks, the
-   * newest one a worker holds (with the latest blocker when it is blocked), and
-   * what each assigner is waiting on. Agents without open work are omitted.
+   * newest one a worker holds (with the latest blocker when it is blocked),
+   * what each assigner is waiting on, and when the newest of them last changed
+   * (restart recovery shows it). Agents without open work are omitted.
    */
   workStatus(): Record<string, AgentWork> {
     const rows = this.db.prepare(`SELECT t.id, t.channel_id, t.worker_id,
         json_extract(t.snapshot,'$.assignerId') AS assigner_id,
         json_extract(t.snapshot,'$.state') AS state,
         json_extract(t.snapshot,'$.contract.objective') AS objective,
+        CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER) AS updated_at,
         CASE WHEN json_extract(t.snapshot,'$.state')='blocked' THEN (SELECT json_extract(e.envelope,'$.action.needed')
           FROM task_events e WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
           ORDER BY e.rowid DESC LIMIT 1) END AS needed,
@@ -528,9 +530,11 @@ export class TaskStore {
       WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')
       ORDER BY CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER) DESC`).all() as Array<Record<string, unknown>>;
     const work: Record<string, AgentWork> = {};
-    const of = (id: string) => work[id] ??= { task: null, assigned: 0, delegated: 0, toReview: 0 };
+    // Newest first, so an agent's first row is its latest change.
+    const of = (id: string, updatedAt: unknown) => work[id] ??= { task: null, assigned: 0, delegated: 0, toReview: 0,
+      ...(typeof updatedAt === 'number' ? { updatedAt } : {}) };
     for (const row of rows) {
-      const worker = of(String(row.worker_id)), assigner = of(String(row.assigner_id));
+      const worker = of(String(row.worker_id), row.updated_at), assigner = of(String(row.assigner_id), row.updated_at);
       worker.assigned++;
       worker.task ??= { id: String(row.id), channelId: String(row.channel_id), state: row.state as TaskState,
         objective: String(row.objective ?? ''), needed: row.needed == null ? null : String(row.needed),

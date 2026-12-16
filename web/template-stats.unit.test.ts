@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { emptyBlockStats, type TemplateRevisionStats, type TemplateStatsMetrics } from "../src/shared/template-stats.ts";
 import type { TaskEnvelope } from "../src/shared/tasks.ts";
 import { taskEventLabel } from "./StreamCards.tsx";
-import { blockSummary, formatDuration, formatRate, formatShare, revisionLabel, statsSummary } from "./template-stats.ts";
+import { blockSummary, formatDuration, formatRate, formatRework, formatShare, revisionLabel, statsFigures, statsSummary, templateComparison }
+  from "./template-stats.ts";
 
 const metrics = (patch: Partial<TemplateStatsMetrics> = {}): TemplateStatsMetrics => ({ tasks: 0, accepted: 0, open: 0, closed: 0,
   reviewed: 0, reworked: 0, reworkShare: null, reviewRounds: null, medianAcceptMs: null, blocks: emptyBlockStats(), ...patch });
@@ -52,4 +53,34 @@ test("a block card names its reason when the worker gave one", () => {
     contractVersion: 1, actorId: "w", actorRole: "worker", assignerId: "b", workerId: "w", action });
   assert.equal(taskEventLabel(envelope({ type: "block", needed: "Allow writes", reason: "permission" })), "Blocked · Permissions");
   assert.equal(taskEventLabel(envelope({ type: "block", needed: "Allow writes" })), "Blocked");
+});
+
+test("rework is a count up to 3 tasks, a share from 4; the list's figures carry each metric with its label", () => {
+  assert.equal(formatRework(metrics()), "–");
+  assert.equal(formatRework(metrics({ tasks: 3, reworked: 1, reworkShare: 1 / 3 })), "1 of 3");
+  assert.equal(formatRework(metrics({ tasks: 4, reworked: 1, reworkShare: 0.25 })), "25%");
+  const blocks = { ...emptyBlockStats(), total: 1, perTask: 0.25 };
+  assert.deepEqual(statsFigures(metrics({ tasks: 4, accepted: 3, reworked: 2, reworkShare: 0.5, medianAcceptMs: 90 * 60_000, blocks })),
+    [{ value: "4", label: "tasks" }, { value: "3", label: "accepted" }, { value: "50%", label: "rework" },
+      { value: "1 h 30 min", label: "median to accept" }, { value: "0.3", label: "blocks per task" }]);
+  assert.deepEqual(statsFigures(metrics({ tasks: 1, open: 1 })).map(figure => `${figure.value} ${figure.label}`),
+    ["1 task", "0 accepted", "– rework", "0 blocks per task"], "no median without an acceptance");
+});
+
+test("the comparison marks each column's worst value among templates with enough tasks, and dims the thin ones", () => {
+  const blocks = (perTask: number) => ({ ...emptyBlockStats(), total: 1, perTask });
+  const rows = templateComparison([
+    { templateId: "a", label: "Codex senior", stats: metrics({ tasks: 14, reworked: 5, reworkShare: 5 / 14, medianAcceptMs: 9_600_000, blocks: blocks(0.4) }) },
+    { templateId: "b", label: "Claude reviewer", stats: metrics({ tasks: 5, reworkShare: 0, medianAcceptMs: 2_100_000, blocks: blocks(0.4) }) },
+    { templateId: "c", label: "Codex junior", stats: metrics({ tasks: 3, reworked: 3, reworkShare: 1, medianAcceptMs: 99_000_000, blocks: blocks(2) }) },
+    { templateId: "d", label: "New", stats: null },
+  ]);
+  assert.deepEqual(rows.map(row => [row.label, row.tasks, row.few, row.rework, row.median, row.blocks, row.worst]), [
+    ["Codex senior", 14, false, "36%", "2 h 40 min", "0.4", ["rework", "median"]],
+    ["Claude reviewer", 5, false, "0%", "35 min", "0.4", []],
+    ["Codex junior", 3, true, "3 of 3", "1 d 4 h", "2", []],
+    ["New", 0, true, "–", "–", "–", []],
+  ], "a tie marks nothing; a thin row's worse values are not compared");
+  assert.deepEqual(templateComparison([{ templateId: "a", label: "Only", stats: metrics({ tasks: 9, reworkShare: 0.5, reworked: 4 }) }])[0]!.worst, [],
+    "one template has nothing to be worse than");
 });

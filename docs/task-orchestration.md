@@ -46,7 +46,9 @@ These are observations, not proof that an external model or tool has stopped.
 Activity observations are in memory. After a server restart, a heartbeat alone does not restore ready/working status;
 new wait/action evidence does. Pending mail is observed again by the sweep. Nothing relaunches automatically.
 
-The Human snapshot carries `agentWork`; task, channel-archive and project events publish a full `agent-work` map. The UI no longer
+The Human snapshot carries `agentWork`: per agent with open tasks, the newest task it holds, how many it holds, has
+assigned and has to review, and when the newest of them last changed (`updatedAt`, which restart recovery shows). Task,
+channel-archive and project events publish a full `agent-work` map. The UI no longer
 polls the separate nav-status endpoint. Its pure `agentRuntime` selector keeps server activity separate from native
 terminal evidence: an unavailable broker means unknown session state, not a stopped session. Reported terminal labels
 remain display metadata and never give the Node server permission to execute a command.

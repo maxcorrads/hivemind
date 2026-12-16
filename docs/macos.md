@@ -241,9 +241,11 @@ field and nothing changes.
 
 **After a restart.** When the Mac (or a remote host) restarted, the agents'
 tmux sessions are gone. Hivemind.app then shows **N agents were running before
-Hivemind stopped**, all selected: **Resume selected** starts each one again where
-it ran, with its account and its last conversation, and **Dismiss** stops
-offering them ([Restart recovery](terminal-broker.md#restart-recovery)).
+Hivemind stopped**, each with its open task and when that last changed, when
+Hivemind last heard from it and when its session was found gone; brains and
+workers with an open task are selected, idle workers are not. **Resume N agents** starts each selected one again where it ran, with
+its account and its last conversation, **Don't resume** stops offering them, and
+**Not now** asks again later ([Restart recovery](terminal-broker.md#restart-recovery)).
 
 **Advanced launch options** have an **Environment variables** field for any
 software: one `NAME=value` per line (for example `NO_COLOR=1` or

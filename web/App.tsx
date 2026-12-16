@@ -446,6 +446,7 @@ export function App() {
           resumeAgentId={resumeAgentId ?? undefined}
           resumeHost={resumeAgentId ? resumeHost : undefined}
           onClose={() => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeHost(undefined); }}
+          onOpenAgent={id => { setLaunchOpen(false); setLaunchProject(null); setResumeAgentId(null); setResumeHost(undefined); setAgentPanelId(id); }}
         />
       )}
 
@@ -469,7 +470,7 @@ export function App() {
       {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} onLaunch={() => openLaunch()} />}
 
       {/* After a restart, the agents that were running (docs/terminal-broker.md#restart-recovery); the apps only. */}
-      <RestartRecovery projects={projects} agents={snap.agents} />
+      <RestartRecovery projects={projects} agents={snap.agents} agentWork={snap.agentWork ?? {}} />
     </div>
   );
 }

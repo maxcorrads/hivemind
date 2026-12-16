@@ -9,10 +9,12 @@ import { Hive } from "../src/server/hive.ts";
 import { createApp } from "../src/server/app.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { Agent } from "../src/shared/types.ts";
+import type { AgentWork } from "../src/shared/tasks.ts";
 import type { NativeMessage, RecoveredSession } from "./native-bridge.ts";
 
 // Restart recovery (docs/terminal-broker.md#restart-recovery): Hivemind.app offers the agents whose sessions a restart
-// took, all selected, and resumes the ones Human keeps where they ran, with their account and last conversation.
+// took, brains and workers with an open task selected, and resumes the ones Human keeps where they ran, with their account
+// and last conversation.
 // In-process only: no server, socket, broker or host is reached.
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
@@ -22,7 +24,7 @@ const { createRoot } = await import("react-dom/client");
 const { TERMINAL_EVENT } = await import("./native-bridge.ts");
 const { resetTerminalHub } = await import("./use-terminal.ts");
 const { RestartRecovery } = await import("./RestartRecovery.tsx");
-const { recoveredAgents, recordedHost, resumeRecovered } = await import("./restart-recovery.ts");
+const { recoveredAgents, recordedHost, recoveryRow, resumeRecovered, resumedByDefault } = await import("./restart-recovery.ts");
 const { launchDefaults } = await import("./launch-settings.ts");
 after(() => window.happyDOM.close());
 
@@ -31,7 +33,12 @@ const sleepy: HostCatalogEntry = { id: "20000000-0000-4000-8000-000000000002", l
 const ATLAS_CONVERSATION = "d82369bf-ae2a-4505-9cf8-a007d0ede585";
 const BEA_CONVERSATION = "01a16003-cd9d-7fa0-9b9e-652b67e9aa1b";
 
-type Options = { native?: boolean; hosts?: HostCatalogEntry[]; saved?: Record<string, unknown>; accountsFail?: boolean };
+type Options = { native?: boolean; hosts?: HostCatalogEntry[]; saved?: Record<string, unknown>; accountsFail?: boolean;
+  /** Open work by agent id; by default Atlas and Bea each hold a task and Eve is idle. */
+  work?: Record<string, AgentWork> };
+
+const holding = (objective: string, patch: Partial<NonNullable<AgentWork["task"]>> = {}): AgentWork => ({ task: { id: `t-${objective}`,
+  channelId: "c", state: "accepted", objective, needed: null, ...patch }, assigned: 1, delegated: 0, toReview: 0, updatedAt: Date.now() - 3_600_000 });
 
 async function fixture(t: TestContext, options: Options = {}) {
   window.localStorage.clear();
@@ -77,7 +84,8 @@ async function fixture(t: TestContext, options: Options = {}) {
     for (let i = 0; i < 400 && !condition(); i++) await settle();
     assert.ok(condition(), what);
   };
-  await act(async () => root.render(<RestartRecovery projects={[project]} agents={agents} />));
+  const work = options.work ?? { atlas: holding("Settings page"), bea: holding("Search index") };
+  await act(async () => root.render(<RestartRecovery projects={[project]} agents={agents} agentWork={work} />));
   await settle();
   const event = async (detail: Record<string, unknown>) => {
     await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail })); });
@@ -111,7 +119,7 @@ async function offer(f: Awaited<ReturnType<typeof fixture>>, items: RecoveredSes
   await f.event({ type: "recovery", id: asked[0]!.id, items });
 }
 
-test("after a restart the agents that ran are offered, all selected, and the selected resume where they ran", async t => {
+test("after a restart the agents that ran are offered, those with open tasks selected, and the selected resume where they ran", async t => {
   const f = await fixture(t);
   const items = [
     lost("hm-acme-atlas", "Atlas", { account: f.claudeWork.id, driver: "claude" }),
@@ -127,16 +135,26 @@ test("after a restart the agents that ran are offered, all selected, and the sel
   // Cy runs again, Dee is archived and Zed is nobody's: Atlas, Bea and Eve (her session recorded no agent) are offered.
   assert.match(f.dialog()!.textContent!, /3 agents were running before Hivemind stopped/);
   assert.deepEqual(Array.from(f.host.querySelectorAll(".recovery-list strong")).map(item => item.textContent), ["Atlas", "Bea", "Eve"]);
-  for (const name of ["Atlas", "Bea", "Eve"]) assert.equal(f.checkbox(name)?.checked, true, `${name} is selected`);
+  for (const name of ["Atlas", "Bea"]) assert.equal(f.checkbox(name)?.checked, true, `${name} holds a task, so is selected`);
+  assert.equal(f.checkbox("Eve")?.checked, false, "an idle worker is offered unselected");
   await f.until(() => /Build Mac/.test(f.dialog()!.textContent!), "hosts are named");
   const rows = Array.from(f.host.querySelectorAll(".recovery-list li")).map(item => item.textContent);
-  assert.match(rows[0]!, /Atlas.*This Mac · Claude work/);
-  assert.match(rows[1]!, /Bea.*Build Mac/);
+  // Its open task and when that last changed; when Hivemind last heard from it and when its session was found gone.
+  assert.match(rows[0]!, /Atlas.*This Mac · Claude work.*Task: Settings page · last changed 1h ago.*Last heard from .* · session found gone \d+d ago/);
+  assert.match(rows[1]!, /Bea.*Build Mac.*Task: Search index/);
+  assert.match(rows[2]!, /Eve.*No open task.*Last heard from /, "every row says when the agent was last heard from");
+  assert.doesNotMatch(rows[2]!, /last changed/, "an idle agent has no task to have changed");
 
+  // Human's choice wins over the default, both ways.
+  await act(async () => f.checkbox("Eve")!.click());
+  await f.settle();
+  assert.equal(f.checkbox("Eve")?.checked, true);
+  assert.ok(f.button("Resume 3 agents"));
   await act(async () => f.checkbox("Eve")!.click());
   await f.settle();
   assert.equal(f.checkbox("Eve")?.checked, false);
-  await f.click("Resume selected");
+  assert.equal(f.button("Not now")?.disabled, false, "Not now is a button of its own");
+  await f.click("Resume 2 agents");
 
   // Each one's last conversation is looked for where it ran: this Mac's on the server, Bea's on Build Mac.
   await f.until(() => f.of("conversations-find").length === 1, "Build Mac is asked for Bea's conversation");
@@ -177,13 +195,14 @@ test("after a restart the agents that ran are offered, all selected, and the sel
   assert.equal(f.dialog(), null);
 });
 
-test("Dismiss stops offering every lost session, and launches nothing", async t => {
+test("Don't resume stops offering every lost session, and launches nothing", async t => {
   const f = await fixture(t);
   const items = [lost("hm-acme-atlas", "Atlas"), lost("hm-acme-bea", "Bea", { host: buildMac.id }), lost("hm-other-zed", "Zed", { project: "other" })];
   await offer(f, items);
   await f.until(() => f.dialog(), "the offer shows");
   assert.match(f.dialog()!.textContent!, /2 agents were running before Hivemind stopped/);
-  await f.click("Dismiss");
+  assert.match(f.dialog()!.textContent!, /Don't resume stops offering them, as resuming does for those left unchecked; Launch agent → Resume same\s+employees can still start them\./);
+  await f.click("Don't resume");
   assert.deepEqual(f.of("recovery-dismiss")[0]?.sessions, items.map(item => item.name));
   assert.equal(f.of("terminal-launch").length, 0);
   assert.equal(f.of("conversations-find").length, 0);
@@ -196,7 +215,7 @@ test("one that cannot start says why and stays offered; Not now hides the offer 
   const f = await fixture(t, { hosts: [buildMac, sleepy] });
   await offer(f, [lost("hm-acme-atlas", "Atlas"), lost("hm-acme-bea", "Bea", { host: sleepy.id })]);
   await f.until(() => f.dialog(), "the offer shows");
-  await f.click("Resume selected");
+  await f.click("Resume 2 agents");
   await f.until(() => f.of("terminal-launch").length === 1, "Atlas starts");
   const launch = f.of("terminal-launch")[0]!;
   assert.deepEqual(launch.launches.map(item => item.agent), ["Atlas"], "Bea's host is offline");
@@ -207,8 +226,7 @@ test("one that cannot start says why and stays offered; Not now hides the offer 
   await f.event({ type: "recovery", id: f.of("recovery-dismiss")[0]!.id, items: [lost("hm-acme-bea", "Bea", { host: sleepy.id })] });
   assert.match(f.dialog()!.textContent!, /1 agent was running before Hivemind stopped/);
 
-  await act(async () => (f.host.querySelector("[aria-label='Not now']") as HTMLButtonElement).click());
-  await f.settle();
+  await f.click("Not now");
   assert.equal(f.dialog(), null, "hidden without dismissing");
   assert.equal(f.of("recovery-dismiss").length, 1);
   await f.event({ type: "recovery", id: null, items: [lost("hm-acme-bea", "Bea", { host: sleepy.id }), lost("hm-acme-atlas", "Atlas")] });
@@ -261,7 +279,7 @@ test("one whose conversation is not found, or whose account cannot be checked, i
   // Cy's conversation is nowhere; Atlas's is in Claude work's folder, but the accounts cannot be read.
   await offer(f, [lost("hm-acme-atlas", "Atlas"), lost("hm-acme-cy", "Cy")]);
   await f.until(() => f.dialog(), "the offer shows");
-  await f.click("Resume selected");
+  await f.click("Resume 2 agents");
   await f.until(() => /Cy: /.test(f.dialog()!.textContent!) && /Atlas: /.test(f.dialog()!.textContent!), "both say why");
   assert.match(f.dialog()!.textContent!, /Cy: Its last conversation was not found on This Mac\. Choose one, or a new conversation, in Launch agent → Resume same employees\./);
   assert.match(f.dialog()!.textContent!, /Atlas: The accounts could not be read, so its account cannot be checked\. Try again\./);
@@ -332,4 +350,45 @@ test("the lost sessions reach the page whichever answer comes first, and it asks
   await f.event({ type: "recovery", id: null, items: [lost("hm-acme-bea", "Bea")] });
   await f.event({ type: "recovery", id: f.of("recovery-list")[1]!.id, items: [lost("hm-acme-bea", "Bea")] });
   await f.until(() => /Bea/.test(f.dialog()?.textContent ?? ""), "Bea is offered");
+});
+
+test("each row says what the agent had open and when it was last heard from; brains and busy workers are selected, idle workers not", () => {
+  const base: Agent = { id: "a", name: "Atlas", role: "worker", seniority: "mid", focus: null, online: false, lastSeenAt: 1_700_000_050_000,
+    createdAt: 1, projectId: "p", project: "acme" };
+  const session = lost("hm-acme-atlas", "Atlas");
+  const blocked = holding("Settings page", { state: "blocked", blockReason: "permission" });
+  assert.deepEqual(recoveryRow(base, session, { ...blocked, assigned: 3, updatedAt: 42 }),
+    { task: "Task: Settings page · blocked (permission) · +2 more", taskChangedAt: 42, heardAt: 1_700_000_050_000,
+      heardBeforeSession: false, lostAt: 1_700_000_100_000 },
+    "it stopped between its last contact and when the broker found its session gone; its task's change is apart");
+  assert.equal(recoveryRow(base, session, holding("Review notes", { state: "result_submitted" })).task, "Task: Review notes · in review");
+  assert.deepEqual(recoveryRow({ ...base, role: "brain", lastSeenAt: 0 }, session,
+    { task: null, assigned: 0, delegated: 3, toReview: 1 }), { task: "Coordinating 3 tasks · 1 result to review", taskChangedAt: null,
+    heardAt: null, heardBeforeSession: false, lostAt: 1_700_000_100_000 }, "never heard from; an older server sends no task time");
+  assert.deepEqual(recoveryRow(base, { ...session, lostAt: undefined }, undefined),
+    { task: null, taskChangedAt: null, heardAt: 1_700_000_050_000, heardBeforeSession: false, lostAt: null });
+  assert.equal(recoveryRow({ ...base, lastSeenAt: 1_600_000_000_000 }, session, undefined).heardBeforeSession, true,
+    "last heard from before this session started: not in it");
+  assert.equal(resumedByDefault({ ...base, role: "brain" }, undefined), true, "a brain, even idle");
+  assert.equal(resumedByDefault(base, holding("Settings page")), true);
+  assert.equal(resumedByDefault(base, { task: null, assigned: 0, delegated: 0, toReview: 0 }), false, "an idle worker");
+  assert.equal(resumedByDefault(base, undefined), false);
+});
+
+test("a choice is about one lost session: the same name lost again later is offered afresh, and Not now does not hide it", async t => {
+  const f = await fixture(t);
+  await offer(f, [lost("hm-acme-atlas", "Atlas"), lost("hm-acme-new-3", "Eve")]);
+  await f.until(() => f.dialog(), "the offer shows");
+  assert.equal(f.checkbox("Eve")?.checked, false, "idle: offered unselected");
+  await act(async () => f.checkbox("Eve")!.click());
+  await f.settle();
+  assert.equal(f.checkbox("Eve")?.checked, true, "Human picks her");
+  await f.click("Not now");
+  assert.equal(f.dialog(), null);
+  // The same names come back for later sessions, lost after another restart: another offer, with its own defaults.
+  const later = { createdAt: 1_700_000_500_000, lostAt: 1_700_000_900_000 };
+  await f.event({ type: "recovery", id: null, items: [lost("hm-acme-atlas", "Atlas", later), lost("hm-acme-new-3", "Eve", later)] });
+  assert.ok(f.dialog(), "Not now hid the earlier sessions, not these");
+  assert.equal(f.checkbox("Eve")?.checked, false, "the earlier choice was about the earlier session");
+  assert.equal(f.checkbox("Atlas")?.checked, true);
 });
