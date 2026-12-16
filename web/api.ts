@@ -1,5 +1,4 @@
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
-import type { RoutingRequest, RoutingSuggestions } from '../src/shared/routing.ts';
 import type { WorkerTemplate, WorkerTemplateSpec } from "../src/shared/worker-templates.ts";
 import type { AccountDriver, AccountPolicies, AccountPolicy, AccountSpec, AccountUsage, AgentAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
@@ -14,10 +13,8 @@ import { humanSession, connectHumanWs } from "./human-session.ts";
 import type { AgentWork, ChannelTaskPage, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
-import type { RoomView, Room } from '../src/shared/rooms.ts';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
-import type { CapabilityCard, CapabilityView } from '../src/shared/routing.ts';
 
 export class ApiError extends Error {
   /** `body` is the parsed error response, for errors that carry more than a message (e.g. a thread's real channel). */
@@ -39,7 +36,7 @@ export type Snapshot = ReadSnapshot & {
   projects: Project[];
   agents: Agent[];
   channels: Channel[];
-  /** Room lifecycle metadata; all channels remain addressable, including archived ones. */
+  /** Archived channels leave the sidebar; all channels remain addressable, including archived ones. */
   archivedChannelIds?: string[];
   /** Human policy: archive a task-bound worker's channel once its task finishes. */
   autoArchiveTaskChannels?: boolean;
@@ -124,8 +121,6 @@ export const api = {
     req<{ timeline: TimelineView }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline`, { signal }),
   exportTaskTimeline: (id: string, signal?: AbortSignal) =>
     req<{ fixture: TimelineExport }>(`/api/ui/tasks/${encodeURIComponent(id)}/timeline/export`, { signal }),
-  suggestWorkers: (id: string, body: RoutingRequest, signal?: AbortSignal) => req<RoutingSuggestions>(`/api/ui/tasks/${encodeURIComponent(id)}/routing`, { method: 'POST', body: JSON.stringify(body), signal }),
-  recordRoutingChoice: (id: string, body: { expectedRevision: number; workerId: string; reason: string; requestId: string }, signal?: AbortSignal) => req<{ assigned: false }>(`/api/ui/tasks/${encodeURIComponent(id)}/routing-override`, { method: 'POST', body: JSON.stringify(body), signal }),
   botCredential: (project: string, bot: string) => req<BotCredentialView>(
     `/api/ui/projects/${encodeURIComponent(project)}/bots/${encodeURIComponent(bot)}/credential`),
   projectBots: (project: string, signal?: AbortSignal) => req<ProjectBotsView>(`/api/ui/projects/${encodeURIComponent(project)}/bots`, { signal }),
@@ -151,9 +146,6 @@ export const api = {
   task: (id: string, signal?: AbortSignal) => req<{ item: TaskOverview }>(`/api/ui/tasks/${encodeURIComponent(id)}`, { signal }),
   controlTask: (id: string, body: TaskControlInput) =>
     req<{ task: TaskSnapshot }>(`/api/ui/tasks/${encodeURIComponent(id)}/control`, { method: 'POST', body: JSON.stringify(body) }),
-  room: (channel: string) => req<RoomView>(`/api/ui/channels/${encodeURIComponent(channel)}/room`),
-  roomHistory: (channel: string, before?: number) => req<{ history: Room[] }>(`/api/ui/channels/${encodeURIComponent(channel)}/room/history?before=${before ?? Number.MAX_SAFE_INTEGER}`),
-  roomEvent: (channel: string, body: unknown) => req<RoomView>(`/api/ui/channels/${encodeURIComponent(channel)}/room`, { method: 'POST', body: JSON.stringify(body) }),
   setAutoArchiveTaskChannels: (enabled: boolean) =>
     req<{ enabled: boolean; archived: number }>('/api/ui/settings/auto-archive-task-channels', { method: enabled ? 'POST' : 'DELETE' }),
   setChannelArchived: (channel: string, archived: boolean) =>
@@ -242,9 +234,6 @@ export const api = {
     seniority?: 'junior' | 'mid' | 'senior' }) =>
     req<{ agent: Agent; identityRevision: number }>(`/api/ui/agents/${encodeURIComponent(id)}/identity`,
       { method: 'PATCH', body: JSON.stringify(body) }),
-  editAgentCapability: (id: string, body: { expectedRevision: number; card: CapabilityCard }) =>
-    req<{ capability: CapabilityView & { lastEditorId: string | null } }>(
-      `/api/ui/agents/${encodeURIComponent(id)}/capability`, { method: 'PUT', body: JSON.stringify(body) }),
   agentRemoveImpact: (id: string) => req<AgentRemoveImpact>(
     `/api/ui/agents/${encodeURIComponent(id)}/remove-impact`),
   removeAgentWithImpact: (id: string, impactToken: string) =>

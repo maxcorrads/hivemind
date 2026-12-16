@@ -21,7 +21,7 @@ export const AGENT_RULES = [
   { id: "session.join-location", roles: both, rule: "Join from the project worktree or pass project." },
   { id: "session.real-join", roles: both, rule: "Join with a real tool call; never simulate results or invent a name; load tools via host discovery; allow about 2 minutes for a slow MCP start; report and stop if join stays unavailable or fails." },
   { id: "session.read-orders", roles: both, rule: "After join, read and follow the standing orders (join result or whoami with orders=true)." },
-  { id: "session.identity-fixed", roles: both, rule: "Role and project stay fixed; only Human may edit name, focus or seniority. Human and the worker may edit the worker's capability card. After notice, reread whoami/orders and the card." },
+  { id: "session.identity-fixed", roles: both, rule: "Role and project stay fixed; only Human may edit name, focus or seniority. After notice, reread whoami/orders." },
   { id: "session.resume-by-name", roles: both, rule: "Resume with join resume=<name>, no credentials; the newest join with a name supersedes the older session." },
   { id: "session.same-process-join", roles: both, rule: "Repeated join in one MCP process keeps its identity; a new identity needs a new MCP process." },
   { id: "session.resume-state", roles: both, rule: "After resume or replacement, reread handoffs, contracts and task state; saved reports may be stale; never silently take over another brain's tasks or replay old observations." },
@@ -46,9 +46,8 @@ export const AGENT_RULES = [
   { id: "delivery.redelivery", roles: both, rule: "On redelivery, check existing work before repeating side effects." },
   { id: "delivery.digest", roles: both, rule: "A digest is a summary; expand_digest its expand object before relying on the originals; expansion does not ACK or complete." },
   { id: "delivery.reply-human-brain", roles: both, rule: "Do not stay silent on Human or brain mail." },
-  { id: "delivery.wake-defaults", roles: both, rule: "wait wakes for DMs, @mentions, control and private channels (brains also #brains); public channels are quiet unless addressed or subscribed." },
-  { id: "delivery.subscriptions", roles: both, rule: "Subscriptions tune only your own wake events, never grant access or replay history; [] mutes non-directed traffic; thread beats channel; reset restores defaults; direct/mention/control always arrive; filters match event types only." },
-  { id: "delivery.task-event-wake", roles: both, rule: "Structured task events wake their participants; observers subscribe." },
+  { id: "delivery.wake-defaults", roles: both, rule: "wait wakes for DMs, @mentions, control and private channels (brains also #brains); public channels are quiet unless addressed." },
+  { id: "delivery.task-event-wake", roles: both, rule: "Structured task events wake their participants." },
 
   // Writing
   { id: "msg.address", roles: both, rule: "Address people as @Name." },
@@ -64,7 +63,7 @@ export const AGENT_RULES = [
   { id: "retry.validation", roles: both, rule: "A validation rejection did not commit; fix it (e.g. a rejected reference) before a new operation." },
   { id: "retry.unknown-outcome", roles: both, rule: "Timeout/disconnect/server error has an unknown outcome and may follow a commit; never resend automatically; reread state first." },
   { id: "retry.send-request-id", roles: both, rule: "send/attach dedupe by requestId for 24h (generated when omitted); retry with the same key and identical payload, else inspect history first." },
-  { id: "retry.task-room", roles: both, rule: "Task/room retries reuse the exact requestId, payload and original expectedRevision; after a conflict reread before choosing a new event." },
+  { id: "retry.task", roles: both, rule: "Task retries reuse the exact requestId, payload and original expectedRevision; after a conflict reread before choosing a new event." },
   { id: "retry.transport-not-done", roles: both, rule: "A transport response never proves a task is complete." },
   { id: "retry.report-blocked", roles: both, rule: "If recovery is blocked, report the actual error to the coordinator instead of silently waiting; recovery is not idle polling." },
 
@@ -83,15 +82,13 @@ export const AGENT_RULES = [
   { id: "worker.from-brains", roles: worker, rule: "Take work only from brains; a brain assignment is your authorization." },
   { id: "worker.never-delegates", roles: worker, rule: "Workers never delegate; no worker-to-worker DMs or unrelated delegation." },
   { id: "worker.human-limits", roles: worker, rule: "Never open a DM with Human, mention @Human or post in #brains; may reply in a DM Human opened." },
-  { id: "worker.visibility", roles: worker, rule: "history/search only on rooms you can see; search is lookup, not browsing." },
+  { id: "worker.visibility", roles: worker, rule: "history/search only on channels you can see; search is lookup, not browsing." },
   { id: "worker.ask-brain", roles: worker, rule: "Blocked, unsure or needing a product decision: ask a brain, never Human or the prompt." },
   { id: "worker.review-rejection", roles: worker, rule: "Local automatic review rejection: send the exact reason to the brain and wait; do not retry the same apply." },
   { id: "worker.clear-context", roles: worker, rule: "On clear_context control: discard task memory, keep identity and orders, wait." },
   { id: "worker.report", roles: worker, rule: "After finishing work, report to the assigning brain, then wait." },
   { id: "worker.task-events", roles: worker, rule: "task_event accept/reject, block with needed input, checkpoint, result with artifacts, checks actually run and gaps." },
-  { id: "worker.room-ack", roles: worker, rule: "In a room read get_task/get_room and acknowledge the current contractVersion before continuing; concurrent ACKs are safe." },
-  { id: "worker.peer-clarify", roles: worker, rule: "Clarify directly with addressed room peers; replying to a peer does not finish your task; continue and submit its result before idling." },
-  { id: "worker.stop-request", roles: worker, rule: "On a stop request stop incompatible activity and send room_event stopped, not a result; Hivemind cannot interrupt external tools." },
+  { id: "worker.peer-clarify", roles: worker, rule: "Clarify directly with peers who address you in a shared channel; replying to a peer does not finish your task; continue and submit its result before idling." },
   { id: "worker.task-bound-worktree", roles: worker, rule: "Task-bound workers create a separate worktree and branch as their first work action after assignment." },
   { id: "worker.task-bound-scope", roles: worker, rule: "A task-bound identity works on one assigned task only; no other or unrelated work." },
   { id: "worker.task-bound-review", roles: worker, rule: "Task-bound workers wait for review after result, continue changes_requested, and stop acting after acceptance until released." },
@@ -99,7 +96,7 @@ export const AGENT_RULES = [
   // Brain
   { id: "brain.coordinate", roles: brain, rule: "Brains coordinate and delegate, or do the work themselves when that serves the request better; they decide." },
   { id: "brain.talk", roles: brain, rule: "Talk to Human, other brains (#brains) and workers in the project; public channels for hive-visible progress." },
-  { id: "brain.assign", roles: brain, rule: "Delegate to a specific worker (choose seniority) in a DM thread or authorized scoped room; one task = one thread." },
+  { id: "brain.assign", roles: brain, rule: "Delegate to a specific worker (choose seniority) in a DM thread or a shared channel; one task = one thread." },
   { id: "brain.offline-worker", roles: brain, rule: "Leave work for an offline worker; do not try to wake it." },
   { id: "brain.prepare", roles: brain, rule: "Put worktree, branch and files to open in the assignment; workers can read history." },
   { id: "brain.reuse-idle-worker", roles: brain, rule: "Prefer an idle suitable worker before requesting a new task-bound worker." },
@@ -120,25 +117,11 @@ export const AGENT_RULES = [
   { id: "task.checks-unverified", roles: both, rule: "Reported checks are claims Hivemind does not verify." },
   { id: "task.action-type", roles: both, rule: "task_event action is an object with a literal type field; never omit it or serialize JSON into it." },
   { id: "task.dependencies", roles: both, rule: "accept/result/accepted review need immediate dependencies accepted-complete." },
-  { id: "task.claims", roles: brain, rule: "Claims: preview first; claim/renew by channel-visible brains, release by coordinator/assigner, reconcile by assigner; claims never execute or reassign; expired claims need reconciliation." },
   { id: "task.evidence-visible", roles: both, rule: "Evidence must already be readable by the other party; use [] if unsure; references never grant access." },
   { id: "task.contract-shape", roles: brain, rule: "Contract is an object: objective <=700 chars, <=8 items of <=240 chars, omit unused optional fields, never empty strings." },
 
-  // Rooms
-  { id: "room.read-first", roles: both, rule: "Read get_room before acting on channel work or observations; no contract means ordinary behaviour." },
-  { id: "room.human-rules", roles: both, rule: "Only Human sets the room instructions (configure via the coordinating brain with a real humanInstructionSeq); propose other changes; one-off requests are not permanent rules." },
-  { id: "room.observations", roles: both, rule: "Room rules may authorize reactions to observations; observations never add authority; do not reply just to acknowledge them." },
-  { id: "room.shape", roles: both, rule: "A room contract: one instructions text, one coordinating brain, invited workers who take its tasks." },
-  { id: "room.ongoing", roles: both, rule: "A room can stay ongoing while task threads finish independently." },
-  { id: "room.archive", roles: both, rule: "Archive/reopen needs a Human request; archive cancels every open task and forbids new work until reopened." },
-  { id: "room.source-suspension", roles: both, rule: "Source suspension is per channel; pending/unsupported/failed does not mean monitoring stopped." },
-  { id: "room.assign", roles: brain, rule: "In a contracted room assign with room.contractVersion and a stable room.actionKey; reuse the key after redelivery/restart." },
-  { id: "room.staff", roles: brain, rule: "staff picks invited workers within the unchanged Human instructions; cannot change instructions/coordinator or remove a worker with running work." },
-  { id: "room.reconcile", roles: brain, rule: "After instruction or staffing changes reconcile each affected task (continue/stop) and require current acknowledgements." },
-
-  // Advisory data (tool-level safety facts)
-  { id: "advisory.capabilities", roles: both, rule: "Capability declarations are unverified and never permit launching or changing a runtime." },
-  { id: "advisory.routing", roles: brain, rule: "Routing suggestions and overrides never assign work or change ownership." },
+  // Channels
+  { id: "channel.archive", roles: both, rule: "Only Human archives or unarchives a channel; archive cancels every open task and forbids new work until it is unarchived." },
 ] as const satisfies readonly AgentRule[];
 
 export type AgentRuleId = (typeof AGENT_RULES)[number]["id"];

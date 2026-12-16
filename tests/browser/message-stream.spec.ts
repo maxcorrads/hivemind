@@ -47,8 +47,6 @@ test("the stream groups, dividers, cards and system rows, and Mark unread moves 
   await page.route("**/api/ui/read", route => json(route, reads));
   await page.route("**/api/ui/unread", route => { unread.push(route.request().postDataJSON()); return json(route, { ...reads, readRevision: 1 }); });
   await page.route("**/api/ui/mentions?*", route => json(route, { ...reads, messages: [], hasMore: false }));
-  await page.route("**/api/ui/channels/*/room", route => json(route, { room: null, tasks: [], activeTaskCount: 0,
-    tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] }));
   await page.route("**/api/ui/channels/*/messages*", route => json(route, { channel: room, threadId: null, messages,
     hasOlder: false, hasNewer: false, threads: [], replyCounts: { m6: 2 }, snapshotSeq: 7, firstUnreadSeq: 6,
     cursors: { before: 1, after: 7 } } satisfies ChannelPayload));

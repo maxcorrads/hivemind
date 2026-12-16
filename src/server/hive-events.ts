@@ -14,7 +14,7 @@ import { runEffect, type Storage } from "./storage.ts";
  * subscribers may read the database immediately and never see rolled-back state.
  */
 export type HiveEvents = {
-  /** A message (chat, system, control or structured task/room event) was committed. */
+  /** A message (chat, system, control or structured task event) was committed. */
   message: Message;
   /** A committed message is in the Human's For you feed (the running server publishes it right after its `message`). */
   activity: ActivityItem;
@@ -34,11 +34,8 @@ export type HiveEvents = {
   task: TaskSnapshot;
   job: JobView;
   "agent-work": { agentWork: Record<string, AgentWork> };
-  /**
-   * A room's link or state changed; clients refetch the room for `channelId`.
-   * `archived` is the room's archive state after the change (sidebar projection).
-   */
-  room: { channelId: string; archived: boolean };
+  /** A channel was archived or unarchived: `archived` is its state after the change (sidebar projection). */
+  "channel-archive": { channelId: string; archived: boolean };
   /** A project's worker templates were created, edited or deleted; clients refetch them. */
   "worker-templates": { projectId: string };
   /** The account catalog (order, paths, policy) changed; clients refetch it. */

@@ -20,8 +20,8 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const readFence = useRef(createReadFence());
   const snapshotLoad = useRef(createRequestGate());
   const workEvent = useRef<{ version: number; value: Record<string, AgentWork> | null }>({ version: 0, value: null });
-  // Full and room-only loads share ordering for this projection, not for the
-  // roster/read state. A late room response must never replace the whole hive.
+  // Full and archive-only loads share ordering for this projection, not for the
+  // roster/read state. A late archive-only response must never replace the whole hive.
   const archivedLoad = useRef(createRequestGate());
   const archivedRequest = useRef(0);
   const archivedAccepted = useRef(0);
@@ -93,9 +93,9 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   }, []);
 
   /**
-   * Applies a `room` event's archive state without refetching the snapshot. It
-   * counts as the newest accepted room result, so an older in-flight snapshot or
-   * room-only read cannot undo it. Before any snapshot there is nothing to patch.
+   * Applies a `channel-archive` event's state without refetching the snapshot. It
+   * counts as the newest accepted archive result, so an older in-flight snapshot or
+   * archive-only read cannot undo it. Before any snapshot there is nothing to patch.
    */
   const setArchivedChannel = useCallback((channelId: string, archived: boolean) => {
     const current = latestArchivedChannelIds.current;
@@ -123,14 +123,14 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
       ? workEvent.current.value ?? {} : raw.agentWork ?? {} };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
-    // A pending/failed room request cannot invalidate usable archive metadata.
+    // A pending/failed archive-only request cannot invalidate usable archive metadata.
     // Only a newer successfully accepted result supersedes this response.
     if (request > archivedAccepted.current) {
       archivedAccepted.current = request;
       latestArchivedChannelIds.current = next.archivedChannelIds;
     }
-    // Abort an older room-only request only once this snapshot has been
-    // accepted; if this refresh fails, the pending room request still lands.
+    // Abort an older archive-only request only once this snapshot has been
+    // accepted; if this refresh fails, the pending archive-only request still lands.
     if (archivedRequest.current === request) archivedLoad.current.cancel();
     const accepted = acceptRead(next, ticket);
     setSnap((previous) => ({ ...next, archivedChannelIds: latestArchivedChannelIds.current,

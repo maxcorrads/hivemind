@@ -8,7 +8,7 @@ import { createApp } from './app.ts';
 import { ROUTINE_BATCH_MS } from '../shared/notifications.ts';
 import { WAIT_SCAN_MAX, type WaitResult, type Message } from '../shared/types.ts';
 import { waitUntilMail } from '../mcp/wait-loop.ts';
-import { countRows, markInboxRead, markLegacyStorage, removeChannelMember, seedAgedInboxReceipts, setAgentPresence } from './test-fixtures.ts';
+import { countRows, markInboxRead, markLegacyStorage, removeChannelMember, seedAgedInboxReceipts } from './test-fixtures.ts';
 
 function fixture(t: TestContext, fakeClock = false) {
   if (fakeClock) t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_000_000 });
@@ -30,52 +30,33 @@ function fixture(t: TestContext, fakeClock = false) {
 }
 const flush = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 
-test('subscriptions persist, scope to self and never grant private/cross-project access', async t => {
+test('a public channel stays quiet for every event type unless the mail is addressed', async t => {
   const f = fixture(t), general = f.hive.channels.getChannel('general', f.brain.agent.projectId);
-  f.hive.notifications.set(f.brain.agent, { channel: general.id, eventTypes: ['blocker'] });
-  const post = (eventType?: Message['eventType']) => f.hive.messages.postMessage(f.worker.agent, { channel: general.id, body: 'Observation', eventType });
-  const quiet = post('progress'), alert = post('blocker'), legacy = post();
-  assert.equal(f.hive.delivery.isFor(f.brain.agent, quiet), false);
-  assert.equal(f.hive.delivery.isFor(f.peer.agent, alert), false);
-  assert.equal(f.hive.delivery.isFor(f.brain.agent, legacy), false);
-  const mail = await f.wait(); assert.deepEqual(mail.delivery!.messageSeqs, [alert.seq]); f.ack(mail);
-  f.reopen(); assert.deepEqual(f.hive.notifications.list(f.brain.agent), [{ channel: general.id, eventTypes: ['blocker'] }]);
-  const outsider = f.hive.identity.join({ role: 'brain' });
-  assert.throws(() => f.hive.notifications.set(outsider.agent, { channel: f.room.id, eventTypes: ['message'] }), /access/);
-  f.hive.projects.createProject(f.hive.identity.getAgent('human'), { name: 'Other', slug: 'other' });
-  const other = f.hive.identity.join({ role: 'brain', project: 'other' });
-  assert.throws(() => f.hive.notifications.set(other.agent, { channel: f.room.id, eventTypes: ['blocker'] }), /not found/);
-  assert.throws(() => f.hive.notifications.set(f.brain.agent, { channel: general.id, eventTypes: ['run'] }), /Invalid/);
-  assert.throws(() => f.hive.notifications.set(f.brain.agent, { channel: general.id, eventTypes: [], agentId: f.peer.agent.id }), /Invalid/);
-  const bot = f.hive.bots.createBot(f.hive.identity.getAgent('human'), f.room.projectId, { name: 'ObservationBot' });
-  assert.throws(() => f.hive.notifications.set(bot.bot, { channel: general.id, eventTypes: [] }), /Only agents/);
-  f.hive.notifications.reset(f.brain.agent, { channel: general.id });
-  assert.equal(f.hive.delivery.isFor(f.brain.agent, post('blocker')), false);
+  const post = (eventType?: Message['eventType'], extra: { body?: string; recipients?: string[] } = {}) =>
+    f.hive.messages.postMessage(f.worker.agent, { channel: general.id, body: 'Observation', eventType, ...extra });
+  for (const eventType of [undefined, 'progress', 'blocker', 'decision', 'question'] as const)
+    assert.equal(f.hive.delivery.isFor(f.brain.agent, post(eventType)), false, String(eventType));
+  const targeted = post('progress', { recipients: [f.brain.agent.name] }), mention = post(undefined, { body: `@${f.brain.agent.name} look` });
+  assert.equal(f.hive.delivery.isFor(f.peer.agent, targeted), false);
+  assert.equal(f.hive.delivery.isFor(f.peer.agent, mention), false);
+  const mail = await f.wait(); assert.deepEqual(mail.delivery!.messageSeqs, [targeted.seq, mention.seq]); f.ack(mail);
+  f.reopen(); assert.equal(f.hive.delivery.isFor(f.brain.agent, post('blocker')), false, 'nothing stored tunes delivery');
 });
 
-test('thread overrides channel, directed mail bypasses filters and reset restores inherited defaults', async t => {
+test('a private channel reaches every member by default; targeted mail reaches only its recipients', async t => {
   const f = fixture(t);
   const root = f.send('Root'); f.ack(await f.wait());
-  f.hive.notifications.set(f.brain.agent, { channel: f.room.id, eventTypes: [] });
-  f.hive.notifications.set(f.brain.agent, { channel: f.room.id, threadId: root.id, eventTypes: ['blocker'] });
-  const ordinary = f.send('Quiet', 'progress', root.id), blocker = f.send('Need input', 'blocker', root.id);
-  const unrelated = f.send('Other task', 'blocker');
+  const ordinary = f.send('Update', undefined, root.id), blocker = f.send('Need input', 'blocker', root.id);
+  for (const message of [ordinary, blocker]) assert.equal(f.hive.delivery.isFor(f.peer.agent, message), true);
   const direct = f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, body: 'Target', recipients: [f.brain.agent.name], eventType: 'decision' });
   const mention = f.send(`@${f.brain.agent.name} Question`, 'question');
   assert.equal(f.hive.delivery.isFor(f.peer.agent, direct), false);
-  const result = await f.wait(); assert.deepEqual(result.delivery!.messageSeqs, [blocker.seq, direct.seq, mention.seq]); f.ack(result);
-  assert.ok(!result.delivery!.messageSeqs.includes(ordinary.seq) && !result.delivery!.messageSeqs.includes(unrelated.seq));
+  const result = await f.wait(); assert.deepEqual(result.delivery!.messageSeqs, [ordinary.seq, blocker.seq, direct.seq, mention.seq]); f.ack(result);
   assert.deepEqual(f.hive.messageQueries.getMessageById(direct.id).recipientIds, [f.brain.agent.id]);
-  f.hive.notifications.reset(f.brain.agent, { channel: f.room.id, threadId: root.id });
-  assert.equal(f.hive.delivery.isFor(f.brain.agent, f.send('Inherited mute', 'blocker', root.id)), false);
-  f.hive.notifications.reset(f.brain.agent, { channel: f.room.id });
-  assert.equal(f.hive.delivery.isFor(f.brain.agent, f.send('Default', undefined, root.id)), true);
-  assert.throws(() => f.hive.notifications.set(f.brain.agent, { channel: f.room.id, threadId: blocker.id, eventTypes: [] }), /root/);
 });
 
-test('pending receipts replay unchanged across subscription edits and restart; revoked access still rejects replay', async t => {
+test('pending receipts replay unchanged across restart; revoked access still rejects replay', async t => {
   const f = fixture(t); const original = f.send('Pending'); const first = await f.wait();
-  f.hive.notifications.set(f.brain.agent, { channel: f.room.id, eventTypes: [] });
   f.reopen(); const replay = await f.wait();
   assert.equal(replay.delivery!.id, first.delivery!.id); assert.deepEqual(replay.delivery!.messageSeqs, [original.seq]);
   removeChannelMember(f.hive, f.room.id, f.brain.agent.id);
@@ -83,7 +64,26 @@ test('pending receipts replay unchanged across subscription edits and restart; r
   assert.equal(f.hive.inbox.pending(f.brain.agent.id)!.id, first.delivery!.id);
 });
 
-test('aged receipt totals survive progress batching, mute, session replacement and pending replay', async t => {
+test('a receipt offered under a removed subscription rule still replays after the upgrade', async t => {
+  const f = fixture(t), general = f.hive.channels.getChannel('general', f.brain.agent.projectId);
+  const followed = f.hive.messages.postMessage(f.worker.agent, { channel: general.id, body: 'Followed by an old rule', eventType: 'blocker' });
+  assert.equal(f.hive.delivery.isFor(f.brain.agent, followed), false, 'the default routing leaves a public channel quiet');
+  // The batch is offered as the removed rule classified it; the restart below routes by the defaults again.
+  const classify = f.hive.notifications.classify.bind(f.hive.notifications);
+  f.hive.notifications.classify = (actor, row, pending) => ({ ...classify(actor, row, pending),
+    ...(row.seq === followed.seq ? { addressed: 1, urgent: 1, routine: false } : {}) });
+  const first = await f.wait();
+  assert.deepEqual(first.delivery!.messageSeqs, [followed.seq]);
+  f.reopen();
+  const replay = await f.wait();
+  assert.equal(replay.delivery!.id, first.delivery!.id); assert.deepEqual(replay.delivery!.messageSeqs, [followed.seq]);
+  f.ack(replay);
+  assert.equal((await f.wait()).idle, true, 'once acknowledged it is not offered again');
+  assert.equal(f.hive.delivery.isFor(f.brain.agent, f.hive.messages.postMessage(f.worker.agent,
+    { channel: general.id, body: 'A later blocker', eventType: 'blocker' })), false);
+});
+
+test('aged receipt totals survive progress batching, session replacement and pending replay', async t => {
   const f = fixture(t, true), historical = 10_000;
   seedAgedInboxReceipts(f.hive, f.brain.agent.id, f.session, historical);
   const forbidAggregation = () => f.hive.db.function('json_array_length', () => { throw new Error('unexpected notification aggregation'); });
@@ -97,7 +97,6 @@ test('aged receipt totals survive progress batching, mute, session replacement a
   assert.deepEqual(first.delivery!.messageSeqs, [root.seq, update.seq]);
   assert.equal(first.mail![0].count, 2);
   assert.equal(f.hive.inbox.status(f.brain.agent.id).acknowledgedMessages, historical);
-  f.hive.notifications.set(f.brain.agent, { channel: f.room.id, eventTypes: [] });
   const session = f.hive.delivery.openInboxSession(f.brain.agent, crypto.randomUUID());
   assert.throws(() => f.ack(first), /superseded/);
   f.reopen(); forbidAggregation();
@@ -109,25 +108,23 @@ test('aged receipt totals survive progress batching, mute, session replacement a
   f.hive.delivery.acknowledgeInbox(f.brain.agent, session, replay.delivery!.id);
   assert.equal(f.hive.delivery.acknowledgeInbox(f.brain.agent, session, replay.delivery!.id).duplicate, true);
   assert.equal(f.hive.delivery.inboxStatuses()[f.brain.agent.id].acknowledgedMessages, historical + 2);
-  f.send('Muted after the offered batch', 'progress', root.id);
   const quiet = f.hive.delivery.wait(f.brain.agent, 1, undefined, { sessionId: session, compact: true });
   t.mock.timers.tick(1); assert.equal((await quiet).idle, true);
   assert.equal(f.hive.inbox.status(f.brain.agent.id).acknowledgedMessages, historical + 2);
 });
 
-test('upgrade adds routing storage without reclassifying legacy chat or losing an offered receipt', async t => {
+test('upgrade adds recipient storage without reclassifying legacy chat or losing an offered receipt', async t => {
   const f = fixture(t); const original = f.send('Legacy chat'); const before = await f.wait();
   // A pre-routing hive has neither the column nor migration 44's index over it, which would block the drop.
-  f.hive.db.exec('DROP TABLE notification_subscriptions; DROP INDEX idx_messages_unread_cover; ALTER TABLE messages DROP COLUMN recipients'); // schema-level assertion
+  f.hive.db.exec('DROP INDEX idx_messages_unread_cover; ALTER TABLE messages DROP COLUMN recipients'); // schema-level assertion
   markLegacyStorage(f.hive); f.reopen(); const replay = await f.wait();
   assert.equal(replay.delivery!.id, before.delivery!.id);
   assert.deepEqual(replay.delivery!.messageSeqs, [original.seq]);
   assert.equal(replay.mail![0].body, original.body);
-  assert.deepEqual(f.hive.notifications.list(f.brain.agent), []);
   f.ack(replay);
 });
 
-test('structured tasks notify participants, not unrelated room peers, with optional observer subscription', async t => {
+test('structured tasks notify their participants, not unrelated channel peers', async t => {
   const f = fixture(t);
   const peerSession = f.hive.delivery.openInboxSession(f.peer.agent, crypto.randomUUID());
   const assigned = f.hive.tasks.assign(f.brain.agent, { requestId: 'assignment', channel: f.room.id, worker: f.worker.agent.name,
@@ -135,13 +132,15 @@ test('structured tasks notify participants, not unrelated room peers, with optio
   assert.equal(f.hive.delivery.isFor(f.worker.agent, assigned.message), true);
   assert.equal(f.hive.delivery.isFor(f.peer.agent, assigned.message), false);
   assert.equal((await f.hive.delivery.wait(f.peer.agent, 1, undefined, { sessionId: peerSession })).idle, true);
-  f.hive.notifications.set(f.peer.agent, { channel: f.room.id, threadId: assigned.task.id, eventTypes: ['blocker'] });
   f.hive.tasks.event(f.worker.agent, assigned.task.id, { requestId: 'accept', expectedRevision: 1, action: { type: 'accept' } });
   const blocked = f.hive.tasks.event(f.worker.agent, assigned.task.id, { requestId: 'block', expectedRevision: 2,
     action: { type: 'block', needed: 'Supply fixture' } });
-  const peerMail = await f.hive.delivery.wait(f.peer.agent, 1, undefined, { sessionId: peerSession });
-  assert.deepEqual(peerMail.delivery!.messageSeqs, [blocked.message.seq]);
-  assert.ok(peerMail.messages[0].taskEvent);
+  assert.equal(f.hive.delivery.isFor(f.brain.agent, blocked.message), true, 'the assigning brain hears of the blocker');
+  assert.equal(f.hive.delivery.isFor(f.peer.agent, blocked.message), false);
+  assert.equal((await f.hive.delivery.wait(f.peer.agent, 1, undefined, { sessionId: peerSession })).idle, true);
+  const mail = await f.wait();
+  assert.ok(mail.delivery!.messageSeqs.includes(blocked.message.seq));
+  assert.ok(mail.mail!.find(item => item.seq === blocked.message.seq)!.taskEvent);
 });
 
 test('acknowledgement-only chatter creates no wake loop, including mentions; evidence and Human decisions remain deliverable', async t => {
@@ -226,20 +225,19 @@ test('round-robin conversation delivery and reserved critical slots preserve ACK
   assert.deepEqual([...seen].sort((a, b) => a - b), expected.sort((a, b) => a - b)); assert.equal(new Set(seen).size, seen.length);
 });
 
-test('HTTP subscriptions and recipients reject forged identities and invalid targets without posting', async t => {
+test('HTTP recipients reject invalid targets without posting, and the subscription routes are gone', async t => {
   const f = fixture(t), app = createApp(f.hive);
   const post = (url: string, body: unknown, token = f.brain.token) => app.request('/api/agent' + url, {
     method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
   });
-  assert.equal((await post('/subscriptions', { channel: f.room.id, eventTypes: ['decision'] })).status, 200);
-  assert.equal((await post('/subscriptions', { channel: f.room.id, eventTypes: [], agentId: f.worker.agent.id })).status, 400);
+  for (const url of ['/subscriptions', '/subscriptions/reset'])
+    assert.equal((await post(url, { channel: f.room.id, eventTypes: ['decision'] })).status, 404, url);
   const before = countRows(f.hive, 'messages');
   for (const recipients of [[], 'all', [123], ['Nobody'], ['Human'], Array(33).fill(f.brain.agent.name)]) {
     const response = await post(`/channels/${f.room.id}/messages`, { body: 'Invalid', recipients }, f.worker.token);
     assert.ok([400, 403].includes(response.status));
   }
   assert.equal(countRows(f.hive, 'messages'), before);
-  assert.equal((await post('/subscriptions/reset', { channel: f.room.id })).status, 200);
   assert.equal((await post(`/channels/${f.room.id}/messages`, { body: 'Direct', recipients: [f.brain.agent.name] }, f.worker.token)).status, 200);
 });
 
@@ -297,14 +295,6 @@ test('directed progress stays immediate and full, retaining intended recipients 
   assert.ok(mail.mail!.every(m => m.recipientIds?.includes(f.brain.agent.id)));
   assert.equal(Date.now(), 1_000_000);
   f.reopen(); assert.deepEqual((await f.wait()).mail, mail.mail);
-});
-
-test('subscription cleanup follows project deletion without leaving stale channel rules', t => {
-  const f = fixture(t);
-  f.hive.notifications.set(f.brain.agent, { channel: f.room.id, eventTypes: ['message'] });
-  setAgentPresence(f.hive, { notRole: 'human' }, { online: false });
-  f.hive.projects.deleteProject(f.hive.identity.getAgent('human'), f.room.project);
-  assert.equal(countRows(f.hive, 'notification_subscriptions'), 0);
 });
 
 test('controlled task replay measures model-returning waits, not idle HTTP polls', async t => {

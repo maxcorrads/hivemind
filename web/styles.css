@@ -800,10 +800,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .status-dot.st-in_progress { background: var(--warn); }
 .status-dot.st-blocked { background: var(--bad); }
 .status-dot.st-done { background: var(--ok); }
-.room-panel-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.room-panel p { white-space: pre-wrap; }
-.room-panel form { display: grid; }
-.room-panel [role=alert] { color: var(--bad-ink); }
 
 /* Navigation, reading and configuration share the existing hive palette. */
 .brand { min-width: 0; }

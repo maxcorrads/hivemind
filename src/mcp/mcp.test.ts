@@ -25,7 +25,12 @@ test("MCP initialize and tools/list expose the hive", { timeout: 20000 }, async 
   // of treating substring matches in a partial JSON message as completion.
   const { tools } = await client.listTools({}, { timeout: 8000, signal: t.signal });
   const names = new Set(tools.map(tool => tool.name));
-  for (const name of ["join", "wait", "send", "search", "get_task", "assign_task", "task_event", "get_room", "room_event"]) {
+  for (const name of ["join", "wait", "send", "search", "get_task", "assign_task", "task_event"]) {
     assert.ok(names.has(name), `Missing MCP tool: ${name}`);
+  }
+  // Removed with rooms, notification subscriptions, worker matching and advisory claims.
+  for (const name of ["get_room", "room_event", "subscriptions", "set_capabilities", "get_worker_capabilities",
+    "worker_match_suggest", "worker_match_outcome", "worker_match_override", "preview_task_claim"]) {
+    assert.ok(!names.has(name), `Removed MCP tool is still listed: ${name}`);
   }
 });

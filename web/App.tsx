@@ -88,7 +88,7 @@ export function App() {
     taskRefreshTimer.current = window.setTimeout(() => { taskRefreshTimer.current = null; setTaskTick(value => value + 1); }, 80);
   };
   useEffect(() => () => { if (taskRefreshTimer.current !== null) window.clearTimeout(taskRefreshTimer.current); }, []);
-  const { live, roomTick, accountsTick } = useRealtime({
+  const { live, channelTick, accountsTick } = useRealtime({
     selection, hive, channel: channelPane, thread: threadState, inboxLoad: inbox.inboxLoad, changeSelection,
     reopenDm: dms.reopenDm, onActivity: inbox.receive, setErr,
     onLiveEvent: event => {
@@ -142,7 +142,7 @@ export function App() {
   const [taskDraft, setTaskDraft] = useState<{ channelId: string; token: string; text: string } | null>(null);
   const openLaunch = (project: string | null = null) => { setResumeAgentId(null); setResumeAliases([]); setLaunchProject(project); setLaunchOpen(true); };
 
-  const roomAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
+  const projectAgents = (snap?.agents ?? []).filter((a) => a.role === "human" || !a.project || a.project === selectedProject);
   const { inboxBox, inboxItems, inboxPage, inboxBusy } = inbox;
 
   const onAgent = async (agent: Agent) => {
@@ -246,7 +246,7 @@ export function App() {
     onLaunch: () => openLaunch(), onHelp: () => setHelpOpen(true),
     autoArchive: snap.autoArchiveTaskChannels === undefined ? undefined : {
       enabled: snap.autoArchiveTaskChannels,
-      // Channels it archives arrive as room events; only the flag is patched here.
+      // Channels it archives arrive as channel-archive events; only the flag is patched here.
       onToggle: () => api.setAutoArchiveTaskChannels(!snap.autoArchiveTaskChannels)
         .then(({ enabled }) => setSnap(previous => previous ? { ...previous, autoArchiveTaskChannels: enabled } : previous))
         .catch(error => setErr(String(error))),
@@ -351,10 +351,10 @@ export function App() {
         ) : sel.kind === "dms" ? (
           <MobileDms snap={snap} project={sel.project} onOpen={id => go({ kind: "channel", id })} onUnread={openUnread} />
         ) : sel.kind === "home" ? null : (
-          <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} roomAgents={roomAgents}
+          <ChannelDesk channelId={sel.id} activeChannel={activeChannel} archived={snap.archivedChannelIds?.includes(sel.id) ?? false} agents={snap.agents} projectAgents={projectAgents}
             unreadTarget={unreadTarget}
             channel={channelPane} threadPaneId={threadPane?.threadId} stickBottom={stickBottom}
-            threadOpenAnchor={threadOpenAnchor} go={go} roomTick={roomTick}
+            threadOpenAnchor={threadOpenAnchor} go={go} channelTick={channelTick}
             onReopenThread={threadState.refreshThread}
             onInvite={() => channelSheets.setInviteOpen(true)}
             compose={compose} draftInsert={taskDraft?.channelId === sel.id ? taskDraft : null}
@@ -382,7 +382,7 @@ export function App() {
             if (sel.kind === "channel") go({ kind: "channel", id: sel.id });
             else setThreadId(null);
           }}
-          roomAgents={roomAgents} compose={compose} />
+          projectAgents={projectAgents} compose={compose} />
       )}
 
       {mobileTab(screen) && (

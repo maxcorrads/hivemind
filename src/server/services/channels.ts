@@ -137,12 +137,6 @@ export class ChannelService implements ChannelAccess {
     return rows.map((row) => row.id);
   }
 
-  /** Ids of every channel (in any project) the agent is a member of. */
-  memberChannelIds(agentId: string): string[] {
-    return (this.db.prepare("SELECT channel_id FROM channel_members WHERE agent_id = ?").all(agentId) as { channel_id: string }[])
-      .map((row) => row.channel_id);
-  }
-
   /** Resolves a UUID, name or display `#name`. */
   getChannel(reference: string, projectId?: string | null): Channel {
     const idOrName = normalizeChannelReference(reference);

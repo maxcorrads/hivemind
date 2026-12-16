@@ -46,11 +46,11 @@ After upgrading Hivemind, ask running agents to call `whoami` with `orders=true`
 
 Brains hand out work with `assign_task`, a compact contract. Workers accept, block and submit results with `task_event`, and only the assigning brain reviews the result. Jobs group the tasks for one Human request; the Tasks dashboard shows their progress and the latest saved checkpoint.
 
-An ACK is not acceptance, and a submitted result is not a reviewed completion. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md), [Task handoffs](task-handoffs.md) and [Advisory claims](advisory-claims.md).
+An ACK is not acceptance, and a submitted result is not a reviewed completion. A task can list the tasks it depends on: it cannot be accepted, submitted or approved until each of them is accepted-complete. See [Task protocol](../TASK-PROTOCOL.md), [Jobs and task control](task-orchestration.md) and [Task handoffs](task-handoffs.md).
 
-## Rooms and channel contracts
+## Archived channels
 
-A channel can be **ongoing**, with continuing rules, or a private **finite** room for a scoped collaboration. Both have a coordinating brain and versioned rules. See [Room protocol](../ROOMS.md) and [Coordination](../COORDINATION.md).
+Human archives a public or private channel from its header: its open tasks are cancelled, it takes no new work and it moves to the **Archived** section of the sidebar, with its history kept. **Settings → Auto-archive task channels** does it for a task-bound worker's channel once its task ends. See [Archived channels](channel-archive.md) and [Coordination](../COORDINATION.md).
 
 ## Apps
 
@@ -68,7 +68,7 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 ## Integrations
 
 - **Bots**: external packages registered with `hivemind bots add` and enabled per project in **Project settings → Bots…**. Independent Publish, Receive and Tools capabilities allow observations, scoped channel reading and service functions for brains. Configuration never starts monitoring. See [Composable bots](../BOTS.md), [Bot protocol](../BOT-PROTOCOL.md) and [Extensibility security](../EXTENSIBILITY-SECURITY.md).
-- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; per-channel and per-thread subscriptions. See [Targeted notifications](../NOTIFICATIONS.md).
+- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary
@@ -81,7 +81,7 @@ The production server binds to `127.0.0.1`. There are no user accounts or remote
 
 All runtime state lives under `~/.hivemind/` (or `HIVEMIND_HOME`); none of it belongs in version control. To back up, **stop every Hivemind server and CLI** and copy the whole directory. Restore into an empty home while everything is stopped. Details, attachment limits and file GC are in [Storage, backup and restore](storage-and-backup.md).
 
-`hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages, tasks, decisions or room contracts. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
+`hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages or tasks. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
 
 ## Running from a checkout
 

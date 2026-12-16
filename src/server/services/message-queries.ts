@@ -2,7 +2,7 @@ import type { SQLInputValue } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
 import { digestExpansionSchema } from "../../shared/digest.ts";
 import { clampSearchLimit, likeNeedle, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
-import type { TaskEnvelope } from "../../shared/tasks.ts";
+import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
   FILES_PER_MESSAGE,
   WAIT_MAX_BYTES,
@@ -59,12 +59,12 @@ export class MessageQueries implements MessageReader {
     type Author = { id: string; name: string; role: Role };
     const authors = new Map<string, Author>();
     const botEvents = new Map<string, BotEvent>();
-    const taskEvents = new Map<string, TaskEnvelope>();
+    const taskEvents = new Map<string, StoredTaskEnvelope>();
     const sources = new Map<string, Message["source"]>();
     for (const ids of batches(rows.map(row => row.id))) {
       const found = this.db.prepare(`SELECT message_id, envelope FROM task_events WHERE message_id IN (${ids.map(() => "?").join(",")})`)
         .all(...ids) as Array<{ message_id: string; envelope: string }>;
-      for (const event of found) taskEvents.set(event.message_id, JSON.parse(event.envelope) as TaskEnvelope);
+      for (const event of found) taskEvents.set(event.message_id, JSON.parse(event.envelope) as StoredTaskEnvelope);
     }
     for (const ids of batches(rows.map(row => row.id))) {
       const found = this.db.prepare(`SELECT message_id, source FROM message_provenance WHERE message_id IN (${ids.map(() => "?").join(",")})`)
@@ -304,24 +304,24 @@ export class MessageQueries implements MessageReader {
     const tokens = parseSearchQuery(input.q ?? "");
     if (tokens.length === 0) throw new HiveError(400, "Search needs a query");
     const project = this.deps.projects.searchProject(actor, input.project);
-    let rooms = this.deps.channels.listChannels(actor).filter((ch) => ch.projectId === project.id);
+    let channels = this.deps.channels.listChannels(actor).filter((ch) => ch.projectId === project.id);
     if (input.channel) {
       const ch = this.deps.channels.getChannel(input.channel, project.id);
       if (!this.deps.channels.canSeeChannel(actor, ch) || ch.projectId !== project.id) {
         throw new HiveError(403, "Cannot search this channel");
       }
-      rooms = [ch];
+      channels = [ch];
     }
-    if (rooms.length === 0) return { hits: [], hasMore: false };
+    if (channels.length === 0) return { hits: [], hasMore: false };
     const limit = clampSearchLimit(input.limit);
     const before =
       Number.isFinite(input.beforeSeq) && Number(input.beforeSeq) > 0
         ? Number(input.beforeSeq)
         : Number.MAX_SAFE_INTEGER;
-    const roomScope = input.channel
-      ? { sql: "SELECT id FROM channels WHERE id = ?", args: [rooms[0]!.id] }
+    const channelScope = input.channel
+      ? { sql: "SELECT id FROM channels WHERE id = ?", args: [channels[0]!.id] }
       : this.deps.channels.visibleChannelScope(actor);
-    const params: SQLInputValue[] = [project.id, ...roomScope.args, before];
+    const params: SQLInputValue[] = [project.id, ...channelScope.args, before];
     const tokenSql = tokens.map((token) => {
       const like = likeNeedle(token);
       params.push(like, like, like, like, like, like);
@@ -350,7 +350,7 @@ export class MessageQueries implements MessageReader {
        JOIN channels c ON c.id = m.channel_id
        JOIN agents a ON a.id = m.author_id
        WHERE c.project_id = ?
-         AND c.id IN (${roomScope.sql})
+         AND c.id IN (${channelScope.sql})
          AND m.seq < ?
          AND ${tokenSql.join(" AND ")}
        ORDER BY m.seq DESC
@@ -362,7 +362,7 @@ export class MessageQueries implements MessageReader {
       page.map((row) => row.id),
       actor.id,
     );
-    const byId = new Map(rooms.map((ch) => [ch.id, ch]));
+    const byId = new Map(channels.map((ch) => [ch.id, ch]));
     return {
       hasMore,
       hits: messages.map((msg) => {

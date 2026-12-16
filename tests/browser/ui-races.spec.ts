@@ -2,7 +2,6 @@ import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixt
 
 import type { Agent, Channel, Message, Project, Thread } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
-import type { RoomView } from "../../src/shared/rooms.ts";
 
 for (const deferredReply of [false, true]) {
   test(`long threads resume live updates when returning to the bottom (deferred=${deferredReply})`, async ({ page }) => {
@@ -402,9 +401,6 @@ async function installSnapshot(page: Page, current: () => Snapshot) {
     readInstance: "browser-fixture", readRevision: harness.revision, readSeq: harness.seq,
     items: [], hasMore: false,
   }));
-  const room: RoomView = { room: null, archived: false, tasks: [], activeTaskCount: 0, tasksHasMore: false,
-    nextTaskCursor: null, links: [], unmanagedBots: [] };
-  await page.route("**/api/ui/channels/*/room", async route => fulfillJson(route, room));
   // The Tasks tab counts the channel's tasks.
   await page.route("**/api/ui/channels/*/tasks", async route => fulfillJson(route, { items: [], hasMore: false }));
 }
@@ -821,7 +817,7 @@ for (const inThread of [false, true]) for (const alreadyOpen of [false, true]) {
   });
 }
 
-for (const tab of ['Tasks', 'Contract']) for (const inThread of [false, true]) {
+for (const tab of ['Tasks']) for (const inThread of [false, true]) {
   test(`unread badge reveals Messages from ${tab} (thread=${inThread})`, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p);
     const snap = { ...snapshot([p], [a]), unread: { a: 1 } };
@@ -882,7 +878,7 @@ for (const delayed of ['lookup', 'page'] as const) {
   });
 }
 
-for (const [interruption, inThread] of [['hello', false], ['hello', true], ['room', true]] as const) {
+for (const [interruption, inThread] of [['hello', false], ['hello', true], ['channel-archive', true]] as const) {
   test(`unread jump survives an automatic ${interruption} refresh (thread=${inThread})`, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
     const root = message('root', 1, a.id, 'Thread root');
@@ -910,7 +906,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['roo
     await started.promise;
     interrupted = true;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'review reconnect' });
-    else sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    else sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     await refreshed.promise;
     release.resolve();
     const scope = page.locator(threadId ? 'aside.thread' : 'main.desk');
@@ -948,7 +944,7 @@ test(`unread anchor releases on explicit live navigation (thread=${inThread}, ke
 });
 }
 
-test('a second unread jump replaces the first and survives a room refresh', async ({ page }) => {
+test('a second unread jump replaces the first and survives a channel-archive refresh', async ({ page }) => {
   const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p), b = channel('b', 'Beta', p);
   const blocked = deferred(), release = deferred(), second = deferred(), refreshed = deferred();
   let lookups = 0, secondLoads = 0;
@@ -972,7 +968,7 @@ test('a second unread jump replaces the first and survives a room refresh', asyn
   const badge = page.getByRole('button', { name: 'Jump to last unread message in Alpha (2 unread)' });
   await badge.click(); await blocked.promise;
   await badge.click(); await second.promise;
-  sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
   await expect.poll(() => secondLoads).toBe(2);
   refreshed.resolve(); release.resolve();
   await expect(page.locator('aside.thread [data-message-seq="120"]')).toHaveClass(/unread-target/);
@@ -1011,7 +1007,7 @@ test('explicit thread refresh cancels a pending unread destination permanently',
   await expect(page.getByText('Live thread page', { exact: true })).toBeVisible();
   release.resolve();
   const beforeRefresh = normalLoads;
-  sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
   await expect.poll(() => normalLoads).toBeGreaterThan(beforeRefresh);
   await expect(page.locator('[data-message-seq="120"]')).toHaveCount(0);
   expect(targetLoads).toBe(2);
@@ -1082,7 +1078,7 @@ for (const inThread of [false, true]) {
     await page.goto('/#/c/b');
     await page.getByRole('button', { name: 'Jump to last unread message in Alpha (1 unread)' }).click();
     await expect(page.locator('.err')).toContainText('Transient target page failure');
-    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     else await sockets[0]!.close({ code: 1013, reason: 'Review recovery' });
     const scope = page.locator(inThread ? 'aside.thread' : 'main.desk');
     await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
@@ -1119,7 +1115,7 @@ for (const inThread of [false, true]) {
   });
 }
 
-for (const [interruption, inThread] of [['hello', false], ['hello', true], ['room', true]] as const) {
+for (const [interruption, inThread] of [['hello', false], ['hello', true], ['channel-archive', true]] as const) {
   test('delayed lookup survives automatic ' + interruption + ' thread=' + inThread, async ({ page }) => {
     const p = project('alpha', 'Alpha Hive'), a = channel('a', 'Alpha', p);
     const threadId = inThread ? 'root' : null;
@@ -1145,7 +1141,7 @@ for (const [interruption, inThread] of [['hello', false], ['hello', true], ['roo
     await blocked.promise;
     const before = normalLoads;
     if (interruption === 'hello') await sockets[0]!.close({ code: 1013, reason: 'Review initial lookup' });
-    else sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    else sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     await expect.poll(() => normalLoads).toBeGreaterThan(before);
     release.resolve();
     await expect(scope.locator('[data-message-seq="240"]')).toHaveClass(/unread-target/);
@@ -1232,7 +1228,7 @@ for (const inThread of [false, true]) for (const outcome of ['empty', 'failure']
     release.resolve(); await done.promise;
     await expect(scope.locator('[data-message-seq="240"]')).toBeVisible();
     const before = normalLoads;
-    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'room', payload: { channelId: a.id } }));
+    if (inThread) sockets[0]!.send(JSON.stringify({ type: 'channel-archive', payload: { channelId: a.id } }));
     else await sockets[0]!.close({ code: 1013, reason: 'Review cancelled replacement' });
     await expect.poll(() => normalLoads).toBeGreaterThan(before);
     await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
@@ -1266,7 +1262,7 @@ test('automatic refresh retains target highlight and late-reflow anchor: thread=
     const url = new URL(response.url());
     return url.pathname.endsWith('/messages') && url.searchParams.get('threadId') === threadId && !historyBefore(url);
   });
-  sockets[0]!.send(JSON.stringify({ type: inThread ? 'room' : 'project', payload: { channelId: a.id } }));
+  sockets[0]!.send(JSON.stringify({ type: inThread ? 'channel-archive' : 'project', payload: { channelId: a.id } }));
   await refreshed;
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
   expect(Date.now() - start).toBeLessThan(2000);
@@ -1445,24 +1441,24 @@ test("archive and reopen update other channels live and preserve a selected chan
   await expect(row).toBeVisible();
   await expect.poll(() => sockets.length).toBe(1);
   snap = { ...snap, archivedChannelIds: [b.id] };
-  sockets[0]!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets[0]!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels")).toHaveCount(1);
   await expect(row).toBeHidden();
   await expect(page).toHaveURL(/#\/c\/a$/);
-  // An incoming message cannot undo the room lifecycle state.
+  // An incoming message cannot undo the archive state.
   sockets[0]!.send(JSON.stringify({ type: "message", payload: message("late", 2, b.id, "Late observation") }));
   await expect(row).toBeHidden();
   await page.goto("/#/c/b/t/root");
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
   snap = { ...snap, archivedChannelIds: [] };
-  sockets.at(-1)!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets.at(-1)!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels")).toHaveCount(0);
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
   await expect(page).toHaveURL(/#\/c\/b\/t\/root$/);
   snap = { ...snap, archivedChannelIds: [b.id] };
-  sockets.at(-1)!.send(JSON.stringify({ type: "room", payload: { channelId: b.id } }));
+  sockets.at(-1)!.send(JSON.stringify({ type: "channel-archive", payload: { channelId: b.id } }));
   await expect(rail.locator(".archived-channels[open]")).toHaveCount(1);
   await expect(row).toBeVisible();
   await expect(page.locator("aside.thread")).toBeVisible();
@@ -1878,7 +1874,7 @@ test("agent roster stays readable in a narrow sidebar and keeps actions scoped",
   await page.route("**/api/ui/agents/worker/overview", route => fulfillJson(route, {
     agent: snap.agents.find(item => item.id === "worker"), identityRevision: 1, resumeAliases: [],
     profile: { type: "fixed" }, work: null, currentTask: null, inbox: snap.inbox!.worker,
-    traffic: null, capability: null, lifecycle: [],
+    traffic: null, lifecycle: [],
   }));
   await page.route("**/api/ui/agents/worker/remove-impact", route => fulfillJson(route, {
     agentId: "worker", name: "LongWorkerNameForLayout", cancelled: { count: 0, taskIds: [] },

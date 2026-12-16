@@ -232,7 +232,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const agents = hive.identity.listAgents().map(agent => ({ ...agent, activity: hive.activity.forAgent(agent, queue.queued[agent.id] ?? 0) }));
     return c.json({ you: human, projects: hive.projects.listProjects(), agents, channels,
       agentTraffic: hive.traffic.snapshot(agents.map(item => item.id)),
-      archivedChannelIds: hive.rooms.archivedChannelIds(channels), autoArchiveTaskChannels: hive.rooms.autoArchiveTaskChannels(),
+      archivedChannelIds: hive.archives.archivedChannelIds(channels), autoArchiveTaskChannels: hive.archives.autoArchiveTaskChannels(),
       ...hive.reads.readSnapshot(human), ...queue, agentWork: hive.tasks.workStatus(),
       launcherAvailable: Boolean(hooks.instanceSecret) });
   });
@@ -265,8 +265,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   ui.get('/agents/:id/overview', c => c.json(hive.management.overview(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.patch('/agents/:id/identity', async c => c.json(hive.management.editIdentity(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
-  ui.put('/agents/:id/capability', async c => c.json({ capability: hive.routing.setForHuman(hive.identity.getAgent('human'),
-    c.req.param('id'), await requestJson(c.req.raw)) }));
   ui.get('/agents/:id/remove-impact', c => c.json(hive.management.removeImpact(hive.identity.getAgent('human'), c.req.param('id'))));
   ui.post('/agents/:id/remove', async c => c.json({ agent: hive.management.remove(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw)) }));
@@ -354,11 +352,8 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json({ channel: hive.channels.createChannel(hive.identity.getAgent('human'), { name: String(body.name ?? ''), type: body.type ?? 'public',
       topic: body.topic, memberNames: body.memberNames, project: body.project ?? null }) });
   });
-  ui.get('/channels/:id/room', c => c.json(hive.rooms.view(hive.identity.getAgent('human'), c.req.param('id'))));
-  ui.get('/channels/:id/room/history', c => c.json({ history: hive.rooms.history(hive.identity.getAgent('human'), c.req.param('id'), Number(c.req.query('before') ?? Number.MAX_SAFE_INTEGER)) }));
-  ui.post('/channels/:id/room', async c => c.json(hive.rooms.event(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  ui.post('/channels/:id/archive', c => c.json(hive.rooms.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
-  ui.delete('/channels/:id/archive', c => c.json(hive.rooms.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
+  ui.post('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), true)));
+  ui.delete('/channels/:id/archive', c => c.json(hive.archives.setArchived(hive.identity.getAgent('human'), c.req.param('id'), false)));
   ui.post('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), true)));
   ui.delete('/settings/auto-archive-task-channels', c => c.json(hive.workerOrchestration.setAutoArchiveTaskChannels(hive.identity.getAgent('human'), false)));
   ui.get('/projects/:id/worker-templates', c => c.json({ templates: hive.workerTemplates.list(projectRef(c.req.param('id')).id) }));
@@ -463,8 +458,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     hive.reads.markUnreadFrom(human, String(body.channelId), body.fromSeq);
     return c.json({ ok: true, ...hive.reads.readSnapshot(human) });
   });
-  ui.post('/tasks/:id/routing', async c => c.json(hive.routing.suggest(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
-  ui.post('/tasks/:id/routing-override', async c => c.json(hive.routing.override(hive.identity.getAgent('human'), c.req.param('id'), await requestJson(c.req.raw))));
   ui.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(hive.identity.getAgent('human'), c.req.param('id')) }));
   ui.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(hive.identity.getAgent('human'), c.req.param('id')) }));
 
@@ -554,9 +547,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
       channel: c.req.query('channel') || undefined, beforeSeq: c.req.query('beforeSeq') ? Number(c.req.query('beforeSeq')) : undefined,
       limit: c.req.query('limit') ? Number(c.req.query('limit')) : undefined }));
   });
-  agent.get('/subscriptions', c => c.json({ subscriptions: hive.notifications.list(c.get('me')) }));
-  agent.post('/subscriptions', async c => c.json({ subscriptions: hive.notifications.set(c.get('me'), await requestJson(c.req.raw)) }));
-  agent.post('/subscriptions/reset', async c => c.json({ subscriptions: hive.notifications.reset(c.get('me'), await requestJson(c.req.raw)) }));
   agent.get('/channels', c => {
     const me = c.get('me');
     return c.json({ channels: hive.channels.listChannels(me), unread: c.req.query('unread') === '1' ? hive.reads.unreadCounts(me) : undefined });
@@ -582,16 +572,7 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
   agent.get('/messages/:seq', c => c.json({ message: hive.messageQueries.getVisibleMessage(c.get('me'), Number(c.req.param('seq'))) }));
   agent.post('/messages/expand', async c => c.json(hive.messageQueries.expandDigest(c.get('me'), await requestJson(c.req.raw))));
   agent.post('/tasks', async c => c.json(hive.tasks.assign(c.get('me'), await requestJson(c.req.raw))));
-  agent.get('/channels/:id/room', c => c.json(hive.rooms.view(c.get('me'), c.req.param('id'), c.req.query('beforeTask'))));
-  agent.get('/channels/:id/room/history', c => c.json({ history: hive.rooms.history(c.get('me'), c.req.param('id'), Number(c.req.query('before') ?? Number.MAX_SAFE_INTEGER)) }));
-  agent.post('/channels/:id/room', async c => c.json(hive.rooms.event(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.get('/workers/:id/capabilities', c => c.json({ capability: hive.routing.get(c.get('me'), c.req.param('id')) }));
-  agent.post('/capabilities', async c => c.json({ capability: hive.routing.set(c.get('me'), await requestJson(c.req.raw)) }));
-  agent.post('/tasks/:id/routing', async c => c.json(hive.routing.suggest(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.post('/tasks/:id/routing-outcome', async c => c.json(hive.routing.recordOutcome(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
-  agent.post('/tasks/:id/routing-override', async c => c.json(hive.routing.override(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/handoffs', c => c.json(hive.tasks.handoffs(c.get('me'), c.req.query('beforeTask'))));
-  agent.post('/tasks/:id/claim-preview', async c => c.json(hive.tasks.previewClaim(c.get('me'), c.req.param('id'), await requestJson(c.req.raw))));
   agent.get('/tasks/:id/handoff', c => c.json(hive.tasks.handoff(c.get('me'), c.req.param('id'))));
   agent.get('/tasks/:id/timeline', c => c.json({ timeline: hive.timeline.traceForTask(c.get('me'), c.req.param('id')) }));
   agent.get('/tasks/:id/timeline/export', c => c.json({ fixture: hive.timeline.exportTask(c.get('me'), c.req.param('id')) }));
@@ -665,17 +646,6 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     return c.json(result, result.duplicate ? 200 : 201);
   });
   bot.get('/channels/:id/messages', c => c.json(hive.bots.receive(c.get('me'), c.req.param('id'), Number(c.req.query('afterSeq') ?? 0), Number(c.req.query('limit') ?? 50))));
-  bot.get('/channels/:id/links', c => c.json({ links: hive.rooms.botLinks(c.get('me'), c.req.param('id')) }));
-  bot.post('/channels/:id/links', async c => {
-    const body = await requestJson(c.req.raw);
-    const actor = hive.identity.agentByToken(c.get('token'));
-    return c.json({ link: hive.rooms.registerLink(actor, c.req.param('id'), body) });
-  });
-  bot.post('/channels/:id/links/:link/status', async c => {
-    const body = await requestJson(c.req.raw);
-    const actor = hive.identity.agentByToken(c.get('token'));
-    return c.json({ link: hive.rooms.reportLink(actor, c.req.param('id'), c.req.param('link'), body) });
-  });
   bot.post('/files', async c => {
     hive.bots.requireCapability(c.get('me'), 'publish');
     const name = c.req.header('x-file-name') || 'file';

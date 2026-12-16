@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react';
 import type { Agent, Project } from '../src/shared/types.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
-import { capabilityCardSchema, type CapabilityCard } from '../src/shared/routing.ts';
 import { agentLabel } from '../src/shared/types.ts';
 import { agentRuntime, verifiedStopSession } from './agent-runtime.ts';
 import { api, ApiError } from './api.ts';
@@ -15,23 +14,9 @@ import { terminalHub, useTerminalState } from './use-terminal.ts';
 import { hostLabel, useHosts } from './use-host-labels.ts';
 
 type IdentityDraft = { name: string; focus: string; seniority: 'junior' | 'mid' | 'senior' | '' };
-type CapabilityDraft = { enabled: boolean; capabilities: string; modes: CapabilityCard['modes']; model: string;
-  host: string; availableContext: string; availability: CapabilityCard['availability']; maxInProgress: string };
 
 function identityDraft(agent: Agent): IdentityDraft {
   return { name: agent.name, focus: agent.focus ?? '', seniority: agent.seniority ?? '' };
-}
-function capabilityDraft(card: CapabilityCard | null): CapabilityDraft {
-  return { enabled: card?.enabled ?? false, capabilities: card?.capabilities.join(', ') ?? '', modes: card?.modes ?? [],
-    model: card?.model ?? '', host: card?.host ?? '', availableContext: card?.availableContext?.toString() ?? '',
-    availability: card?.availability ?? 'unavailable', maxInProgress: card?.maxInProgress?.toString() ?? '' };
-}
-export function capabilityInput(draft: CapabilityDraft): CapabilityCard {
-  return capabilityCardSchema.parse({ enabled: draft.enabled,
-    capabilities: draft.capabilities.split(',').map(value => value.trim()).filter(Boolean), modes: draft.modes,
-    model: draft.model.trim() || null, host: draft.host.trim() || null,
-    availableContext: draft.availableContext.trim() ? Number(draft.availableContext) : null,
-    availability: draft.availability, maxInProgress: Number(draft.maxInProgress) });
 }
 
 export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
@@ -46,11 +31,8 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const [error, setError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [identity, setIdentity] = useState<IdentityDraft | null>(null);
-  const [capability, setCapability] = useState<CapabilityDraft | null>(null);
   const [identityConflict, setIdentityConflict] = useState(false);
-  const [capabilityConflict, setCapabilityConflict] = useState(false);
   const identityBase = useRef<number | null>(null);
-  const capabilityBase = useRef<number | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [impact, setImpact] = useState<AgentRemoveImpact | null>(null);
   const [impactLoading, setImpactLoading] = useState(false);
@@ -64,7 +46,7 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
   const terminals = useTerminalState();
   const generation = useRef(0);
 
-  const load = useCallback(async (resetDraft: 'both' | 'identity' | 'capability' | false = false) => {
+  const load = useCallback(async (resetDraft = false) => {
     const ticket = ++generation.current;
     setLoading(true);
     try {
@@ -73,25 +55,17 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
       setOverview(result);
       setLifecycle(result.lifecycle);
       setOlderBefore(result.lifecycle.at(-1)?.seq ?? null);
-      if (resetDraft === 'both' || resetDraft === 'identity') {
+      if (resetDraft) {
         setIdentity(identityDraft(result.agent)); identityBase.current = result.identityRevision; setIdentityConflict(false);
       } else {
         setIdentity(value => value ?? identityDraft(result.agent));
         if (identityBase.current !== null && identityBase.current !== result.identityRevision) setIdentityConflict(true);
       }
-      if (resetDraft === 'both' || resetDraft === 'capability') {
-        setCapability(capabilityDraft(result.capability?.card ?? null));
-        capabilityBase.current = result.capability?.revision ?? 0; setCapabilityConflict(false);
-      } else {
-        setCapability(value => value ?? capabilityDraft(result.capability?.card ?? null));
-        if (capabilityBase.current !== null && capabilityBase.current !== (result.capability?.revision ?? 0))
-          setCapabilityConflict(true);
-      }
       setError(null);
     } catch (failure) { if (ticket === generation.current) setError(String((failure as Error).message || failure)); }
     finally { if (ticket === generation.current) setLoading(false); }
   }, [agentId]);
-  useEffect(() => { void load('both'); return () => { generation.current++; }; }, [load]);
+  useEffect(() => { void load(true); return () => { generation.current++; }; }, [load]);
   // Realtime events refresh observations, but never replace an in-progress edit.
   useEffect(() => { if (tick) void load(); }, [tick, load]);
 
@@ -118,29 +92,11 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
     setBusy('identity'); setActionError(null);
     try {
       await api.editAgentIdentity(agentId, body);
-      await onChanged(); await load('identity');
+      await onChanged(); await load(true);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
         setIdentityConflict(true); await load();
         setActionError('Identity changed elsewhere. Review the current values, then reload the form before editing again.');
-      } else setActionError(String((failure as Error).message || failure));
-    } finally { setBusy(null); }
-  };
-  const saveCapability = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!capability || !overview || capabilityConflict) return;
-    let card: CapabilityCard;
-    try { card = capabilityInput(capability); } catch (failure) {
-      setActionError(`Check capability fields: ${String((failure as Error).message || failure)}`); return;
-    }
-    setBusy('capability'); setActionError(null);
-    try {
-      await api.editAgentCapability(agentId, { expectedRevision: capabilityBase.current ?? overview.capability?.revision ?? 0, card });
-      await onChanged(); await load('capability');
-    } catch (failure) {
-      if (failure instanceof ApiError && failure.status === 409) {
-        setCapabilityConflict(true); await load();
-        setActionError('Capability changed elsewhere. Review the current card, then reload the form before editing again.');
       } else setActionError(String((failure as Error).message || failure));
     } finally { setBusy(null); }
   };
@@ -262,27 +218,6 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
             <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || identityConflict}>Save identity</button>
               <button type="button" className="btn" onClick={() => { setIdentity(identityDraft(agent)); identityBase.current = overview.identityRevision;
                 setIdentityConflict(false); }}>Reload saved values</button></div>
-          </form>}
-          {active && agent.role === 'worker' && capability && <form className="agent-panel-section" onSubmit={event => void saveCapability(event)}>
-            <h3>Capability card</h3>
-            <p>Revision {overview.capability?.revision ?? 0}{overview.capability?.lastEditorId ? ` · last edited by ${overview.capability.lastEditorId}` : ''}</p>
-            <label className="check"><input type="checkbox" checked={capability.enabled} onChange={event => setCapability({ ...capability, enabled: event.target.checked })} />Enabled for routing</label>
-            <label>Capabilities (comma separated)<input value={capability.capabilities} onChange={event => setCapability({ ...capability, capabilities: event.target.value })} /></label>
-            <fieldset className="checks"><legend>Modes</legend>{(['implementation', 'review', 'read_only'] as const).map(mode =>
-              <label className="check" key={mode}><input type="checkbox" checked={capability.modes.includes(mode)} onChange={event => setCapability({ ...capability,
-                modes: event.target.checked ? [...capability.modes, mode] : capability.modes.filter(value => value !== mode) })} />{mode.replace('_', ' ')}</label>)}</fieldset>
-            <label>Model (optional)<input value={capability.model} onChange={event => setCapability({ ...capability, model: event.target.value })} /></label>
-            <label>Host (optional)<input value={capability.host} onChange={event => setCapability({ ...capability, host: event.target.value })} /></label>
-            <label>Available context (optional)<input type="number" min="1" max="10000000" value={capability.availableContext}
-              onChange={event => setCapability({ ...capability, availableContext: event.target.value })} /></label>
-            <label>Availability<select value={capability.availability} onChange={event => setCapability({ ...capability, availability: event.target.value as CapabilityCard['availability'] })}>
-              <option value="available">Available</option><option value="busy">Busy</option><option value="unavailable">Unavailable</option></select></label>
-            <label>Maximum in progress<input type="number" min="1" max="8" required value={capability.maxInProgress}
-              onChange={event => setCapability({ ...capability, maxInProgress: event.target.value })} /></label>
-            {capabilityConflict && <p role="status">The saved card is now revision {overview.capability?.revision ?? 0}. Reload before saving.</p>}
-            <div className="agent-panel-actions"><button type="submit" className="btn" disabled={Boolean(busy) || capabilityConflict}>Save capability</button>
-              <button type="button" className="btn" onClick={() => { setCapability(capabilityDraft(overview.capability?.card ?? null));
-                capabilityBase.current = overview.capability?.revision ?? 0; setCapabilityConflict(false); }}>Reload saved card</button></div>
           </form>}
           <section className="agent-panel-section" aria-label="Lifecycle"><h3>Lifecycle</h3>
             {lifecycle.length === 0 && <p>No events recorded yet.</p>}

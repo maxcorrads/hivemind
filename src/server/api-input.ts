@@ -1,4 +1,3 @@
-import { setCapabilitiesSchema, suggestWorkersSchema, routingOutcomeSchema, routingOverrideSchema } from '../shared/routing.ts';
 import { jobEventSchema, closeJobSchema } from '../shared/jobs.ts';
 import { taskControlSchema } from '../shared/task-control.ts';
 import { agentIdentityEditSchema, agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
@@ -7,11 +6,8 @@ import { readLimitedJson } from "./ingress.ts";
 import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
   joinInputSchema, memberNamesSchema, nameSchema, reactionInputSchema, referenceSchema, sendInputSchema,
   sequenceSchema, validated, waitDurationSchema } from "../shared/api-contract.ts";
-import { subscriptionSchema, subscriptionScopeSchema } from "../shared/notifications.ts";
-import { claimPreviewSchema } from '../shared/task-claims.ts';
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
 import { launchModeSchema, requestWorkerSchema, releaseWorkerSchema } from "../shared/worker-orchestration.ts";
-import { roomEventSchema, sourceLinkSchema, sourceReportSchema } from "../shared/rooms.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { HiveError } from "../shared/types.ts";
 
@@ -47,7 +43,6 @@ const launcherResult = z.object({ status: z.enum(["launched", "failed", "killed"
 
 function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;
-  if (/^\/api\/ui\/agents\/[^/]+\/capability$/.test(path) && method === 'PUT') return setCapabilitiesSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/remove$/.test(path) && method === 'POST') return agentRemoveSchema;
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
   if (path === "/api/agent/jobs/events" && method === "POST") return jobEventSchema;
@@ -78,18 +73,8 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === '/api/agent/inbox/session') return z.object({ sessionId: z.string().uuid() }).strict();
   if (path === '/api/agent/inbox/ack') return z.object({ sessionId: z.string().uuid(), deliveryId: z.string().uuid() }).strict();
   if (path.endsWith('/messages/expand')) return expand;
-  if (path.endsWith('/subscriptions')) return subscriptionSchema;
-  if (path.endsWith('/subscriptions/reset')) return subscriptionScopeSchema;
-  if (/\/tasks\/[^/]+\/claim-preview$/.test(path)) return claimPreviewSchema;
-  if (path.endsWith('/capabilities')) return setCapabilitiesSchema;
-  if (/\/tasks\/[^/]+\/routing$/.test(path)) return suggestWorkersSchema;
-  if (/\/tasks\/[^/]+\/routing-outcome$/.test(path)) return routingOutcomeSchema;
-  if (/\/tasks\/[^/]+\/routing-override$/.test(path)) return routingOverrideSchema;
   if (path.endsWith('/tasks')) return assignTaskSchema;
   if (/\/tasks\/[^/]+\/events$/.test(path)) return taskEventSchema;
-  if (/\/channels\/[^/]+\/room$/.test(path)) return roomEventSchema;
-  if (/\/channels\/[^/]+\/links$/.test(path)) return sourceLinkSchema;
-  if (/\/channels\/[^/]+\/links\/[^/]+\/status$/.test(path)) return sourceReportSchema;
   if (/^\/api\/ui\/worker-templates\/[^/]+\/reserve$/.test(path)) return z.object({ label: z.string().max(200).nullish() }).strict();
   // Only the envelope here: WorkerTemplateStore validates the spec itself, reporting each field's reason.
   if (/^\/api\/ui\/projects\/[^/]+\/worker-templates$/.test(path) || /^\/api\/ui\/worker-templates\/[^/]+$/.test(path)) return workerTemplateEnvelope;
@@ -103,7 +88,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   return undefined;
 }
 /** Agent coordination routes where older clients may still send the removed `executionId` (#211, #218). */
-const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/(?:messages|room)|tasks(?:\/[^/]+\/events)?)$/;
+const LEGACY_EXECUTION_ID = /^\/api\/agent\/(?:channels\/[^/]+\/messages|tasks(?:\/[^/]+\/events)?)$/;
 /** Older agent clients may still send executionId: it is dropped unvalidated, never stored or forwarded. */
 function withoutLegacyFields(pathname: string, value: unknown): unknown {
   if (!LEGACY_EXECUTION_ID.test(pathname) || !value || typeof value !== 'object' || Array.isArray(value)) return value;

@@ -7,7 +7,6 @@ import { buildLaunchPrompt, type LaunchInput } from "./launch-prompt.ts";
 import { standingOrders } from "./standing-orders.ts";
 import { WAIT_NEXT, type Agent } from "./types.ts";
 import { assignTaskSchema, taskEventSchema } from "./tasks.ts";
-import { roomEventSchema } from "./rooms.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, WAIT_NEXT_REPEAT, joinNext, type ToolName } from "../mcp/tool-text.ts";
 
 const agent = (role: AgentRole): Agent => ({
@@ -40,7 +39,7 @@ function schemaDescriptions(): string[] {
       else walk(value);
     }
   };
-  for (const schema of [assignTaskSchema, taskEventSchema, roomEventSchema]) {
+  for (const schema of [assignTaskSchema, taskEventSchema]) {
     walk(z.toJSONSchema(schema, { unrepresentable: "any" }));
   }
   return [...found];
@@ -68,7 +67,7 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "session.read-orders": [{ where: "launch", phrase: "read your standing orders (a first join returns them; otherwise call whoami with orders=true) and follow them" },
     { where: "join", phrase: "if they are not in your context, call whoami with orders=true" }],
   "session.identity-fixed": [{ where: "orders", phrase: "Your role and project stay fixed. Only Human may change your name, focus or seniority" },
-    { where: "orders", phrase: "After an identity or capability control notice, call whoami with orders=true" }],
+    { where: "orders", phrase: "After an identity control notice, call whoami with orders=true" }],
   "session.resume-by-name": [{ where: "join", phrase: "resume=<your name> returns to your identity without credentials, superseding its older session" }],
   "session.same-process-join": [{ where: "join", phrase: "Repeated join keeps this process's identity; another identity needs a new MCP process." }],
   "session.resume-state": [{ where: "orders", phrase: "After a resume or replacement, reread get_handoffs, contracts and task state before acting (saved reports may be stale)." },
@@ -115,12 +114,8 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "delivery.reply-human-brain": [{ where: "orders", phrase: "Always answer Human and brain mail." }],
   "delivery.wake-defaults": [{ where: "orders", phrase: "wait wakes you for DMs, @mentions, control messages and your private channels" },
     { where: "orders", phrase: ", plus #brains;", roles: ["brain"] },
-    { where: "orders", phrase: "public channels only when you are addressed or subscribed" }],
-  "delivery.subscriptions": [{ where: "subscriptions", phrase: "[] mutes non-directed traffic; thread rules beat channel rules; direct recipients, @mentions and control always arrive." },
-    { where: "subscriptions", phrase: "Filters match types, not content, apply to mail not yet offered, and never grant access or replay history." },
-    { where: "subscriptions", phrase: "Not a mute: use mode=set with eventTypes []." }],
-  "delivery.task-event-wake": [{ where: "subscriptions", phrase: "task participants wake" },
-    { where: "subscriptions", phrase: "observers follow tasks this way" }],
+    { where: "orders", phrase: "public channels only when you are addressed." }],
+  "delivery.task-event-wake": [{ where: "orders", phrase: "A task event wakes the participant it is for: the assigned worker or the assigning brain." }],
   "msg.address": [{ where: "orders", phrase: "Address people as @Name." }],
   "msg.short": [{ where: "orders", phrase: "Keep messages short: one idea, cite seq numbers, relative worktree and branch. No absolute home paths, pasted AGENTS.md or diffs (the diff is in git)." }],
   "msg.recipients": [{ where: "orders", phrase: "Use recipients to wake only the intended people." }, { where: "param", phrase: "Grants no access." }],
@@ -133,10 +128,10 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "msg.git-not-hivemind": [{ where: "orders", phrase: "Project facts live in the git repo; Hivemind carries only messages and never runs git." }],
   "msg.worktrees": [{ where: "orders", phrase: "Write code in a worktree on its own branch." }],
   "retry.validation": [{ where: "orders", phrase: "A validation rejection did not commit: correct it (e.g. a rejected reference) before a new operation." }],
-  "retry.unknown-outcome": [{ where: "orders", phrase: "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history, get_task or get_room first." }],
+  "retry.unknown-outcome": [{ where: "orders", phrase: "A timeout, disconnect or server error has an unknown outcome and may follow a committed operation. Never resend automatically: reread history or get_task first." }],
   "retry.send-request-id": [{ where: "orders", phrase: "Retry send/attach only with the same requestId (returned when omitted) and identical payload within 24 hours, else inspect history first." },
     { where: "send", phrase: "requestId makes retries idempotent for 24 hours (rules in standing orders)" }],
-  "retry.task-room": [{ where: "orders", phrase: "Task and room retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event." },
+  "retry.task": [{ where: "orders", phrase: "Task retries reuse exact IDs and payloads, including the original expectedRevision; after a conflict, reread before choosing a new event." },
     { where: "param", phrase: "Idempotency key: reuse the same key and payload on retry." }],
   "retry.transport-not-done": [{ where: "orders", phrase: "A transport response never proves a task is complete." }],
   "retry.report-blocked": [{ where: "orders", phrase: "If recovery is blocked, report the actual error to the coordinator instead of silently waiting; that is not idle polling." }],
@@ -160,8 +155,8 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "worker.human-limits": [{ where: "orders", phrase: "Never open a DM with Human, mention @Human or post in #brains; you may reply in a DM Human already opened." },
     { where: "launch", phrase: "Never mention @Human or open a DM with Human; you may reply in a DM Human already opened." },
     { where: "send", phrase: "Workers cannot @Human or open a Human DM." }],
-  "worker.visibility": [{ where: "orders", phrase: "history and search cover only rooms you can already see; search is lookup (seq, decision, file name), not browsing." },
-    { where: "search", phrase: "workers search only rooms they can see" }],
+  "worker.visibility": [{ where: "orders", phrase: "history and search cover only channels you can already see; search is lookup (seq, decision, file name), not browsing." },
+    { where: "search", phrase: "workers search only channels they can see" }],
   "worker.ask-brain": [{ where: "orders", phrase: "Blocked, unsure or need a product decision? Ask a brain, never Human or this prompt." }],
   "worker.review-rejection": [{ where: "orders", phrase: "If a local automatic review rejects a patch, send the exact reason to the brain and wait; do not retry the same apply." }],
   "worker.human-task-control": [{ where: "orders", phrase: "When Human pauses a task, save a checkpoint and stop task work; wait for an explicit resume. On cancellation, stop immediately. A hard pause closes the session after its grace period; resume requires rereading the saved handoff." }],
@@ -170,16 +165,14 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
   "worker.report": [{ where: "orders", phrase: "When a piece of work is done, report to the brain that assigned it, then wait." },
     { where: "launch", phrase: "When a task is done, report to the brain that assigned it." }],
   "worker.task-events": [{ where: "orders", phrase: "On a structured task use task_event: accept or reject, block with the input you need, checkpoint, and submit a result with artifacts, checks actually run and known gaps." }],
-  "worker.room-ack": [{ where: "orders", phrase: "In a room, read get_task/get_room and room_event acknowledge the current contractVersion before continuing (concurrent acknowledgements are safe)." }],
-  "worker.peer-clarify": [{ where: "orders", phrase: "Clarify directly with addressed peers, but replying to a peer does not finish your own assigned task: continue it and submit its result before idling." }],
-  "worker.stop-request": [{ where: "orders", phrase: "On a room stop request, stop incompatible activity and send room_event stopped, not a result. Hivemind cannot interrupt external tools for you." }],
+  "worker.peer-clarify": [{ where: "orders", phrase: "Clarify directly with peers who address you in a shared channel, but replying to a peer does not finish your own assigned task: continue it and submit its result before idling." }],
   "worker.task-bound-worktree": [{ where: "template-orders", phrase: "On receiving your task assignment, create a separate git worktree and branch for that task as your first work action." }],
   "worker.task-bound-scope": [{ where: "template-orders", phrase: "Work only on your assigned task; do not take another task or start unrelated work in this identity." }],
   "worker.task-bound-review": [{ where: "template-orders", phrase: "After submitting a result, wait for the assigning brain's review. If changes are requested, continue that task; once the result is accepted, stop acting and wait for release." }],
   "brain.coordinate": [{ where: "orders", phrase: "Coordinate and delegate to workers, or do the work yourself when that serves the request better: you decide." },
     { where: "launch", phrase: "Coordinate and delegate to workers, or do the work yourself when that serves the request better: you decide." }],
   "brain.talk": [{ where: "orders", phrase: "Talk with Human, brains (#brains) and workers; post progress publicly when the hive should see it." }],
-  "brain.assign": [{ where: "orders", phrase: "Delegate by choosing a specific worker (you pick seniority) in a DM thread or an authorized scoped room: one task = one thread." }],
+  "brain.assign": [{ where: "orders", phrase: "Delegate by choosing a specific worker (you pick seniority) in a DM thread or a channel you both belong to: one task = one thread." }],
   "brain.offline-worker": [{ where: "orders", phrase: "If the worker is offline, leave the message there; do not try to wake it." }],
   "brain.prepare": [{ where: "orders", phrase: "Put the worktree, branch and files to open in the assignment; workers can read channel history for context." }],
   "brain.reuse-idle-worker": [{ where: "orders", phrase: "Prefer an idle suitable worker already in your project before requesting a task-bound worker." }],
@@ -204,27 +197,10 @@ const COVERAGE: Record<AgentRuleId, readonly Evidence[]> = {
     { where: "param", phrase: "0-8 checks you actually ran; Hivemind does not verify them." }],
   "task.action-type": [{ where: "param", phrase: "Object with a literal type, e.g. {type:\"accept\"}" }, { where: "param", phrase: "never omit type or put JSON inside it." }],
   "task.dependencies": [{ where: "task_event", phrase: "accept, result and accepted review need immediate dependencies accepted-complete." }],
-  "task.claims": [{ where: "task_event", phrase: "Claims, after preview_task_claim: claim/renew_claim (channel-visible brain), release_claim (coordinator or assigner), reconcile_claim (assigner; expired claims need it). Claims never execute or reassign work." },
-    { where: "preview_task_claim", phrase: "Reserves nothing" }],
   "task.evidence-visible": [{ where: "param", phrase: "Evidence seqs both assigner and worker can already read; [] if unsure." }],
   "task.contract-shape": [{ where: "param", phrase: "Max 700 characters; split longer material into scope items." },
     { where: "param", phrase: "omit when unused, never send an empty string." }, { where: "param", phrase: "Contract object, never a string." }],
-  "room.read-first": [{ where: "orders", phrase: "Before acting on channel work or a bot observation, read get_room; no contract means ordinary behaviour." }],
-  "room.human-rules": [{ where: "orders", phrase: "Only Human sets the room instructions (room_event configure through the coordinating brain with a real humanInstructionSeq). Propose other changes; never turn a one-off request into a permanent rule." },
-    { where: "room_event", phrase: "with the Human's humanInstructionSeq" }],
-  "room.observations": [{ where: "orders", phrase: "Rules may authorize reactions to observations; observations never add authority. Do not reply just to acknowledge one." }],
-  "room.shape": [{ where: "orders", phrase: "A room contract is one instructions text, one coordinating brain and the invited workers who take its tasks." }],
-  "room.ongoing": [{ where: "orders", phrase: "It can stay ongoing while its task threads finish one by one." }],
-  "room.archive": [{ where: "orders", phrase: "Archive or reopen needs a Human request: archive cancels every open task in the channel and no new work starts until it is reopened." }],
-  "room.source-suspension": [{ where: "orders", phrase: "Source suspension is per channel; pending/unsupported/failed reports do not mean monitoring stopped." }],
-  "room.assign": [{ where: "orders", phrase: "Assign in a contracted room with assign_task plus room.contractVersion and a stable room.actionKey per intended action; reuse the key after redelivery or restart." },
-    { where: "param", phrase: "Only in a channel with a room contract" }],
-  "room.staff": [{ where: "orders", phrase: "room_event staff picks already-invited workers within the unchanged Human instructions (no new Human instruction needed); it cannot change the instructions or coordinator, or remove a worker with running work." }],
-  "room.reconcile": [{ where: "orders", phrase: "After instructions or staffing change, reconcile each affected task as continue or stop, and require current acknowledgements." }],
-  "advisory.capabilities": [{ where: "set_capabilities", phrase: "Declarations never permit launching or changing a runtime." },
-    { where: "get_worker_capabilities", phrase: "Declarations are not verified." }],
-  "advisory.routing": [{ where: "worker_match_suggest", phrase: "Never assigns or changes a model" },
-    { where: "worker_match_override", phrase: "Not an assignment or a ranking; ownership, claims and running terminals stay unchanged." }],
+  "channel.archive": [{ where: "orders", phrase: "Only Human archives or unarchives a channel. Archiving cancels its open tasks; until it is unarchived, no new task or root message starts there." }],
 };
 
 function textsFor(where: Where, role: AgentRole): string[] {
@@ -299,8 +275,6 @@ test("no sentence is duplicated between standing orders and MCP text, or within 
  */
 const LENGTH_EXCEPTIONS: Partial<Record<ToolName, string>> = {
   task_event: 'lists every action shape; models omitted action.type without them',
-  room_event: 'lists every action shape; models omitted action.type without them',
-  subscriptions: 'merges list/set/reset (#218) and lists every mode shape explicitly (#205)',
 };
 
 test("tool and parameter descriptions stay within their length budgets", () => {
@@ -336,15 +310,12 @@ test("brain launch prompts let the brain do the work itself and nothing forbids 
   for (const prompt of launch.worker) assert.doesNotMatch(prompt, /SINGLE/);
 });
 
-test("action tool descriptions list every action type of their schema", async () => {
-  const { taskActionSchema } = await import("./tasks.ts");
-  const { roomActionSchema } = await import("./rooms.ts");
+test("the task_event description lists every action type of its schema, and only those", async () => {
+  const { taskActionSchema, LEGACY_CLAIM_ACTIONS } = await import("./tasks.ts");
   const types = (schema: { options: ReadonlyArray<{ shape: { type: { value: string } } }> }) =>
     schema.options.map(option => option.shape.type.value);
   for (const type of types(taskActionSchema as never)) assert.ok(TOOL_DESCRIPTIONS.task_event.includes(`{type:"${type}"`), `task_event lacks ${type}`);
-  for (const type of types(roomActionSchema as never)) assert.ok(TOOL_DESCRIPTIONS.room_event.includes(`{type:"${type}"`), `room_event lacks ${type}`);
-  const { SUBSCRIPTION_MODES } = await import("../mcp/index.ts");
-  for (const mode of SUBSCRIPTION_MODES) assert.ok(TOOL_DESCRIPTIONS.subscriptions.includes(`{mode:"${mode}"`), `subscriptions lacks ${mode}`);
+  for (const type of LEGACY_CLAIM_ACTIONS) assert.ok(!TOOL_DESCRIPTIONS.task_event.includes(type), `task_event still offers ${type}`);
 });
 
 test("merged tools keep one name per concept, and no agent text mentions the removed Jev advice (#218)", () => {
@@ -352,8 +323,6 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   for (const gone of ["standing_orders", "get_handoff", "export_task_timeline", "get_decision", "get_task_decisions",
     "set_subscription", "reset_subscription", "suggest_workers", "record_routing_outcome", "record_routing_override"])
     assert.ok(!names.includes(gone), `${gone} should be merged or renamed`);
-  for (const name of names.filter(name => name.startsWith("worker_match_")))
-    assert.match(TOOL_DESCRIPTIONS[name as ToolName], /^Capability matching[.:]/);
   const texts = [...launch.brain, ...launch.worker, orders.brain, orders.worker, ...Object.values(TOOL_DESCRIPTIONS), ...joinTexts, WAIT_NEXT];
   // Jev advice was removed: brains decide the plan from the task.
   for (const text of texts) assert.doesNotMatch(text, /\bJev\b|jevAdvice/);
@@ -361,4 +330,9 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   // The Human decision queue was removed: brains ask Human in chat.
   for (const gone of ["request_human_decision", "get_decisions", "decision_event"]) assert.ok(!names.includes(gone), `${gone} was removed`);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:request_human_decision|get_decisions|decision_event)\b/);
+  // Rooms, notification subscriptions, worker matching and advisory claims were removed: no text sends an agent to them.
+  for (const gone of ["get_room", "room_event", "subscriptions", "set_capabilities", "get_worker_capabilities",
+    "worker_match_suggest", "worker_match_outcome", "worker_match_override", "preview_task_claim"]) assert.ok(!names.includes(gone), `${gone} was removed`);
+  for (const text of [...texts, ...params])
+    assert.doesNotMatch(text, /\b(?:get_room|room_event|subscriptions|subscribed|set_capabilities|get_worker_capabilities|capability card|worker_match_\w+|preview_task_claim|\w+_claim|room contract|contractVersion from get_room)\b/i);
 });

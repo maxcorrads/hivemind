@@ -8,6 +8,7 @@ import { agentTombstones } from "./agent-tombstones.ts";
 import { dropDecisionRequests } from "./drop-decision-requests.ts";
 import { dropJev } from "./drop-jev.ts";
 import { dropTelegram } from "./drop-telegram.ts";
+import { dropUnusedCoordination } from "./drop-unused-coordination.ts";
 import { botCapabilities } from './bot-capabilities.ts';
 import { jevAdvisory } from "./jev-advisory.ts";
 import { performanceRetention } from "./performance-retention.ts";
@@ -103,6 +104,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 45, name: "launch_request_host", up: launchRequestHost },
   { version: 46, name: "drop_jev", up: dropJev },
   { version: 47, name: "drop_telegram", up: dropTelegram },
+  { version: 48, name: "drop_unused_coordination", up: dropUnusedCoordination },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

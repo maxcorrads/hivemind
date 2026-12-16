@@ -48,11 +48,12 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
       "message_reads", "ui_read_revision", "attachments", "bot_credentials", "bot_access", "bot_events", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage"],
   },
-  // Structured tasks, advisory claims, rooms and routing evidence (plus the dropped Human decision tables of baseline v20).
+  // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
+  // decision tables of baseline v20).
   coordination: {
-    modules: ["tasks.ts", "task-coordination.ts", "rooms.ts", "routing.ts"],
-    tables: ["task_records", "task_events", "task_request_aliases", "rooms", "room_acks", "room_events", "room_tasks",
-      "source_links", "channel_archives", "archive_policy", "decision_requests", "decision_mutations", "routing_outcomes", "worker_capabilities"],
+    modules: ["tasks.ts", "task-coordination.ts", "channel-archives.ts"],
+    tables: ["task_records", "task_events", "task_request_aliases", "channel_archives", "archive_policy", "decision_requests",
+      "decision_mutations"],
   },
   timeline: { modules: ["timeline.ts"], tables: ["message_provenance", "timeline_deliveries"] },
   // Brain-launched, task-bound workers (docs/agent-management-roadmap.md).
@@ -60,15 +61,19 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
   orchestration: { modules: ["worker-templates.ts", "launcher-queue.ts", "accounts.ts", "account-usage.ts"],
     tables: ["worker_templates", "launch_requests", "launcher_commands", "jobs", "job_events", "agent_accounts", "agent_account_policies",
       "agent_account_usage"] },
-  notifications: { modules: ["notifications.ts"], tables: ["notification_subscriptions"] },
-  // Removed features: shipped migrations still create these tables and a later one drops them (drop_jev for the Jev
-  // advice, drop_telegram for Telegram). No module owns them.
+  // Removed features: shipped migrations still create these tables and a later one drops them. No module owns them.
   removed: {
     modules: [],
-    tables: ["adaptive_topology_executions", "adaptive_topology_locks", "adaptive_topology_events", "adaptive_topology_evaluated",
+    tables: [
+      // The Jev advice (drop_jev, migration 46).
+      "adaptive_topology_executions", "adaptive_topology_locks", "adaptive_topology_events", "adaptive_topology_evaluated",
       "adaptive_topology_tasks", "adaptive_topology_messages", "adaptive_evidence_runs", "adaptive_evidence_attempts", "jev_calls",
+      // Telegram (drop_telegram, migration 47).
       "telegram_state", "telegram_topics", "telegram_out", "telegram_in", "telegram_hold", "telegram_pending",
-      "telegram_delivery_parts", "telegram_failures", "telegram_update_failures"],
+      "telegram_delivery_parts", "telegram_failures", "telegram_update_failures",
+      // Rooms, source links, notification subscriptions and worker matching (drop_unused_coordination, migration 48).
+      "rooms", "room_acks", "room_events", "room_tasks", "source_links", "notification_subscriptions", "routing_outcomes",
+      "worker_capabilities"],
   },
 };
 

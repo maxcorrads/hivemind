@@ -54,12 +54,12 @@ async function mount(t: TestContext, hive: Hive, hash: string, onFetch?: (url: s
   });
   const originalSocket = globalThis.WebSocket;
   globalThis.WebSocket = BrowserSocket as unknown as typeof WebSocket;
-  const events = ['message', 'agent', 'channel', 'task', 'queued', 'room'] as const;
+  const events = ['message', 'agent', 'channel', 'task', 'queued', 'channel-archive'] as const;
   const listeners = events.map(type => {
     const listener = (payload: unknown) => {
       BrowserSocket.current?.event(type, payload);
-      // serve.ts sends a complete work map after each committed task or room event.
-      if (type === 'task' || type === 'room')
+      // serve.ts sends a complete work map after each committed task or archive event.
+      if (type === 'task' || type === 'channel-archive')
         BrowserSocket.current?.event('agent-work', { agentWork: hive.tasks.workStatus() });
     };
     hive.bus.on(type, listener); return listener;

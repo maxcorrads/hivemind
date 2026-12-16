@@ -1,6 +1,5 @@
-/* Thread area: the side thread (web/ThreadAside.tsx), the structured task card (web/TaskCard.tsx) with its
-   routing and timeline disclosures, and the channel contract panel (web/RoomPanel.tsx). Tokens and primitives
-   come from web/styles.css. */
+/* Thread area: the side thread (web/ThreadAside.tsx) and the structured task card (web/TaskCard.tsx) with its
+   timeline disclosure. Tokens and primitives come from web/styles.css. */
 
 /* The shell's thread column; the nav grid reads it (min() keeps the conversation usable on narrow desktops). */
 :root { --thread-w: min(420px, 38vw); }
@@ -121,7 +120,7 @@
 .task-sections [role=alert] { color: var(--bad-ink); }
 .task-handoff > p[role=status] { color: var(--ink); }
 
-/* Disclosures (web/Disclosure.tsx) in the task card and the contract panel. */
+/* Disclosures (web/Disclosure.tsx) in the task card. */
 summary.disclosure { display: flex; align-items: center; gap: 6px; min-height: 36px; list-style: none; cursor: pointer;
   font-size: 12.5px; font-weight: 600; color: var(--ink2); }
 summary.disclosure::-webkit-details-marker { display: none; }
@@ -142,54 +141,6 @@ details[open] > summary.disclosure > .lucide { transform: rotate(90deg); }
 .timeline-list span { color: var(--ink2); }
 .timeline-list small { grid-column: 2; opacity: 1; font-size: 11.5px; color: var(--mute); overflow-wrap: anywhere; }
 
-/* Form fields shared by worker routing and the contract editor. */
-.worker-routing label, .room-panel form label:not(.check) { display: grid; gap: 4px; font-size: 12px; font-weight: 500; color: var(--mute); }
-.worker-routing :is(input, select, textarea), .room-panel :is(input:not([type=checkbox]), select, textarea) { width: 100%; min-height: 30px;
-  padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 400; }
-.worker-routing textarea, .room-panel textarea { min-height: 70px; resize: vertical; line-height: 1.45; }
-.worker-routing :is(input, select, textarea):disabled, .room-panel :is(input, select, textarea):disabled { opacity: 0.6; }
-
-.worker-routing .routing-note { color: var(--mute); font-size: 12px; }
-.routing-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0 10px; }
-.routing-fields .routing-wide { grid-column: 1 / -1; }
-.worker-routing > .btn { margin: 4px 8px 4px 0; }
-.worker-routing > label { margin: 8px 0; }
-.routing-candidate { margin: 8px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
-.routing-candidate strong { font-size: 13px; font-weight: 600; color: var(--ink); }
-.routing-candidate .btn { margin-top: 4px; }
-
-/* Channel contract panel (the channel's Contract tab). */
-.room-panel { overflow-wrap: anywhere; margin: 0 0 16px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
-  font-size: 13px; line-height: 1.5; color: var(--ink2); }
-.room-panel-heading { margin-bottom: 4px; }
-.room-panel-heading strong { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: var(--ink); }
-.room-panel button { margin-top: 0; }
-.room-panel > .btn { margin: 8px 8px 0 0; }
-.room-panel > p { margin: 6px 0; }
-.room-panel > p[role=status] { padding: 8px 10px; border-radius: 6px; background: var(--sunk); color: var(--ink); }
-.room-panel .room-summary { margin: 8px 0 2px; font-size: 12.5px; color: var(--mute); }
-.room-summary strong { font-weight: 600; color: var(--ink); }
-.room-panel .room-meta { margin: 0; font-size: 12.5px; color: var(--mute); }
-.room-panel .room-purpose { margin: 10px 0; font-size: 14px; color: var(--ink); white-space: pre-wrap; }
-.room-panel h4 { margin: 12px 0 4px; font-size: 12px; font-weight: 600; color: var(--mute); }
-.room-panel ul { display: grid; gap: 3px; margin: 0; padding-left: 18px; }
-.room-panel details { margin-top: 10px; border-top: 1px solid var(--line); }
-.room-panel details > :not(summary) { margin-bottom: 6px; }
-.room-panel form { gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.room-panel fieldset { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
-.room-panel fieldset fieldset { padding: 8px 10px 10px; border: 1px solid var(--line); border-radius: 8px; }
-.room-panel legend { padding: 0 4px; font-size: 12px; font-weight: 500; color: var(--mute); }
-.room-participant { display: grid; gap: 6px; }
-.room-panel label.check { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); }
-.room-panel input[type=checkbox] { width: auto; accent-color: var(--accent); }
-.room-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.room-controls { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.room-controls > form { align-self: stretch; margin-top: 0; padding-top: 0; border-top: 0; }
-.room-controls > .room-history { align-self: stretch; margin-top: 0; }
-.room-revision { padding: 8px 0; border-top: 1px solid var(--line); }
-.room-revision strong { font-size: 12.5px; font-weight: 600; color: var(--ink); }
-.room-revision p { margin: 2px 0; font-size: 12.5px; }
-
 @media (max-width: 960px) {
   /* Phones (#223): the thread is a full screen with a back button, so no close button. */
   .thread { border-left: 0; }
@@ -200,5 +151,4 @@ details[open] > summary.disclosure > .lucide { transform: rotate(90deg); }
   .thread .composer { padding: 0 12px 12px; }
   .thread .composer .hints { left: 12px; }
   .task-card { margin: 12px; }
-  .routing-fields { grid-template-columns: minmax(0, 1fr); }
 }

@@ -1,5 +1,4 @@
 import { jobEventSchema } from '../shared/jobs.ts';
-import { setCapabilitiesSchema, suggestWorkersSchema, routingOutcomeSchema, routingOverrideSchema } from '../shared/routing.ts';
 import { attachmentIdsSchema, cursorSchema, limitSchema, memberNamesSchema, messageBodySchema, nameSchema, normalizeChannelReference, referenceSchema, senioritySchema, sequenceSchema } from "../shared/api-contract.ts";
 import type { HandoffList } from '../shared/handoffs.ts';
 import { sendOperation } from "../client/send-operation.ts";
@@ -18,11 +17,8 @@ import { createWaitView } from "./wait-view.ts";
 import { CURSOR_CLIENT_NAME, CURSOR_HOOK_NEXT, CURSOR_IDLE_NEXT, cursorIdleSession, cursorIdleSocketPath, cursorStopHookConfigured,
   startCursorIdleServer } from "./cursor-idle.ts";
 import { digestExpansionSchema } from "../shared/digest.ts";
-import { claimPreviewSchema } from '../shared/task-claims.ts';
 import { assignTaskSchema, taskEventSchema } from '../shared/tasks.ts';
 import { requestWorkerSchema, releaseWorkerSchema } from '../shared/worker-orchestration.ts';
-import { roomEventSchema } from '../shared/rooms.ts';
-import { subscriptionSchema } from '../shared/notifications.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { leanToolList } from "./lean-schema.ts";
@@ -42,22 +38,11 @@ const declared = (name: ToolName) => ({ description: TOOL_DESCRIPTIONS[name], an
 export { normalizeChannelReference };
 /** URL path segment for a channel reference (UUID, name or #name). */
 const channelPath = (reference: string) => encodeURIComponent(normalizeChannelReference(reference));
-/** Explicit shapes of the subscriptions tool, listed in its description. */
-export const SUBSCRIPTION_MODES = ["list", "set", "reset"] as const;
 
 /** Role is only a startup hint when this process has no preloaded credential. */
 export function configuredToolRole(env: NodeJS.ProcessEnv): "brain" | "worker" | null {
   if (env.HIVEMIND_TOKEN) return null;
   return env.HIVEMIND_ROLE === "brain" || env.HIVEMIND_ROLE === "worker" ? env.HIVEMIND_ROLE : null;
-}
-
-export function resolveVisibleWorkerReference(reference: string, roster: Agent[]): string {
-  const value = reference.trim();
-  if (z.string().uuid().safeParse(value).success) return value;
-  const matches = roster.filter(agent => agent.role === 'worker' && agent.name.toLowerCase() === value.toLowerCase());
-  if (matches.length === 1) return matches[0]!.id;
-  if (!matches.length) throw new Error(`No visible worker named ${value}; pass a worker UUID or exact name from agents/worker_match_suggest`);
-  throw new Error(`Worker name ${value} is ambiguous; pass the worker UUID from agents/worker_match_suggest`);
 }
 
 export async function startMcp() {
@@ -80,7 +65,6 @@ export async function startMcp() {
   }
   const server = new McpServer({ name: "hivemind", version: packageVersion() });
   const brainTools: RegisteredTool[] = [];
-  const workerTools: RegisteredTool[] = [];
   // Serialize joins to prevent two concurrent first calls creating two identities.
   let joins: Promise<unknown> = Promise.resolve();
   const joinSerial = <T>(work: () => Promise<T>): Promise<T> => {
@@ -321,34 +305,10 @@ export async function startMcp() {
     },
   );
 
-  server.registerTool("subscriptions",
-    { ...declared("subscriptions"), inputSchema: { mode: z.enum(SUBSCRIPTION_MODES), channel: subscriptionSchema.shape.channel.optional(),
-      threadId: subscriptionSchema.shape.threadId, eventTypes: subscriptionSchema.shape.eventTypes.optional() } },
-    async ({ mode, channel, threadId, eventTypes }) => {
-      if (mode === 'list') {
-        if (channel !== undefined || threadId !== undefined || eventTypes !== undefined)
-          throw new Error('mode=list takes no other fields: {mode:"list"}');
-        return text(await agentRequest('GET', '/api/agent/subscriptions', undefined, token()));
-      }
-      if (channel === undefined) throw new Error(`mode=${mode} needs channel`);
-      const scope = { channel: normalizeChannelReference(channel), ...(threadId ? { threadId } : {}) };
-      if (mode === 'set') {
-        if (eventTypes === undefined) throw new Error('mode=set needs eventTypes (use [] to mute)');
-        return text(await agentRequest('POST', '/api/agent/subscriptions', { ...scope, eventTypes }, token()));
-      }
-      if (eventTypes !== undefined) throw new Error('mode=reset takes no eventTypes: {mode:"reset",channel,threadId?}');
-      return text(await agentRequest('POST', '/api/agent/subscriptions/reset', scope, token()));
-    });
-
-  server.registerTool("get_room",
-    { ...declared("get_room"), inputSchema: { channel: referenceSchema, history: z.boolean().optional(), beforeRevision: z.number().int().positive().optional(), beforeTask: z.string().uuid().optional() } },
-    async ({ channel, history, beforeRevision, beforeTask }) => text(await agentRequest('GET',
-      `/api/agent/channels/${channelPath(channel)}/room${history ? `/history?before=${beforeRevision ?? Number.MAX_SAFE_INTEGER}` : beforeTask ? `?beforeTask=${beforeTask}` : ''}`, undefined, token())));
-  server.registerTool("room_event",
-    { ...declared("room_event"), inputSchema: { channel: referenceSchema, ...roomEventSchema.shape } },
-    async ({ channel, ...args }) => text(await agentRequest('POST', `/api/agent/channels/${channelPath(channel)}/room`, args, token())));
+  // The whole strict schema, not its shape: a field that no longer exists (the removed `room`) is refused here as
+  // it is over HTTP, instead of being dropped and the rest assigned as ordinary work.
   brainTools.push(server.registerTool("assign_task",
-    { ...declared("assign_task"), inputSchema: assignTaskSchema.shape },
+    { ...declared("assign_task"), inputSchema: assignTaskSchema },
     async args => text(await agentRequest('POST', '/api/agent/tasks',
       { ...args, channel: args.channel ? normalizeChannelReference(args.channel) : undefined }, token()))));
   brainTools.push(server.registerTool("job_event", { ...declared("job_event"), inputSchema: jobEventSchema.shape },
@@ -359,27 +319,6 @@ export async function startMcp() {
     async args => text(await agentRequest('POST', '/api/agent/workers/request', requestWorkerSchema.parse(args), token()))));
   brainTools.push(server.registerTool("release_worker", { ...declared("release_worker"), inputSchema: releaseWorkerSchema.shape },
     async args => text(await agentRequest('POST', '/api/agent/workers/release', args, token()))));
-  server.registerTool("get_worker_capabilities",
-    { ...declared("get_worker_capabilities"), inputSchema: { workerId: z.string().trim().min(1).max(100).describe(PARAM_DESCRIPTIONS.workerId) } },
-    async ({ workerId }) => {
-      let resolved = workerId;
-      if (!z.string().uuid().safeParse(workerId).success) {
-        const roster = await agentRequest<{ agents: Agent[] }>('GET', '/api/agent/agents', undefined, token());
-        resolved = resolveVisibleWorkerReference(workerId, roster.agents);
-      }
-      return text(await agentRequest('GET', `/api/agent/workers/${resolved}/capabilities`, undefined, token()));
-    });
-  workerTools.push(server.registerTool("set_capabilities", { ...declared("set_capabilities"), inputSchema: setCapabilitiesSchema.shape },
-    async args => text(await agentRequest('POST', '/api/agent/capabilities', args, token()))));
-  brainTools.push(server.registerTool("worker_match_suggest",
-    { ...declared("worker_match_suggest"), inputSchema: { taskId: z.string().uuid(), ...suggestWorkersSchema.shape } },
-    async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/routing`, args, token()))));
-  brainTools.push(server.registerTool("worker_match_outcome",
-    { ...declared("worker_match_outcome"), inputSchema: { taskId: z.string().uuid(), ...routingOutcomeSchema.shape } },
-    async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/routing-outcome`, args, token()))));
-  brainTools.push(server.registerTool("worker_match_override",
-    { ...declared("worker_match_override"), inputSchema: { taskId: z.string().uuid(), ...routingOverrideSchema.shape } },
-    async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/routing-override`, args, token()))));
   server.registerTool("get_handoffs",
     { ...declared("get_handoffs"), inputSchema: { taskId: z.string().uuid().optional(), beforeTask: z.string().uuid().optional() } },
     async ({ taskId, beforeTask }) => {
@@ -394,9 +333,6 @@ export async function startMcp() {
     { ...declared("get_task_timeline"), inputSchema: { taskId: z.string().uuid(), export: z.boolean().optional() } },
     async ({ taskId, export: fixture }) => text(await agentRequest('GET',
       `/api/agent/tasks/${taskId}/timeline${fixture ? '/export' : ''}`, undefined, token())));
-  brainTools.push(server.registerTool("preview_task_claim",
-    { ...declared("preview_task_claim"), inputSchema: { taskId: z.string().uuid(), ...claimPreviewSchema.shape } },
-    async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/claim-preview`, args, token()))));
   server.registerTool("task_event",
     { ...declared("task_event"), inputSchema: { taskId: z.string().uuid(), ...taskEventSchema.shape } },
     async ({ taskId, ...args }) => text(await agentRequest('POST', `/api/agent/tasks/${taskId}/events`, args, token())));
@@ -577,7 +513,6 @@ export async function startMcp() {
 
   // Disabled before connect: tools/list is stable for the life of this MCP process.
   // The HTTP server continues to enforce the real agent's permissions.
-  if (toolRole === "brain") for (const tool of workerTools) tool.disable();
   if (toolRole === "worker") for (const tool of brainTools) tool.disable();
   if (sessionToken) ensureHeartbeat();
   const previousClose = server.server.onclose;

@@ -60,9 +60,10 @@ cannot later become a daemon. Startup is serialized with profile changes and oth
 starts, and a Stop received during bootstrap is not overwritten by the new process.
 No automatic restart or retry is performed.
 
-Stop/unfollow also reconcile source-link status with Hivemind when the monitor is
+Stop/unfollow also try to reconcile source-link status with Hivemind when the monitor is
 already offline; a running daemon reports on exit. Reconciliation does not read
-GitLab. Failed acknowledgements remain visible in local lifecycle diagnostics.
+GitLab. Hivemind no longer keeps source links, so these acknowledgements fail; failed
+acknowledgements remain visible in local lifecycle diagnostics.
 
 `stop_watch` reconciles its discovery source link even without a running monitor.
 If a monitor is running, disabled discovery still checks Hivemind lifecycle state

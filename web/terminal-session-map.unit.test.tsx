@@ -132,9 +132,9 @@ test("a DM with an unlabelled agent has a Terminal tab for its recorded session,
     projectId: "p1", project: "acme" };
   const ref = <T,>(current: T) => ({ current });
   installBridge();
-  const host = await mount(() => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} roomAgents={[human, atlas]}
+  const host = await mount(() => <ChannelDesk channelId="dm1" activeChannel={dm} agents={[human, atlas]} projectAgents={[human, atlas]}
     channel={{ pane: null, setPane() {}, channelStream: ref(null), channelJournal: ref(new Map()), loadChannel: async () => {} } as never}
-    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} roomTick={0}
+    threadPaneId={null} stickBottom={ref(true)} threadOpenAnchor={ref(null)} go={() => {}} channelTick={0}
     onInvite={() => {}}
     compose={{ sendChannel: async () => true } as never} onMarkUnread={async () => {}} setErr={() => {}} onBack={() => {}} />);
   const tabs = () => Array.from(host.querySelectorAll("[role=tab]")).map(tab => tab.textContent);

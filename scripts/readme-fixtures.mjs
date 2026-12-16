@@ -100,7 +100,6 @@ function fixture(url, request) {
   if (endpoint === '/api/ui/tasks') return taskPage;
   if (endpoint.endsWith('/worker-templates')) return { templates };
   if (endpoint.endsWith('/tasks')) return { items: taskItems.map(item => item.task), hasMore: false };
-  if (endpoint.endsWith('/room')) return { room: null, tasks: [], activeTaskCount: 3, tasksHasMore: false, nextTaskCursor: null, links: [], unmanagedBots: [] };
   if (endpoint.endsWith('/messages') && request.method() === 'GET') {
     const threadId = url.searchParams.get('threadId');
     return channelPage(threadId, threadId ? [conversation[2], ...replies] : conversation, { [id(107)]: 4 }, 120);

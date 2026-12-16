@@ -270,19 +270,6 @@ function inputFile(name: string, value: unknown) {
   return file;
 }
 
-test("capabilities get and set", async (t) => {
-  const file = inputFile("caps.json", { skills: ["ts"] });
-  const { calls } = harness(t, { ok: true });
-  await runCli(["capabilities", "get", "--worker", "w 1"]);
-  await runCli(["capabilities", "set", "--input", file]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/workers/w%201/capabilities", undefined],
-    ["POST", "/api/agent/capabilities", { skills: ["ts"] }],
-  ]);
-  await assert.rejects(runCli(["capabilities", "get"]), /capabilities get --worker UUID/);
-  await assert.rejects(runCli(["capabilities", "set"]), /capabilities get --worker UUID/);
-});
-
 test("task reads route to handoffs, handoff and get", async (t) => {
   const { calls, out } = harness(t, { ok: true });
   await runCli(["task", "handoffs"]);
@@ -302,16 +289,10 @@ test("task writes route each operation to its endpoint", async (t) => {
   const file = inputFile("task.json", { title: "x" });
   const { calls } = harness(t, { ok: true });
   await runCli(["task", "assign", "--input", file]);
-  for (const operation of ["event", "claim-preview", "suggest", "routing-outcome", "routing-override"]) {
-    await runCli(["task", operation, "--id", "t1", "--input", file]);
-  }
+  await runCli(["task", "event", "--id", "t1", "--input", file]);
   assert.deepEqual(calls.map(call => `${call.method} ${call.path}`), [
     "POST /api/agent/tasks",
     "POST /api/agent/tasks/t1/events",
-    "POST /api/agent/tasks/t1/claim-preview",
-    "POST /api/agent/tasks/t1/routing",
-    "POST /api/agent/tasks/t1/routing-outcome",
-    "POST /api/agent/tasks/t1/routing-override",
   ]);
   assert.ok(calls.every(call => JSON.stringify(call.body) === '{"title":"x"}'));
 });
@@ -319,51 +300,11 @@ test("task writes route each operation to its endpoint", async (t) => {
 test("task rejects missing input, unknown operations and missing ids", async (t) => {
   const file = inputFile("task.json", {});
   const { calls } = harness(t);
-  for (const argv of [["task", "assign"], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"]]) {
+  // The operations of the removed claims and worker matching are unknown ones now.
+  for (const argv of [["task", "assign"], ["task", "bogus", "--input", file], ["task", "event", "--input", file], ["task", "get"], ["task"],
+    ...["claim-preview", "suggest", "routing-outcome", "routing-override"].map(operation => ["task", operation, "--id", "t1", "--input", file])]) {
     await assert.rejects(runCli(argv), /task assign --input FILE\.json \| task get/);
   }
-  assert.equal(calls.length, 0);
-});
-
-test("room get, history and event", async (t) => {
-  const file = inputFile("room.json", { kind: "note" });
-  const { calls } = harness(t, { ok: true });
-  await runCli(["room", "get", "--channel", "ops room"]);
-  await runCli(["room", "history", "--channel", "ops"]);
-  await runCli(["room", "history", "--channel", "ops", "--before", "4"]);
-  await runCli(["room", "event", "--channel", "ops", "--input", file]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/channels/ops%20room/room", undefined],
-    ["GET", `/api/agent/channels/ops/room/history?before=${Number.MAX_SAFE_INTEGER}`, undefined],
-    ["GET", "/api/agent/channels/ops/room/history?before=4", undefined],
-    ["POST", "/api/agent/channels/ops/room", { kind: "note" }],
-  ]);
-  await assert.rejects(runCli(["room", "get"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "bogus", "--channel", "ops"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "--channel", "ops"]), /room get\|history\|event --channel/);
-  await assert.rejects(runCli(["room", "event", "--channel", "ops"]), /room event requires --input/);
-});
-
-test("subscriptions list, set and reset", async (t) => {
-  const { calls } = harness(t, { ok: true });
-  await runCli(["subscriptions", "list"]);
-  await runCli(["subscriptions", "set", "--channel", "ops", "--events", "progress,blocker"]);
-  await runCli(["subscriptions", "set", "--channel", "ops", "--thread", "root", "--mute"]);
-  await runCli(["subscriptions", "reset", "--channel", "ops"]);
-  assert.deepEqual(calls.map(call => [call.method, call.path, call.body]), [
-    ["GET", "/api/agent/subscriptions", undefined],
-    ["POST", "/api/agent/subscriptions", { channel: "ops", eventTypes: ["progress", "blocker"] }],
-    ["POST", "/api/agent/subscriptions", { channel: "ops", threadId: "root", eventTypes: [] }],
-    ["POST", "/api/agent/subscriptions/reset", { channel: "ops" }],
-  ]);
-});
-
-test("subscriptions reject bad operations and ambiguous event choices", async (t) => {
-  const { calls } = harness(t);
-  await assert.rejects(runCli(["subscriptions", "bogus"]), /subscriptions list\|set\|reset/);
-  await assert.rejects(runCli(["subscriptions", "set"]), /subscriptions requires --channel/);
-  await assert.rejects(runCli(["subscriptions", "set", "--channel", "ops"]), /Choose --events TYPE,TYPE or --mute/);
-  await assert.rejects(runCli(["subscriptions", "set", "--channel", "ops", "--events", "progress", "--mute"]), /Choose --events/);
   assert.equal(calls.length, 0);
 });
 

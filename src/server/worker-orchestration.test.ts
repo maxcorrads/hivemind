@@ -166,7 +166,7 @@ test("rejected launch cancels task, archives identity, and a revision assigns a 
 
 test("auto-archive closes a task channel once its task finishes and, when enabled, sweeps finished ones", t => {
   const f = fixture(t);
-  const archivedIds = () => f.hive.rooms.archivedChannelIds(f.hive.channels.listChannels(f.human));
+  const archivedIds = () => f.hive.archives.archivedChannelIds(f.hive.channels.listChannels(f.human));
   const review = (id: string, worker: string) => {
     const agent = f.hive.identity.getAgent(worker);
     const event = (actor: typeof f.brain, action: unknown) => f.hive.tasks.event(actor, id,
@@ -185,7 +185,7 @@ test("auto-archive closes a task channel once its task finishes and, when enable
   const enabled = f.hive.workerOrchestration.setAutoArchiveTaskChannels(f.human, true);
   assert.deepEqual(enabled, { enabled: true, archived: 1 });
   assert.deepEqual(archivedIds(), [beforePolicy.task.channelId], "enabling sweeps only channels whose work finished");
-  assert.equal(f.hive.rooms.autoArchiveTaskChannels(), true);
+  assert.equal(f.hive.archives.autoArchiveTaskChannels(), true);
 
   f.hive.launcherQueue.approve(f.human, running.request.id);
   review(running.task.id, running.worker.id);

@@ -26,7 +26,7 @@ const buildMac = '20000000-0000-4000-8000-000000000001';
 const overview = (patch: Partial<AgentOverview> = {}): AgentOverview => ({ agent, identityRevision: 2, resumeAliases: [], profile: { type: 'fixed' },
   work: { task: null, assigned: 0, delegated: 0, toReview: 0 }, currentTask: null,
   inbox: { queued: { atLeast: 2, exact: true }, awaitingReceipt: 1, acknowledgedMessages: 5, lastAcknowledgedAt: null },
-  traffic: { since: 100, bytes: 2048, calls: 3, routes: {} }, capability: null, lifecycle: [], ...patch });
+  traffic: { since: 100, bytes: 2048, calls: 3, routes: {} }, lifecycle: [], ...patch });
 
 async function mount(response: () => AgentOverview = overview, native = false) {
   const calls: Array<{ path: string; method: string; body: unknown }> = [];
@@ -42,8 +42,6 @@ async function mount(response: () => AgentOverview = overview, native = false) {
     if (path === '/api/ui/session') return Response.json({ ok: true });
     if (path.endsWith('/overview')) return Response.json(response());
     if (path.endsWith('/identity')) return Response.json({ agent: response().agent, identityRevision: 3 });
-    if (path.endsWith('/capability')) return Response.json({ capability: {
-      workerId: 'a1', revision: 1, updatedAt: 1, lastEditorId: 'human', card: body && typeof body === 'object' && 'card' in body ? body.card : null } });
     if (path.endsWith('/remove-impact')) return Response.json({ agentId: 'a1', name: 'Atlas',
       cancelled: { count: 1, taskIds: ['t1'] }, unreviewed: { count: 2, taskIds: ['t2', 't3'] },
       terminalSession: null, launch: null, pendingLaunch: false, pendingNativeCleanup: false,
@@ -124,20 +122,13 @@ test('a realtime identity revision change blocks stale edits until the saved val
   } finally { await f.cleanup(); }
 });
 
-test('worker capability editor sends the complete validated card and creation revision', async () => {
+test('a worker panel offers identity edits only: the capability card went with worker matching', async () => {
   const worker = { ...agent, role: 'worker' as const };
   const f = await mount(() => overview({ agent: worker }));
   try {
-    await f.type('Capabilities (comma separated)', 'typescript, review');
-    await f.type('Maximum in progress', '2');
-    const mode = Array.from(f.host.querySelectorAll('label')).find(item => item.textContent?.includes('implementation'))?.querySelector('input');
-    assert.ok(mode);
-    await act(async () => mode.click());
-    await f.click('Save capability');
-    assert.deepEqual(f.calls.find(call => call.path.endsWith('/capability')),
-      { path: '/api/ui/agents/a1/capability', method: 'PUT', body: { expectedRevision: 0,
-        card: { enabled: false, capabilities: ['typescript', 'review'], modes: ['implementation'], model: null,
-          host: null, availableContext: null, availability: 'unavailable', maxInProgress: 2 } } });
+    assert.match(f.host.textContent!, /Identity/);
+    assert.doesNotMatch(f.host.textContent!, /Capabilit|Enabled for routing/);
+    assert.ok(!f.calls.some(call => call.path.endsWith('/capability')));
   } finally { await f.cleanup(); }
 });
 

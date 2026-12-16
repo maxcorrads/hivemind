@@ -6,8 +6,9 @@ import {
 } from "../shared/types.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
+import { retiredNotice } from "./retired-notices.ts";
 import { agentLabelSql } from "./services/rows.ts";
-import type { NotificationStore } from './notifications.ts';
+import type { NotificationRouter } from './notifications.ts';
 import { fairOrder, type NotificationHeader } from '../shared/notifications.ts';
 
 type Header = NotificationHeader & { addressed: number; urgent: number; routine: boolean };
@@ -16,7 +17,7 @@ type Window = { rows: Header[]; through: number; end: boolean };
 /** Only headers cross the scan boundary. Bodies and files are read after admission checks. */
 export class InboxReader {
   constructor(private db: DatabaseSync, private receipts: InboxDeliveryStore,
-    private notifications: NotificationStore, private routineBatchMs: number) {}
+    private notifications: NotificationRouter, private routineBatchMs: number) {}
 
   private cursor(actor: Agent): number {
     return Number(this.db.prepare("SELECT inbox_cursor FROM agents WHERE id = ?").get(actor.id)!.inbox_cursor);
@@ -113,7 +114,7 @@ export class InboxReader {
       if (/[\uD800-\uDBFF]$/.test(message.body)) message.body = message.body.slice(0, -1);
       message.recovery = this.recovery(message);
     }
-    return message;
+    return retiredNotice(message);
   }
 
   private recovery(message: Message): NonNullable<Message["recovery"]> {

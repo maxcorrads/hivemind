@@ -26,7 +26,7 @@ unopened threads and later live arrivals remain unread. Requests are cancelled
 or ignored after navigation, including a second badge action or a delayed page.
 
 A pending jump belongs to the navigation intent, not to one HTTP request.
-Reconnect and automatic room/task refreshes inherit its destination;
+Reconnect and automatic archive/task refreshes inherit its destination;
 only the committed target page triggers focus and highlighting. A second jump,
 explicit paging, return-to-live, or a selection change supersedes that intent.
 This also cancels the initial `last-unread` lookup, before a destination has
@@ -48,8 +48,8 @@ The split navigation/badge buttons retain the active page's accessibility marker
 and work in both the project sidebar and the mobile DM list. The existing
 "New messages" divider, message grouping, long-press toolbar, system rows and
 archived-channel disclosure remain intact.
-A jump also reveals Messages when Tasks or Contract was selected,
-without discarding the composer's draft. Those tabs remain selectable afterwards.
+A jump also reveals Messages when Tasks was selected,
+without discarding the composer's draft. That tab remains selectable afterwards.
 
 Archived channels do not count. Their unread messages leave the per-channel
 counts, the For you badge, the Unread tab and its "Mark all read", as the
@@ -65,7 +65,7 @@ Regression coverage includes ordinary roots, old-thread replies, sparse and
 legacy receipts, self-message exclusion, visibility, read-only GETs, historical
 pages, full live-arrival windows, repeated same-thread jumps, keyboard activation,
 navigation races and empty/failed lookups. Follow-up regressions cover in-flight
-jumps replaced by reconnect/room refresh, a second jump, explicit cancellation,
+jumps replaced by reconnect/archive refresh, a second jump, explicit cancellation,
 and immediate return-to-live in both panes via mouse and keyboard. Delayed
 destination lookups (success, empty and failure) are tested against explicit
 live navigation and a subsequent badge click. Further coverage checks completed
