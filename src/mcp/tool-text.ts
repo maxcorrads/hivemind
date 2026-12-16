@@ -52,7 +52,7 @@ export const PARAM_DESCRIPTIONS = {
 export const JOIN_SESSION = "Held privately by this MCP process; to come back later, join with resume=<your name>.";
 export function joinNext(created: boolean, handoffs: boolean, cursorHook = false): string {
   return [
-    created ? "Follow standingOrders." : "Orders unchanged: if they are not in your context, call whoami with orders=true.",
+    created ? "Follow standingOrders." : "Orders are not resent: if they are not in your context, or their authorization rules revision is not authorizationRevision, call whoami with orders=true.",
     handoffs ? "Read get_handoffs with taskId for relevant unfinished tasks before acting; saved reports may be stale." : "",
     cursorHook
       // A Cursor session with Hivemind's stop hook listens outside the model (./cursor-idle.ts).

@@ -214,6 +214,7 @@ export async function runCli(argv: string[]): Promise<void> {
       token: string;
       created: boolean;
       standingOrders?: string;
+      authorizationRevision?: number;
       describe: string;
     }>("POST", "/api/agent/join", {
       role: as,
@@ -231,7 +232,8 @@ export async function runCli(argv: string[]): Promise<void> {
       console.log("");
       console.log(result.standingOrders);
     } else {
-      console.log("orders unchanged — hivemind standing-orders");
+      // Orders are not resent to a returning agent: reread them if they show another authorization rules revision.
+      console.log(`orders not resent (authorization rules revision ${result.authorizationRevision ?? 0}) — hivemind standing-orders`);
     }
     return;
   }
@@ -468,7 +470,7 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "whoami") {
-    const result = await agentRequest<{ you: Agent; ordersRef?: string }>("GET", "/api/agent/me", undefined, token);
+    const result = await agentRequest<{ you: Agent; authorizationRevision?: number }>("GET", "/api/agent/me", undefined, token);
     console.log(JSON.stringify(result, null, 2));
     return;
   }

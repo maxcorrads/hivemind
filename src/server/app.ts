@@ -400,11 +400,13 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const result = hive.identity.join({ role: body.role, seniority: body.seniority ?? null, focus: body.focus ?? null,
       token: bearer || body.token || null, resumeName: body.resume || body.resumeName || null, project: body.project ?? null, cwd: body.cwd ?? null,
       terminalSession: body.terminalSession ?? null, claim: body.claim ?? null });
+    // A returning agent is not sent its orders again, only the revision of its project's authorization rules: when its
+    // orders show another one, it rereads them (docs/authorization-rules.md).
+    const authorization = hive.authorization.snapshot(result.agent.projectId);
     const readOnly = hive.workerOrchestration.sessionProfile(result.agent) === 'read-only';
     return c.json({ ...result, describe: describeAgent(result.agent),
-      standingOrders: result.created
-        ? standingOrders(result.agent, { readOnly, authorization: hive.authorization.snapshot(result.agent.projectId) }) : undefined,
-      ordersRef: result.created ? undefined : 'unchanged', handoffs: hive.tasks.handoffs(result.agent) });
+      standingOrders: result.created ? standingOrders(result.agent, { readOnly, authorization }) : undefined,
+      authorizationRevision: authorization.revision, handoffs: hive.tasks.handoffs(result.agent) });
   });
   agent.get('/me', c => {
     const me = c.get('me');
@@ -412,11 +414,12 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const permissionProfile = hive.workerOrchestration.sessionProfile(me);
     const you = { name: me.name, role: me.role, seniority: me.seniority, focus: me.focus, online: me.online, project: me.project,
       ...(permissionProfile ? { permissionProfile } : {}) };
+    const authorization = hive.authorization.snapshot(me.projectId);
     if (c.req.query('orders') === '1') {
-      return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only',
-        authorization: hive.authorization.snapshot(me.projectId) }) });
+      return c.json({ you, standingOrders: standingOrders(me, { readOnly: permissionProfile === 'read-only', authorization }),
+        authorizationRevision: authorization.revision });
     }
-    return c.json({ you, ordersRef: 'unchanged' });
+    return c.json({ you, authorizationRevision: authorization.revision });
   });
   // terminalSession is a Human UI label; agents' roster stays as it was.
   agent.get('/agents', c => c.json({ agents: hive.workerOrchestration.roster(c.get('me')).map(agent => { const { createdAt: _c, terminalSession: _t, ...a } = agent; return { ...a, activity: hive.activity.forAgent(agent) }; }) }));

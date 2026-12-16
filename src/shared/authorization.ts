@@ -20,6 +20,12 @@ export type AuthorizationRequestAction = (typeof AUTHORIZATION_REQUEST_ACTIONS)[
 export type AuthorizationDecision = "allow" | "ask";
 
 export const AUTHORIZATION_LIMITS = { customRules: 8, text: 240, request: 400 } as const;
+/**
+ * The most a project's rules take in a task envelope (`authorization: {revision, rules}`) as JSON: every catalog rule
+ * and every custom rule at its longest, in the widest encoding visible text has (3 bytes per UTF-16 unit). A task
+ * envelope is stored with room for it on top of the brain's own budget (src/shared/tasks.ts).
+ */
+export const AUTHORIZATION_SNAPSHOT_MAX_BYTES = 8_000;
 
 /** How each action reads in the settings, the standing orders and the card Human answers. */
 export const AUTHORIZATION_ACTION_LABELS: Record<AuthorizationRequestAction, string> = {
@@ -50,7 +56,12 @@ export type AuthorizationRules = { projectId: string; revision: number; updatedA
 /** The rules in force when a task contract was sent, carried by its assign and revise events. */
 export type AuthorizationSnapshot = { revision: number; rules: AuthorizationRule[] };
 
-const HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u;
+/**
+ * Agent and Human text that the card, the orders and the timeline repeat takes one line of visible text: no control
+ * characters (line breaks, tabs), no invisible format characters (zero-width, bidirectional overrides and isolates),
+ * no line or paragraph separators and no lone surrogates (malformed Unicode), so every surface shows the same words.
+ */
+const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const oneLine = (max: number) => z.string().trim().min(1).max(max)
   .refine(value => !HIDDEN.test(value), "Use one line of visible text: no line breaks, tabs or invisible characters");
 const same = (a: string, b: string) => a.replace(/\s+/gu, " ").toLowerCase() === b.replace(/\s+/gu, " ").toLowerCase();
@@ -106,7 +117,7 @@ export function normalizeRules(rules: readonly AuthorizationRule[]): Authorizati
 /** The marker an agent passes to `ask_human` instead of questions: one action it wants Human to authorize. */
 export const authorizationRequestSchema = z.object({
   action: z.enum(AUTHORIZATION_REQUEST_ACTIONS),
-  request: z.string().trim().min(1).max(AUTHORIZATION_LIMITS.request),
+  request: oneLine(AUTHORIZATION_LIMITS.request),
 }).strict();
 export type AuthorizationRequest = z.infer<typeof authorizationRequestSchema>;
 /** Human's decision on a request: an option, or `other` when Human answered in words instead. */

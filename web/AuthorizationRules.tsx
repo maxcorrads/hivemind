@@ -26,7 +26,9 @@ export function nextRule(rules: readonly AuthorizationRule[]): AuthorizationRule
 
 /**
  * Project settings → Authorization rules: what the project's agents may do without asking Human. Nothing is allowed
- * by default. The whole list is saved at once, fenced by the revision it was read at.
+ * by default. The whole list is saved at once, fenced by the revision it was read at. The sheet reads and saves by the
+ * project's id, never its slug: a slug can name another project once this one is deleted, and a save meant for this one
+ * must not reach it.
  */
 export function AuthorizationRulesSheet({ project, onClose }: { project: Project; onClose: () => void }) {
   const [saved, setSaved] = useState<AuthorizationRules | null>(null);
@@ -41,11 +43,15 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
   useEffect(() => {
     let active = true;
     setError(""); setConflict(false);
-    api.authorizationRules(project.slug)
-      .then(result => { if (active) { setSaved(result.rules); setDrafts(rows(result.rules.rules)); } })
+    api.authorizationRules(project.id)
+      .then(result => {
+        if (!active) return;
+        if (result.rules.projectId !== project.id) throw new Error("These rules belong to another project; close this sheet and open it again");
+        setSaved(result.rules); setDrafts(rows(result.rules.rules));
+      })
       .catch(failure => { if (active) setError(String(failure.message || failure)); });
     return () => { active = false; };
-  }, [project.slug, reload]);
+  }, [project.id, reload]);
 
   const rules = drafts.map(draft => draft.rule);
   const custom = rules.filter(rule => rule.action === "custom").length;
@@ -59,7 +65,7 @@ export function AuthorizationRulesSheet({ project, onClose }: { project: Project
     if (!ready || !saved) return;
     setBusy(true); setError(""); setStatus(""); setConflict(false);
     try {
-      const result = await api.updateAuthorizationRules(project.slug, { expectedRevision: saved.revision, rules: rules.map(cleanRule) });
+      const result = await api.updateAuthorizationRules(project.id, { expectedRevision: saved.revision, rules: rules.map(cleanRule) });
       setSaved(result.rules); setDrafts(rows(result.rules.rules));
       setStatus("Saved. Running agents read the new rules the next time they read their standing orders; tasks assigned from now on carry them.");
     } catch (failure) {

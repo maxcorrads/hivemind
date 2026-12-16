@@ -30,11 +30,14 @@ const STATE: Record<QuestionSetView["status"], { tone: string; label: string }> 
   closed: { tone: "muted", label: "Closed" },
 };
 
-/** How Human decided an authorization request (docs/authorization-rules.md). */
+/**
+ * How Human decided an authorization request (docs/authorization-rules.md). Words are neither an approval nor a
+ * denial: they authorize only what they plainly allow, so their chip is neutral.
+ */
 const DECISION: Record<AuthorizationOutcome, { tone: string; label: string }> = {
   approved: { tone: "ok", label: "Approved" },
   denied: { tone: "bad", label: "Denied" },
-  other: { tone: "ok", label: "Answered in words" },
+  other: { tone: "accent", label: "Answered in words" },
 };
 
 /** The chip of a set: its state, or for an answered authorization request, the decision. */
@@ -101,10 +104,10 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
             </small>
           </div>
           {set.questions.map((question, index) => (
-            <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!}
+            <QuestionField key={question.header} id={`${m.id}-${index}`} question={question} draft={shown[index]!} authorization={authorization}
               disabled={!open || busy} readOnly={!open} onChange={next => change(index, next)} />
           ))}
-          {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation.</p>}
+          {set.status === "closed" && <p className="card-meta" role="status">{m.authorName} can no longer receive an answer here: it left the hive or this conversation{authorization ? ", or its task went to another agent or was cancelled" : ""}.</p>}
           {/* The refusal stays beside the state it brought (answered elsewhere, closed) until the stream replaces it. */}
           {error && (open || sent === set) && <p className="question-error" role="alert">{error}</p>}
         </div>
@@ -120,10 +123,12 @@ export function QuestionCard({ m, submit = api.answerQuestions }: {
   );
 }
 
-function QuestionField({ id, question, draft, disabled, readOnly, onChange }: {
+function QuestionField({ id, question, draft, authorization, disabled, readOnly, onChange }: {
   id: string;
   question: Question;
   draft: QuestionDraft;
+  /** An authorization request: the action's label, then the agent's words, isolated from it. */
+  authorization?: QuestionSetView["authorization"];
   disabled: boolean;
   /** An answered or closed set: the stored choices, with a written answer as text. */
   readOnly: boolean;
@@ -139,7 +144,7 @@ function QuestionField({ id, question, draft, disabled, readOnly, onChange }: {
     <fieldset className="question" disabled={disabled}>
       <legend>
         <span className="question-header">{question.header}</span>
-        {question.question}
+        {authorization ? <>{AUTHORIZATION_ACTION_LABELS[authorization.action]}: <bdi>{authorization.request}</bdi></> : question.question}
         {!readOnly && <small>{question.multiSelect ? "Choose any" : "Choose one"}</small>}
       </legend>
       {question.options.map(option => {
@@ -187,7 +192,8 @@ export function QuestionAnswerCard({ answer }: { answer: QuestionAnswerView }) {
           <span className={`tone-chip ${decision.tone}`}>{decision.label}</span>
           <small className="card-id">{`to #${answer.questionSeq}`}</small>
         </div>
-        {answer.authorization && <p className="card-meta">{AUTHORIZATION_ACTION_LABELS[answer.authorization.action]}: {answer.authorization.request}</p>}
+        {/* The agent's words are isolated, so right-to-left text in them cannot reorder the label around them. */}
+        {answer.authorization && <p className="card-meta">{AUTHORIZATION_ACTION_LABELS[answer.authorization.action]}: <bdi>{answer.authorization.request}</bdi></p>}
         <dl>
           {answer.answers.map(choice => (
             <div key={choice.header}>

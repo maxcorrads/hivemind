@@ -29,7 +29,8 @@ async function install(page: Page) {
   await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
   await page.route("**/api/ui/channels/*/messages*", route => json(route, { channel: room, threadId: null, messages: [],
     hasOlder: false, hasNewer: false, threads: [], replyCounts: {}, snapshotSeq: 0, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload));
-  await page.route("**/api/ui/projects/alpha/authorization-rules", async route => {
+  // The sheet reads and saves by the project's id, never its slug (a new project could take the slug).
+  await page.route(`**/api/ui/projects/${hive.id}/authorization-rules`, async route => {
     if (route.request().method() === "GET") return json(route, { rules: state.saved });
     const body = route.request().postDataJSON() as { expectedRevision: number; rules: AuthorizationRule[] };
     state.puts.push(body);

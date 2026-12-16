@@ -6,7 +6,7 @@ import { checkpointFreshness, type HandoffSummary } from '../shared/handoffs.ts'
 import { createHash, randomUUID } from 'node:crypto';
 import type { TaskStoreDeps } from './services/ports.ts';
 import { agentLabel, BODY_MAX, HiveError, HUMAN_ID, type Agent, type Channel } from '../shared/types.ts';
-import { assignTaskSchema, taskEventSchema, taskBody, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
+import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, taskEventSchema, taskBody, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
 
 type Row = { id: string; channel_id: string; worker_id: string; dispatch_seq: number; received_at: number | null; snapshot: string };
 type StoredEvent = { message_id: string; task_id: string; request_hash: string };
@@ -170,9 +170,12 @@ export class TaskStore {
   private transaction<T>(f: () => T): T { return this.deps.storage.transaction(f); }
   private write(actor: Agent, task: TaskSnapshot, envelope: TaskEnvelope, requestId: string, hash: string, initial: boolean) {
     const body = taskBody(envelope);
-    // The rules copied from the project settings do not count against the brain's contract budget.
-    if (body.length > BODY_MAX || Buffer.byteLength(JSON.stringify({ ...envelope, authorization: undefined })) > 16000)
+    // The rules copied from the project settings do not count against the brain's contract budget; the whole
+    // envelope stays within what wait reads whole.
+    if (body.length > BODY_MAX || Buffer.byteLength(JSON.stringify({ ...envelope, authorization: undefined })) > TASK_ENVELOPE_MAX_BYTES)
       throw new HiveError(400, 'Task envelope is too large; use a compact contract and evidence references');
+    if (Buffer.byteLength(JSON.stringify(envelope)) > STORED_TASK_ENVELOPE_MAX)
+      throw new HiveError(500, 'Task envelope exceeds its stored size with the project\'s authorization rules');
     const id = initial ? task.id : randomUUID();
     const target = ['assign', 'revise', 'review'].includes(envelope.action.type) ? task.workerId : task.assignerId;
     const now = Date.now();

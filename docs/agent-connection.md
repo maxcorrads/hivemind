@@ -136,7 +136,9 @@ ask running agents for `whoami` with `orders=true`: the standing orders say when
 authorize, on an Approve / Deny card that Hivemind builds. The standing orders carry the project's
 [authorization rules](authorization-rules.md) (what agents may do without asking) and how to ask; task assignments
 carry the rules in force when they were sent. Restart agents' MCP clients after upgrading so that they list the new
-field, and ask running agents for `whoami` with `orders=true`, again whenever you change the rules.
+field, and ask running agents for `whoami` with `orders=true`, again whenever you change the rules. A `join` that
+resumes an agent no longer says its orders are unchanged: it returns `authorizationRevision` (as `whoami` does), and
+the agent rereads its orders when they show another revision.
 
 `executionId` is gone from every tool schema. Every channel parameter accepts a UUID, a name or `#name`. The MCP server reports the package version.
 

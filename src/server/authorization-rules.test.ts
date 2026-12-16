@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import type { AuthorizationRule } from "../shared/authorization.ts";
-import type { TaskContract, TaskSnapshot } from "../shared/tasks.ts";
+import type { TaskContract, TaskEnvelope, TaskSnapshot } from "../shared/tasks.ts";
+import { WAIT_MAX_BYTES, type Message, type WaitMailItem } from "../shared/types.ts";
 import { createApp } from "./app.ts";
 import { Hive } from "./hive.ts";
 import { countRows, markInboxRead } from "./test-fixtures.ts";
+import { waitWireBytes } from "./wait-format.ts";
 
 const contract: TaskContract = { objective: "Ship the importer", scope: [], nonGoals: [], acceptanceCriteria: ["Tests pass"],
   dependencies: [], evidenceSeqs: [] };
@@ -125,15 +127,46 @@ test("standing orders carry the project's rules: on a first join and on every wh
     assert.match(orders, /- Allowed without asking \(Human's words\): Rerun a flaky CI job/);
     assert.doesNotMatch(orders, /No rules/);
   }
-  assert.equal((await request("GET", "/api/agent/me", undefined, f.worker.token)).data.standingOrders, undefined);
+  const me = (await request("GET", "/api/agent/me", undefined, f.worker.token)).data;
+  assert.deepEqual([me.standingOrders, me.authorizationRevision, me.ordersRef], [undefined, 1, undefined]);
 
   // A new agent gets them with its first join; another project's agents never see them.
   const joined = await request("POST", "/api/agent/join", { role: "worker", seniority: "junior", project: "acme" });
   assert.match(joined.data.standingOrders, /revision 1\)[\s\S]*Rerun a flaky CI job/);
+  assert.equal(joined.data.authorizationRevision, 1);
   f.hive.projects.createProject(f.human, { name: "Other", slug: "other" });
   const other = await request("POST", "/api/agent/join", { role: "brain", project: "other" });
   assert.match(other.data.standingOrders, /## Authorization rules \(project other, revision 0\)/);
   assert.doesNotMatch(other.data.standingOrders, /Rerun a flaky CI job/);
+});
+
+test("a returning agent learns the current revision, so rules Human revoked since are never reported unchanged", async t => {
+  const f = fixture(t), app = createApp(f.hive), id = f.project().id;
+  const request = async (method: string, url: string, body?: unknown, token?: string) => {
+    const response = await app.request(url, { method, headers: { "content-type": "application/json",
+      ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json().catch(() => ({})) as Record<string, any> };
+  };
+  // The worker reads revision 1, which allows merging; Human then revokes it in revision 2.
+  f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules: [merge] });
+  const held = (await request("GET", "/api/agent/me?orders=1", undefined, f.worker.token)).data;
+  assert.equal(held.authorizationRevision, 1);
+  assert.match(held.standingOrders, /revision 1\)[\s\S]*Allowed without asking: merge a pull request/);
+  f.hive.authorization.update(f.human, id, { expectedRevision: 1, rules: [{ action: "merge_pull_request", decision: "ask" }] });
+
+  // Both kinds of return name revision 2 and claim nothing about the orders the agent holds.
+  const byToken = await request("POST", "/api/agent/join", { role: "worker" }, f.worker.token);
+  const byName = await request("POST", "/api/agent/join", { role: "worker", resume: f.worker.agent.name, project: "acme" });
+  for (const back of [byToken, byName]) {
+    assert.equal(back.status, 200);
+    assert.deepEqual([back.data.created, back.data.agent.id, back.data.standingOrders, back.data.ordersRef, back.data.authorizationRevision],
+      [false, f.worker.agent.id, undefined, undefined, 2]);
+  }
+  // The orders it then rereads hold the revocation.
+  const fresh = (await request("GET", "/api/agent/me?orders=1", undefined, byName.data.token)).data;
+  assert.equal(fresh.authorizationRevision, 2);
+  assert.match(fresh.standingOrders, /## Authorization rules \(project acme, revision 2\)\n[\s\S]*- Ask Human first: merge a pull request\./);
+  assert.doesNotMatch(fresh.standingOrders, /Allowed without asking/);
 });
 
 test("a task assignment and each revision carry the rules in force when they were sent", t => {
@@ -141,7 +174,7 @@ test("a task assignment and each revision carry the rules in force when they wer
   const assigned = f.hive.tasks.assign(f.brain.agent, { requestId: "assign-1", worker: f.worker.agent.name, contract });
   const first = f.hive.messageQueries.getMessageById(assigned.message.id);
   assert.deepEqual(first.taskEvent!.authorization, { revision: 0, rules: [] });
-  assert.match(first.body, /\nAuthorization rules \(revision 0\):\n- No rules: ask Human before every such action\.$/);
+  assert.match(first.body, /\nAuthorization rules \(revision 0, from the project settings, as in taskEvent\.authorization\):\n- No rules: ask Human before every such action\.$/);
 
   f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules: [merge, { action: "push_branch", decision: "allow" }] });
   // The task assigned before the change keeps the rules it was sent with: its worker reads the new ones in its orders.
@@ -151,7 +184,7 @@ test("a task assignment and each revision carry the rules in force when they wer
     action: { type: "revise", reason: "Narrow the scope", worker: f.worker.agent.name, contract: { ...contract, objective: "Ship the importer, CSV only" } } });
   const second = f.hive.messageQueries.getMessageById(revised.message.id);
   assert.deepEqual(second.taskEvent!.authorization, { revision: 1, rules: [merge, { action: "push_branch", decision: "allow" }] });
-  assert.match(second.body, /Authorization rules \(revision 1\):\n- Allowed without asking: merge a pull request, only when its CI checks are green\.\n- Allowed without asking: push to a branch other than the default branch\.$/);
+  assert.match(second.body, /Authorization rules \(revision 1, from the project settings, as in taskEvent\.authorization\):\n- Allowed without asking: merge a pull request, only when its CI checks are green\.\n- Allowed without asking: push to a branch other than the default branch\.$/);
   // Other task events carry no rules.
   const accepted = f.hive.tasks.event(f.hive.identity.getAgent(f.worker.agent.id), task.id, { requestId: "accept-1",
     expectedRevision: revised.task.revision, action: { type: "accept" } });
@@ -160,6 +193,45 @@ test("a task assignment and each revision carry the rules in force when they wer
   const retried = f.hive.tasks.assign(f.brain.agent, { requestId: "assign-1", worker: f.worker.agent.name, contract });
   assert.equal(retried.duplicate, true);
   assert.deepEqual(retried.message.taskEvent!.authorization, { revision: 0, rules: [] });
+});
+
+test("an assignment and a revision with the most rules reach the worker whole, in compact and in full waits", async t => {
+  const f = fixture(t), id = f.project().id;
+  // Quotes escape to two characters each, so the stored envelope passes the brain's 16,000 limit once the rules are in,
+  // while both wire formats stay within the wait budget.
+  const fill = (length: number, tag: string) => `${tag} ${'""""""a'.repeat(120)}`.slice(0, length);
+  const big: TaskContract = { objective: fill(700, "objective"), scope: Array.from({ length: 8 }, (_, i) => fill(240, `scope ${i}`)),
+    nonGoals: Array.from({ length: 8 }, (_, i) => fill(240, `non-goal ${i}`)),
+    acceptanceCriteria: Array.from({ length: 8 }, (_, i) => fill(240, `criterion ${i}`)), dependencies: [], evidenceSeqs: [] };
+  const rules = Array.from({ length: 8 }, (_, i) => ({ action: "custom" as const, decision: "allow" as const, text: fill(240, `Rule ${i}`) }));
+  f.hive.authorization.update(f.human, id, { expectedRevision: 0, rules });
+  const worker = () => f.hive.identity.getAgent(f.worker.agent.id);
+  const session = f.hive.delivery.openInboxSession(worker(), crypto.randomUUID());
+  const delivered = async (messageId: string) => {
+    const stored = f.hive.db.prepare("SELECT length(envelope) AS chars FROM task_events WHERE message_id = ?").get(messageId) as { chars: number };
+    const envelope = f.hive.messageQueries.getMessageById(messageId).taskEvent!;
+    assert.ok(Buffer.byteLength(JSON.stringify({ ...envelope, authorization: undefined })) <= 16000, "within the brain's budget");
+    assert.ok(stored.chars > 16000, `the stored envelope (${stored.chars} characters) passes the brain's budget with the rules`);
+    // A compact wait offers it; a full wait on the same session replays the same delivery.
+    const compact = await f.hive.delivery.wait(worker(), 1, undefined, { sessionId: session, compact: true });
+    const full = await f.hive.delivery.wait(worker(), 1, undefined, { sessionId: session, compact: false });
+    const items: Array<WaitMailItem | Message> = [compact.mail!.find(item => item.messageId === messageId)!,
+      [...full.mentions, ...full.messages].find(item => item.id === messageId)!];
+    for (const [index, result] of [compact, full].entries()) {
+      assert.ok(waitWireBytes(result) <= WAIT_MAX_BYTES, `${index ? "full" : "compact"} wait fits the budget`);
+      const item = items[index]!;
+      assert.deepEqual((item.taskEvent as TaskEnvelope).authorization, { revision: 1, rules }, `${index ? "full" : "compact"} wait`);
+      assert.doesNotMatch(item.body ?? "", /exceeds the wait budget/);
+      assert.equal(item.recovery, undefined);
+    }
+    f.hive.delivery.acknowledgeInbox(worker(), session, compact.delivery!.id);
+  };
+  const assigned = f.hive.tasks.assign(f.brain.agent, { requestId: "big-assign", worker: f.worker.agent.name, contract: big });
+  await delivered(assigned.message.id);
+  const task = assigned.task as TaskSnapshot;
+  const revised = f.hive.tasks.event(f.brain.agent, task.id, { requestId: "big-revise", expectedRevision: task.revision,
+    action: { type: "revise", reason: "Same scope, new owner notes", worker: f.worker.agent.name, contract: { ...big, objective: fill(700, "revised") } } });
+  await delivered(revised.message.id);
 });
 
 test("an authorization request is a one-question card Human approves or denies; the decision reaches the agent and the task timeline", async t => {
@@ -228,22 +300,27 @@ test("an authorization request is a one-question card Human approves or denies; 
   // Events of the same millisecond may come in any order: read them by seq.
   const recorded = timeline.events.flatMap(event => event.kind === "message" && event.authorization ? [event] : [])
     .sort((a, b) => a.seq - b.seq).map(event => [event.messageId, event.authorName, event.eventType, event.authorization]);
+  // Each decision names the request it answers; an answer in words keeps Human's words.
   assert.deepEqual(recorded, [
     [asked.id, f.worker.agent.name, "question", authorization],
-    [done.answer.id, "Human", "decision", { ...authorization, decision: "approved" }],
+    [done.answer.id, "Human", "decision", { ...authorization, decision: "approved", questionId: asked.id, questionSeq: asked.seq }],
     [deny.id, f.worker.agent.name, "question", { action: "deploy_non_production", request: "Deploy the importer to staging" }],
-    [denied.answer.id, "Human", "decision", { action: "deploy_non_production", request: "Deploy the importer to staging", decision: "denied" }],
+    [denied.answer.id, "Human", "decision", { action: "deploy_non_production", request: "Deploy the importer to staging", decision: "denied",
+      questionId: deny.id, questionSeq: deny.seq }],
     [other.id, f.worker.agent.name, "question", { action: "other", request: "Rotate the staging API key" }],
-    [worded.answer.id, "Human", "decision", { action: "other", request: "Rotate the staging API key", decision: "other" }],
+    [worded.answer.id, "Human", "decision", { action: "other", request: "Rotate the staging API key", decision: "other",
+      questionId: other.id, questionSeq: other.seq, other: "Ask the brain first" }],
   ]);
   const at = timeline.events.find(event => event.kind === "message" && event.messageId === done.answer.id)!.at;
   assert.equal(at, done.answer.createdAt);
-  // The redacted export keeps the action and the decision, not the agent's words.
+  // The redacted export keeps the action, the decision and the request it answers, never either party's words.
   const exported = f.hive.timeline.exportTask(f.human, task.id);
   const redacted = exported.events.flatMap(event => event.kind === "message" && event.authorization ? [event] : [])
     .sort((a, b) => a.seq - b.seq).map(event => event.kind === "message" && event.authorization);
-  assert.deepEqual(redacted.slice(0, 2), [{ action: "merge_pull_request" }, { action: "merge_pull_request", decision: "approved" }]);
-  assert.doesNotMatch(JSON.stringify(exported), /Merge pull request 12/);
+  assert.deepEqual(redacted, [{ action: "merge_pull_request" }, { action: "merge_pull_request", decision: "approved", questionId: asked.id, questionSeq: asked.seq },
+    { action: "deploy_non_production" }, { action: "deploy_non_production", decision: "denied", questionId: deny.id, questionSeq: deny.seq },
+    { action: "other" }, { action: "other", decision: "other", questionId: other.id, questionSeq: other.seq }]);
+  assert.doesNotMatch(JSON.stringify(exported), /Merge pull request 12|Ask the brain first|Rotate the staging API key/);
 
   // An ordinary question set stays one: no authorization on it, its answer or its timeline event.
   const plain = f.hive.questions.ask(worker(), { questions: [{ question: "CSV or JSON?", header: "Format",
@@ -255,6 +332,85 @@ test("an authorization request is a one-question card Human approves or denies; 
   assert.equal(f.hive.timeline.traceForTask(f.human, task.id).events.some(event => event.kind === "message" && event.messageId === plain.id &&
     event.authorization !== undefined), false);
   assert.ok(f.hive.needsYou.notices().notices.every(entry => !entry.title.includes("authorization")));
+});
+
+test("two identical requests in one task keep their own decisions on the timeline", t => {
+  const f = fixture(t);
+  const task = f.hive.tasks.assign(f.brain.agent, { requestId: "assign-1", worker: f.worker.agent.name, contract }).task as TaskSnapshot;
+  const worker = () => f.hive.identity.getAgent(f.worker.agent.id);
+  const authorization = { action: "push_branch", request: "Push the importer branch" } as const;
+  const first = f.hive.questions.ask(worker(), { authorization, channel: task.channelId, threadId: task.id, requestId: "push-1" });
+  const second = f.hive.questions.ask(worker(), { authorization, channel: task.channelId, threadId: task.id, requestId: "push-2" });
+  // Answered out of order: the second in words, with a condition, then the first denied.
+  const conditional = f.hive.questions.answer(f.human, second.id, { answers: [{ selected: [], other: "Yes, after the release tag" }] });
+  const denied = f.hive.questions.answer(f.human, first.id, { answers: [{ selected: ["Deny"] }] });
+  const decisions = f.hive.timeline.traceForTask(f.human, task.id).events
+    .flatMap(event => event.kind === "message" && event.authorization?.decision ? [[event.messageId, event.authorization] as const] : []);
+  assert.deepEqual(new Map(decisions), new Map([
+    [conditional.answer.id, { ...authorization, decision: "other", questionId: second.id, questionSeq: second.seq, other: "Yes, after the release tag" }],
+    [denied.answer.id, { ...authorization, decision: "denied", questionId: first.id, questionSeq: first.seq }],
+  ]));
+  // The agent reads the same link in the answer it receives.
+  assert.equal(f.hive.messageQueries.getMessageById(conditional.answer.id).questionAnswer!.questionId, second.id);
+});
+
+test("an authorization request belongs to its task: only its worker or assigning brain asks there, and it closes when the task moves on", t => {
+  const f = fixture(t);
+  const human = f.human, worker = () => f.hive.identity.getAgent(f.worker.agent.id), brain = () => f.hive.identity.getAgent(f.brain.agent.id);
+  const other = f.hive.identity.join({ role: "worker", seniority: "mid" });
+  const replacement = () => f.hive.identity.getAgent(other.agent.id);
+  // A shared channel both workers are members of, so a reassignment keeps the first worker in it.
+  const channel = f.hive.channels.createChannel(brain(), { name: "importer", type: "private", memberNames: [f.worker.agent.name, other.agent.name] });
+  markInboxRead(f.hive);
+  const task = f.hive.tasks.assign(brain(), { requestId: "assign-1", worker: f.worker.agent.name, channel: channel.id, contract }).task as TaskSnapshot;
+  const push = { action: "push_branch", request: "Push the importer branch" } as const;
+
+  // A worker with an unfinished task asks in its thread, so the decision lands on the task's timeline.
+  assert.throws(() => f.hive.questions.ask(worker(), { authorization: push, channel: channel.id }),
+    { status: 400, message: new RegExp(`thread of the task it concerns.*${task.id}`) });
+  // Another worker of the channel cannot ask in this task's thread.
+  assert.throws(() => f.hive.questions.ask(replacement(), { authorization: push, channel: channel.id, threadId: task.id }),
+    { status: 403, message: /task's worker or the brain that assigned it/ });
+  // Ordinary questions are not bound: anyone in the channel may ask them anywhere.
+  f.hive.questions.ask(replacement(), { questions: [{ question: "CSV or JSON?", header: "Format",
+    options: [{ label: "CSV", description: "Comma separated" }, { label: "JSON", description: "Structured" }] }], channel: channel.id, threadId: task.id });
+  // The brain that assigned it may ask in its thread, and anywhere else (its DM with Human here).
+  const fromBrain = f.hive.questions.ask(brain(), { authorization: { action: "deploy_non_production", request: "Deploy the importer to staging" },
+    channel: channel.id, threadId: task.id });
+  assert.equal(fromBrain.status, "open");
+  assert.equal(f.hive.questions.ask(brain(), { authorization: { action: "other", request: "Create a staging database" } }).status, "open");
+
+  const asked = f.hive.questions.ask(worker(), { authorization: push, channel: channel.id, threadId: task.id, requestId: "push-1" });
+  assert.equal(asked.status, "open");
+  const open = () => f.hive.questions.open(human).items.map(item => item.message.id);
+  assert.ok(open().includes(asked.id));
+
+  // The brain reassigns the task to the other worker: the first worker's request closes, everywhere, and cannot be answered.
+  f.hive.tasks.event(brain(), task.id, { requestId: "revise-1", expectedRevision: task.revision,
+    action: { type: "revise", reason: "Hand it over", worker: other.agent.name, contract } });
+  assert.ok(f.hive.channels.canSeeChannel(worker(), f.hive.channels.getChannel(channel.id)), "the first worker is still in the channel");
+  assert.equal(f.hive.messageQueries.getMessageById(asked.id).questionSet!.status, "closed");
+  assert.ok(!open().includes(asked.id));
+  assert.ok(!f.hive.needsYou.notices().notices.some(entry => entry.id === `question:${asked.id}`));
+  assert.throws(() => f.hive.questions.answer(human, asked.id, { answers: [{ selected: ["Approve"] }] }),
+    { status: 409, message: /no longer works on this task, or it was cancelled or rejected: this authorization request is closed/ });
+  assert.equal(f.hive.messageQueries.getMessageById(asked.id).questionSet!.answers, undefined, "nothing was delivered");
+  // Its retry answers the closed request; a new one from the first worker is refused.
+  assert.equal(f.hive.questions.ask(worker(), { authorization: push, channel: channel.id, threadId: task.id, requestId: "push-1" }).status, "closed");
+  assert.throws(() => f.hive.questions.ask(worker(), { authorization: push, channel: channel.id, threadId: task.id }), { status: 403 });
+  // The brain's own request in the thread stays open: it still assigned the task.
+  assert.equal(f.hive.messageQueries.getMessageById(fromBrain.id).questionSet!.status, "open");
+
+  // The new worker asks; when Human cancels the task, the request closes too.
+  const fromReplacement = f.hive.questions.ask(replacement(), { authorization: push, channel: channel.id, threadId: task.id });
+  assert.equal(fromReplacement.status, "open");
+  f.hive.tasks.control(human, task.id, { requestId: crypto.randomUUID(), expectedRevision: f.hive.tasks.get(human, task.id).revision,
+    action: { type: "cancel", reason: "Not needed any more" } });
+  assert.equal(f.hive.messageQueries.getMessageById(fromReplacement.id).questionSet!.status, "closed");
+  assert.throws(() => f.hive.questions.ask(replacement(), { authorization: push, channel: channel.id, threadId: task.id }),
+    { status: 409, message: /This task was cancelled: it needs no authorization/ });
+  // With no unfinished task, a worker may ask where it works.
+  assert.equal(f.hive.questions.ask(worker(), { authorization: push, channel: channel.id }).status, "open");
 });
 
 test("deleting a project deletes its rules", t => {

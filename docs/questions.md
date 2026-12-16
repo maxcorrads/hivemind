@@ -63,7 +63,9 @@ Rules:
 
 - **Where.** The agent must be able to post in the channel. A brain that names no channel asks in its DM with Human,
   which is opened if needed. A worker always names the channel, normally with the `threadId` of its task: a worker
-  never opens a DM with Human, and asking does not change that.
+  never opens a DM with Human, and asking does not change that. An authorization request is bound to its task: in a
+  task thread only its worker or assigning brain asks, and a worker with an unfinished task must ask in a task thread
+  (see [Authorization rules](authorization-rules.md#authorization-requests)).
 - **Who is told.** Human is the only recipient. No agent is woken: other members of the channel read the set in its
   history, as they read any message there. `ask_human` is the one way a worker addresses Human first.
 - **Retries.** The MCP tool and the CLI choose a `requestId` when none is given and return it. The same key with the
@@ -154,12 +156,14 @@ worker blocked on a decision still reports with `task_event`.
 
 The answer to an [authorization request](authorization-rules.md#the-decision) names the decision in its first line
 (*Human approved authorization request #412*) and carries `questionAnswer.authorization: {action, request, decision}`,
-with `decision` `approved`, `denied` or `other` (Human answered in words).
+with `decision` `approved`, `denied` or `other` (Human answered in words, which authorize the action only if they
+plainly allow it, under the conditions they state).
 
 ## Status for the agent that asked
 
 - The set's message in `history` (its channel and `threadId: rootId`) carries `questionSet.status`: `open`,
-  `answered` or `closed`. Once answered it also carries `answers`, `answeredAt` and `answerMessageId`.
+  `answered` or `closed`. Once answered it also carries `answers`, `answeredAt` and `answerMessageId`. An
+  authorization request also closes when its task goes to another agent or is cancelled or rejected.
 - Calling `ask_human` again with the same `requestId` and questions returns the set with its current `status`.
 
 Do not ask an open set again; wait for the answer.

@@ -100,7 +100,10 @@ export class TimelineStore {
     if (!row.answered_authorization || !row.answered_choices) return undefined;
     const asked = JSON.parse(String(row.answered_authorization)) as AuthorizationRequest;
     const [choice] = JSON.parse(String(row.answered_choices)) as QuestionChoice[];
-    return { action: asked.action, request: asked.request, decision: authorizationOutcome(choice!) };
+    // The decision names the request it answers, and keeps Human's words when Human answered in words.
+    return { action: asked.action, request: asked.request, decision: authorizationOutcome(choice!),
+      questionId: String(row.answered_question_id), questionSeq: Number(row.answered_question_seq),
+      ...(choice!.other !== undefined ? { other: choice!.other } : {}) };
   }
 
   traceForTask(actor: Agent, taskId: string): TimelineView {
@@ -162,7 +165,8 @@ export class TimelineStore {
     const events: RedactedTimelineEvent[] = view.events.map(event => event.kind==='message'
       ? { ...event, actor:alias(event.authorRole,event.authorId), authorId:undefined, authorName:undefined, authorRole:undefined,
         ...(event.authorization ? { authorization:{ action:event.authorization.action,
-          ...(event.authorization.decision ? { decision:event.authorization.decision } : {}) } } : {}) } as unknown as RedactedTimelineEvent
+          ...(event.authorization.decision ? { decision:event.authorization.decision, questionId:event.authorization.questionId,
+            questionSeq:event.authorization.questionSeq } : {}) } } : {}) } as unknown as RedactedTimelineEvent
       : { ...event, actor:alias(event.agentRole,event.agentId), agentId:undefined, agentName:undefined, agentRole:undefined } as unknown as RedactedTimelineEvent);
     return { schemaVersion:1, mode:'fake-only', traceId:view.traceId, taskId:view.taskId, exportedAt:Date.now(), events,
       truncated:view.truncated, redaction:{ messageBodies:'sha256+byte-length-only', actorNames:'stable-role-aliases',

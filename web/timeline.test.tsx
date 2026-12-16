@@ -43,16 +43,27 @@ test('timeline UI names an authorization request and the decision Human gave, wi
   const view: TimelineView = { traceId: trace, taskId: trace, truncated: false, warning: 'Observability only', events: [
     { ...base, id: 'm1', at: 1, messageId: '22222222-2222-4222-8222-222222222222', seq: 1, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
       eventType: 'question', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main' } },
-    { ...base, id: 'm2', at: 2, messageId: '33333333-3333-4333-8333-333333333333', seq: 2, authorId: 'human', authorName: 'Human', authorRole: 'human',
-      eventType: 'decision', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main', decision: 'approved' } },
+    { ...base, id: 'm2', at: 2, messageId: '33333333-3333-4333-8333-333333333333', seq: 2, authorId: 'worker', authorName: 'Forge', authorRole: 'worker',
+      eventType: 'question', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main' } },
+    { ...base, id: 'm3', at: 3, messageId: '44444444-4444-4444-8444-444444444444', seq: 3, authorId: 'human', authorName: 'Human', authorRole: 'human',
+      eventType: 'decision', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main', decision: 'other',
+        questionId: '33333333-3333-4333-8333-333333333333', questionSeq: 2, other: 'Yes, after the release tag' } },
+    { ...base, id: 'm4', at: 4, messageId: '55555555-5555-4555-8555-555555555555', seq: 4, authorId: 'human', authorName: 'Human', authorRole: 'human',
+      eventType: 'decision', authorization: { action: 'merge_pull_request', request: 'Merge pull request 12 into main', decision: 'approved',
+        questionId: '22222222-2222-4222-8222-222222222222', questionSeq: 1 } },
   ] };
   t.mock.method(api, 'taskTimeline', async () => ({ timeline: view }));
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
   try {
     await act(async () => root.render(<TimelinePanel taskId={trace} />));
     const items = Array.from(host.querySelectorAll('.timeline-list li')).map(item => item.textContent);
-    assert.match(items[0]!, /Forge · question · authorization requested: merge_pull_request/);
+    // Two alike requests and their decisions, answered out of order, stay apart by the request's seq.
+    assert.match(items[0]!, /Forge · question · authorization requested: merge_pull_request \(request #1\)/);
     assert.match(items[0]!, /Merge pull request 12 into main/);
-    assert.match(items[1]!, /Human · decision · authorization approved: merge_pull_request/);
+    assert.match(items[1]!, /Forge · question · authorization requested: merge_pull_request \(request #2\)/);
+    assert.match(items[2]!, /Human · decision · authorization answered in words: merge_pull_request \(request #2\)/);
+    assert.match(items[2]!, /Human's words: Yes, after the release tag/);
+    assert.match(items[3]!, /Human · decision · authorization approved: merge_pull_request \(request #1\)/);
+    assert.doesNotMatch(items[3]!, /Human's words/);
   } finally { await act(async () => root.unmount()); host.remove(); }
 });

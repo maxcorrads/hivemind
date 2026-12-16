@@ -267,6 +267,8 @@ test("an authorization request reads as one on its card: Approve, Deny or words,
   assert.match(card.querySelector(".card-note")!.textContent!, /Authorization request/);
   assert.equal(f.group("Authorize").querySelector("legend")!.textContent,
     "AuthorizeDeploy to a non-production environment: Deploy the importer to stagingChoose one");
+  // The agent's words are isolated from Hivemind's label, so right-to-left text in them cannot reorder it.
+  assert.equal(f.group("Authorize").querySelector("legend bdi")!.textContent, "Deploy the importer to staging");
   assert.equal(f.submitButton()!.textContent, "Submit decision");
   assert.match(f.host.textContent!, /Approve, deny, or write an answer\./);
   await f.tick("Authorize", "Deny");
@@ -281,9 +283,24 @@ test("an authorization request reads as one on its card: Approve, Deny or words,
   const html = renderToStaticMarkup(<QuestionAnswerCard answer={answer.questionAnswer!} />);
   assert.match(html, /aria-label="Decision on an authorization request"/);
   assert.match(html, /tone-chip bad">Denied</);
-  assert.match(html, /Deploy to a non-production environment: Deploy the importer to staging/);
+  assert.match(html, /Deploy to a non-production environment: <bdi>Deploy the importer to staging<\/bdi>/);
   const approved = renderToStaticMarkup(<QuestionAnswerCard answer={{ ...answer.questionAnswer!, answers: [{ header: "Authorize", selected: ["Approve"] }],
     authorization: { action: "merge_pull_request", request: "<b>Merge</b> 12", decision: "approved" } }} />);
   assert.match(approved, /tone-chip ok">Approved</);
   assert.ok(!approved.includes("<b>Merge</b>"), "the agent's words are never markup");
+  // Words are neither an approval nor a denial: the chip stays neutral and the words are shown.
+  const worded = renderToStaticMarkup(<QuestionAnswerCard answer={{ ...answer.questionAnswer!, answers: [{ header: "Authorize", selected: [], other: "Yes, after the release tag" }],
+    authorization: { action: "merge_pull_request", request: "Merge 12", decision: "other" } }} />);
+  assert.match(worded, /tone-chip accent">Answered in words</);
+  assert.match(worded, /Other: Yes, after the release tag/);
+});
+
+test("a closed authorization request says its task may have moved on", () => {
+  const closed = (authorization?: { action: "push_branch"; request: string }) => renderToStaticMarkup(<QuestionCard m={{ id: "q", seq: 1, channelId: "c",
+    threadId: null, authorId: "a", authorName: "Forge", authorRole: "worker", body: "", kind: "chat", control: null, mentions: [], createdAt: 1,
+    questionSet: { askerId: "a", status: "closed", ...(authorization ? { authorization } : {}), questions: [{ question: "Push to a branch other than the default branch: Push it",
+      header: "Authorize", multiSelect: false, options: [{ label: "Approve", description: "Allow" }, { label: "Deny", description: "Do not" }] }] } }} />);
+  assert.match(closed({ action: "push_branch", request: "Push it" }),
+    /Forge can no longer receive an answer here: it left the hive or this conversation, or its task went to another agent or was cancelled\./);
+  assert.match(closed(), /it left the hive or this conversation\.</);
 });

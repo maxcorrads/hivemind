@@ -129,6 +129,7 @@ export function App() {
 
   const agentConfirm = useAgentConfirm(refreshSnap, setErr);
   const [templatesProject, setTemplatesProject] = useState<string | null>(null);
+  /** The id (never the slug, which a new project may take) of the project whose authorization rules are open. */
   const [rulesProject, setRulesProject] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
@@ -414,11 +415,13 @@ export function App() {
       {projectSheets.editingProject && (
         <ProjectSettingsSheet form={projectSheets} project={projectSheets.editingProject} agents={snap?.agents ?? []}
           onWorkerTemplates={() => setTemplatesProject(projectSheets.editingProject)}
-          onAuthorizationRules={() => setRulesProject(projectSheets.editingProject)} refreshSnap={refreshSnap} setErr={setErr} />
+          onAuthorizationRules={() => setRulesProject(projects.find((p) => p.slug === projectSheets.editingProject)?.id ?? null)}
+          refreshSnap={refreshSnap} setErr={setErr} />
       )}
 
-      {rulesProject && projects.some((p) => p.slug === rulesProject) && (
-        <AuthorizationRulesSheet key={rulesProject} project={projects.find((p) => p.slug === rulesProject)!}
+      {/* A deleted project takes its open sheet and unsaved rules with it, even if a new project takes its slug. */}
+      {rulesProject && projects.some((p) => p.id === rulesProject) && (
+        <AuthorizationRulesSheet key={rulesProject} project={projects.find((p) => p.id === rulesProject)!}
           onClose={() => setRulesProject(null)} />
       )}
 

@@ -147,7 +147,7 @@ export async function startMcp() {
         token: string;
         created: boolean;
         standingOrders?: string;
-        ordersRef?: string; handoffs?: HandoffList;
+        authorizationRevision?: number; handoffs?: HandoffList;
         describe: string;
       }>(
         "POST",
@@ -175,7 +175,7 @@ export async function startMcp() {
         created: result.created,
         session: JOIN_SESSION,
         standingOrders: result.standingOrders,
-        ordersRef: result.ordersRef,
+        authorizationRevision: result.authorizationRevision,
         handoffs: result.handoffs,
         next: joinNext(result.created, Boolean(result.handoffs?.items.length), cursorHookMode()),
       });

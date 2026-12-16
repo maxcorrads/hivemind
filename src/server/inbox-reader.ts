@@ -4,6 +4,7 @@ import {
   HiveError, type Agent, type AttachmentMeta, type InboxDelivery,
   type InboxPage, type Message, type QueueEstimate, type WaitResult,
 } from "../shared/types.ts";
+import { STORED_TASK_ENVELOPE_MAX } from "../shared/tasks.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
 import { retiredNotice } from "./retired-notices.ts";
@@ -87,8 +88,9 @@ export class InboxReader {
     const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bodyBytes, { stream: bodyClipped });
     const attachments = this.db.prepare(`SELECT id, name, mime, bytes FROM attachments
       WHERE message_id = ? ORDER BY id LIMIT ?`).all(row.id, FILES_PER_MESSAGE) as AttachmentMeta[];
-    const task = this.db.prepare(`SELECT substr(envelope, 1, 16000) AS envelope,
-      length(envelope) > 16000 AS oversized FROM task_events WHERE message_id = ?`).get(row.id);
+    // Every envelope a writer stores fits whole (STORED_TASK_ENVELOPE_MAX counts bytes, SQLite's length characters).
+    const task = this.db.prepare(`SELECT substr(envelope, 1, ?) AS envelope,
+      length(envelope) > ? AS oversized FROM task_events WHERE message_id = ?`).get(STORED_TASK_ENVELOPE_MAX, STORED_TASK_ENVELOPE_MAX, row.id);
     // Reactions are not necessary to deliver mail. History/UI retain them; don't
     // hydrate an unbounded list of reactors on this latency-sensitive path.
     const message: Message = {

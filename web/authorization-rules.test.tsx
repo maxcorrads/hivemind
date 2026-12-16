@@ -32,8 +32,10 @@ async function fixture(t: TestContext) {
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
   const project = hive.projects.listProjects()[0]!;
+  const requests: string[] = [];
   t.mock.method(globalThis, "fetch", async (url: string, init?: RequestInit) => {
     if (url === "/api/ui/session") return Response.json({ ok: true }, { headers: { "cache-control": "no-store" } });
+    requests.push(`${init?.method ?? "GET"} ${url}`);
     return app.request(url, init);
   });
   const host = document.createElement("div"); document.body.append(host);
@@ -71,7 +73,7 @@ async function fixture(t: TestContext) {
     await act(async () => { form.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
     await settle();
   };
-  return { hive, project, host, button, click, row, choose, type, tick, submit, settle, closed: () => closed };
+  return { hive, project, host, button, click, row, choose, type, tick, submit, settle, requests, closed: () => closed };
 }
 
 test("Human adds rules from the catalog and in their own words, saves them, and removes one", async t => {
@@ -124,4 +126,19 @@ test("a save over rules changed meanwhile is refused and offers to reload them",
   assert.equal(f.host.querySelector('[role="alert"]'), null);
   assert.equal(f.host.querySelectorAll(".authorization-rule").length, 1);
   assert.equal((f.row(0).querySelector("select") as unknown as HTMLSelectElement).value, "deploy_non_production");
+});
+
+test("the sheet reads and saves by the project's id: a draft never reaches a new project that took the slug", async t => {
+  const f = await fixture(t);
+  assert.deepEqual(f.requests, [`GET /api/ui/projects/${f.project.id}/authorization-rules`]);
+  await f.click("Add rule");
+  // Another window deletes the project and makes a new one with the same slug, which has no rules yet either.
+  const human = f.hive.identity.getAgent("human");
+  f.hive.projects.deleteProject(human, f.project.slug);
+  const replacement = f.hive.projects.createProject(human, { name: "Replacement", slug: f.project.slug });
+  assert.notEqual(replacement.id, f.project.id);
+  await f.submit();
+  assert.equal(f.requests.at(-1), `PUT /api/ui/projects/${f.project.id}/authorization-rules`);
+  assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /Project not found/);
+  assert.deepEqual(f.hive.authorization.get(replacement.id), { projectId: replacement.id, revision: 0, updatedAt: null, rules: [] });
 });
