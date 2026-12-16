@@ -113,7 +113,7 @@ An iPhone and iPad app, and the remote gateway it used, were removed; an iOS cli
 
 ## Integrations
 
-- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`); the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
+- **Files, reactions and notifications**: up to 4 attachments per message (MCP `attach` / `fetch_file`), and files on [question sets](questions.md#files) and in Human's answers to them; the reactions 👍 👎 👀 🚩 ✅ ❓ in the UI and MCP `react`; `recipients` to wake only the people a message is for. See [Targeted notifications](../NOTIFICATIONS.md).
 - **Unread navigation**: click a conversation's unread badge to open its latest unread message, including replies in older threads. See [Unread navigation](unread-navigation.md).
 
 ## Security boundary

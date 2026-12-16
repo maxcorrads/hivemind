@@ -1,9 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import {
-  BODY_MAX, FILES_PER_MESSAGE, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_URGENT_RESERVE,
+  BODY_MAX, WAIT_MAIL_CAP, WAIT_MAX_BYTES, WAIT_SCAN_MAX, WAIT_URGENT_RESERVE,
   HiveError, type Agent, type AttachmentMeta, type InboxDelivery,
   type InboxPage, type Message, type QueueEstimate, type WaitResult,
 } from "../shared/types.ts";
+import { MESSAGE_FILES_MAX } from "../shared/questions.ts";
 import { STORED_TASK_ENVELOPE_MAX } from "../shared/tasks.ts";
 import { InboxDeliveryStore, INBOX_BATCH_MAX } from "./inbox-delivery.ts";
 import { packWait, waitWireBytes } from "./wait-format.ts";
@@ -104,8 +105,12 @@ export class InboxReader {
     const bodyBytes = (row.body ?? new Uint8Array()) as Uint8Array;
     const bodyClipped = Number(row.body_bytes) > bodyBytes.byteLength;
     const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(bodyBytes, { stream: bodyClipped });
+    // In the order they were sent; no mail carries more than MESSAGE_FILES_MAX, and a longer list is counted, not cut.
     const attachments = this.db.prepare(`SELECT id, name, mime, bytes FROM attachments
-      WHERE message_id = ? ORDER BY id LIMIT ?`).all(row.id, FILES_PER_MESSAGE) as AttachmentMeta[];
+      WHERE message_id = ? ORDER BY position, id LIMIT ?`).all(row.id, MESSAGE_FILES_MAX + 1) as AttachmentMeta[];
+    const attachmentCount = attachments.length > MESSAGE_FILES_MAX ? Number((this.db.prepare(
+      "SELECT COUNT(*) AS n FROM attachments WHERE message_id = ?").get(row.id) as { n: number }).n) : undefined;
+    if (attachmentCount !== undefined) attachments.length = MESSAGE_FILES_MAX;
     // Every envelope a writer stores fits whole (STORED_TASK_ENVELOPE_MAX counts bytes, SQLite's length characters).
     const task = this.db.prepare(`SELECT substr(envelope, 1, ?) AS envelope,
       length(envelope) > ? AS oversized FROM task_events WHERE message_id = ?`).get(STORED_TASK_ENVELOPE_MAX, STORED_TASK_ENVELOPE_MAX, row.id);
@@ -119,10 +124,12 @@ export class InboxReader {
       ...(row.event_type ? { eventType: row.event_type as Message["eventType"] } : {}),
       ...(task && !task.oversized ? { taskEvent: JSON.parse(String(task.envelope)) as Message['taskEvent'] } : {}),
       mentions: JSON.parse(String(row.mentions)), createdAt: Number(row.created_at), attachments,
+      ...(attachmentCount !== undefined ? { attachmentCount } : {}),
       ...(row.recipients !== '[]' ? { recipientIds: JSON.parse(String(row.recipients)) as string[] } : {}),
       // Human's answer to a question set, with the chosen labels; the set itself is mail for Human only.
       ...questionViews(this.db, [String(row.id)]).get(String(row.id)),
     };
+    if (attachmentCount !== undefined) message.recovery = this.recovery(message);
     if (bodyClipped || message.body.length > BODY_MAX || task?.oversized) {
       message.body = task?.oversized
         ? "[Message metadata exceeds the wait budget. Read the original with history using recovery.]"
@@ -209,16 +216,22 @@ export class InboxReader {
       let message = this.hydrate(header.seq); hydrated++;
       if (!fits([...messages, message])) {
         if (messages.length) return false;
+        // Files left out of `attachments` are still counted, and recovery reads them from history.
+        const files = message.attachmentCount ?? message.attachments?.length ?? 0;
+        const counted = files ? { attachmentCount: files } : {};
         // An answer to a question set repeats its choices in its readable body. Its first line goes with the
-        // structured answer, as in a compact wait, before the answer itself is given up; recovery reads the rest.
+        // structured answer, as in a compact wait; then its files' metadata goes, before the answer itself is given
+        // up. Recovery reads the rest.
         const shortened: Message | undefined = message.questionAnswer && {
           ...message, body: message.body.split("\n", 1)[0]!, recovery: this.recovery(message) };
+        const bare: Message | undefined = shortened && files ? { ...shortened, attachments: [], ...counted } : undefined;
         if (shortened && fits([shortened])) message = shortened;
+        else if (bare && fits([bare])) message = bare;
         else {
           // A single oversized legacy/control item must not permanently block the
           // inbox. Explicitly expose how to recover its original via history.
           message = { ...message, body: "[Message exceeds the wait budget. Read the original with history using recovery.]",
-            attachments: [], taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
+            attachments: [], ...counted, taskEvent: undefined, questionSet: undefined, questionAnswer: undefined,
             mentions: header.urgent ? [actor.id] : [],
             recovery: this.recovery(message) };
           if (!fits([message])) throw new HiveError(413, "Inbox item metadata exceeds the wait budget");

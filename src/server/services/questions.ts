@@ -3,15 +3,16 @@ import type { DatabaseSync } from "node:sqlite";
 import { validated } from "../../shared/api-contract.ts";
 import { authorizationOutcome, authorizationQuestion, type AuthorizationRequest } from "../../shared/authorization.ts";
 import {
-  QUESTION_LIMITS, answerBody, answerQuestionsSchema, askHumanSchema, questionBody, resolveAnswers,
+  QUESTION_LIMITS, answerBody, answerQuestionsSchema, askHumanSchema, questionBody, questionFileIds, resolveAnswers,
   type AskHumanResult, type OpenQuestionsPage, type Question, type QuestionAnswerView, type QuestionChoice,
-  type QuestionSetView, type QuestionStatus,
+  type QuestionSetView, type QuestionStatus, type QuestionView,
 } from "../../shared/questions.ts";
-import { HiveError, HUMAN_ID, agentLabel, type Agent, type Message } from "../../shared/types.ts";
+import { HiveError, HUMAN_ID, agentLabel, type Agent, type AttachmentMeta, type Message } from "../../shared/types.ts";
 import type { ChannelArchiveStore } from "../channel-archives.ts";
 import type { ReadState } from "../read-state.ts";
 import type { TaskStore } from "../tasks.ts";
 import { channelLabel, type ChannelService } from "./channels.ts";
+import type { FileService } from "./files.ts";
 import type { MessageQueries } from "./message-queries.ts";
 import type { MessageService } from "./messages.ts";
 import type { AgentDirectory, Core } from "./ports.ts";
@@ -26,6 +27,8 @@ export type QuestionServiceDeps = Core & {
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly readState: Pick<ReadState, "markMessages">;
+  /** Files on questions, options and Human's answer (docs/questions.md#files). */
+  readonly files: Pick<FileService, "checkQuestionFiles" | "validateAttachments" | "bindAttachments">;
 };
 
 type SetRow = {
@@ -34,7 +37,7 @@ type SetRow = {
   /** The action an authorization request names (`{action, request}`); null for any other set. */
   authorization: string | null;
 };
-type ViewRow = SetRow & { seq: number; gone: number };
+type ViewRow = SetRow & { seq: number; channel_id: string; gone: number };
 export type QuestionViews = { questionSet?: QuestionSetView; questionAnswer?: QuestionAnswerView };
 
 /** A task is over for its authorization requests once it is cancelled, or its worker rejected it. */
@@ -62,29 +65,80 @@ const REACHABLE = `(a.removed_at IS NULL AND a.archived_at IS NULL AND a.project
   AND EXISTS (SELECT 1 FROM channel_members cm WHERE cm.channel_id = m.channel_id AND cm.agent_id = q.asker_id)
   AND ${BOUND})`;
 
+type FileRow = AttachmentMeta & { message_id: string; channel_id: string };
+/** A file a set names, with the channel its message is in now. */
+type NamedFile = { meta: AttachmentMeta; channelId: string };
+
+/**
+ * The files of `sets`: what their questions and options name, by id, with the channel each one's message is in now,
+ * and what each answer's reply carries, in the order Human attached them. A file that no longer exists is left out.
+ */
+function setFiles(db: DatabaseSync, sets: ReadonlyArray<{ questions: Question[]; answerMessageId: string | null }>) {
+  const byId = new Map<string, NamedFile>(), byAnswer = new Map<string, AttachmentMeta[]>();
+  const meta = ({ id, name, mime, bytes }: FileRow): AttachmentMeta => ({ id, name, mime, bytes });
+  const named = [...new Set(sets.flatMap(set => questionFileIds(set.questions)))];
+  if (named.length) {
+    for (const row of db.prepare(`SELECT a.id, a.message_id, a.name, a.mime, a.bytes, om.channel_id FROM attachments a
+      JOIN messages om ON om.id = a.message_id WHERE a.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(named)) as FileRow[])
+      byId.set(row.id, { meta: meta(row), channelId: row.channel_id });
+  }
+  const answers = sets.flatMap(set => set.answerMessageId ? [set.answerMessageId] : []);
+  if (answers.length) {
+    for (const row of db.prepare(`SELECT id, message_id, name, mime, bytes FROM attachments
+      WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY position, id`).all(JSON.stringify(answers)) as FileRow[]) {
+      byAnswer.set(row.message_id, [...byAnswer.get(row.message_id) ?? [], meta(row)]);
+    }
+  }
+  return { byId, byAnswer };
+}
+
+/**
+ * A stored question as a view carries it: the metadata of its files and its options' files, in place of their ids.
+ * Only files whose message is in the set's channel now: a task thread moved to another channel takes the set and the
+ * files posted in the thread along, while a file posted outside the thread stays behind, and the readers of the new
+ * channel see nothing of it.
+ */
+function questionView(question: Question, files: ReadonlyMap<string, NamedFile>, channelId: string): QuestionView {
+  const shown = (ids: readonly string[] | undefined) => {
+    const found = (ids ?? []).flatMap(id => {
+      const file = files.get(id);
+      return file && file.channelId === channelId ? [file.meta] : [];
+    });
+    return found.length ? { attachments: found } : {};
+  };
+  const { attachmentIds, ...rest } = question;
+  return { ...rest, options: rest.options.map(({ attachmentIds: ids, ...option }) => ({ ...option, ...shown(ids) })), ...shown(attachmentIds) };
+}
+
 /**
  * What each of `ids` carries of a question set: the set itself on the message that asked, the answer on the reply
- * that delivered it. One statement whatever the number of ids; messages that carry neither are absent from the map.
+ * that delivered it. One statement whatever the number of ids, and at most two more for the sets' files; messages
+ * that carry neither are absent from the map.
  */
 export function questionViews(db: DatabaseSync, ids: readonly string[]): Map<string, QuestionViews> {
   const views = new Map<string, QuestionViews>();
   if (!ids.length) return views;
   const list = JSON.stringify(ids);
-  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq,
+  const rows = db.prepare(`SELECT q.message_id, q.asker_id, q.questions, q.answered_at, q.answer, q.answer_message_id, q.authorization, m.seq, m.channel_id,
       CASE WHEN a.id IS NOT NULL AND c.id IS NOT NULL AND ${REACHABLE} THEN 0 ELSE 1 END AS gone
     FROM question_sets q JOIN messages m ON m.id = q.message_id LEFT JOIN channels c ON c.id = m.channel_id
       LEFT JOIN agents a ON a.id = q.asker_id
     WHERE q.message_id IN (SELECT value FROM json_each(?)) OR q.answer_message_id IN (SELECT value FROM json_each(?))`)
     .all(list, list) as ViewRow[];
   const wanted = new Set(ids);
-  for (const row of rows) {
-    const questions = JSON.parse(row.questions) as Question[];
+  const sets = rows.map(row => ({ row, questions: JSON.parse(row.questions) as Question[],
+    answerMessageId: wanted.has(row.message_id) ? row.answer_message_id : null }));
+  const files = setFiles(db, sets.filter(set => wanted.has(set.row.message_id)));
+  for (const { row, questions } of sets) {
     const answers = row.answer === null ? undefined : JSON.parse(row.answer) as QuestionChoice[];
     const authorization = row.authorization === null ? undefined : JSON.parse(row.authorization) as AuthorizationRequest;
     if (wanted.has(row.message_id)) {
       const status: QuestionStatus = answers ? "answered" : row.gone ? "closed" : "open";
-      views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status, questions,
+      const answerFiles = row.answer_message_id ? files.byAnswer.get(row.answer_message_id) : undefined;
+      views.set(row.message_id, { ...views.get(row.message_id), questionSet: { askerId: row.asker_id, status,
+        questions: questions.map(question => questionView(question, files.byId, row.channel_id)),
         ...(answers ? { answers, answeredAt: row.answered_at!, answerMessageId: row.answer_message_id! } : {}),
+        ...(answerFiles ? { answerAttachments: answerFiles } : {}),
         ...(authorization ? { authorization } : {}) } });
     }
     if (answers && row.answer_message_id && wanted.has(row.answer_message_id)) {
@@ -125,8 +179,12 @@ export class QuestionService {
     if (actor.role !== "brain" && actor.role !== "worker") throw new HiveError(403, "Only brains and workers ask Human questions");
     const input = validated(askHumanSchema, raw);
     const authorization = input.authorization ? { action: input.authorization.action, request: input.authorization.request } : null;
+    // Stored as asked, in the schema's key order; a file list is kept only when it names a file.
+    const files = (ids: string[] | undefined) => ids?.length ? { attachmentIds: ids } : {};
     const questions: Question[] = authorization ? [authorizationQuestion(authorization)]
-      : input.questions!.map(question => ({ ...question, multiSelect: question.multiSelect ?? false }));
+      : input.questions!.map(({ attachmentIds, ...question }) => ({ ...question,
+        options: question.options.map(({ attachmentIds: ids, ...option }) => ({ ...option, ...files(ids) })),
+        multiSelect: question.multiSelect ?? false, ...files(attachmentIds) }));
     const requestId = input.requestId ?? randomUUID();
     return this.deps.storage.transaction(() => {
       if (!input.channel && actor.role !== "brain")
@@ -154,6 +212,7 @@ export class QuestionService {
         WHERE q.asker_id = ? AND q.answered_at IS NULL AND ${REACHABLE}`).get(actor.id) as { n: number }).n);
       if (open >= QUESTION_LIMITS.openPerAsker)
         throw new HiveError(409, `You already have ${open} unanswered question sets; wait for Human before asking more`);
+      const uploads = this.deps.files.checkQuestionFiles(actor, channel.id, questionFileIds(questions));
       const id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: channel.id, threadId: rootId, authorId: actor.id,
         body: questionBody(questions, Boolean(authorization)), eventType: "question", mentions: "[]", recipients: JSON.stringify([HUMAN_ID]), createdAt: at });
@@ -161,6 +220,8 @@ export class QuestionService {
       this.db.prepare(`INSERT INTO question_sets(message_id, asker_id, request_id, request_hash, questions, created_at, authorization)
         VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, actor.id, requestId, hash, JSON.stringify(questions), at,
         authorization ? JSON.stringify(authorization) : null);
+      // The asking agent's own uploads go with the set's message; files posted earlier stay on theirs.
+      this.deps.files.bindAttachments(id, uploads);
       const message = this.deps.messageQueries.getMessageById(id);
       this.deps.storage.afterCommit(() => this.deps.messages.publishTaskMessage(message));
       return this.result(id, requestId, false);
@@ -215,6 +276,9 @@ export class QuestionService {
       if (!asker || asker.removedAt !== undefined || asker.archivedAt !== undefined)
         throw new HiveError(409, `${asker ? agentLabel(asker) : "The agent that asked"} left the hive: this question set is closed`);
       const question = this.deps.messageQueries.getMessageById(messageId);
+      // A card loaded before its task thread moved to another channel answers where Human saw it, or not at all.
+      if (input.channelId !== undefined && input.channelId !== question.channelId)
+        throw new HiveError(409, "This question set moved to another conversation: open it there to answer");
       if (!this.deps.channels.canSeeChannel(asker, this.deps.channels.getChannel(question.channelId)))
         throw new HiveError(409, `${agentLabel(asker)} can no longer read this conversation: this question set is closed`);
       if (!this.bound(messageId))
@@ -222,12 +286,16 @@ export class QuestionService {
       const questions = JSON.parse(row.questions) as Question[];
       const resolved = resolveAnswers(questions, input.answers);
       if (!resolved.ok) throw new HiveError(400, resolved.reason);
+      // Human's files are uploads of its own, as in a composer send; the answer's reply takes them.
+      const files = input.attachmentIds ?? [];
+      if (files.length) this.deps.files.validateAttachments(actor, files);
       const rootId = question.threadId ?? question.id, id = randomUUID(), at = now();
       this.deps.messages.insertCoordinationMessage({ id, channelId: question.channelId, threadId: rootId, authorId: actor.id,
         body: answerBody(question.seq, questions, resolved.answers, row.authorization === null ? undefined : authorizationOutcome(resolved.answers[0]!)),
         eventType: "decision", mentions: "[]",
         recipients: JSON.stringify([asker.id]), createdAt: at });
       this.deps.messages.ensureThread(rootId, question.channelId);
+      this.deps.files.bindAttachments(id, files);
       this.db.prepare("UPDATE question_sets SET answered_at = ?, answer = ?, answer_message_id = ? WHERE message_id = ?")
         .run(at, JSON.stringify(resolved.answers), id, messageId);
       this.deps.readState.markMessages(actor.id, question.channelId, [question.seq], question.threadId);

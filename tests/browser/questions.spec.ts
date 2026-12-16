@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type Route, type WebSocketRoute } from "./fixtures.ts";
 
 import type { QuestionChoice, QuestionSetView } from "../../src/shared/questions.ts";
-import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts";
+import type { Agent, AttachmentMeta, Channel, Message, Project } from "../../src/shared/types.ts";
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
 // Multiple-choice questions from an agent (#424): the card Human answers in the stream, in a real browser.
@@ -37,8 +37,9 @@ async function install(page: Page, question: Message = asked()) {
   const reads = { readInstance: "questions-fixture", readRevision: 0, readSeq: 2, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
   const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas], channels: [room], queued: {} };
-  const state: { answers: Array<{ answers: QuestionChoice[] }>; sockets: WebSocketRoute[]; refuse: string | null } =
-    { answers: [], sockets: [], refuse: null };
+  // `uploaded`: Human's files, by the id their upload answered with (serveFiles).
+  const state: { answers: Array<{ answers: QuestionChoice[]; attachmentIds?: string[]; channelId?: string }>; sockets: WebSocketRoute[];
+    refuse: string | null; uploaded: Map<string, AttachmentMeta> } = { answers: [], sockets: [], refuse: null, uploaded: new Map() };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
@@ -50,13 +51,16 @@ async function install(page: Page, question: Message = asked()) {
     hasOlder: false, hasNewer: false, threads: [], replyCounts: {}, snapshotSeq: 2, firstUnreadSeq: null,
     cursors: { before: 1, after: 2 } } satisfies ChannelPayload));
   await page.route("**/api/ui/questions/*/answer", async route => {
-    const sent = route.request().postDataJSON() as { answers: QuestionChoice[] };
+    const sent = route.request().postDataJSON() as { answers: QuestionChoice[]; attachmentIds?: string[]; channelId?: string };
     state.answers.push(sent);
     if (state.refuse) return json(route, { error: state.refuse }, 409);
-    const message = asked({ status: "answered", answers: sent.answers, answeredAt: Date.now(), answerMessageId: "a1" });
+    // As the hive answers: the set as asked, files included, with the answer and Human's files.
+    const files = (sent.attachmentIds ?? []).map(id => state.uploaded.get(id)!);
+    const message: Message = { ...question, questionSet: { ...question.questionSet!, status: "answered", answers: sent.answers,
+      answeredAt: Date.now(), answerMessageId: "a1", ...(files.length ? { answerAttachments: files } : {}) } };
     await json(route, { message, answer: { ...plain, id: "a1", seq: 3, threadId: "q1", authorId: "human", authorName: "Human",
-      authorRole: "human", body: "Human answered question set #2", questionAnswer: { questionId: "q1", questionSeq: 2,
-        answers: sent.answers.map((choice, index) => ({ header: questions[index]!.header, ...choice })) } } });
+      authorRole: "human", body: "Human answered question set #2", attachments: files, questionAnswer: { questionId: "q1", questionSeq: 2,
+        answers: sent.answers.map((choice, index) => ({ header: question.questionSet!.questions[index]!.header, ...choice })) } } });
   });
   await page.routeWebSocket("**/ws", socket => {
     state.sockets.push(socket);
@@ -118,7 +122,8 @@ test("Human answers a question set with the keyboard alone, and the card keeps t
   await page.keyboard.press("Enter");
 
   await expect(card.locator(".tone-chip")).toHaveText("Answered");
-  expect(state.answers).toEqual([{ answers: [{ selected: ["SQLite"] }, { selected: ["Sign-in", "Export"], other: "Search can wait" }] }]);
+  expect(state.answers).toEqual([{ answers: [{ selected: ["SQLite"] }, { selected: ["Sign-in", "Export"], other: "Search can wait" }],
+    channelId: "room" }]);
   await expect(card.getByRole("button", { name: "Submit answers" })).toHaveCount(0);
   await expect(card.getByRole("textbox")).toHaveCount(0);
   await expect(card.locator(".question-option.chosen strong")).toHaveText(["SQLite", "Sign-in", "Export", "Other"]);
@@ -137,7 +142,7 @@ test("a pointer answers too, a refusal is shown on the card, and the live event 
   await card.getByText("Search", { exact: true }).click();
   await card.getByRole("button", { name: "Submit answers" }).click();
   await expect(card.getByRole("alert")).toHaveText("This question set was already answered");
-  expect(state.answers).toEqual([{ answers: [{ selected: ["PostgreSQL"] }, { selected: ["Search"] }] }]);
+  expect(state.answers).toEqual([{ answers: [{ selected: ["PostgreSQL"] }, { selected: ["Search"] }], channelId: "room" }]);
   // The other window's answer arrives on the stream: the card follows it.
   const answered = asked({ status: "answered", answers: [{ selected: ["SQLite"] }, { selected: [], other: "Nothing yet" }],
     answeredAt: Date.now(), answerMessageId: "a1" });
@@ -166,3 +171,120 @@ for (const [name, question] of states) {
     }
   });
 }
+
+// Files on a question set (#457): thumbnails in the question and its options, the large viewer and its arrows.
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==", "base64");
+const file = (id: string, name: string, mime: string): AttachmentMeta => ({ id, name, mime, bytes: 48_213 });
+const filed: QuestionSetView["questions"] = [
+  { ...questions[0]!, attachments: [file("f-error", "error.png", "image/png")], options: [
+    { ...questions[0]!.options[0]!, attachments: [file("f-cards", "cards.png", "image/png"), file("f-spec", "spec.zip", "application/zip")] },
+    { ...questions[0]!.options[1]!, attachments: [file("f-list", "list.png", "image/png")] }] },
+  questions[1]!,
+];
+
+/** Serves every file as the PNG above, and a plain-text file as text; takes Human's uploads and answers with an id. */
+async function serveFiles(page: Page, uploaded: Map<string, AttachmentMeta> = new Map()) {
+  const uploads: string[] = [];
+  await page.route("**/api/ui/files/*", route => route.request().url().includes("f-notes")
+    ? route.fulfill({ status: 200, contentType: "text/plain", body: "Spacing notes" })
+    : route.fulfill({ status: 200, contentType: "image/png", body: PNG }));
+  await page.route("**/api/ui/files", route => {
+    const name = route.request().headers()["x-file-name"]!;
+    uploads.push(name);
+    // Its id says it is text, so the file route serves it as such.
+    const file = { id: `up-${uploads.length}-f-notes`, name, mime: "text/plain", bytes: 13 };
+    uploaded.set(file.id, file);
+    return json(route, { file });
+  });
+  return uploads;
+}
+
+test("a set's files: thumbnails open the viewer and never choose, the arrows cross the set, and the keyboard does it all", async ({ page }) => {
+  const state = await install(page, asked({ questions: filed }));
+  const uploads = await serveFiles(page, state.uploaded);
+  await page.goto("/#/c/room");
+  const card = page.getByRole("region", { name: "Questions from Atlas" });
+  const database = card.getByRole("group", { name: /Which database should the service use\?/ });
+  await expect(database.getByRole("list", { name: "Files for Database" }).getByRole("button")).toHaveAccessibleName("error.png");
+  await expect(database.getByRole("list", { name: "Files for PostgreSQL" }).getByRole("button")).toHaveAccessibleName("cards.png");
+  // A file the viewer does not show is a chip that saves it.
+  await expect(database.getByRole("link", { name: /spec\.zip/ })).toHaveAttribute("download", "spec.zip");
+  // The option's control is named by its label alone, apart from the files beside it.
+  const postgres = database.getByRole("radio", { name: "PostgreSQL", exact: true });
+  await expect(postgres).toHaveAccessibleDescription("Relational, already used by the team");
+
+  // A click opens the viewer and chooses nothing; the arrows go through the set's files, round.
+  await database.getByRole("button", { name: "cards.png" }).click();
+  await expect(page.getByRole("dialog", { name: "cards.png" })).toBeVisible();
+  await expect(postgres).not.toBeChecked();
+  await expect(page.getByRole("dialog").locator(".att-viewer-steps small")).toHaveText("2 / 3");
+  await page.getByRole("dialog").getByRole("button", { name: "Next file" }).click();
+  await expect(page.getByRole("dialog", { name: "list.png" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "error.png" })).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(page.getByRole("dialog", { name: "list.png" })).toBeVisible();
+  await expectNoAxeViolations(page, "viewer over a question set");
+  await page.screenshot({ path: test.info().outputPath("files-viewer.png") });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(database.getByRole("button", { name: "cards.png" })).toBeFocused();
+  await expect(postgres).not.toBeChecked();
+
+  // The keyboard alone: Enter and Space open a thumbnail as any button.
+  await database.getByRole("button", { name: "error.png" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog", { name: "error.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog", { name: "error.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expectNoAxeViolations(page, "open card with files");
+  await page.screenshot({ path: test.info().outputPath("files-open.png") });
+
+  // Human answers with a file, as in the composer.
+  await card.locator(".card-actions input[type=file]").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Spacing notes") });
+  await expect(card.getByRole("list", { name: "Files for your answer" })).toHaveText("notes.txt");
+  await database.getByText("SQLite", { exact: true }).click();
+  await card.getByRole("group", { name: /Which parts ship/ }).getByText("Search", { exact: true }).click();
+  await card.getByRole("button", { name: "Submit answers" }).click();
+  await expect(card.locator(".tone-chip")).toHaveText("Answered");
+  expect(uploads).toEqual(["notes.txt"]);
+  expect(state.answers).toEqual([{ answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }], attachmentIds: ["up-1-f-notes"],
+    channelId: "room" }]);
+  // Right after the answer, from the hive's reply alone: the set's files and Human's own still open, in one round.
+  await expect(card.getByRole("list", { name: "Files for your answer" })).toHaveCount(0);
+  await expect(card.getByRole("list", { name: "Files in your answer" }).getByRole("button")).toHaveAccessibleName("notes.txt");
+  await database.getByRole("button", { name: "list.png" }).click();
+  await expect(page.getByRole("dialog", { name: "list.png" })).toBeVisible();
+  await expect(page.getByRole("dialog").locator(".att-viewer-steps small")).toHaveText("3 / 4");
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "notes.txt" })).toContainText("Spacing notes");
+  await page.keyboard.press("Escape");
+  await expect(database.getByRole("radio", { name: "SQLite", exact: true })).toBeChecked();
+  await expect(postgres).not.toBeChecked();
+});
+
+test("the answered card keeps its files usable, with Human's own, and has no WCAG A/AA axe violations", async ({ page }) => {
+  await install(page, asked({ questions: filed, status: "answered", answers: [{ selected: ["SQLite"] }, { selected: ["Search"] }],
+    answeredAt: now - 30_000, answerMessageId: "a1", answerAttachments: [file("f-notes", "notes.txt", "text/plain")] }));
+  await serveFiles(page);
+  for (const scheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/#/c/room");
+    const card = page.getByRole("region", { name: "Questions from Atlas" });
+    await expect(card.getByRole("list", { name: "Files in your answer" }).getByRole("button")).toHaveAccessibleName("notes.txt");
+    await expectNoAxeViolations(page, `${scheme} answered card with files`);
+    await page.screenshot({ path: test.info().outputPath(`files-answered-${scheme}.png`) });
+  }
+  const card = page.getByRole("region", { name: "Questions from Atlas" });
+  // The answered card's controls are off, its files are not.
+  await card.getByRole("button", { name: "cards.png" }).click();
+  await expect(page.getByRole("dialog", { name: "cards.png" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Next file" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Next file" }).click();
+  // Human's text file closes the set's round: the viewer shows its text.
+  await expect(page.getByRole("dialog", { name: "notes.txt" })).toContainText("Spacing notes");
+  await page.keyboard.press("Escape");
+  await expect(card.getByRole("radio", { name: "SQLite", exact: true })).toBeChecked();
+});

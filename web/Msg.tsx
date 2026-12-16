@@ -122,10 +122,11 @@ export const Msg = memo(function Msg({
           </div>
         )}
         {m.questionSet ? <QuestionCard m={m} />
-          : m.questionAnswer ? <QuestionAnswerCard answer={m.questionAnswer} />
+          : m.questionAnswer ? <QuestionAnswerCard answer={m.questionAnswer} files={m.attachments} />
           : m.taskEvent ? <TaskEventCard envelope={m.taskEvent} route={taskRoute} body={m.body} onOpen={open} />
           : m.body && <Markdown body={m.body} />}
-        {(m.attachments?.length ?? 0) > 0 && <Attachments items={m.attachments!} />}
+        {/* A question set and its answer show their files on their cards (docs/questions.md#files). */}
+        {!m.questionSet && !m.questionAnswer && (m.attachments?.length ?? 0) > 0 && <Attachments items={m.attachments!} />}
         {m.kind === "chat" && placed.length > 0 && (
           <div className="reacts">
             {placed.map((hit) => (

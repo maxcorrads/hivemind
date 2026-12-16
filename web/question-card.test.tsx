@@ -10,9 +10,11 @@ import { createApp } from "../src/server/app.ts";
 import { Hive } from "../src/server/hive.ts";
 import { deleteRows, markInboxRead } from "../src/server/test-fixtures.ts";
 import type { AskHumanInput, QuestionChoice } from "../src/shared/questions.ts";
-import type { Message } from "../src/shared/types.ts";
+import type { Agent, AttachmentMeta, Message } from "../src/shared/types.ts";
+import { mediaLength } from "./AttachmentStrip.tsx";
 import { Msg } from "./Msg.tsx";
-import { QuestionAnswerCard, QuestionCard, draftChoice, draftReady } from "./QuestionCard.tsx";
+import { ApiError } from "./api.ts";
+import { QuestionAnswerCard, QuestionCard, UPLOAD_REUSE_MS, draftChoice, draftReady, questionSetFiles, type AnswerOptions } from "./QuestionCard.tsx";
 
 const window = new Window({ url: "http://localhost/" });
 Object.assign(globalThis, { window, document: window.document, HTMLElement: window.HTMLElement, IS_REACT_ACT_ENVIRONMENT: true });
@@ -31,7 +33,8 @@ const scope = { question: "Which parts ship in the first release?", header: "Sco
   { label: "Export", description: "CSV export" }] };
 
 /** A hive with a brain that asked, and the set's message as Human reads it, mounted in a real message row. */
-async function fixture(t: TestContext, input: AskHumanInput = { questions: [database, scope] }) {
+async function fixture(t: TestContext,
+  input: AskHumanInput | ((hive: Hive, brain: Agent) => Promise<AskHumanInput>) = { questions: [database, scope] }) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "question-card-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const app = createApp(hive);
@@ -43,7 +46,7 @@ async function fixture(t: TestContext, input: AskHumanInput = { questions: [data
     requests.push(`${init?.method ?? "GET"} ${url}`);
     return app.request(url, init);
   });
-  const asked = hive.questions.ask(brain.agent, input);
+  const asked = hive.questions.ask(brain.agent, typeof input === "function" ? await input(hive, brain.agent) : input);
   const read = () => hive.messageQueries.loadMessagesByIds([asked.id], human.id)[0]!;
   const host = document.createElement("div"); document.body.append(host);
   const root = createRoot(host);
@@ -303,4 +306,210 @@ test("a closed authorization request says its task may have moved on", () => {
   assert.match(closed({ action: "push_branch", request: "Push it" }),
     /Forge can no longer receive an answer here: it left the hive or this conversation, or its task went to another agent or was cancelled\./);
   assert.match(closed(), /it left the hive or this conversation\.</);
+});
+
+/** An unsent upload of `agent`, with its name as its bytes. */
+const upload = (hive: Hive, agent: Agent, name: string, mime: string) =>
+  hive.files.createFileFromBytes(agent, { name, mime, bytes: new TextEncoder().encode(name) });
+/** The viewer open on document.body, if any: its file's name and its position in the set. */
+const viewer = () => {
+  const dialog = document.body.querySelector(".att-viewer");
+  return dialog && [dialog.getAttribute("aria-label"), dialog.querySelector(".att-viewer-steps small")?.textContent ?? null];
+};
+const press = (label: string) => act(async () => (document.body.querySelector(`.att-viewer button[aria-label="${label}"]`) as unknown as HTMLButtonElement).click());
+
+test("a set's files show under the question and in its options; a thumbnail opens the viewer, never the option, and the arrows cross the set", async t => {
+  const files: Record<string, AttachmentMeta> = {};
+  const f = await fixture(t, async (hive, brain) => {
+    for (const [name, mime] of [["error.png", "image/png"], ["cards.png", "image/png"], ["spec.zip", "application/zip"], ["demo.mp4", "video/mp4"]])
+      files[name] = await upload(hive, brain, name, mime);
+    return { questions: [{ ...database, attachmentIds: [files["error.png"]!.id], options: [
+      { ...database.options[0]!, attachmentIds: [files["cards.png"]!.id, files["spec.zip"]!.id] },
+      { ...database.options[1]!, attachmentIds: [files["demo.mp4"]!.id] }] }] };
+  });
+  t.after(() => { for (const open of document.body.querySelectorAll(".att-viewer-layer")) open.remove(); });
+  const strips = Array.from(f.host.querySelectorAll("ul.att-strip"));
+  assert.deepEqual(strips.map(strip => strip.getAttribute("aria-label")), ["Files for Database", "Files for PostgreSQL", "Files for SQLite"]);
+  // A thumbnail is a button named after its file; a file the viewer does not show is a chip that saves it.
+  const thumbs = () => Array.from(f.host.querySelectorAll(".att-strip [role=button]")) as unknown as HTMLAnchorElement[];
+  assert.deepEqual(thumbs().map(thumb => thumb.getAttribute("aria-label")), ["error.png", "cards.png", "demo.mp4"]);
+  const chip = f.host.querySelector(".att-strip a.att-download")!;
+  assert.deepEqual([chip.getAttribute("download"), chip.textContent], ["spec.zip", "spec.zip1 KBDownload"]);
+  assert.equal(f.host.querySelector(".atts"), null, "the set's files show only on its card");
+  // The option's control is named by its label and described by its description, not by the files beside them.
+  const postgres = f.control("Database", "PostgreSQL");
+  assert.deepEqual([postgres.getAttribute("aria-labelledby"), postgres.getAttribute("aria-describedby")]
+    .map(ids => ids!.split(" ").map(id => document.getElementById(id)!.textContent).join(" ")), ["PostgreSQL", "Relational, already used by the team"]);
+  assert.equal(f.control("Database", "SQLite").getAttribute("aria-labelledby") !== null, true);
+
+  // A video shows its first frame and, once known, its length.
+  const video = f.host.querySelector(".att-tile-video video") as unknown as HTMLVideoElement;
+  assert.equal(video.getAttribute("src"), `/api/ui/files/${files["demo.mp4"]!.id}#t=0.1`);
+  assert.equal(video.muted, true);
+  Object.defineProperty(video, "duration", { value: 83.4, configurable: true });
+  await act(async () => { video.dispatchEvent(new window.Event("loadedmetadata") as unknown as Event); });
+  assert.equal(f.host.querySelector(".att-tile-video .att-tile-length")!.textContent, "1:23");
+
+  // Opening a file chooses nothing. The arrows go through every file of the set the viewer shows, round.
+  await act(async () => thumbs()[1]!.click());
+  assert.deepEqual(f.checked("Database"), [], "the option holding the file stays unchosen");
+  assert.deepEqual(viewer(), ["cards.png", "2 / 3"]);
+  await press("Next file");
+  assert.deepEqual(viewer(), ["demo.mp4", "3 / 3"]);
+  await press("Next file");
+  assert.deepEqual(viewer(), ["error.png", "1 / 3"]);
+  await press("Previous file");
+  assert.deepEqual(viewer(), ["demo.mp4", "3 / 3"]);
+  await act(async () => { window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true })); });
+  assert.deepEqual(viewer(), ["cards.png", "2 / 3"]);
+  assert.match(document.body.querySelector(".att-viewer [aria-live]")!.textContent!, /^cards\.png, file 2 of 3$/);
+  await press("Close viewer");
+  assert.equal(viewer(), null);
+  // Space opens it as on any button.
+  await act(async () => { thumbs()[0]!.dispatchEvent(new window.KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true }) as unknown as Event); });
+  assert.deepEqual(viewer(), ["error.png", "1 / 3"]);
+  await press("Close viewer");
+
+  // Once answered the card's controls are off, its files are not.
+  await f.tick("Database", "SQLite");
+  await f.submit();
+  assert.ok((Array.from(f.host.querySelectorAll("fieldset")) as unknown as HTMLFieldSetElement[]).every(item => item.disabled));
+  await act(async () => thumbs()[1]!.click());
+  assert.deepEqual(viewer(), ["cards.png", "2 / 3"]);
+  await press("Close viewer");
+  assert.deepEqual(f.checked("Database"), ["SQLite"]);
+});
+
+test("Human attaches files to the answer as in the composer: ten at most, uploaded once, shown on the answered card and in the thread", async t => {
+  const f = await fixture(t, { questions: [database] });
+  const picker = f.host.querySelector(".card-actions input[type=file]") as unknown as HTMLInputElement;
+  const attach = () => Array.from(f.host.querySelectorAll(".card-actions button")).find(button => button.textContent === "Attach files") as unknown as HTMLButtonElement;
+  const pick = (names: string[]) => act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: names.map(name =>
+      new File([`bytes of ${name}`], name, { type: name.endsWith(".png") ? "image/png" : "text/plain" })) });
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  const pending = () => Array.from(f.host.querySelectorAll(".pending-files li")).map(item => item.textContent);
+  assert.equal(attach().disabled, false);
+  await pick(Array.from({ length: 11 }, (_, index) => `note-${index}.txt`));
+  assert.equal(pending().length, 10, "the eleventh file is left out");
+  assert.equal(attach().disabled, true);
+  while (pending().length > 1) {
+    await act(async () => (f.host.querySelector(".pending-files li:last-child button") as unknown as HTMLButtonElement).click());
+  }
+  assert.equal(attach().disabled, false);
+  await pick(["screen.png"]);
+  assert.deepEqual(pending(), ["note-0.txt", "screen.png"]);
+
+  // Uploads stream to disk: the card is busy for more than a tick.
+  await f.tick("Database", "SQLite");
+  await f.submit();
+  for (let tries = 0; tries < 100 && f.submitButton()?.textContent === "Sending…"; tries++)
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)); });
+  assert.deepEqual(f.requests, ["POST /api/ui/files", "POST /api/ui/files", `POST /api/ui/questions/${f.asked.id}/answer`]);
+
+  // The answered card shows Human's files; the reply carries them, and the asking agent receives them.
+  const set = f.read().questionSet!;
+  assert.deepEqual(set.answerAttachments!.map(file => file.name), ["note-0.txt", "screen.png"]);
+  assert.deepEqual(questionSetFiles(set).map(file => file.name), ["note-0.txt", "screen.png"]);
+  assert.equal(f.host.querySelector(".pending-files"), null);
+  assert.deepEqual(Array.from(f.host.querySelectorAll(".question-files [role=button]")).map(thumb => thumb.getAttribute("aria-label")),
+    ["note-0.txt", "screen.png"]);
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.human.id)[0]!;
+  const mail = await f.wait();
+  assert.deepEqual(mail.mail![0]!.attachments!.map(file => file.name).sort(), ["note-0.txt", "screen.png"]);
+  // In the thread, the answer's card shows the files as a strip, once.
+  await f.render(answer);
+  assert.equal(f.host.querySelector("ul.att-strip")!.getAttribute("aria-label"), "Files in the answer");
+  assert.equal(f.host.querySelectorAll(".att-strip li").length, 2);
+  assert.equal(f.host.querySelector(".atts"), null);
+});
+
+test("Human's files upload once per try of an answer, until removed, refused as unknown, too old, or sent", async t => {
+  const uploads: string[] = [], sent: AnswerOptions[] = [];
+  const outcomes: Array<Error | "ok"> = [];
+  const set: Message = { id: "q1", seq: 7, channelId: "c", threadId: null, authorId: "atlas", authorName: "Atlas", authorRole: "brain",
+    body: "Question for Human", kind: "chat", control: null, mentions: [], createdAt: 1,
+    questionSet: { askerId: "atlas", status: "open", questions: [{ ...database, multiSelect: false }] } };
+  const clock = { now: Date.now() };
+  t.mock.method(Date, "now", () => clock.now);
+  const host = document.createElement("div"); document.body.append(host);
+  const root = createRoot(host);
+  t.after(async () => { await act(async () => root.unmount()); host.remove(); });
+  await act(async () => root.render(<QuestionCard m={set}
+    upload={async file => { uploads.push(file.name); return { id: `${file.name}#${uploads.length}` }; }}
+    submit={async (_id, _answers, options) => {
+      sent.push(options!);
+      const outcome = outcomes.shift() ?? "ok";
+      if (outcome !== "ok") throw outcome;
+      return { message: set };
+    }} />));
+  const picker = host.querySelector("input[type=file]") as unknown as HTMLInputElement;
+  const pick = (files: File[]) => act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  const send = async () => {
+    await act(async () => { host.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event); });
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+  };
+  const pending = () => Array.from(host.querySelectorAll(".pending-files li")).map(item => item.textContent);
+  const a = new File(["a"], "a.txt"), b = new File(["b"], "b.txt");
+  await pick([a, b]);
+  await act(async () => (host.querySelector("input[type=radio]") as unknown as HTMLInputElement).click());
+
+  // A failed try keeps the files and their ids: the next one sends the same ids, and the card's channel.
+  outcomes.push(new Error("Server is shutting down"), new Error("Server is shutting down"));
+  await send();
+  await send();
+  assert.equal(host.querySelector("[role=alert]")!.textContent, "Server is shutting down");
+  assert.deepEqual(uploads, ["a.txt", "b.txt"], "each file uploaded once");
+  assert.deepEqual(sent, [{ attachmentIds: ["a.txt#1", "b.txt#2"], channelId: "c" }, { attachmentIds: ["a.txt#1", "b.txt#2"], channelId: "c" }]);
+  assert.deepEqual(pending(), ["a.txt", "b.txt"]);
+
+  // A file removed and attached again is uploaded again: its old id left with it.
+  await act(async () => (host.querySelector('button[aria-label="Remove a.txt"]') as unknown as HTMLButtonElement).click());
+  await pick([a]);
+  outcomes.push(new Error("Server is shutting down"));
+  await send();
+  assert.deepEqual([uploads, sent.at(-1)!.attachmentIds], [["a.txt", "b.txt", "a.txt"], ["b.txt#2", "a.txt#3"]]);
+  // Past the time the hive keeps an unsent upload, both are uploaded again.
+  clock.now += UPLOAD_REUSE_MS + 1;
+  outcomes.push(new ApiError(404, "Attachment not found"));
+  await send();
+  assert.deepEqual(sent.at(-1)!.attachmentIds, ["b.txt#4", "a.txt#5"]);
+  // A refusal for an unknown file drops every id: the next try uploads again.
+  await send();
+  assert.deepEqual(sent.at(-1)!.attachmentIds, ["b.txt#6", "a.txt#7"]);
+  // Sent: the files are the answer's, and the card holds none any more.
+  assert.equal(host.querySelector("[role=alert]"), null);
+  assert.deepEqual(pending(), []);
+  assert.equal(uploads.length, 7);
+});
+
+test("a card loaded before its task thread moved to another channel answers nothing there, and says so", async t => {
+  let thread = { root: "", room: "" };
+  const f = await fixture(t, async (hive, brain) => {
+    const room = hive.channels.createChannel(brain, { name: "work", type: "private" });
+    const root = hive.messages.postMessage(brain, { channel: room.id, body: "Pick a database" });
+    thread = { root: root.id, room: room.id };
+    return { questions: [database], channel: room.id, threadId: root.id };
+  });
+  const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private" });
+  f.hive.messages.moveTaskThread(thread.root, thread.room, moved.id);
+  await f.tick("Database", "SQLite");
+  await f.submit();
+  assert.equal(f.host.querySelector("[role=alert]")!.textContent, "This question set moved to another conversation: open it there to answer");
+  assert.equal(f.read().questionSet!.status, "open", "nothing was answered");
+  // Rendered where the set is now, the card answers.
+  await f.render(f.read());
+  await f.submit();
+  assert.equal(f.read().questionSet!.status, "answered");
+  assert.equal(f.hive.messageQueries.getMessageById(f.read().questionSet!.answerMessageId!).channelId, moved.id);
+});
+
+test("a media length reads as m:ss, or h:mm:ss from an hour", () => {
+  assert.deepEqual([0, 9.6, 83.4, 3599, 3600, 7322].map(mediaLength), ["0:00", "0:10", "1:23", "59:59", "1:00:00", "2:02:02"]);
+  assert.equal(mediaLength(Number.NaN), null);
+  assert.equal(mediaLength(Number.POSITIVE_INFINITY), null, "a live stream has no length");
 });
