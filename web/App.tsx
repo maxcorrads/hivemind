@@ -17,6 +17,7 @@ import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { inNativeApp, useNativeBridge } from "./native-bridge.ts";
 import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, projectLanding, projectTasks, saveProjectView, saveSelectedProject,
   saveTaskChannel, unreadWaiting, type SwitchItem } from "./nav-model.ts";
+import { agentEventChangesTasks } from "./task-views-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { SupervisionContext, type RulePrefill, type RuleProject, type Supervision as RuleSupervision } from "./RuleShortcuts.tsx";
@@ -87,6 +88,8 @@ export function App() {
     go(next);
   };
   const notifications = useDesktopNotifications(channels, navigate);
+  const agentsNow = useRef(snap?.agents);
+  agentsNow.current = snap?.agents;
   const [taskTick, setTaskTick] = useState(0);
   const taskRefreshTimer = useRef<number | null>(null);
   const requestTaskRefresh = () => {
@@ -99,8 +102,10 @@ export function App() {
     reopenDm: dms.reopenDm, onActivity: inbox.receive, onMessageUpdate: inbox.update, setErr,
     onLiveEvent: event => {
       notifications.onLiveEvent(event);
-      if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' ||
-        event.type === 'agent' || event.type === 'hello') requestTaskRefresh();
+      // An agent event that only moves its activity (last active, published periodically) changes no task card.
+      const agent = event.type === 'agent' ? event.payload as Agent : null;
+      if (event.type === 'task' || event.type === 'job' || event.type === 'launch-requests' || event.type === 'hello' ||
+        (agent && agentEventChangesTasks(agentsNow.current?.find(item => item.id === agent.id), agent))) requestTaskRefresh();
     },
   });
   useSelectionRepair(snap, sel, changeSelection);
