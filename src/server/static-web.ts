@@ -8,11 +8,15 @@ const CONTENT_TYPES: Record<string, string> = {
   '.json': 'application/json', '.woff2': 'font/woff2',
 };
 type Asset = { body: Buffer; contentType: string };
+/** Vite names every file under /assets/ by its content: a name never changes meaning, so browsers keep it for good. */
+const IMMUTABLE = 'public, max-age=31536000, immutable';
 
 /** Build a read-only catalog from trusted package files, never from an HTTP path.
  * Symlinks are not assets. A request can only select already-loaded bytes or the
  * SPA entry point; it cannot feed a filename into any filesystem operation.
  * Production bundles are immutable for a server lifetime (Vite owns dev mode).
+ * Hashed /assets/ files are cached by the browser for good; the SPA entry is
+ * checked on every load, so a new build's asset names reach it at once.
  */
 export function createStaticWeb(webRoot: string): (res: ServerResponse, url: string) => boolean {
   const assets = new Map<string, Asset>();
@@ -29,9 +33,11 @@ export function createStaticWeb(webRoot: string): (res: ServerResponse, url: str
   if (existsSync(webRoot)) visit(webRoot, '');
   return (res, url) => {
     const clean = url.split('?')[0] ?? '/';
-    const asset = assets.get(clean) ?? assets.get('/index.html');
+    const file = assets.get(clean), entry = assets.get('/index.html');
+    const asset = file ?? entry;
     if (!asset) return false;
-    res.writeHead(200, { 'Content-Type': asset.contentType });
+    const cache = asset === entry ? 'no-cache' : clean.startsWith('/assets/') ? IMMUTABLE : undefined;
+    res.writeHead(200, { 'Content-Type': asset.contentType, ...(cache ? { 'Cache-Control': cache } : {}) });
     res.end(asset.body);
     return true;
   };

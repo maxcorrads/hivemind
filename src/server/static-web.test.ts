@@ -31,11 +31,13 @@ test('static package catalog serves nested assets, query strings and SPA routes'
     const response = request(serve, `/assets/${name}?cache=1`);
     assert.equal(response.status, 200); assert.equal(response.headers['Content-Type'], type);
     assert.equal(response.body, name);
+    assert.equal(response.headers['Cache-Control'], 'public, max-age=31536000, immutable', 'hashed assets are kept for good (#479)');
   }
-  for (const route of ['/', '/index.html', '/project/channel', '/assets', '/missing-file']) {
+  for (const route of ['/', '/index.html', '/project/channel', '/assets', '/assets/missing.js', '/missing-file']) {
     const response = request(serve, route);
     assert.equal(response.served, true); assert.equal(response.body, '<main>Hive</main>');
     assert.equal(response.headers['Content-Type'], 'text/html; charset=utf-8');
+    assert.equal(response.headers['Cache-Control'], 'no-cache', `the entry is checked on every load: ${route}`);
   }
 });
 

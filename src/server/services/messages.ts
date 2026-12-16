@@ -179,10 +179,15 @@ export class MessageService implements MessagePoster {
     return Number((this.db.prepare("SELECT seq FROM messages WHERE id = ?").get(input.id) as { seq: number }).seq);
   }
 
-  /** Move only a task root and its thread, leaving unrelated messages in the old channel. */
+  /**
+   * Move only a task root and its thread, leaving unrelated messages in the old channel. Their unread messages move
+   * between the two channels' counts without a new message, so this moves the read revision (see
+   * `ReadState.unreadSummary`).
+   */
   moveTaskThread(taskId: string, fromChannelId: string, toChannelId: string): void {
-    this.db.prepare("UPDATE messages SET channel_id=? WHERE channel_id=? AND (id=? OR thread_id=?)")
+    const moved = this.db.prepare("UPDATE messages SET channel_id=? WHERE channel_id=? AND (id=? OR thread_id=?)")
       .run(toChannelId, fromChannelId, taskId, taskId);
+    if (moved.changes) this.db.prepare("UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1").run();
   }
 
   postSystem(channelId: string, body: string) {

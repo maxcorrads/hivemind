@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Agent, Message, MessageEventType } from "../shared/types.ts";
 import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
+import { ReadState } from "./read-state.ts";
 import { createApp } from "./app.ts";
 import { startServer } from "./serve.ts";
-import { countRows, deleteRows, failWrites, markLegacyStorage, updateRows } from "./test-fixtures.ts";
+import { countRows, deleteRows, failWrites, markLegacyStorage, queryPlan, updateRows } from "./test-fixtures.ts";
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-read-state-"));
@@ -627,4 +629,213 @@ test("Human's read changes are announced with their stamp, after commit; agents'
   f.hive.reads.markMessagesRead(f.brain, f.room.id, [mention.seq]);
   assert.equal(events.length, 5);
   for (let i = 1; i < events.length; i++) assert.ok(events[i]!.readRevision >= events[i - 1]!.readRevision);
+});
+
+test("the read snapshot's single walk matches the Unread tab: counts, newest page and its edge (#479)", (t) => {
+  const f = fixture(t);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const quiet = f.hive.channels.createChannel(f.brain, { name: "quiet-room", type: "public" });
+  const root = f.post("a root by Human", null, f.human);
+  // Interleaved For you rows in three channels, chatter, a question in Human's thread and a reply that is only an update.
+  for (let n = 0; n < 24; n++) {
+    f.post(`@Human general ${n}`);
+    f.post(`@Human side ${n}`, null, f.brain, side.id);
+    f.post(`direct ${n}`, null, f.brain, dm.id);
+    f.post(`chatter ${n}`, null, f.brain, side.id);
+  }
+  f.hive.messages.postMessage(f.brain, { channel: f.room.id, body: "Which one?", threadId: root.id, eventType: "question" });
+  f.post("progress only", root.id);
+  f.hive.reads.markMessagesRead(f.human, side.id, f.hive.reads.mentionInbox(f.human, 5).messages
+    .filter((m) => m.channelId === side.id).map((m) => m.seq));
+  const check = () => {
+    const snapshot = f.hive.reads.readSnapshot(f.human);
+    const page = f.hive.reads.mentionInbox(f.human);
+    assertIds(snapshot.mentions, page.messages);
+    assert.equal(snapshot.mentionsHasMore, page.hasMore);
+    // Every unread For you row, through the feed's own SQL, counted per channel.
+    const all: Message[] = [];
+    for (let before: number | undefined, more = true; more;) {
+      const next = f.hive.reads.mentionInbox(f.human, 200, before);
+      all.push(...next.messages); more = next.hasMore; before = next.messages.at(-1)?.seq;
+    }
+    const perChannel: Record<string, number> = {};
+    for (const message of all) perChannel[message.channelId] = (perChannel[message.channelId] ?? 0) + 1;
+    assert.deepEqual(snapshot.forYou, perChannel);
+    assert.deepEqual(snapshot.unread, f.hive.reads.unreadCounts(f.human));
+    assert.equal(snapshot.unread[quiet.id], 0, "a channel with nothing unread is listed with zero");
+    assert.equal(snapshot.mentionCounts[f.first.slug], all.length);
+    return snapshot;
+  };
+  const before = check();
+  assert.equal(before.mentions.length, 30);
+  assert.equal(before.mentionsHasMore, true);
+  f.hive.reads.markMentionsSeen(f.human, f.first.id);
+  const after = check();
+  assert.deepEqual(after.mentions, []);
+  assert.equal(after.mentionsHasMore, false);
+  assert.deepEqual(after.forYou, {});
+});
+
+test("the read snapshot walks each channel's unread rows by index and lists channels once (#479)", (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 40; n++) f.post(`@Human ${n}`);
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  const calls: Array<{ sql: string; args: SQLInputValue[] }> = [];
+  const spy = t.mock.method(f.hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    const all = statement.all.bind(statement), get = statement.get.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return all(...args); } });
+    Object.defineProperty(statement, "get", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return get(...args); } });
+    return statement;
+  });
+  const snapshot = f.hive.reads.readSnapshot(f.human);
+  spy.mock.restore();
+  assert.equal(snapshot.mentions.length, 30);
+  assert.equal(calls.filter((call) => /FROM channels c\s+LEFT JOIN projects p/.test(call.sql)).length, 1, "listChannels runs once");
+  const walks = calls.filter((call) => /group_concat/.test(call.sql));
+  assert.equal(walks.length, 1, "one walk counts every channel and finds the newest For you rows");
+  const plan = (call: { sql: string; args: SQLInputValue[] }) => queryPlan(f.hive, call.sql, call.args);
+  const walk = plan(walks[0]!);
+  assert.match(walk, /SEARCH m USING COVERING INDEX idx_messages_unread_cover \(channel_id=\?\)/);
+  assert.doesNotMatch(walk, /SCAN m\b/);
+  const newest = calls.find((call) => /SELECT id FROM messages WHERE seq IN/.test(call.sql));
+  assert.ok(newest);
+  assert.match(plan(newest), /SEARCH messages USING INTEGER PRIMARY KEY/);
+});
+
+test("Activity's every-entry page read from the latest messages first is the same page, window or not (#479)", (t) => {
+  const f = fixture(t);
+  const other = f.hive.projects.createProject(f.human, { name: "Other", slug: "other" });
+  const otherBrain = f.hive.identity.join({ role: "brain", project: other.slug }).agent;
+  const otherRoom = f.hive.channels.getChannel("general", other.id);
+  const side = f.hive.channels.createChannel(f.brain, { name: "side-room", type: "public" });
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const root = f.post("Human's root", null, f.human);
+  for (let n = 0; n < 40; n++) {
+    f.post(`@Human first ${n}`);
+    f.post(`chatter ${n}`, null, f.brain, side.id);
+    if (n % 3 === 0) f.post(`direct ${n}`, null, f.brain, dm.id);
+    if (n % 4 === 0) f.post(`progress ${n}`, root.id);
+    // The other project posts most of the latest messages.
+    for (let k = 0; k < 3; k++) f.post(`@Human other ${n}.${k}`, null, otherBrain, otherRoom.id);
+  }
+  f.hive.archives.setArchived(f.human, side.id, true);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, f.hive.reads.mentionInbox(f.human, 10, undefined, f.first.id).messages
+    .filter((m) => m.channelId === f.room.id && m.threadId === null).map((m) => m.seq));
+  const ids = f.hive.channels.listChannels(f.human).map((channel) => channel.id);
+  const pages = (state: ReadState, options: Parameters<ReadState["feed"]>[2]) => {
+    const all: unknown[] = [];
+    for (let before: number | undefined, more = true, guard = 0; more && guard < 20; guard++) {
+      const page = state.feed(f.human.id, ids, { ...options, beforeSeq: before, limit: 7 });
+      all.push(page);
+      more = page.hasMore;
+      before = page.rows.length ? f.hive.messageQueries.loadMessagesByIds([page.rows.at(-1)!.id])[0]!.seq : undefined;
+    }
+    return all;
+  };
+  const off = new ReadState(f.hive.db, { window: 0, history: 0 });
+  for (const options of [{ unreadOnly: false }, { unreadOnly: false, projectId: f.first.id }, { unreadOnly: false, projectId: other.id }]) {
+    const expected = pages(off, options);
+    assert.ok(expected.length > 3);
+    for (const window of [5, 20, 60, 100_000]) {
+      assert.deepEqual(pages(new ReadState(f.hive.db, { window, history: 1 }), options), expected, `window ${window}`);
+    }
+  }
+});
+
+test("the every-entry window reads messages newest first by rowid and counts through the unread cover index (#479)", (t) => {
+  const f = fixture(t);
+  for (let n = 0; n < 50; n++) f.post(`@Human ${n}`);
+  const ids = f.hive.channels.listChannels(f.human).map((channel) => channel.id);
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  const calls: Array<{ sql: string; args: SQLInputValue[] }> = [];
+  const spy = t.mock.method(f.hive.db, "prepare", (text: string) => {
+    const statement = prepare(text);
+    const all = statement.all.bind(statement);
+    Object.defineProperty(statement, "all", { value: (...args: SQLInputValue[]) => { calls.push({ sql: text, args }); return all(...args); } });
+    return statement;
+  });
+  const page = new ReadState(f.hive.db, { window: 40, history: 1 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
+  spy.mock.restore();
+  assert.equal(page.rows.length, 10);
+  assert.equal(page.hasMore, true);
+  const plan = (call: { sql: string; args: SQLInputValue[] }) => queryPlan(f.hive, call.sql, call.args);
+  const windowed = calls.filter((call) => /CROSS JOIN channels c/.test(call.sql));
+  assert.equal(windowed.length, 1, "the window held the page: no second pass");
+  const read = plan(windowed[0]!);
+  assert.match(read, /SEARCH m USING INTEGER PRIMARY KEY \(rowid>\?\)/);
+  assert.doesNotMatch(read, /USE TEMP B-TREE FOR ORDER BY/, "newest first straight from the table, so the LIMIT stops the scan");
+  const counts = calls.find((call) => /AS history/.test(call.sql));
+  assert.ok(counts);
+  assert.match(plan(counts), /SEARCH messages USING COVERING INDEX idx_messages_unread_cover \(channel_id=\? AND seq>\? AND seq<\?\)/);
+});
+
+test("the kept unread summary adds only new rows while the read revision stays and matches a full walk after every change (#479)", (t) => {
+  const f = fixture(t);
+  const human = f.human;
+  const worker = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.first.slug }).agent;
+  const work = f.hive.channels.createChannel(f.brain, { name: "work-room", type: "private", memberNames: [worker.name] });
+  const spare = f.hive.channels.createChannel(f.brain, { name: "spare-room", type: "private", memberNames: [worker.name] });
+  const dm = f.hive.channels.openDm(human, f.brain.name);
+  const contract = { objective: "Report the fixture value", scope: ["fixture only"], nonGoals: [], acceptanceCriteria: ["Reported"],
+    dependencies: [], evidenceSeqs: [] };
+  const event = (id: string, action: unknown, actor: Agent = worker) => f.hive.tasks.event(actor, id, { requestId: randomUUID(),
+    expectedRevision: f.hive.tasks.get(actor, id).revision, action });
+  const prepare = f.hive.db.prepare.bind(f.hive.db);
+  let walks: string[] = [];
+  t.mock.method(f.hive.db, "prepare", (text: string) => { if (/group_concat/.test(text)) walks.push(text); return prepare(text); });
+  /** The snapshot against a summary walked whole by a ReadState that keeps nothing; returns how it walked. */
+  const check = (label: string) => {
+    walks = [];
+    const snapshot = f.hive.reads.readSnapshot(human);
+    const how = walks.length === 0 ? "kept" : walks.every((text) => /JOIN messages m ON m\.channel_id = c\.id AND m\.seq > \?/.test(text)) ? "added" : "whole";
+    const archived = new Set(f.hive.archives.archivedChannelIds(f.hive.channels.listChannels(human)));
+    const ids = f.hive.channels.listChannels(human).map((channel) => channel.id).filter((id) => !archived.has(id));
+    const fresh = new ReadState(f.hive.db).unreadSummary(human.id, ids);
+    assert.deepEqual({ unread: snapshot.unread, forYou: snapshot.forYou, ids: snapshot.mentions.map((m) => m.id), hasMore: snapshot.mentionsHasMore },
+      { unread: fresh.unread, forYou: fresh.forYou, ids: fresh.ids, hasMore: fresh.hasMore }, label);
+    return how;
+  };
+  for (let n = 0; n < 20; n++) { f.post(`@Human ${n}`); f.post(`chatter ${n}`, null, f.brain, work.id); f.post(`direct ${n}`, null, f.brain, dm.id); }
+  assert.equal(check("first"), "whole");
+  assert.equal(check("nothing new"), "kept");
+  f.post("@Human one more"); f.post("chatter more", null, f.brain, work.id);
+  assert.equal(check("new messages"), "added");
+  const root = f.post("Human's question root", null, human);
+  f.hive.messages.postMessage(f.brain, { channel: f.room.id, body: "Which one?", threadId: root.id, eventType: "question" });
+  f.post("progress only", root.id);
+  assert.equal(check("replies in Human's thread"), "added");
+  f.hive.reads.markMessagesRead(human, f.room.id, [root.seq]);
+  assert.equal(check("a receipt"), "whole");
+  f.post("@Human after the receipt");
+  assert.equal(check("after the receipt"), "added");
+  const task = f.hive.tasks.assign(f.brain, { requestId: randomUUID(), channel: work.id, worker: worker.name, contract }).task;
+  f.hive.messages.postMessage(worker, { channel: work.id, body: "which value?", threadId: task.id, eventType: "question" });
+  f.hive.messages.postMessage(worker, { channel: work.id, body: "working", threadId: task.id, eventType: "progress" });
+  check("a task thread");
+  f.hive.tasks.rehomeForReplacement(f.brain, task.id, spare.id);
+  assert.equal(check("the task thread moved"), "whole");
+  event(task.id, { type: "accept" });
+  event(task.id, { type: "result", result: { summary: "Done", artifacts: [], checks: [], gaps: [], evidenceSeqs: [] } });
+  event(task.id, { type: "review", decision: "accepted", summary: "Checked", evidenceSeqs: [] }, f.brain);
+  assert.equal(check("the task settled"), "whole");
+  f.hive.archives.setArchived(human, work.id, true);
+  check("archived");
+  f.post("@Human while archived");
+  f.hive.archives.setArchived(human, work.id, false);
+  assert.equal(check("unarchived"), "whole");
+  f.hive.reads.markUnreadFrom(human, f.room.id, root.seq);
+  assert.equal(check("marked unread"), "whole");
+  const later = f.hive.channels.createChannel(f.brain, { name: "later-room", type: "public" });
+  f.post("@Human in a new channel", null, f.brain, later.id);
+  assert.equal(check("a new channel"), "whole");
+  // A summary seen inside a transaction that rolls back is not kept.
+  assert.throws(() => f.hive.storage.transaction(() => {
+    f.post("@Human rolled back");
+    f.hive.reads.readSnapshot(human);
+    throw new Error("roll back");
+  }), /roll back/);
+  f.post("@Human after the rollback");
+  assert.equal(check("after a rollback"), "added");
 });
