@@ -12,7 +12,7 @@ import { deleteRows, findRow, readValue, setAgentPresence, updateRows } from "./
 import type { WorkerTemplate, WorkerTemplateSpec } from "../shared/worker-templates.ts";
 import { toLaunchAccount, type AccountUsage } from "../shared/accounts.ts";
 import { remoteHivemindMcp } from "../shared/hosts.ts";
-import type { LaunchContext } from "../shared/launch-prompt.ts";
+import { CLAUDE_SETTINGS_FLAG, type LaunchContext } from "../shared/launch-prompt.ts";
 import { packageVersion } from "../shared/package-root.ts";
 
 const SECRET = Buffer.alloc(32, 0x61);
@@ -382,6 +382,87 @@ test("a Codex template launch runs under the policy's account or its pin, and ca
   assert.deepEqual(takeLaunch(f).account, toLaunchAccount(personal), "the pin wins over the policy");
 });
 
+test("a queued launch runs the command its account names, for a template, a brain's request, a resume and a host", async t => {
+  const f = fixture(t);
+  const launchOf = (command: ReturnType<typeof takeLaunch>) => command.kind === "launch" ? command : assert.fail("Expected launch");
+  const worker = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "codex-worker", spec: { ...spec(8), software: "codex" } });
+  const work = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "", command: "codex-work" });
+  const plain = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex plain", homePath: "", shadowPath: "~/.codex-plain" });
+
+  // The policy's pick: Software stays codex, with Codex's flags, and the account's command is the word that runs.
+  queueLaunch(f, worker);
+  const picked = launchOf(takeLaunch(f));
+  assert.ok(picked.command.startsWith("HIVEMIND_ROLE='worker' codex-work -m gpt-6-sol -c model_reasoning_effort=high '"), picked.command.slice(0, 120));
+  assert.deepEqual(picked.account, { ...toLaunchAccount(work), command: "codex-work" }, "the broker learns the command with the account");
+
+  // A pin to an account without a command of its own runs the driver's, and carries no command, as before the field.
+  const pinned = f.hive.workerTemplates.create(f.human, f.project.id,
+    { slug: "codex-pinned", spec: { ...spec(8), software: "codex", accountId: plain.id } });
+  queueLaunch(f, pinned);
+  const driver = launchOf(takeLaunch(f));
+  assert.ok(driver.command.startsWith("HIVEMIND_ROLE='worker' codex -m gpt-6-sol "));
+  assert.equal("command" in driver.account!, false);
+
+  // A Software alias takes no account, so it runs as it always did.
+  queueLaunch(f, f.template);
+  const alias = launchOf(takeLaunch(f));
+  assert.ok(alias.command.startsWith("HIVEMIND_ROLE='worker' codex2 -m gpt-6-sol "));
+  assert.equal("account" in alias, false);
+
+  // A brain's own request, on a remote host, then its resume there: the Claude account's command, with Claude's flags.
+  const claude = f.hive.accounts.create(f.human, { driver: "claude", label: "Claude work", homePath: "", shadowPath: "", command: "/opt/tools/claude-work" });
+  const host = catalogHost(1, { online: true }), target = "/api/launcher/next?timeoutMs=0";
+  assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [host] })).status, 200);
+  const remote = f.hive.workerTemplates.create(f.human, f.project.id,
+    { slug: "claude-remote", spec: { ...spec(8), software: "claude", model: "opus", environment: {}, hostId: host.id } });
+  const brain = f.hive.identity.getAgent(f.brain.id);
+  const requested = f.hive.workerOrchestration.request(brain, { requestId: randomUUID(), template: remote.slug,
+    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
+  const claim = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
+  assert.equal(claim.host, host.id);
+  assert.ok(String(claim.command).startsWith(`HIVEMIND_ROLE='worker' /opt/tools/claude-work ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --mcp-config '`),
+    String(claim.command).slice(0, 160));
+  assert.deepEqual(claim.account, { ...toLaunchAccount(claude), command: "/opt/tools/claude-work" });
+  assert.match(String(claim.command), /\$support\/remote\//, "the host's MCP");
+  const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
+  assert.ok(ticket);
+  assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`, { status: "launched", session: claim.session })).status, 200);
+  f.hive.identity.join({ role: "worker", claim: ticket });
+
+  const task = () => f.hive.tasks.get(f.human, requested.task.id);
+  const pause = f.hive.tasks.control(f.human, requested.task.id,
+    { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "pause", mode: "hard" } });
+  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
+  const kill = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
+  assert.equal(kill.kind, "kill");
+  assert.equal((await f.signed("POST", `/api/launcher/${kill.id}/result`, { status: "killed" })).status, 200);
+  // Human renames the command meanwhile: the resume runs what the account names now.
+  f.hive.accounts.update(f.human, claude.id, { expectedRevision: 1, command: "claude-work" });
+  f.hive.tasks.control(f.human, requested.task.id, { requestId: randomUUID(), expectedRevision: task().revision, action: { type: "resume" } });
+  const resume = (await (await f.signed("GET", target)).json() as { command: Record<string, any> }).command;
+  assert.equal(resume.kind, "launch");
+  assert.equal(resume.host, host.id);
+  assert.ok(String(resume.command).startsWith(`HIVEMIND_ROLE='worker' claude-work ${CLAUDE_SETTINGS_FLAG} --model opus `));
+  assert.match(String(resume.command), /resume=/, "a resume prompt");
+  assert.equal(resume.account.command, "claude-work");
+});
+
+test("a launch that cannot start yet picks no account: the policy's turn is not spent", async t => {
+  const f = fixture(t);
+  const account = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "", command: "codex-work" });
+  const worker = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "codex-worker", spec: { ...spec(8), software: "codex" } });
+  const waiting = queueLaunch(f, worker);
+  // The project loses its folder after the request was made: the launch waits, and no account counts as picked.
+  updateRows(f.hive, "projects", { worktree: null }, { id: f.project.id });
+  assert.throws(() => takeLaunch(f), { message: "Project needs a worktree before a worker can launch" });
+  assert.equal(f.hive.accounts.get(account.id).lastSelectedAt, null);
+  updateRows(f.hive, "projects", { worktree: f.dir }, { id: f.project.id });
+  const launch = takeLaunch(f);
+  assert.equal(launch.requestId, waiting);
+  assert.ok(launch.kind === "launch" && launch.command.startsWith("HIVEMIND_ROLE='worker' codex-work "));
+  assert.notEqual(f.hive.accounts.get(account.id).lastSelectedAt, null);
+});
+
 test("an exhausted pool keeps the launch queued until a reset passes, with the first reset in the message", async t => {
   const f = fixture(t);
   const soon = Date.now() + 3_600_000;
@@ -450,6 +531,14 @@ test("signed accounts list answers each catalog entry as a LaunchAccount and not
   const response = await f.signed("GET", "/api/launcher/accounts");
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { accounts: [toLaunchAccount(personal), toLaunchAccount(work)] });
+  // An account that names its command carries it, for the usage probe and the login hints; the others are as before.
+  const wrapped = f.hive.accounts.create(f.human, { driver: "codex", label: "Codex wrapped", homePath: "~/.codex-wrapped", shadowPath: "", command: "codex-work" });
+  const listed = await (await f.signed("GET", "/api/launcher/accounts")).json() as { accounts: Record<string, unknown>[] };
+  assert.deepEqual(listed.accounts, [
+    { id: personal.id, driver: "claude", label: "Claude personal", homePath: "", shadowPath: "~/.claude-personal" },
+    { id: work.id, driver: "codex", label: "Codex work", homePath: "~/.codex-work", shadowPath: "" },
+    { id: wrapped.id, driver: "codex", label: "Codex wrapped", homePath: "~/.codex-wrapped", shadowPath: "", command: "codex-work" },
+  ]);
 });
 
 test("signed usage post stores snapshots, refuses unknown keys, sizes and accounts, and an error keeps the windows", async t => {

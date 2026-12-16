@@ -27,6 +27,7 @@ import { agentAccountUsage } from './agent-account-usage.ts';
 import { messageThreadAuthorIndex } from './message-thread-author-index.ts';
 import { messageUnreadCoverIndex } from './message-unread-cover-index.ts';
 import { launchRequestHost } from './launch-request-host.ts';
+import { agentAccountCommand } from './agent-account-command.ts';
 import { schemaShape, validateBaselineStorage, validateSchema, type SchemaShape } from "./validate.ts";
 
 /**
@@ -109,6 +110,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 48, name: "drop_unused_coordination", up: dropUnusedCoordination },
   { version: 49, name: "drop_project_bots", up: dropProjectBots },
   { version: 50, name: "drop_launch_approval_and_name_aliases", up: dropLaunchApprovalAndNameAliases },
+  { version: 51, name: "agent_account_command", up: agentAccountCommand },
 ];
 
 /** The last idempotent baseline migration; later migrations may assume its schema. */

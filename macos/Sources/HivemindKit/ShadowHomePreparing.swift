@@ -72,7 +72,7 @@ public struct FileShadowHomes: ShadowHomePreparing {
     do {
       try Self.checkShadow(account.driver, shared: shared, shadow: shadow, files: files)
       try ShadowHome().materialize(home: shared, shadow: shadow, layout: Self.layout(account.driver),
-                                   createShadow: false, requireLogin: true, files: files)
+                                   createShadow: false, requireLogin: true, files: files, command: account.loginExecutable)
     } catch let error as ShadowHomeError {
       // The message names the fix; the broker reports it as this item's failure.
       throw BrokerProtocolError(.internal, error.message)
@@ -85,7 +85,7 @@ public struct FileShadowHomes: ShadowHomePreparing {
     do {
       try Self.checkShadow(account.driver, shared: shared, shadow: shadow, files: files)
       try ShadowHome().materialize(home: shared, shadow: shadow, layout: Self.layout(account.driver),
-                                   createShadow: true, requireLogin: false, files: files)
+                                   createShadow: true, requireLogin: false, files: files, command: account.loginExecutable)
     } catch let error as ShadowHomeError {
       throw BrokerProtocolError(.internal, error.message)
     }
@@ -106,7 +106,8 @@ public struct FileShadowHomes: ShadowHomePreparing {
     var error: String?
     do {
       try Self.checkShadow(account.driver, shared: shared, shadow: shadow, files: LocalShadowFiles(), seedRetention: true)
-      try ShadowHome().materialize(home: shared, shadow: shadow, layout: layout, createShadow: true, requireLogin: false)
+      try ShadowHome().materialize(home: shared, shadow: shadow, layout: layout, createShadow: true, requireLogin: false,
+                                   command: account.loginExecutable)
     } catch let failure as ShadowHomeError {
       error = failure.message
     } catch let failure {

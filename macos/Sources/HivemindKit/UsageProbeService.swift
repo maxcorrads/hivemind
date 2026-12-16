@@ -81,7 +81,8 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
 @MainActor public protocol CodexProbeRunning {
   /// The stdout lines of `codex app-server` given CodexUsage.probeRequests, with `set` exported and `unset` removed, read
   /// until the replies to requests 2 and 3, the end of its output or the timeout. No lines when it cannot run.
-  func probe(set: [(name: String, value: String)], unset: [String]) async -> [String]
+  /// `command` is the account's own (LaunchAccount.command), which runs in codex's place; "" is codex itself.
+  func probe(command: String, set: [(name: String, value: String)], unset: [String]) async -> [String]
 }
 
 /// Reads every account's quota windows and posts them to the server this app runs, one round at start and one every
@@ -202,7 +203,8 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
   }
 
   /// A shadow is prepared as before a launch (links, no new folder, a login required), then `codex app-server` runs
-  /// with only the account's variables set and its other controlled names unset, as a launch's are.
+  /// with only the account's variables set and its other controlled names unset, as a launch's are, and through the
+  /// account's own command when it names one, as a launch does.
   private func codexSnapshot(_ account: LaunchAccount) async -> UsageSnapshot {
     if !account.shadowPath.isEmpty {
       do { try shadowHomes.prepare(account, home: home) } catch {
@@ -211,7 +213,7 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
     }
     let variables = account.environment(home: home)
     let unset = account.controlledNames.filter { name in !variables.contains { $0.name == name } }
-    let lines = await codex.probe(set: variables, unset: unset)
+    let lines = await codex.probe(command: account.command, set: variables, unset: unset)
     let capturedAt = Self.milliseconds(now())
     switch CodexUsage.parseCodexProbe(lines: lines) {
     case .success(let probe):
@@ -303,16 +305,25 @@ public struct UsageSnapshot: Encodable, Equatable, Sendable {
 public enum CodexAppServerScript {
   /// `builtin`, because ~/.zshrc's aliases and functions apply in this shell; values and the command single-quoted, so
   /// nothing in them is expanded and no alias replaces codex.
-  public static func script(codex: String, set: [(name: String, value: String)], unset: [String]) -> String {
+  ///
+  /// `command` is the account's own (docs/accounts.md, "Command"), which runs in codex's place; "" is codex. It runs
+  /// as a launch runs it: as a plain word, unquoted and without `exec`, so that an alias of ~/.zshrc applies as it does
+  /// in a session (zsh replaces itself with the script's last command anyway). That is safe only because it is one
+  /// plain word (LaunchAccount.commandProblem): a command that is not is quoted like codex, and then simply fails to run.
+  public static func script(codex: String, command: String = "", set: [(name: String, value: String)], unset: [String]) -> String {
     let exports = set.map { "builtin export \($0.name)=\(TerminalScript.shellQuoted($0.value))\n" }.joined()
     let unsets = unset.isEmpty ? "" : "builtin unset -v \(unset.joined(separator: " "))\n"
-    return exports + unsets + "exec \(TerminalScript.shellQuoted(codex)) app-server"
+    if command.isEmpty { return exports + unsets + "exec \(TerminalScript.shellQuoted(codex)) app-server" }
+    guard LaunchAccount.commandProblem(command) == nil else {
+      return exports + unsets + "exec \(TerminalScript.shellQuoted(command)) app-server"
+    }
+    return exports + unsets + "\(command) app-server"
   }
 }
 
 /// `codex app-server` as a session finds it: the login shell the sessions run (TmuxCommand.shell `-lic`, so ~/.zshrc's
 /// PATH applies) sets the account's variables and unsets the other names after its startup files, as a launch's script
-/// does, then execs codex in the home folder. Stdin carries CodexUsage.probeRequests and stays open until the replies to
+/// does, then execs codex, or runs the account's own command, in the home folder. Stdin carries CodexUsage.probeRequests and stays open until the replies to
 /// requests 2 and 3 arrive, in either order, or `timeout` passes; then it is closed, and codex is ended if it has not
 /// exited 2 s later. stderr is discarded, and stdout goes only to the parser.
 public struct CodexAppServerProbe: CodexProbeRunning {
@@ -339,15 +350,15 @@ public struct CodexAppServerProbe: CodexProbeRunning {
   }
 
   /// CodexAppServerScript.script, which a host's identity check runs too.
-  public static func script(codex: String, set: [(name: String, value: String)], unset: [String]) -> String {
-    CodexAppServerScript.script(codex: codex, set: set, unset: unset)
+  public static func script(codex: String, command: String = "", set: [(name: String, value: String)], unset: [String]) -> String {
+    CodexAppServerScript.script(codex: codex, command: command, set: set, unset: unset)
   }
 
-  public func probe(set: [(name: String, value: String)], unset: [String]) async -> [String] {
+  public func probe(command: String = "", set: [(name: String, value: String)], unset: [String]) async -> [String] {
     var environment = environment
     for name in unset { environment[name] = nil }
     for variable in set { environment[variable.name] = variable.value }
-    let arguments = Array(shell.dropFirst()) + [Self.script(codex: codex, set: set, unset: unset)]
+    let arguments = Array(shell.dropFirst()) + [Self.script(codex: codex, command: command, set: set, unset: unset)]
     let (executable, directory, timeout) = (shell[0], directory, timeout)
     return await withCheckedContinuation { [environment] continuation in
       DispatchQueue.global(qos: .utility).async {

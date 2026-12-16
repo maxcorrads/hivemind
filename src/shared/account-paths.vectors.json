@@ -1,6 +1,6 @@
 {
-  "comment": "Account path rules and variables both sides check: src/shared/accounts.test.ts and macos/Tests/HivemindKitTests/LaunchAccountTests.swift read this file. Keep src/shared/accounts.ts and HivemindKit's LaunchAccount in step with it. Values in environments are as stored; the broker expands a leading ~/ with the user's home.",
-  "limits": { "label": 80, "path": 1024, "perDriver": 8 },
+  "comment": "Account path and command rules and variables both sides check: src/shared/accounts.test.ts and macos/Tests/HivemindKitTests/LaunchAccountTests.swift read this file. Keep src/shared/accounts.ts and HivemindKit's LaunchAccount in step with it. Values in environments are as stored; the broker expands a leading ~/ with the user's home. A command is checked as given: the catalog trims it first.",
+  "limits": { "label": 80, "path": 1024, "perDriver": 8, "command": 200 },
   "controlledEnv": {
     "codex": ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
     "claude": ["CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]
@@ -40,6 +40,47 @@
     { "path": "/a/./b", "problem": "a path cannot hold a . or .. segment" },
     { "path": "/a/../b", "problem": "a path cannot hold a . or .. segment" },
     { "path": "/a/..", "problem": "a path cannot hold a . or .. segment" }
+  ],
+  "validCommands": [
+    "", "codex", "claude", "claude-work", "codex2", "Claude_Work.sh", "c", "tools/claude-work", "bin/-x", "...",
+    "/usr/local/bin/claude-work", "/opt/tools+x/c.d", "/-x", "claude-opencode-router", "codex-opencode"
+  ],
+  "invalidCommands": [
+    { "command": " claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude ", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude work", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude --dangerously-skip-permissions", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude;rm", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude|x", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude&", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "$HOME/bin/claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "$(id)", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "`id`", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "~/bin/claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "clau'de", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "\"claude\"", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude\\", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude\nrm", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude\u0000", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude*", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "FOO=1", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "cl\u00e4ude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "-claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "--version", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": ".", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "..", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "./claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "../claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "bin/../claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "/usr/./claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "/", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "//claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "/usr//bin/claude", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "claude/", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "/usr/bin/", "problem": "a command is one name or path (letters, digits, . _ + - /)" },
+    { "command": "opencode", "problem": "OpenCode is no longer supported" },
+    { "command": "tools/OpenCode", "problem": "OpenCode is no longer supported" },
+    { "command": "/usr/local/bin/opencode-work", "problem": "OpenCode is no longer supported" }
   ],
   "environments": [
     { "account": { "driver": "codex", "homePath": "", "shadowPath": "" }, "environment": [] },

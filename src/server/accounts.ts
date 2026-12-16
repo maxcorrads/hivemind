@@ -9,6 +9,8 @@ import type { Core } from "./services/ports.ts";
 
 type Row = {
   id: string; driver: AccountDriver; label: string; position: number; home_path: string; shadow_path: string;
+  /** "" is the driver's own command (migration `agent_account_command`). */
+  command: string;
   revision: number; last_selected_at: number | null; created_at: number; updated_at: number;
 };
 
@@ -21,7 +23,13 @@ const updateAccountSchema = z.object({
   label: z.string().optional(),
   homePath: z.string().optional(),
   shadowPath: z.string().optional(),
+  command: z.string().optional(),
 }).strict();
+
+/** The command as stored: "" for the driver's own, whether Human left the field empty or typed the driver's name. */
+function storedCommand(spec: AccountSpec): string {
+  return spec.command === undefined || spec.command === spec.driver ? "" : spec.command;
+}
 
 /** Field paths and reasons, never values: a label or path is the account's own text. */
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
@@ -32,8 +40,8 @@ function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
 }
 
 /**
- * Human-only catalog of the named Codex and Claude accounts (docs/accounts.md): order, paths and policy, with revision
- * checks. Paths are checked by accountSpecSchema, which applies accountPathProblem to both.
+ * Human-only catalog of the named Codex and Claude accounts (docs/accounts.md): order, paths, command and policy, with
+ * revision checks. Paths and the command are checked by accountSpecSchema (accountPathProblem, accountCommandProblem).
  */
 export class AccountStore {
   /** `usage` supplies each account's latest usage (the Hive's `AccountUsageStore`); without it every account is unknown. */
@@ -43,7 +51,7 @@ export class AccountStore {
 
   private view(row: Row): AgentAccount {
     return { id: row.id, driver: row.driver, label: row.label, homePath: row.home_path, shadowPath: row.shadow_path,
-      command: row.driver, order: row.position, revision: row.revision, lastSelectedAt: row.last_selected_at,
+      command: row.command || row.driver, order: row.position, revision: row.revision, lastSelectedAt: row.last_selected_at,
       createdAt: row.created_at, updatedAt: row.updated_at };
   }
 
@@ -98,8 +106,8 @@ export class AccountStore {
       if (position >= ACCOUNT_LIMITS.perDriver) throw new HiveError(429, `A driver has at most ${ACCOUNT_LIMITS.perDriver} accounts`);
       this.assertUnique(input, null);
       const id = crypto.randomUUID(), at = Date.now();
-      this.db.prepare("INSERT INTO agent_accounts (id, driver, label, position, home_path, shadow_path, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?)")
-        .run(id, input.driver, input.label, position, input.homePath, input.shadowPath, at, at);
+      this.db.prepare("INSERT INTO agent_accounts (id, driver, label, position, home_path, shadow_path, command, revision, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)")
+        .run(id, input.driver, input.label, position, input.homePath, input.shadowPath, storedCommand(input), at, at);
       this.changed();
       return this.get(id);
     });
@@ -113,10 +121,11 @@ export class AccountStore {
       if (input.driver !== undefined && input.driver !== row.driver) throw new HiveError(400, "An account's driver cannot change");
       if (row.revision !== input.expectedRevision) throw new HiveError(409, "The account changed; reload it before saving");
       const spec = parse(accountSpecSchema, { driver: row.driver, label: input.label ?? row.label,
-        homePath: input.homePath ?? row.home_path, shadowPath: input.shadowPath ?? row.shadow_path });
+        homePath: input.homePath ?? row.home_path, shadowPath: input.shadowPath ?? row.shadow_path,
+        command: input.command ?? row.command });
       this.assertUnique(spec, id);
-      this.db.prepare("UPDATE agent_accounts SET label = ?, home_path = ?, shadow_path = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
-        .run(spec.label, spec.homePath, spec.shadowPath, Date.now(), id);
+      this.db.prepare("UPDATE agent_accounts SET label = ?, home_path = ?, shadow_path = ?, command = ?, revision = revision + 1, updated_at = ? WHERE id = ?")
+        .run(spec.label, spec.homePath, spec.shadowPath, storedCommand(spec), Date.now(), id);
       this.changed();
       return this.get(id);
     });

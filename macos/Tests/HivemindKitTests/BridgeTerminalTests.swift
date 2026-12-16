@@ -46,6 +46,16 @@ struct BridgeTerminalMessageTests {
     #expect(broker?.cwd == "/Users/me/acme")
     #expect(broker?.account == codexPersonal, "the broker, not the app, expands the account's ~/")
     #expect(launches[1].brokerLaunch(home: "/Users/me")?.account == nil)
+    // The command the account names goes on with it; the driver's own name is the same as none.
+    let named = launchMessage([launchItem(["account": accountFields(["command": "codex-work"])]),
+                               launchItem(["account": accountFields(["command": "codex"])]),
+                               launchItem(["account": accountFields(["command": ""])])])
+    guard case .terminalLaunch(_, let wrapped, _) = named else { Issue.record("dropped"); return }
+    let work = LaunchAccount(id: "a1", driver: .codex, label: "Codex personal", homePath: "", shadowPath: "~/.codex_personal", command: "codex-work")
+    #expect(wrapped.map(\.account) == [work, codexPersonal, codexPersonal])
+    #expect(wrapped[0].brokerLaunch(home: "/Users/me")?.account?.command == "codex-work")
+    #expect(BridgeMessage(body: ["type": "account-prepare", "id": "p1", "account": accountFields(["command": "codex-work"])])
+      == .accountPrepare(id: "p1", account: work))
   }
 
   @Test func passesTheHostOnAndDropsALaunchWhoseHostIsNotAHostID() {
@@ -88,6 +98,12 @@ struct BridgeTerminalMessageTests {
       launchItem(["account": accountFields(["label": String(repeating: "x", count: LaunchAccount.maxLabelLength + 1)])]),
       launchItem(["account": accountFields(["shadowPath": ".codex_personal"])]),
       launchItem(["account": accountFields(["shadowPath": "~/.codex"])]),
+      launchItem(["account": accountFields(["command": 7])]),
+      launchItem(["account": accountFields(["command": NSNull()])]),
+      launchItem(["account": accountFields(["command": "codex --yolo"])]),
+      launchItem(["account": accountFields(["command": "codex;rm -rf ~"])]),
+      launchItem(["account": accountFields(["command": "~/bin/codex"])]),
+      launchItem(["account": accountFields(["command": String(repeating: "c", count: LaunchAccount.maxCommandLength + 1)])]),
     ]
     for item in bad {
       #expect(launchMessage([launchItem(), item]) == nil, "\(item)")
@@ -172,6 +188,8 @@ struct BridgeTerminalMessageTests {
       ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": ".codex_personal"])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": "~/.codex_personal/"])],
       ["type": "account-prepare", "id": "p1", "account": accountFields(["shadowPath": "~/.codex"])],
+      ["type": "account-prepare", "id": "p1", "account": accountFields(["command": "codex work"])],
+      ["type": "account-prepare", "id": "p1", "account": accountFields(["command": 1])],
       ["type": "account-prepare", "id": 5, "account": accountFields()],
       ["type": "account-prepare", "id": "", "account": accountFields()],
     ]

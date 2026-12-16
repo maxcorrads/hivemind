@@ -14,6 +14,7 @@ import {
   buildLaunchPrompt,
   CLAUDE_SETTINGS_FLAG,
   codexSessionTitle,
+  commandWordProblem,
   sanitizeExtraFlags,
   sanitizeModel,
   sanitizeSoftware,
@@ -202,6 +203,71 @@ test("exactly claude passes --settings only when the broker sets HIVEMIND_CLAUDE
   for (const software of ["claude-tw", "bin/claude", "codex", "gemini", "agent"]) {
     assert.doesNotMatch(buildLaunchBlock({ ...base, software }), /HIVEMIND_CLAUDE_SETTINGS/);
   }
+});
+
+test("an account's command runs in place of Software, which still decides the flags and the prompt", () => {
+  const binding = { command: "/fixture/node", args: ["/fixture/cli.ts", "mcp"], env: { HIVEMIND_URL: "http://127.0.0.1:7420", HIVEMIND_TOKEN: "" } };
+  const claude = { ...base, software: "claude", model: "opus", effort: "high", cdWorktree: false, hivemindMcp: binding,
+    conversation: "e84afbd9-e1ab-41b2-a0a9-cae661925a44" };
+  const plain = buildLaunchCommand(claude).command;
+  const work = buildLaunchCommand({ ...claude, account: { driver: "claude", command: "claude-work" } }).command;
+  // Only the word that runs changes: the status-line tap, the model flags, the resume and the MCP binding are Claude's.
+  assert.ok(plain.startsWith(`HIVEMIND_ROLE='brain' claude ${CLAUDE_SETTINGS_FLAG} --model opus --effort high --resume e84afbd9-`));
+  assert.equal(work, plain.replace("HIVEMIND_ROLE='brain' claude ", "HIVEMIND_ROLE='brain' claude-work "));
+  assert.match(work, / --mcp-config '\{"mcpServers":\{"hivemind":/);
+
+  const codex = { ...base, software: "codex", model: "gpt-6-astra", effort: "xhigh", cdWorktree: false,
+    conversation: "01a13757-5872-7e90-8bde-22d6bdb43926" };
+  const wrapped = buildLaunchCommand({ ...codex, account: { driver: "codex", command: "/opt/tools/codex-work" } }).command;
+  assert.ok(wrapped.startsWith("HIVEMIND_ROLE='brain' /opt/tools/codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh resume 01a13757-"));
+  assert.equal(wrapped, buildLaunchCommand(codex).command.replace("HIVEMIND_ROLE='brain' codex ", "HIVEMIND_ROLE='brain' /opt/tools/codex-work "));
+  // An empty Software is codex, and takes a Codex account like the word itself.
+  assert.ok(buildLaunchCommand({ ...codex, software: " ", account: { driver: "codex", command: "codex2" } }).command.startsWith("HIVEMIND_ROLE='brain' codex2 -m "));
+
+  // The wrapper really gets Claude's arguments, in zsh and bash; nothing launches a model.
+  const capture = `function claude-work() { ${shSingleQuote(process.execPath)} -e 'console.log(JSON.stringify(process.argv.slice(1)))' -- "$@"; }\n`;
+  const input = { ...base, software: "claude", model: "opus", cdWorktree: false, account: { driver: "claude", command: "claude-work" } };
+  const settings = "/Users/me/Library/Application Support/Hivemind/accounts/a1/settings.json";
+  for (const shell of process.platform === "darwin" ? ["zsh", "/bin/bash"] : ["/bin/bash"]) {
+    const env = childEnv({ ...process.env, HIVEMIND_CLAUDE_SETTINGS: settings });
+    const result = spawnSync(shell, shell === "zsh" ? ["-f"] : [], { input: capture + buildLaunchBlock(input), encoding: "utf8", env });
+    assert.equal(result.status, 0, `${shell}: ${result.stderr}`);
+    assert.deepEqual(JSON.parse(result.stdout), ["--settings", settings, "--model", "opus", buildLaunchPrompt(input)], shell);
+  }
+});
+
+test("an account without a command of its own leaves the launch as it was", () => {
+  for (const software of ["codex", "claude"]) {
+    const input = { ...base, software, model: "m" };
+    const plain = buildLaunchCommand(input);
+    for (const command of [undefined, null, "", software]) {
+      assert.deepEqual(buildLaunchCommand({ ...input, account: { driver: software, command } }), plain, `${software} ${String(command)}`);
+    }
+    assert.deepEqual(buildLaunchCommand({ ...input, account: null }), plain);
+  }
+});
+
+test("an account runs only its own driver's Software, and only a command that is one plain word", () => {
+  const claude = { ...base, software: "claude" };
+  // Accounts apply only when Software is exactly codex or claude: an alias or another driver takes none.
+  assert.throws(() => buildLaunchCommand({ ...claude, account: { driver: "codex", command: "codex-work" } }),
+    /A codex account runs only when Software is exactly codex/);
+  assert.throws(() => buildLaunchCommand({ ...claude, software: "claude-work", account: { driver: "claude" } }),
+    /A claude account runs only when Software is exactly claude/);
+  assert.throws(() => buildLaunchCommand({ ...base, software: "gemini", account: { driver: "claude", command: "claude-work" } }), /A claude account runs only/);
+  // The command goes into shell text, so the builder checks it itself whatever the catalog stored.
+  for (const command of ["claude work", "claude;rm -rf ~", "$(id)", "`id`", "claude'", "-rf", "~/bin/claude", "../claude", "claude\nrm", " claude",
+    "claude|sh", "A=1", "opencode"]) {
+    assert.throws(() => buildLaunchCommand({ ...claude, account: { driver: "claude", command } }),
+      /The account's command must be one command \(letters, digits, \. _ \+ - \/\)/, JSON.stringify(command));
+  }
+  assert.equal(commandWordProblem("bin/claude"), null);
+  assert.equal(commandWordProblem("/usr/local/bin/claude"), "shape", "Software takes no absolute path");
+  assert.equal(commandWordProblem("/usr/local/bin/claude", true), null, "an account's command may");
+  assert.equal(commandWordProblem("//claude", true), "shape");
+  assert.equal(commandWordProblem("/", true), "shape");
+  assert.equal(commandWordProblem("tools/opencode", true), "opencode");
+  assert.throws(() => sanitizeSoftware("/usr/local/bin/codex"), /one command/);
 });
 
 test("generated commands carry their known role for new, resume and claimed workers without running a host", () => {

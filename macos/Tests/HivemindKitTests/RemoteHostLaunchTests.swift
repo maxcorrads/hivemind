@@ -448,6 +448,41 @@ struct RemoteHostLaunchTests {
     #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
   }
 
+  @Test func anAccountsOwnCommandIsCheckedAndIdentifiedOnTheHostAsCodexIs() async throws {
+    // docs/accounts.md, "Command": on a host the account's command runs in codex's place too.
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    // A wrapper on the host, named by its path: it records each run, then runs the host's fake codex.
+    let wrapper = r.ssh.root.appendingPathComponent("bin/codex-work").path
+    try #require(LaunchAccount.commandProblem(wrapper) == nil, "the temp folder's name is one plain word")
+    let codex = r.ssh.root.appendingPathComponent("bin/fake-codex").path
+    try Data("#!/bin/sh\necho \"$*\" >> \"$HOME/.fake-wrapper-runs\"\nexec \(TerminalScript.shellQuoted(codex)) \"$@\"\n".utf8)
+      .write(to: URL(fileURLWithPath: wrapper))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: wrapper)
+    let folder = r.home + "/.codex/thread-writer-locks"
+    try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    let fd = open(folder + "/\(thread).lock", O_RDWR | O_CREAT, 0o600)
+    try #require(fd >= 0)
+    defer { close(fd) }
+    try #require(flock(fd, LOCK_EX) == 0)
+    let account = LaunchAccount(id: "codex-work", driver: .codex, label: "Codex work", homePath: "", shadowPath: "", command: wrapper)
+    try r.logInCodex(".codex")
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    let command = "HIVEMIND_ROLE='worker' \(wrapper) resume \(thread) 'prompt'"
+    #expect(CodexThreadLock.resumedThread(in: command) == nil, "without the account the word names no Codex")
+    await r.h.send(connection, .launch([try r.launch(command: command, account: account)]))
+    #expect(transport.events().first == .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .internal,
+      message: "launches[0].command: Codex thread `\(thread)` is already open in another process on Build Mac. Close it there, or start a new session.")]))
+    #expect(r.read(r.home + "/.fake-wrapper-runs") == nil, "a refused launch runs nothing of the account there")
+    try #require(flock(fd, LOCK_UN) == 0)
+    await r.h.send(connection, .launch([try r.launch(command: command, account: account)]))
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
+    // The same-account check asked the host which login this is through the account's own command.
+    #expect(r.read(r.home + "/.fake-wrapper-runs") == "app-server\n")
+    #expect(r.read(r.home + "/.fake-codex-runs") == r.home + "/.codex\n")
+  }
+
   @Test func anOpenClaudeSessionOnTheHostIsNotResumedThere() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }

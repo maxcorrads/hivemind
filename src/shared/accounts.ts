@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { effectiveSoftware, shSingleQuote, softwareFamily } from "./launch-prompt.ts";
+import { commandWordProblem, effectiveSoftware, shSingleQuote, softwareFamily } from "./launch-prompt.ts";
 
 /**
  * Named Codex and Claude accounts (docs/accounts.md): which login a launch of `codex` or `claude` uses, picked by a
@@ -15,8 +15,8 @@ export const ACCOUNT_POLICIES = ["sequential", "balanced"] as const;
 export type AccountPolicy = (typeof ACCOUNT_POLICIES)[number];
 export type AccountPolicies = Record<AccountDriver, AccountPolicy>;
 
-/** `label` in characters, `path` in UTF-8 bytes (macOS PATH_MAX), `perDriver` accounts in one driver's list. */
-export const ACCOUNT_LIMITS = { label: 80, path: 1024, perDriver: 8 } as const;
+/** `label` and `command` in characters, `path` in UTF-8 bytes (macOS PATH_MAX), `perDriver` accounts in one driver's list. */
+export const ACCOUNT_LIMITS = { label: 80, path: 1024, perDriver: 8, command: 200 } as const;
 
 /** The variable that points the CLI at an account's directory. */
 export const ACCOUNT_ENV = { codex: "CODEX_HOME", claude: "CLAUDE_CONFIG_DIR" } as const;
@@ -72,14 +72,35 @@ const accountPath = z.string().superRefine((path, ctx) => {
 });
 
 /**
+ * Why `command` cannot be the command an account runs, or null. "" means the driver's own (`codex`, `claude`).
+ * Otherwise it is one command as Software is (commandWordProblem): a name the login shell finds, such as a wrapper
+ * script or an alias (`claude-work`), or a path of such names, which may start with `/`. At most 200 characters. It
+ * goes into the launch's shell text as written, so it holds no space, quote or other shell syntax.
+ */
+export function accountCommandProblem(command: string): string | null {
+  if (command === "") return null;
+  if (command.length > ACCOUNT_LIMITS.command) return `a command is at most ${ACCOUNT_LIMITS.command} characters`;
+  const problem = commandWordProblem(command, true);
+  if (problem === "opencode") return "OpenCode is no longer supported";
+  return problem ? "a command is one name or path (letters, digits, . _ + - /)" : null;
+}
+
+const accountCommandField = z.string().trim().superRefine((command, ctx) => {
+  const problem = accountCommandProblem(command);
+  if (problem) ctx.addIssue({ code: "custom", message: problem });
+});
+
+/**
  * What Human enters for an account. `homePath` is the shared tree ("" = `~/.codex` / `~/.claude`); `shadowPath` is
- * this account's own directory ("" = a primary account, which logs in to the shared tree itself).
+ * this account's own directory ("" = a primary account, which logs in to the shared tree itself); `command` is what
+ * the account runs ("" or left out = the driver's own `codex` / `claude`).
  */
 export const accountSpecSchema = z.object({
   driver: z.enum(ACCOUNT_DRIVERS),
   label: z.string().trim().min(1).max(ACCOUNT_LIMITS.label),
   homePath: accountPath,
   shadowPath: accountPath,
+  command: accountCommandField.optional(),
 }).strict().superRefine((spec, ctx) => {
   // Compared as NFC: APFS ignores normalization, Claude hashes the NFC form, and Swift's == agrees.
   if (spec.shadowPath && spec.shadowPath.normalize("NFC") === (spec.homePath || DEFAULT_HOME[spec.driver]).normalize("NFC")) {
@@ -89,10 +110,10 @@ export const accountSpecSchema = z.object({
 
 export type AccountSpec = z.infer<typeof accountSpecSchema>;
 
-export type AgentAccount = AccountSpec & {
+export type AgentAccount = Omit<AccountSpec, "command"> & {
   id: string;
-  /** Always the driver's own command; never an alias. */
-  command: AccountDriver;
+  /** The command a launch under the account runs: the driver's own (`codex`, `claude`) unless Human named another. */
+  command: string;
   /** Position in the driver's list, from 0. */
   order: number;
   revision: number;
@@ -102,12 +123,20 @@ export type AgentAccount = AccountSpec & {
   updatedAt: number;
 };
 
-/** What a launch carries to the broker: the resolved account, never the catalog. */
-export type LaunchAccount = { id: string; driver: AccountDriver; label: string; homePath: string; shadowPath: string };
+/**
+ * What a launch carries to the broker: the resolved account, never the catalog. `command` is there only when the
+ * account names one, so an account that runs its driver's own command travels exactly as it did before the field.
+ */
+export type LaunchAccount = { id: string; driver: AccountDriver; label: string; homePath: string; shadowPath: string; command?: string };
 
 export function toLaunchAccount(account: AgentAccount): LaunchAccount {
-  const { id, driver, label, homePath, shadowPath } = account;
-  return { id, driver, label, homePath, shadowPath };
+  const { id, driver, label, homePath, shadowPath, command } = account;
+  return { id, driver, label, homePath, shadowPath, ...(command && command !== driver ? { command } : {}) };
+}
+
+/** The command an account runs: the one it names, else its driver's own. */
+export function accountCommand(account: { driver: AccountDriver; command?: string | null }): string {
+  return account.command || account.driver;
 }
 
 /**
@@ -152,14 +181,28 @@ export function accountDriverForSoftware(software: string): AccountDriver | null
 
 /**
  * The Launch sheet's and template editor's hint for an alias (`codex2`, `claude-work`…) of a driver that has
- * accounts: it still launches, but without an account. Null for the exact command or a driver with no accounts.
+ * accounts: it still launches, but without an account, and the alias can move into an account's Command
+ * (docs/accounts.md#command). Null for the exact command or a driver with no accounts.
  */
 export function softwareAliasWarning(software: string, driversWithAccounts: ReadonlySet<AccountDriver>): string | null {
   const family = softwareFamily(software);
   if (family !== "codex" && family !== "claude") return null;
   if (accountDriverForSoftware(software) || !driversWithAccounts.has(family)) return null;
   const name = family === "codex" ? "Codex" : "Claude";
-  return `${effectiveSoftware(software)} launches without a ${name} account: accounts apply only when Software is exactly ${family}.`;
+  const alias = effectiveSoftware(software);
+  return `${alias} launches without a ${name} account: accounts apply only when Software is exactly ${family}. ` +
+    `To run ${alias} under an account, set Software to ${family} and put ${alias} in an account's Command (Settings → Accounts).`;
+}
+
+/**
+ * For a launch whose account the policy picks only when it starts (the Launch sheet's Auto, a template without a pin):
+ * the accounts of `driver` that run their own command, so the command a preview shows may not be the one that runs.
+ * Null when every account runs the driver's own.
+ */
+export function autoCommandNote(accounts: readonly AgentAccount[], driver: AccountDriver): string | null {
+  const named = accounts.filter(account => account.driver === driver && account.command !== driver);
+  if (named.length === 0) return null;
+  return `The account chosen at launch decides the command: ${named.map(account => `${account.label} runs ${account.command}`).join(", ")}.`;
 }
 
 /** A path as shell text: a leading `~/` stays unquoted so the shell expands it, the rest is single-quoted if needed. */
@@ -169,24 +212,28 @@ function shellPath(path: string): string {
 }
 
 /**
- * The command Human runs once in a terminal to log an account in. The shell expands a leading `~/` with `$HOME`,
- * as the broker later does, so Claude's keychain item matches. Never sets `HOME`. Throws when a path is not valid.
- * A shadow's login runs after HiveMind has prepared the shadow (docs/accounts.md#logging-in).
+ * The command Human runs once in a terminal to log an account in, with the account's own command when it names one.
+ * The shell expands a leading `~/` with `$HOME`, as the broker later does, so Claude's keychain item matches. Never
+ * sets `HOME`. Throws when a path or the command is not valid. A shadow's login runs after HiveMind has prepared the
+ * shadow (docs/accounts.md#logging-in).
  */
-export function accountLoginCommand(spec: Pick<AccountSpec, "driver" | "homePath" | "shadowPath">): string {
+export function accountLoginCommand(spec: Pick<AccountSpec, "driver" | "homePath" | "shadowPath"> & { command?: string | null }): string {
   if (accountPathProblem(spec.homePath) || accountPathProblem(spec.shadowPath)) throw new Error("Account paths are not valid");
+  if (accountCommandProblem(spec.command ?? "")) throw new Error("Account command is not valid");
+  // A plain word (accountCommandProblem), so it needs no quoting.
+  const cli = accountCommand(spec);
   if (spec.driver === "codex") {
     if (spec.shadowPath) {
       const dir = shellPath(spec.shadowPath);
       const home = shellPath(spec.homePath || DEFAULT_HOME.codex);
-      return `mkdir -p ${dir} && CODEX_HOME=${dir} CODEX_SQLITE_HOME=${home} codex -c cli_auth_credentials_store=file login`;
+      return `mkdir -p ${dir} && CODEX_HOME=${dir} CODEX_SQLITE_HOME=${home} ${cli} -c cli_auth_credentials_store=file login`;
     }
-    return spec.homePath ? `CODEX_HOME=${shellPath(spec.homePath)} codex login` : "codex login";
+    return spec.homePath ? `CODEX_HOME=${shellPath(spec.homePath)} ${cli} login` : `${cli} login`;
   }
   const directory = spec.shadowPath || spec.homePath;
-  if (!directory) return "claude auth login";
+  if (!directory) return `${cli} auth login`;
   const dir = shellPath(directory);
-  return `mkdir -p ${dir} && CLAUDE_CONFIG_DIR=${dir} claude auth login`;
+  return `mkdir -p ${dir} && CLAUDE_CONFIG_DIR=${dir} ${cli} auth login`;
 }
 
 /** One quota window as the provider reports it: "5 h", "Week", "Opus (week)"… */

@@ -14,8 +14,8 @@ import { parseLaunchEnvironment } from "../src/shared/launch-environment.ts";
 import { HOST_ID_PATTERN, type HostCatalogEntry } from "../src/shared/hosts.ts";
 import type { CliConversation } from "../src/shared/cli-conversations.ts";
 import {
-  ACCOUNT_DRIVERS, accountDriverForSoftware, accountEnvironmentConflict, softwareAliasWarning, toLaunchAccount, type AccountDriver,
-  type LaunchAccount,
+  ACCOUNT_DRIVERS, accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, softwareAliasWarning, toLaunchAccount,
+  type AccountDriver, type LaunchAccount,
 } from "../src/shared/accounts.ts";
 import {
   EFFORTS,
@@ -24,6 +24,8 @@ import {
   resolveLaunchTune,
   launchBlockText,
   softwareFamily,
+  type LaunchCommand,
+  type LaunchInput,
   type LaunchRole,
 } from "../src/shared/launch-prompt.ts";
 
@@ -346,11 +348,18 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
     passProject,
     adoptUntrusted,
   };
+  // The account the sheet pins for a Software, as the preview runs under it: its command, when it names one, runs in
+  // place of Software's (docs/accounts.md#command). With Auto the server picks at Launch, so the preview has none.
+  const pinnedAccount = (name: string): LaunchAccount | null => {
+    const driver = accountDriverForSoftware(name);
+    const pinned = driver ? accounts?.accounts.find((account) => account.driver === driver && account.id === accountPins[driver]) : undefined;
+    return pinned ? toLaunchAccount(pinned) : null;
+  };
 
   const built = useMemo(() => {
     try {
       if (contextError) throw new Error(contextError);
-      const launch = buildLaunchCommand({
+      const input: LaunchInput = {
         ...shared,
         ...projectLaunchTools(launchContext, project ?? projects.find((p) => p.slug === projectSlug)),
         workspacePath,
@@ -360,13 +369,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         seniority: role === "worker" ? seniority : null,
         focus,
         resume: false,
-      });
+      };
+      // Built again at Launch under the account the server picks, which decides the command.
+      const build = (account: LaunchAccount | null) => buildLaunchCommand({ ...input, account });
+      const launch = build(pinnedAccount(software));
       if (envError) throw new Error(envError);
-      return { ok: true as const, launch, text: launchBlockText(launch, environment) };
+      return { ok: true as const, launch, build, text: launchBlockText(launch, environment) };
     } catch (e) {
       return { ok: false as const, error: String((e as Error).message || e) };
     }
-  }, [software, extraFlags, model, effort, workspacePath, cdWorktree, project, projects, projectSlug, hiveName, passProject, role, seniority, focus, adoptUntrusted, launchContext, contextError, environment, envError]);
+  }, [software, extraFlags, model, effort, workspacePath, cdWorktree, project, projects, projectSlug, hiveName, passProject, role, seniority, focus, adoptUntrusted, launchContext, contextError, environment, envError, accounts, accountPins]);
 
   const resumeBlocks = useMemo(() => {
     return roster.map((agent) => {
@@ -388,7 +400,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           return { ...base, ok: false as const, error: "not an agent", text: "" };
         }
         if (contextErrors[hive?.slug ?? ""]) throw new Error(contextErrors[hive!.slug]);
-        const launch = buildLaunchCommand({
+        const input: LaunchInput = {
           ...shared,
           software: seatSoftware,
           extraFlags: sameFamily ? extraFlags : "",
@@ -404,14 +416,16 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           focus: agent.focus,
           resume: true,
           resumeName: agent.name,
-        });
+        };
+        const build = (account: LaunchAccount | null) => buildLaunchCommand({ ...input, account });
+        const launch = build(pinnedAccount(seatSoftware));
         if (seatEnv.error) throw new Error(seatEnv.error);
-        return { ...base, ok: true as const, launch, text: launchBlockText(launch, seatEnv.environment) };
+        return { ...base, ok: true as const, launch, build, text: launchBlockText(launch, seatEnv.environment) };
       } catch (e) {
         return { ...base, ok: false as const, error: String((e as Error).message || e), text: "" };
       }
     });
-  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments]);
+  }, [roster, projects, project, projectSlug, pathDirty, workspacePath, software, extraFlags, model, effort, tunes, cdWorktree, passProject, adoptUntrusted, contexts, contextErrors, environment, envError, envKey, environments, accounts, accountPins]);
 
   const remember = (patch: Partial<Saved> = {}) => {
     const next: Saved = {
@@ -550,10 +564,10 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
   const runningAgents = resume ? roster.filter((agent) => agentRuntime(agent, { agents }, terminals).sessionState === "running") : [];
   const running = new Set(runningAgents.map((agent) => agent.id));
   // The launches the preview shows, each in its own tmux session (reused when that employee's is still running),
-  // optionally with a Terminal window attached. Each keeps the software it runs, for its account, and whether it
-  // reuses a running session, which keeps the account it started with.
-  const seats: { launch: TerminalSessionLaunch; software: string; kept: boolean }[] = resume
-    ? (canLaunchAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), launch: {
+  // optionally with a Terminal window attached. Each keeps the software it runs, for its account, whether it
+  // reuses a running session, which keeps the account it started with, and how to build its command under an account.
+  const seats: { launch: TerminalSessionLaunch; software: string; kept: boolean; build: (account: LaunchAccount | null) => LaunchCommand }[] = resume
+    ? (canLaunchAll ? resumeBlocks.flatMap((b) => b.ok ? [{ software: b.software, kept: running.has(b.agent.id), build: b.build, launch: {
         project: b.hive?.slug ?? b.agent.project ?? projectSlug, agent: b.agent.name,
         title: seatTitle(b.hive?.name ?? "", b.agent.name), ...b.launch,
         // The session this employee already runs in, even one named hm-<project>-new-<n>, is reused.
@@ -563,7 +577,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
         ...onHost,
       } }] : []) : [])
     : (canLaunchOne && built.ok
-      ? [{ software, kept: false, launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
+      ? [{ software, kept: false, build: built.build, launch: { project: project?.slug ?? projectSlug, agent: null, title: seatTitle(hiveName, `new ${role}`),
           ...built.launch, ...launchEnv, ...onHost } }] : []);
   const terminalLaunches = seats.map((seat) => seat.launch);
   const driversWithAccounts = new Set<AccountDriver>(accounts?.accounts.map((account) => account.driver) ?? []);
@@ -588,6 +602,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
       return account ? accountEnvironmentConflict(seat.environment ?? {}, [], toLaunchAccount(account)) : null;
     })
     .find(Boolean) ?? null;
+  // With Auto the policy picks at Launch, so the preview shows Software's own command: say which accounts run another.
+  const autoCommandNotes = neededDrivers.filter((driver) => !accountPins[driver])
+    .map((driver) => autoCommandNote(accountsOf(driver), driver)).filter((note): note is string => note !== null);
   /** On Launch: the account each driver's new sessions start under (docs/accounts.md). A driver without accounts launches as before. */
   const resolveLaunchAccounts = async (): Promise<
     { ok: true; accounts: Partial<Record<AccountDriver, LaunchAccount>>; text: string | null } | { ok: false; text: string }
@@ -636,11 +653,12 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
           setLaunchNote({ error: true, text: outcome.text });
           return;
         }
-        // Only new sessions take an account, their own driver's: a running employee's session keeps the one it started with.
+        // Only new sessions take an account, their own driver's: a running employee's session keeps the one it started
+        // with. The command is built again under that account, which decides what runs (docs/accounts.md#command).
         const launches = seats.map((seat) => {
           const driver = accountDriverForSoftware(seat.software);
           const account = driver ? outcome.accounts[driver] : undefined;
-          return account && !seat.kept ? { ...seat.launch, account } : seat.launch;
+          return account && !seat.kept ? { ...seat.launch, ...seat.build(account), account } : seat.launch;
         });
         setAccountNote(outcome.text);
         return hub.launch(launches, openInTerminal)
@@ -791,7 +809,9 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
                     >
                       <option value="">Auto ({accounts?.policies[driver] === "balanced" ? "Balanced" : "Sequential"})</option>
                       {pool.map((account) => (
-                        <option key={account.id} value={account.id}>{account.label}</option>
+                        <option key={account.id} value={account.id}>
+                          {account.command === driver ? account.label : `${account.label} (${account.command})`}
+                        </option>
                       ))}
                       {pin && !pool.some((account) => account.id === pin) && (
                         <option value={pin}>Removed account</option>
@@ -803,6 +823,7 @@ function AppLaunchSheet({ projects, agents, defaultProject, onClose, resumeAgent
               {accountKept && (
                 <p className="help-p">This session keeps the account it started with. Terminate it and launch again to switch.</p>
               )}
+              {autoCommandNotes.map((note) => <p key={note} className="help-p">{note}</p>)}
             </>
           )}
           {showCodexEnvHint && (

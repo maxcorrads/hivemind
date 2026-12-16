@@ -392,7 +392,8 @@ public struct TerminalSessionLaunch: Equatable, Sendable {
 
 extension LaunchAccount {
   /// An account as the page sends it: an object whose five fields are strings,
-  /// with a known driver. Nil for anything else; the values are not checked here.
+  /// with a known driver, and whose `command` is a string when it is there.
+  /// Nil for anything else; the values are not checked here.
   init?(bridge value: Any?) {
     guard let fields = value as? [String: Any],
           let id = fields["id"] as? String,
@@ -400,7 +401,13 @@ extension LaunchAccount {
           let label = fields["label"] as? String,
           let homePath = fields["homePath"] as? String,
           let shadowPath = fields["shadowPath"] as? String else { return nil }
-    self.init(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath)
+    let command: String
+    switch fields["command"] {
+    case nil: command = ""
+    case let named as String: command = named
+    default: return nil
+    }
+    self.init(id: id, driver: driver, label: label, homePath: homePath, shadowPath: shadowPath, command: command)
   }
 }
 

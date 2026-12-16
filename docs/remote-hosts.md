@@ -363,6 +363,9 @@ details:
   minutes). Each host gets a line under the row: "<host>: Ready", what is wrong, "offline. Prepare again once it is
   online", or "not logged in. Run this in a terminal on <host>:" with the account's login command and **Copy**. The
   command is the one this Mac shows: its `~/` is the host's home there. With no host the row is as before hosts.
+- **The account's command.** An account that names its [command](accounts.md#command) runs it on a host as it does
+  here: the launch's command, the login command and the same-account check's `app-server` all use it. The wrapper or
+  alias must exist on the host under the same name; Prepare copies configuration, never a script of the `PATH`.
 - **What a host gets.** Each directory of the account is created there when missing (0700), at the same path, its
   `~/` the host's home: the home, and for a Claude shadow the shadow too, whose settings, skills and plugins are its own.
   Into it goes a `tar` of this Mac's configuration, links followed: for Codex `config.toml`, `<profile>.config.toml`,
@@ -386,8 +389,8 @@ details:
 - **Same account check.** Prepare, and every launch of an account on a host, reads where its login lives there
   (`AccountLogin`: the shadow, else the home, else the default; for a Claude primary with neither path,
   `~/.claude.json`): the layout's login check, and for Claude the SHA-256 of `oauthAccount.accountUuid`, computed by the
-  host's perl. For Codex the host runs `codex app-server` in its login shell with the account's variables, as its
-  sessions would, and asks only `account/read`; its perl hashes `chatgpt:<email>` (an API key login is `api-key`) and
+  host's perl. For Codex the host runs `codex app-server` (or the account's own command, `codex-work app-server`) in its
+  login shell with the account's variables, as its sessions would, and asks only `account/read`; its perl hashes `chatgpt:<email>` (an API key login is `api-key`) and
   prints the digest, so the email never leaves the host. This Mac's side is the same (`LocalAccountIdentity`: the
   `.claude.json`, or the usage probe's `codex app-server`). Only digests are compared, and none is logged. A Codex match
   is kept while both `auth.json` files keep their `dev:ino:size:mtime`, so a launch asks `account/read` again only after

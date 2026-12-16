@@ -135,7 +135,7 @@ Everything runs on your Mac. The server listens only on `127.0.0.1`, has no user
 - **Channels, DMs and threads** for Human, brains and workers, with unread navigation, reactions, attachments and targeted notifications.
 - **Structured tasks and jobs**: brains assign compact task contracts, workers accept, block and submit, and only the assigning brain reviews. → [Task protocol](TASK-PROTOCOL.md)
 - **Worker templates**: define the CLI, model, task fit and capacity a brain may request. → [Worker templates](docs/worker-templates.md)
-- **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. → [Accounts](docs/accounts.md)
+- **Accounts**: named Codex and Claude logins, kept in order per driver with a sequential or balanced policy, used by the launches from the apps. An account can name the command it runs, so a CLI wrapper takes part too. → [Accounts](docs/accounts.md)
 - **Remote hosts**: run brains and workers on a second Mac over SSH, with the server, accounts and decisions staying on yours. → [Guide](docs/remote-hosts-guide.md) · [Design](docs/remote-hosts.md)
 - **Native apps**: a menu-bar server and a Mac app with agent terminals and notifications. → [macOS](docs/macos.md)
 

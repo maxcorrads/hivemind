@@ -139,6 +139,62 @@ test("the Account select lists the driver's accounts in order, and Launch starts
   assert.match(f.host.textContent!, /Started/);
 });
 
+/** The Launch sheet's command preview for a new agent. */
+const preview = (host: Element) => host.querySelector('[aria-label="Command preview"] pre')!.textContent!;
+const wrapped = spec({ label: "Work", command: "codex-work" });
+
+test("on Auto the account the server picks decides the command: the launch runs it, and the sheet says which accounts would", async t => {
+  const f = await fixture(t, true, { accounts: [wrapped, personal] });
+  const select = f.labelled("Account")?.querySelector("select");
+  assert.deepEqual(Array.from(select!.options).map(option => option.textContent), ["Auto (Sequential)", "Work (codex-work)", "Personal"]);
+  // The pick is the server's, at Launch: until then the preview shows Software's own command and names the others.
+  const shown = preview(f.host);
+  assert.ok(shown.startsWith("cd -- '/Users/me/acme' && HIVEMIND_ROLE='brain' codex '"), shown.slice(0, 80));
+  assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs codex-work\./);
+  await f.click("Start in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  const [item] = launch.launches;
+  assert.ok(item!.command.startsWith("HIVEMIND_ROLE='brain' codex-work '"), item!.command.slice(0, 80));
+  assert.deepEqual(item!.account, { id: f.accounts[0]!.id, driver: "codex", label: "Work", homePath: "", shadowPath: "", command: "codex-work" });
+  // Everything but the word that runs is what the preview showed.
+  assert.equal(item!.command, shown.trimEnd().replace("cd -- '/Users/me/acme' && HIVEMIND_ROLE='brain' codex ", "HIVEMIND_ROLE='brain' codex-work "));
+  assert.equal(item!.cwd, "/Users/me/acme");
+  assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: null, record: true }]);
+  assert.match(f.host.textContent!, /Account: Work · runs codex-work · usage unknown/);
+});
+
+test("a pinned account's command shows in the preview, and an account without one runs Software's own", async t => {
+  const f = await fixture(t, true, { accounts: [wrapped, personal] });
+  await f.choose("Account", f.accounts[0]!.id);
+  assert.match(preview(f.host), /HIVEMIND_ROLE='brain' codex-work '/, "the preview is what the session runs");
+  assert.doesNotMatch(f.host.textContent!, /The account chosen at launch decides the command/, "a pin leaves nothing to choose");
+  await f.setInput("Software", "claude");
+  assert.match(preview(f.host), /HIVEMIND_ROLE='brain' claude /, "a Codex pin is not Claude's");
+  await f.setInput("Software", "codex");
+
+  await f.choose("Account", f.accounts[1]!.id);
+  assert.match(preview(f.host), /HIVEMIND_ROLE='brain' codex '/);
+  await f.click("Start in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  assert.ok(launch.launches[0]!.command.startsWith("HIVEMIND_ROLE='brain' codex '"));
+  assert.deepEqual(launch.launches[0]!.account, { id: f.accounts[1]!.id, driver: "codex", label: "Personal", homePath: "~/.codex-personal", shadowPath: "" },
+    "no command of its own: the launch is as before the field");
+  assert.match(f.host.textContent!, /Account: Personal · usage unknown/);
+  assert.doesNotMatch(f.host.textContent!, /· runs /);
+});
+
+test("a command that is not one plain word never launches: the sheet shows why", async t => {
+  // The catalog refuses such a command; this stands for a stored one that slipped through.
+  const account = { id: "a1", driver: "codex" as const, label: "Work", homePath: "", shadowPath: "", command: "codex; touch /tmp/never", order: 0,
+    revision: 1, lastSelectedAt: null, createdAt: 1, updatedAt: 1 };
+  const f = await fixture(t, true, { resolution: { kind: "account", account, reason: "sequential", stale: false, warning: null } });
+  await f.click("Start in background");
+  assert.equal(f.launched(), undefined, "nothing reaches the app");
+  assert.match(f.host.querySelector('[role="alert"]')!.textContent!, /The account's command must be one command \(letters, digits, \. _ \+ - \/\)/);
+});
+
 test("an exhausted account launches nothing and says when the first one resets", async t => {
   const f = await fixture(t, true, {
     accounts: [spec(), personal],
@@ -217,7 +273,7 @@ test("with one employee running, only the new sessions take the chosen account",
 test("an alias of a driver with accounts shows a hint, and Launch still starts without an account", async t => {
   const f = await fixture(t, true, { accounts: [spec(), personal] });
   await f.setInput("Software", "codex2");
-  assert.match(f.host.textContent!, /codex2 launches without a Codex account: accounts apply only when Software is exactly codex\./);
+  assert.match(f.host.textContent!, /codex2 launches without a Codex account: accounts apply only when Software is exactly codex\. To run codex2 under an account, set Software to codex and put codex2 in an account's Command \(Settings → Accounts\)\./);
   assert.equal(f.labelled("Account"), undefined, "an alias has no Account select");
   assert.equal(f.button("Start in background")!.disabled, false, "the hint does not disable Launch");
   await f.setInput("Software", "codex");
@@ -271,6 +327,42 @@ test("a Resume card can choose its own software, which brings its own account, m
   assert.equal("environment" in first!, false);
   assert.deepEqual(second!.environment, { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "64000" });
   assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: null, record: true }, { driver: "claude", accountId: null, record: true }]);
+});
+
+test("Resume gives each new session its own driver's account and command, and leaves a running employee's launch alone", async t => {
+  const claudeWrapped = spec({ driver: "claude", label: "Claude work", homePath: "~/.claude-work", command: "claude-work" });
+  const f = await fixture(t, true, { accounts: [wrapped, claudeWrapped], extraAgents: human => [
+    { ...human, id: "atlas", name: "Atlas", role: "worker", seniority: "mid", focus: "frontend", project: "acme" },
+    { ...human, id: "bea", name: "Bea", role: "worker", seniority: "mid", focus: "frontend", project: "acme" },
+    { ...human, id: "cy", name: "Cy", role: "worker", seniority: "mid", focus: "frontend", project: "acme", terminalSession: "hm-acme-cy" }],
+    saved: { resume: true, software: "codex", model: "gpt-6-astra", effort: "xhigh",
+      tunes: { Bea: { software: "claude", model: "", effort: "", conversation: "d82369bf-ae2a-4505-9cf8-a007d0ede585" } },
+      accountPins: { claude: "" } } });
+  await act(async () => { window.dispatchEvent(new window.CustomEvent(TERMINAL_EVENT, { detail: { type: "sessions", items: [{
+    name: "hm-acme-cy", project: "acme", agent: "Cy", alive: true, attached: 0, createdAt: 1 }] } })); });
+  await f.settle();
+  // Pinned for Claude, Auto for Codex: Bea's card already shows the command, Atlas's the note.
+  await f.choose("Account (Claude)", f.accounts[1]!.id);
+  assert.match(card(f.host, "Bea").textContent!, /HIVEMIND_ROLE='worker' claude-work /);
+  assert.match(card(f.host, "Atlas").textContent!, /HIVEMIND_ROLE='worker' codex -m gpt-6-astra/);
+  assert.match(f.host.textContent!, /The account chosen at launch decides the command: Work runs codex-work\./);
+  assert.doesNotMatch(f.host.textContent!, /Claude work runs claude-work\./, "the pinned driver has nothing left to choose");
+
+  await f.click("Start 3 in background");
+  const launch = f.launched();
+  assert.ok(launch && "launches" in launch);
+  const [atlas, bea, cy] = launch.launches;
+  assert.ok(atlas!.command.startsWith("HIVEMIND_ROLE='worker' codex-work -m gpt-6-astra -c model_reasoning_effort=xhigh '"), atlas!.command.slice(0, 100));
+  assert.equal(atlas!.account?.command, "codex-work");
+  // Claude's flags stay Claude's: the tap, the resume and the MCP binding go to the wrapper.
+  assert.ok(bea!.command.startsWith("HIVEMIND_ROLE='worker' claude-work ${HIVEMIND_CLAUDE_SETTINGS:+--settings} "), bea!.command.slice(0, 100));
+  assert.match(bea!.command, / --resume d82369bf-ae2a-4505-9cf8-a007d0ede585 --mcp-config '/);
+  assert.equal(bea!.account?.command, "claude-work");
+  // Cy's session is reused: nothing runs, so its launch carries no account and stays as the card built it.
+  assert.equal(cy!.session, "hm-acme-cy");
+  assert.equal("account" in cy!, false);
+  assert.match(cy!.command, /^HIVEMIND_ROLE='worker' codex -m /);
+  assert.deepEqual(f.resolves(), [{ driver: "codex", accountId: null, record: true }, { driver: "claude", accountId: f.accounts[1]!.id, record: true }]);
 });
 
 test("a card that changes to another kind of CLI starts its model again from the default, and is remembered", async t => {

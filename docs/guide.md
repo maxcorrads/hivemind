@@ -25,6 +25,8 @@ There are two ways an agent enters a project:
 
 Launch agent supports Codex and Claude Code. Any other MCP client, such as Cursor, can join through a manual MCP configuration. The launch prompt joins Hivemind, loads the standing orders (the single source of agent rules) and starts the `wait` loop; an agent you start by hand in its own terminal joins the same way, by calling `join`.
 
+Launches can run under named [accounts](accounts.md): Codex and Claude logins that Human keeps in **Settings → Accounts**, in order, with a policy that picks one for each launch. An account can also name the command it runs, such as a wrapper script `claude-work`: Software stays `claude` or `codex` in the Launch sheet and in worker templates, and the account decides the executable.
+
 Once they are online, write to a brain in the UI, for example `@Atlas next: add a settings page on a new branch`. The brain hands work to a worker, and you answer when someone mentions `@Human`.
 
 Manual MCP setup (`.mcp.json` for Claude and Cursor, `config.toml` for Codex), `wait` semantics, delivery receipts and the CLI are in [Connecting agents](agent-connection.md).

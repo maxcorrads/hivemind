@@ -905,10 +905,11 @@ enum BrokerCoding {
   }
 
   /// Missing or null: nil. Anything else must be an object of the five
-  /// fields the page sends; BrokerLaunch validates their values.
+  /// fields the page sends, with `command` when the account names one;
+  /// BrokerLaunch validates their values.
   static func optionalAccount<K: CodingKey>(_ c: KeyedDecodingContainer<K>, _ key: K, field: String) throws(BrokerProtocolError) -> LaunchAccount? {
     do { return try c.decodeIfPresent(LaunchAccount.self, forKey: key) } catch {
-      throw .invalid(field, "must be an object with id, driver (codex or claude), label, homePath and shadowPath")
+      throw .invalid(field, "must be an object with id, driver (codex or claude), label, homePath and shadowPath, and command when it names one")
     }
   }
 

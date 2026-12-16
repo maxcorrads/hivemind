@@ -312,8 +312,26 @@ struct RemoteHostAccountsTests {
       (LaunchAccount(id: "d", driver: .claude, label: "D", homePath: "", shadowPath: ""), "claude auth login"),
       (LaunchAccount(id: "e", driver: .claude, label: "E", homePath: "/Volumes/x/.claude", shadowPath: ""),
        "mkdir -p /Volumes/x/.claude && CLAUDE_CONFIG_DIR=/Volumes/x/.claude claude auth login"),
+      // The account's own command (docs/accounts.md, "Command") logs it in; the driver's name is the driver's own.
+      (LaunchAccount(id: "f", driver: .codex, label: "F", homePath: "", shadowPath: "", command: "codex-work"), "codex-work login"),
+      (LaunchAccount(id: "g", driver: .codex, label: "G", homePath: "", shadowPath: "", command: "codex"), "codex login"),
+      (LaunchAccount(id: "h", driver: .codex, label: "H", homePath: "~/.codex-work", shadowPath: "", command: "/opt/tools/codex-work"),
+       "CODEX_HOME=~/.codex-work /opt/tools/codex-work login"),
+      (LaunchAccount(id: "i", driver: .codex, label: "I", homePath: "", shadowPath: "~/.codex_personal", command: "codex2"),
+       "mkdir -p ~/.codex_personal && CODEX_HOME=~/.codex_personal CODEX_SQLITE_HOME=~/.codex codex2 -c cli_auth_credentials_store=file login"),
+      (LaunchAccount(id: "j", driver: .claude, label: "J", homePath: "", shadowPath: "", command: "claude-work"), "claude-work auth login"),
+      (LaunchAccount(id: "k", driver: .claude, label: "K", homePath: "", shadowPath: "~/.claude-personal", command: "claude-work"),
+       "mkdir -p ~/.claude-personal && CLAUDE_CONFIG_DIR=~/.claude-personal claude-work auth login"),
     ]
     for (account, command) in commands { #expect(account.loginCommand == command, "\(account.id)") }
+    // The identity check on a host runs the account's own command there, as a session does; none is codex, as before.
+    let lookup = RemoteCodexLookup(shell: ["/bin/zsh", "-lic"], codex: "codex")
+    let plain = RemoteAccountScripts.codexIdentity(lookup, set: [("CODEX_HOME", "/Users/x/.codex2")], unset: ["CODEX_API_KEY"])
+    #expect(plain.contains(#"exec '\''codex'\'' app-server"#))
+    #expect(RemoteAccountScripts.codexIdentity(lookup, account: "", set: [("CODEX_HOME", "/Users/x/.codex2")], unset: ["CODEX_API_KEY"]) == plain)
+    let named = RemoteAccountScripts.codexIdentity(lookup, account: "codex-work", set: [("CODEX_HOME", "/Users/x/.codex2")], unset: ["CODEX_API_KEY"])
+    #expect(named.contains("builtin unset -v CODEX_API_KEY\ncodex-work app-server'"))
+    #expect(!named.contains("exec '\\''codex"))
   }
 
   @Test func theCodexBlockReplacesEveryHivemindTableAndKeepsTheRest() throws {

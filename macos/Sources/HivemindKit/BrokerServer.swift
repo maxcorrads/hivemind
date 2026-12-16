@@ -367,10 +367,12 @@ public struct CodexThreadLock {
   }
 
   /// The thread a launch command resumes by id (`codex resume <uuid>`, `codex exec resume <uuid>`), or nil. The command
-  /// must name Codex: `claude --resume <uuid>` is not checked.
-  public static func resumedThread(in command: String) -> String? {
+  /// must name Codex, or the command its Codex `account` names (docs/accounts.md, "Command"), which runs in Codex's
+  /// place: `claude --resume <uuid>` is not checked.
+  public static func resumedThread(in command: String, account: LaunchAccount? = nil) -> String? {
     let words = command.split(whereSeparator: \.isWhitespace)
-    guard words.contains(where: { $0 == "codex" || $0.hasSuffix("/codex") }) else { return nil }
+    let named = account.flatMap { $0.driver == .codex && !$0.command.isEmpty ? $0.command : nil }
+    guard words.contains(where: { word in word == "codex" || word.hasSuffix("/codex") || named.map { $0 == String(word) } == true }) else { return nil }
     let uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/
     return zip(words, words.dropFirst()).first { $0.0 == "resume" && $0.1.wholeMatch(of: uuid) != nil }.map { String($0.1) }
   }
@@ -774,7 +776,7 @@ public final class BrokerConnection {
       // With an account, a Codex thread another process has open is not resumed here (docs/accounts.md, "Live
       // sessions"); without one the launch runs as it always did. Checked before the launch file is written, so a
       // refused item leaves no secrets behind.
-      if launch.account != nil, let thread = CodexThreadLock.resumedThread(in: launch.command) {
+      if launch.account != nil, let thread = CodexThreadLock.resumedThread(in: launch.command, account: launch.account) {
         do {
           let lock = CodexThreadLock(home: CodexThreadLock.sharedHome(for: launch.account, home: broker.deps.home))
           if try lock.isOpen(thread) {
@@ -792,7 +794,7 @@ public final class BrokerConnection {
       // Nor, with an account, is a Claude transcript (docs/accounts.md, "Live sessions"). Claude keeps its live sessions per config
       // directory, so every directory of the launch's shared tree the broker knows is read, this launch's own included.
       if let account = launch.account { broker.noteClaudeAccount(account) }
-      if launch.account != nil, let resume = ClaudeLiveSessions.resumed(in: launch.command) {
+      if launch.account != nil, let resume = ClaudeLiveSessions.resumed(in: launch.command, account: launch.account) {
         do {
           let directories = ClaudeLiveSessions.directories(for: launch.account, known: broker.claudeAccounts, home: broker.deps.home)
           if let holder = try ClaudeLiveSessions(processStart: broker.deps.processStart).holder(of: resume, cwd: launch.cwd, in: directories) {

@@ -23,12 +23,13 @@ public struct ShadowLayout: Sendable {
   public let ensureInHome: [String]      // directories created (0700) in the home if missing, before linking
   public let unknownNames: UnknownNameRule
   public let isLoggedIn: @Sendable (URL) -> Bool          // given the shadow; never reads a secret
-  public let loginCommand: @Sendable (_ shadow: String, _ home: String) -> String
+  /// The login command for a shadow; `command` is the word that runs the CLI, nil for the tool's own.
+  public let login: @Sendable (_ shadow: String, _ home: String, _ command: String?) -> String
 
   public init(shared: [String], sharedPatterns: [String], privateNames: [String], homeOnlyPatterns: [String],
               ignoredPatterns: [String], ensureInHome: [String], unknownNames: UnknownNameRule,
               isLoggedIn: @escaping @Sendable (URL) -> Bool,
-              loginCommand: @escaping @Sendable (_ shadow: String, _ home: String) -> String) {
+              loginCommand: @escaping @Sendable (_ shadow: String, _ home: String, _ command: String?) -> String) {
     self.shared = shared
     self.sharedPatterns = sharedPatterns
     self.privateNames = privateNames
@@ -37,7 +38,13 @@ public struct ShadowLayout: Sendable {
     self.ensureInHome = ensureInHome
     self.unknownNames = unknownNames
     self.isLoggedIn = isLoggedIn
-    self.loginCommand = loginCommand
+    self.login = loginCommand
+  }
+
+  /// The command that logs a shadow in. `command` is the account's own command (docs/accounts.md, "Command"), as one
+  /// plain word; nil is the tool's own `codex` or `claude`.
+  public func loginCommand(_ shadow: String, _ home: String, command: String? = nil) -> String {
+    login(shadow, home, command)
   }
 }
 
@@ -66,8 +73,9 @@ extension ShadowLayout {
       var info = stat()
       return lstat(shadow.appendingPathComponent("auth.json").path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG
     },
-    loginCommand: { shadow, home in
-      "mkdir -p \(shellWord(shadow)) && CODEX_HOME=\(shellWord(shadow)) CODEX_SQLITE_HOME=\(shellWord(home)) codex -c cli_auth_credentials_store=file login"
+    loginCommand: { shadow, home, command in
+      "mkdir -p \(shellWord(shadow)) && CODEX_HOME=\(shellWord(shadow)) CODEX_SQLITE_HOME=\(shellWord(home)) "
+        + "\(command ?? "codex") -c cli_auth_credentials_store=file login"
     }
   )
 }
@@ -103,8 +111,8 @@ extension ShadowLayout {
       if regularFile(".credentials.json") { return true }
       return ShadowLayout.hasClaudeLogin(configFile: shadow.appendingPathComponent(".claude.json"))
     },
-    loginCommand: { shadow, _ in
-      "mkdir -p \(shellWord(shadow)) && CLAUDE_CONFIG_DIR=\(shellWord(shadow)) claude auth login"
+    loginCommand: { shadow, _, command in
+      "mkdir -p \(shellWord(shadow)) && CLAUDE_CONFIG_DIR=\(shellWord(shadow)) \(command ?? "claude") auth login"
     }
   )
 }
@@ -128,9 +136,11 @@ public struct ShadowHome {
   /// folders, the links, then the conflicts and the login. Only the shadow's
   /// links, the shadow folder (when `createShadow`) and the `ensureInHome`
   /// folders are ever written; a second run on a good shadow changes nothing.
-  /// `files` is this Mac's, or a remote host's snapshot (SnapshotShadowFiles).
+  /// `files` is this Mac's, or a remote host's snapshot (SnapshotShadowFiles). `command` is the word the login hints
+  /// run: the account's own command, nil for the tool's own.
   public func materialize(home: String, shadow: String, layout: ShadowLayout,
-                          createShadow: Bool, requireLogin: Bool, files: any ShadowFiles = LocalShadowFiles()) throws {
+                          createShadow: Bool, requireLogin: Bool, files: any ShadowFiles = LocalShadowFiles(),
+                          command: String? = nil) throws {
     let sharedPatterns = try Self.compile(layout.sharedPatterns)
     let homeOnlyPatterns = try Self.compile(layout.homeOnlyPatterns)
     let ignoredPatterns = try Self.compile(layout.ignoredPatterns)
@@ -147,7 +157,7 @@ public struct ShadowHome {
     if shadowKind == nil {
       guard createShadow else {
         throw ShadowHomeError(path: shadow, message: "`\(shadow)` does not exist yet. Prepare the account in the Accounts sheet, "
-                                + "then log in with `\(layout.loginCommand(shadow, home))`.")
+                                + "then log in with `\(layout.loginCommand(shadow, home, command: command))`.")
       }
       try files.makeFolder(shadow)
     } else if shadowKind != S_IFDIR {
@@ -198,7 +208,8 @@ public struct ShadowHome {
 
     // 7. A login is required only when asked for, and only checked, never read.
     if requireLogin, !files.isLoggedIn(layout, shadow: shadow) {
-      throw ShadowHomeError(path: shadow, message: "`\(shadow)` has no login yet. Run `\(layout.loginCommand(shadow, home))` to log in.")
+      throw ShadowHomeError(path: shadow,
+                            message: "`\(shadow)` has no login yet. Run `\(layout.loginCommand(shadow, home, command: command))` to log in.")
     }
   }
 

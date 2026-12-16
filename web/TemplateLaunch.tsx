@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { Agent, Project } from "../src/shared/types.ts";
 import { buildLaunchCommand, codexSessionTitle, launchBlockText, projectLaunchTools, type LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { WorkerTemplate } from "../src/shared/worker-templates.ts";
-import { accountDriverForSoftware, accountEnvironmentConflict, toLaunchAccount, type AccountDriver, type AgentAccount,
+import { accountDriverForSoftware, accountEnvironmentConflict, autoCommandNote, toLaunchAccount, type AccountDriver, type AgentAccount,
   type LaunchAccount } from "../src/shared/accounts.ts";
 import type { AccountSelection } from "../src/shared/account-selection.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -32,8 +32,11 @@ export function accountOutcome(selection: AccountSelection, driver: AccountDrive
     const reset = selection.earliestReset;
     return { ok: false, text: `Every ${name} account is used up. The first resets at ${new Date(reset).toLocaleString()} (${relativeTime(reset, now)}).` };
   }
-  const line = [`Account: ${selection.account.label}`, selection.warning, selection.stale ? "usage unknown" : null];
-  return { ok: true, account: toLaunchAccount(selection.account), text: line.filter(Boolean).join(" · ") };
+  const account = toLaunchAccount(selection.account);
+  // An account that names its own command says so: the session runs it in place of Software's (docs/accounts.md#command).
+  const line = [`Account: ${selection.account.label}`, account.command ? `runs ${account.command}` : null, selection.warning,
+    selection.stale ? "usage unknown" : null];
+  return { ok: true, account, text: line.filter(Boolean).join(" · ") };
 }
 
 /** Start only: the account the worker runs under, from the template's pin or its driver's policy (the server records it). */
@@ -44,14 +47,17 @@ async function resolveTemplateAccount(template: WorkerTemplate): Promise<Account
   return accountOutcome(selection, driver, Date.now());
 }
 
-/** The command a reserved worker's launch runs: the template's CLI with a prompt that joins it with its ticket. */
+/**
+ * The command a reserved worker's launch runs: the template's CLI with a prompt that joins it with its ticket. Under
+ * `account`, the account's own command runs in place of the template's Software (docs/accounts.md#command).
+ */
 export function templateLaunch(template: WorkerTemplate, project: Project, context: LaunchContext | undefined, workspacePath: string,
-  claim: { ticket: string; name: string }) {
+  claim: { ticket: string; name: string }, account: LaunchAccount | null = null) {
   return buildLaunchCommand({
     software: template.spec.software, model: template.spec.model, effort: template.spec.effort, extraFlags: template.spec.extraFlags,
     ...projectLaunchTools(context, project), workspacePath, cdWorktree: Boolean(workspacePath.trim()), projectSlug: project.slug,
     hiveName: project.name, passProject: true, role: "worker", seniority: template.spec.seniority, focus: template.spec.focus || null,
-    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name,
+    adoptUntrusted: true, claim: claim.ticket, claimName: claim.name, account,
   });
 }
 
@@ -121,21 +127,24 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
   }, [project?.id, hostId]);
   const running = template ? agents.filter(agent => agent.templateId === template.id && agent.removedAt === undefined).length : 0;
   const full = template ? running >= template.spec.maxConcurrent : false;
+  const templateDriver = template ? accountDriverForSoftware(template.spec.software) : null;
+  const driverAccounts = templateDriver ? catalog.filter(account => account.driver === templateDriver) : [];
+  // The template's pin decides the command the preview shows; without one the policy picks at Start.
+  const pinned = driverAccounts.find(account => account.id === template?.spec.accountId);
   const preview = useMemo(() => {
     if (!template || !project) return null;
     try {
       return { ok: true as const, text: launchBlockText(templateLaunch(template, project, context, workspacePath,
-        { ticket: PREVIEW_TICKET, name: "<assigned name>" }), template.spec.environment) };
+        { ticket: PREVIEW_TICKET, name: "<assigned name>" }, pinned ? toLaunchAccount(pinned) : null), template.spec.environment) };
     } catch (failure) {
       return { ok: false as const, error: String((failure as Error).message || failure) };
     }
-  }, [template, project, context, workspacePath]);
+  }, [template, project, context, workspacePath, pinned]);
+  const commandNote = templateDriver && !pinned ? autoCommandNote(driverAccounts, templateDriver) : null;
   const blocker = terminalBlocker(terminals);
   const canStart = Boolean(template && project && preview?.ok && !full && !busy && !blocker && !hostProblem);
   // The conflict depends on the driver only, so the pinned account (else the first) stands in for the policy's pick.
-  const templateDriver = template ? accountDriverForSoftware(template.spec.software) : null;
-  const driverAccounts = templateDriver ? catalog.filter(account => account.driver === templateDriver) : [];
-  const accountForConflict = driverAccounts.find(account => account.id === template?.spec.accountId) ?? driverAccounts[0];
+  const accountForConflict = pinned ?? driverAccounts[0];
   const accountConflict = template && accountForConflict
     ? accountEnvironmentConflict(template.spec.environment, template.spec.secretNames, toLaunchAccount(accountForConflict)) : null;
 
@@ -153,7 +162,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
       if (!account.ok) throw new Error(account.text);
       reserving = true;
       const { agent, ticket } = await api.reserveWorker(template.id, label.trim() || null);
-      const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name });
+      const launch = templateLaunch(template, project, context, workspacePath, { ticket, name: agent.name }, account.account);
       const environment = Object.keys(template.spec.environment).length ? template.spec.environment : undefined;
       const hub = terminalHub();
       const item = { project: project.slug, agent: agent.name, title: codexSessionTitle(project.name, agent.name) || agent.name, ...launch,
@@ -228,6 +237,7 @@ export function TemplateLaunchSheet({ projects, agents, defaultProject, onBack, 
               <header><span>Command preview</span></header>
               <pre className="launch-pre">{preview.text}</pre>
               <p className="help-p">The name and the one-time ticket are filled in when the worker is reserved.</p>
+              {commandNote && <p className="help-p">{commandNote}</p>}
             </section>
           ) : <p className="help-p">{preview.error}</p>)}
           {blocker && <TerminalNotice blocker={blocker} compact />}
