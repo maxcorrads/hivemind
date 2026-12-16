@@ -3,7 +3,7 @@ import { hasColumn } from "./schema.ts";
 
 /**
  * Files keep the order they were sent in (#457): `attachments.position` is a file's place among its message's files,
- * from 0, as the send or the answer listed it. Every read (history, `wait`, `expand_digest`, `fetch_file` by index,
+ * from 0, as the send or the answer listed it. Every read (history, `wait`, `fetch_file` by index,
  * a question set's card) orders by it. An upload never sent has none. Files already sent take their upload order,
  * which is the order their composer or agent sent them in.
  */

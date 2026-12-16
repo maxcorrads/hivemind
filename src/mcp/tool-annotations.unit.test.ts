@@ -23,7 +23,7 @@ test("every tool states each hint that applies to it, and nothing else", () => {
 
 test("the tools a client asks about before running are named here, so adding one is a decision", () => {
   // Codex asks the person before a call that is destructive or reaches outside, unless its configuration says otherwise.
-  assert.deepEqual(where("destructiveHint"), ["clear_context", "join", "relaunch_worker", "release_worker", "task_event"]);
+  assert.deepEqual(where("destructiveHint"), ["join", "relaunch_worker", "release_worker", "task_event"]);
   assert.deepEqual(where("openWorldHint"), []);
 });
 
@@ -36,8 +36,7 @@ test("a description and its annotations say the same", () => {
       assert.ok(hints.readOnlyHint || hints.idempotentHint, `${name} is described as safe to repeat`);
   }
   // The phrasings above are the ones the descriptions use today.
-  assert.deepEqual(names.filter(name => /\bread-only\b/i.test(TOOL_DESCRIPTIONS[name])).sort(),
-    ["expand_digest"]);
+  assert.deepEqual(names.filter(name => /\bread-only\b/i.test(TOOL_DESCRIPTIONS[name])).sort(), []);
   assert.deepEqual(names.filter(name => /\bsafe(?:ly)?\b/i.test(TOOL_DESCRIPTIONS[name])).sort(),
-    ["ack_delivery", "job_event", "react"]);
+    ["ack_delivery", "react"]);
 });

@@ -73,22 +73,16 @@ test("production MCP schemas and calls retain their observable contracts", { tim
       search: [["q"], { q: "string", channel: "string", limit: "integer", before: "integer" }],
       history: [["channel"], { channel: "string", threadId: "string", limit: "integer", since: "integer", before: "integer", meta: "boolean" }],
       send: [[], { requestId: "string", body: "string", file: "string", mime: "string", channel: "string", to: "string", threadId: "string", attachmentIds: "array", recipients: "array", eventType: "string", traceId: "string", causeMessageId: "string" }],
-      create_channel: [["name"], { name: "string", type: "string", topic: "string", members: "array" }],
       invite: [["channel", "members"], { channel: "string", members: "array" }],
-      clear_context: [["agent"], { agent: "string" }],
       fetch_file: [[], { id: "string", seq: "integer", index: "integer" }],
       react: [["seq", "emoji"], { seq: "integer", emoji: "string", present: "boolean" }],
       ack_delivery: [["deliveryId"], { deliveryId: "string" }],
-      expand_digest: [["channel", "messageIds"], { channel: "string", messageIds: "array", afterSeq: "integer" }],
       ask_human: [[], { questions: "array-object", authorization: "object", channel: "string", threadId: "string", requestId: "string" }],
-      assign_task: [["requestId", "worker", "contract"], { requestId: "string", worker: "string", channel: "string", contract: "object" }],
-      job_event: [["requestId", "type", "title"], { requestId: "string", type: "string", title: "string", originMessageId: "string" }],
       worker_templates: [[], {}],
       request_worker: [["requestId", "template", "contract"], { requestId: "string", template: "string", contract: "object", slug: "string", job: "union", taskId: "string", expectedRevision: "integer" }],
       relaunch_worker: [["requestId", "worker", "permissionProfile"], { requestId: "string", worker: "string", permissionProfile: "string" }],
       release_worker: [["worker", "reason"], { worker: "string", reason: "string" }],
       get_task: [["taskId"], { taskId: "string" }],
-      get_task_timeline: [["taskId"], { taskId: "string", export: "boolean" }],
       get_handoffs: [[], { taskId: "string", beforeTask: "string" }],
       task_event: [["taskId", "requestId", "expectedRevision", "action"], { taskId: "string", requestId: "string", expectedRevision: "integer", action: "union" }],
     };
@@ -116,7 +110,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     const enums: Array<[string, string, string[]]> = [
       ["join", "role", ["brain", "worker"]],
       ["join", "seniority", ["junior", "mid", "senior"]],
-      ["create_channel", "type", ["public", "private"]],
       ["send", "eventType", ["progress", "blocker", "question", "action_required", "assignment", "decision", "acknowledgement"]],
     ];
     // send's file carries its refusals in the schema a client receives, and send stays a plain object (#471).
@@ -154,33 +147,28 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     assert.ok(!Object.hasOwn(withoutUnread, "unread"));
     const withUnread = textResult(await call("channels", { unread: true }));
     assert.equal(typeof withUnread.unread, "object");
-    const created = textResult(await call("create_channel", { name: "schema-room", members: [] }));
-    const channel = created.channel as { name: string; type: string; topic: string | null };
-    assert.equal(channel.name, "schema-room");
-    assert.equal(channel.type, "public");
-    assert.equal(channel.topic, null);
-    const sent = textResult(await call("send", { channel: "schema-room", body: "schema café 🧪", attachmentIds: [] }));
+    const sent = textResult(await call("send", { channel: "general", body: "schema café 🧪", attachmentIds: [] }));
     assert.equal(sent.ok, true);
-    const history = textResult(await call("history", { channel: "schema-room", meta: false, limit: 1 }));
+    const history = textResult(await call("history", { channel: "general", meta: false, limit: 1 }));
     assert.ok(!Object.hasOwn(history, "threads"));
     assert.ok(!Object.hasOwn(history, "replyCounts"));
     const messages = history.messages as Array<{ body: string }>;
     assert.equal(messages[0]?.body, "schema café 🧪");
     // A thread with a reply: meta=true counts it and carries no thread record (thread status was removed, #472).
-    const replied = textResult(await call("send", { channel: "schema-room", threadId: String(sent.id), body: "schema reply" }));
+    const replied = textResult(await call("send", { channel: "general", threadId: String(sent.id), body: "schema reply" }));
     assert.equal(replied.ok, true);
-    const withMeta = textResult(await call("history", { channel: "schema-room", meta: true, limit: 1 }));
+    const withMeta = textResult(await call("history", { channel: "general", meta: true, limit: 1 }));
     assert.deepEqual(withMeta.replyCounts, { [String(sent.id)]: 1 });
     assert.ok(!Object.hasOwn(withMeta, "threads"));
     const requiredChoice = await call("send", { body: "no destination" });
     assert.equal(requiredChoice.isError, true);
     assert.match(JSON.stringify(requiredChoice.content), /Provide channel or to/);
     // body and file are each optional, but a message needs one of them.
-    const empty = await call("send", { channel: "schema-room" });
+    const empty = await call("send", { channel: "general" });
     assert.equal(empty.isError, true);
     assert.match(JSON.stringify(empty.content), /Provide body or file/);
     // attach's path is refused by name, not dropped with the text posted alone.
-    const oldPath = await call("send", { channel: "schema-room", body: "with the old name", path: "report.txt" });
+    const oldPath = await call("send", { channel: "general", body: "with the old name", path: "report.txt" });
     assert.equal(oldPath.isError, true);
     assert.match(JSON.stringify(oldPath.content), /send takes the local file to upload as file, not path/);
   });
@@ -211,9 +199,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["history", { channel: null }], ["history", { channel: "general", meta: 0 }],
     ["history", { channel: "general", threadId: null }], ["history", { channel: "general", before: null }],
     ["send", { body: 17 }], ["send", { body: "x", attachmentIds: [7] }], ["send", { body: "x", channel: null }],
-    ["create_channel", { name: "x", type: "brains" }], ["create_channel", { name: "x", topic: null }],
-    ["create_channel", { name: "x", members: [42] }],
-    ["invite", { channel: "general", members: "Atlas" }], ["clear_context", { agent: null }],
+    ["invite", { channel: "general", members: "Atlas" }],
     ["send", { channel: "general", file: null }], ["send", { channel: "general", file: "not-read", body: 0 }],
     // An empty file, attach's old path, a mime without a file and a fifth file are refused before a DM or an upload.
     ["send", { channel: "general", file: "", body: "x" }], ["send", { to: "Nobody", body: "x", path: "report.txt" }],
@@ -223,10 +209,7 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["fetch_file", { id: null }], ["fetch_file", { seq: "1" }], ["fetch_file", { index: null }],
     ["react", { seq: "1", emoji: "✅" }], ["react", { seq: 1, emoji: [] }],
     ["ack_delivery", {}], ["ack_delivery", { deliveryId: "not-a-delivery-uuid" }],
-    ["expand_digest", { channel: "general", messageIds: [] }],
-    ["expand_digest", { channel: "general", messageIds: ["invalid"] }],
     ["whoami", { orders: "yes" }],
-    ["assign_task", { requestId: "r", worker: "Nobody", contract: {} }],
     ["task_event", { taskId: "00000000-0000-4000-8000-000000000001", requestId: "r", expectedRevision: 1,
       action: { type: "claim", leaseSeconds: 60, paths: [], overlapAcknowledgements: [] } }],
     ["request_worker", { requestId: "r", template: "builder", contract: {} }],
@@ -234,8 +217,6 @@ test("production MCP schemas and calls retain their observable contracts", { tim
     ["relaunch_worker", { requestId: "00000000-0000-4000-8000-000000000001", worker: "Atlas", permissionProfile: "unmanaged" }],
     ["release_worker", { worker: "", reason: "done" }],
     ["get_task", { taskId: "invalid" }],
-    ["get_task_timeline", { taskId: "invalid" }],
-    ["get_task_timeline", { taskId: "00000000-0000-4000-8000-000000000001", export: "1" }],
     ["get_handoffs", { taskId: "invalid" }],
     ["task_event", { taskId: "00000000-0000-4000-8000-000000000001", requestId: "r", expectedRevision: 0, action: { type: "accept" } }],
     ["send", { channel: "general", body: "x", recipients: [] }],

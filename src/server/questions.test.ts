@@ -239,40 +239,9 @@ test("a set shows files on its questions and options: the asking agent's uploads
   assert.deepEqual(fullSet.questionSet!.questions[0]!.options[1]!.attachments, [...second].reverse().map(meta));
   const cardOrder = [...ids(context), ...ids(first), ...ids(second).reverse()];
   assert.deepEqual(ids(fullSet.attachments), cardOrder);
-  // A reader of the conversation gets every file, in that order, from history and from expand_digest.
+  // A reader of the conversation gets every file, in that order, from history.
   const worker = f.hive.identity.getAgent(f.worker.agent.id);
   assert.deepEqual(ids(f.hive.messageQueries.getVisibleMessage(worker, fullSet.seq).attachments), cardOrder);
-  const expanded = f.hive.messageQueries.expandDigest(worker, { channel: f.room.id, messageIds: [full.id] }).messages[0]!;
-  assert.deepEqual([ids(expanded.attachments), expanded.attachmentCount, expanded.recovery], [cardOrder, undefined, undefined]);
-});
-
-test("expand_digest lists as many of a large set's files as fit its budget, counts them all and says where to read the rest", async t => {
-  const f = fixture(t);
-  // Three questions with ten files each and ten on each of their two options: ninety files with long names.
-  const questions = [];
-  const all: AttachmentMeta[] = [];
-  for (const header of ["One", "Two", "Three"]) {
-    const files = async (part: string) => {
-      const made: AttachmentMeta[] = [];
-      for (let index = 0; index < QUESTION_LIMITS.files; index++)
-        made.push(await upload(f, f.brain.agent, `${header}-${part}-${index}-${"x".repeat(150)}.png`));
-      all.push(...made);
-      return made.map(file => file.id);
-    };
-    const own = await files("question"), a = await files("a"), b = await files("b");
-    questions.push({ ...database, header, attachmentIds: own, options: [{ ...database.options[0]!, attachmentIds: a },
-      { ...database.options[1]!, attachmentIds: b }] });
-  }
-  const asked = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, questions });
-  const worker = f.hive.identity.getAgent(f.worker.agent.id);
-  const page = f.hive.messageQueries.expandDigest(worker, { channel: f.room.id, messageIds: [asked.id] });
-  const item = page.messages[0]!;
-  assert.equal(item.attachmentCount, 90, "every file is counted");
-  assert.ok(item.attachments!.length > 0 && item.attachments!.length < 90, `${item.attachments!.length} files fit`);
-  assert.deepEqual(item.attachments, all.slice(0, item.attachments!.length).map(meta), "the first ones, in order");
-  assert.deepEqual(item.recovery, { channel: f.room.id, threadId: asked.id, since: item.seq - 1, limit: 1, meta: false });
-  // History, where recovery points, lists them all.
-  assert.equal(f.hive.messageQueries.getVisibleMessage(worker, item.seq).attachments!.length, 90);
 });
 
 test("a task thread moved to another channel takes only the files posted in it, and a card loaded before the move cannot answer", async t => {
@@ -384,8 +353,6 @@ test("Human answers with files: the reply takes them, the answered card shows th
   // fetch_file by seq and index reads the message's list: the same order.
   const brainAgent = f.hive.identity.getAgent(f.brain.agent.id);
   assert.deepEqual(f.hive.messageQueries.getVisibleMessage(brainAgent, done.answer.seq).attachments!.map(file => file.id), order);
-  assert.deepEqual(f.hive.messageQueries.expandDigest(brainAgent, { channel: done.answer.channelId, messageIds: [done.answer.id] })
-    .messages[0]!.attachments!.map(file => file.id), order);
   const brain = f.hive.identity.getAgent(f.brain.agent.id);
   assert.equal(f.hive.files.openAttachment(brain, files[0]!.id).meta.name, "answer-0.txt");
   assert.throws(() => f.hive.files.getAttachment(f.worker.agent, files[0]!.id), { status: 403 }, "only readers of the conversation");

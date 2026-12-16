@@ -37,9 +37,8 @@ test("workers cannot forge control messages", () => {
     () =>
       hive.messages.postMessage(worker.agent, {
         channel: "general",
-        body: "CONTROL clear_context",
+        body: "CONTROL identity_changed",
         kind: "control",
-        control: "clear_context",
       }),
     /control/,
   );
@@ -47,9 +46,8 @@ test("workers cannot forge control messages", () => {
     () =>
       hive.messages.postMessage(worker.agent, {
         channel: dm.id,
-        body: "CONTROL clear_context",
+        body: "CONTROL identity_changed",
         kind: "control",
-        control: "clear_context",
       }),
     /control/,
   );
@@ -57,7 +55,7 @@ test("workers cannot forge control messages", () => {
     () => hive.messages.postMessage(peer.agent, { channel: "general", body: "join", kind: "system" }),
     /system/,
   );
-  hive.messages.clearContext(brain.agent, worker.agent.name);
+  assert.equal(hive.messages.postMessage(brain.agent, { channel: dm.id, body: "CONTROL identity_changed", kind: "control" }).kind, "control");
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -261,7 +259,7 @@ test("compact wait: worker gets body, brain digest on many DMs, cursor keeps the
   assert.match(compact.next, /wait again/);
   assert.equal(compact.messages.length, 0);
   assert.ok((compact.mail?.length ?? 0) >= 1);
-  assert.ok(compact.mail?.every((m) => m.excerpt && m.expand));
+  assert.ok(compact.mail?.every((m) => m.excerpt && m.history));
 
   const worker = workers[0]!;
   const dm = hive.channels.findDm(brain.agent.id, worker.agent.id)!;
@@ -373,15 +371,16 @@ test("body longer than BODY_MAX (20,000) is rejected", () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("compact wait control includes the full body", async () => {
+test("compact wait control includes the full body and no action", async () => {
   const { hive, dir } = tempHive();
   const human = hive.identity.getAgent("human");
   const worker = hive.identity.join({ role: "worker", seniority: "mid" });
-  hive.messages.clearContext(human, worker.agent.name);
+  const revision = hive.management.overview(human, worker.agent.id).identityRevision;
+  hive.identity.editIdentity(human, worker.agent.id, { expectedRevision: revision, focus: "Settings page" });
   const mail = await hive.delivery.wait(worker.agent, 300, undefined, { compact: true });
   const control = mail.control[0] as { action?: string; body?: string };
-  assert.equal(control.action, "clear_context");
-  assert.ok(control.body && control.body.length > 20);
+  assert.equal(control.action, undefined);
+  assert.match(control.body ?? "", /^CONTROL identity_changed: .+whoami with orders=true/);
   rmSync(dir, { recursive: true, force: true });
 });
 

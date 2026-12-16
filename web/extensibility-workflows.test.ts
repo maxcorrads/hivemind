@@ -204,28 +204,23 @@ test("launch discards obsolete project context responses and disables launching 
 test("private-channel UI grants access only by an explicit same-project invitation", async t => {
   const f = await fixture(t);
   await act(async () => f.root.render(createElement(App)));
-  await f.click(f.host.querySelector<HTMLButtonElement>('[title="New channel"]')!);
-  await f.change(f.field("Name"), "selected-private");
-  await f.change(f.field("Topic"), "Selected updates");
-  await f.change(f.field("Visibility"), "private");
-  const form = f.host.querySelector(".modal form")!;
-  assert.doesNotMatch(form.textContent!, new RegExp(f.brainB.name));
-  await f.click(f.field(f.worker.name));
-  await f.click(f.field(f.worker.name));
-  await f.click(f.field(f.worker.name));
-  await f.click(f.button("Create", form));
-  const channel = f.hive.channels.listChannels(f.human).find(ch => ch.name === "selected-private")!;
+  // The fixture opens the private #observations of project a, which no agent belongs to yet.
+  const channel = f.hive.channels.listChannels(f.human).find(ch => ch.name === "observations")!;
   assert.equal(channel.project, f.a.slug);
-  assert.ok(channel.memberIds.includes(f.worker.id));
+  assert.ok(!channel.memberIds.includes(f.worker.id));
   assert.ok(!channel.memberIds.includes(f.brainA.id));
   await f.click(f.button("Invite"));
   const invite = f.host.querySelector(".modal form")!;
   assert.doesNotMatch(invite.textContent!, new RegExp(f.brainB.name));
+  await f.click(f.field(f.worker.name));
+  await f.click(f.field(f.worker.name));
+  await f.click(f.field(f.worker.name));
   await f.click(f.field(f.brainA.name));
   await f.click(f.field(f.brainA.name));
   await f.click(f.field(f.brainA.name));
   await f.click(f.button("Invite", invite));
   const members = f.hive.channels.listChannels(f.human).find(ch => ch.id === channel.id)!.memberIds;
+  assert.ok(members.includes(f.worker.id));
   assert.ok(members.includes(f.brainA.id));
   assert.ok(!members.includes(f.brainB.id));
 });

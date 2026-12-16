@@ -5,10 +5,6 @@ export const jobReferenceSchema = z.union([
   z.object({ id: z.string().uuid() }).strict(),
   z.object({ title, originMessageId: z.string().uuid().optional() }).strict(),
 ]);
-export const jobEventSchema = z.object({
-  requestId: z.string().uuid(), type: z.literal('open'), title,
-  originMessageId: z.string().uuid().optional(),
-}).strict();
 export const closeJobSchema = z.object({ expectedRevision: z.number().int().positive().safe() }).strict();
 export type JobView = {
   id: string; projectId: string; brainId: string; originMessageId: string | null;

@@ -77,7 +77,6 @@ struct UIMenuCommandTests {
   @Test func shortcutsAreTheSpecifiedOnesAndUnique() {
     #expect(UIMenuCommand.settings.shortcut == MenuShortcut(","))
     #expect(UIMenuCommand.newWindow.shortcut == MenuShortcut("n"))
-    #expect(UIMenuCommand.newChannel.shortcut == MenuShortcut("n", [.command, .shift]))
     #expect(UIMenuCommand.closeWindow.shortcut == MenuShortcut("w"))
     #expect(UIMenuCommand.reload.shortcut == MenuShortcut("r"))
     #expect(UIMenuCommand.jump.shortcut == MenuShortcut("k"))
@@ -91,7 +90,6 @@ struct UIMenuCommandTests {
   @Test func pageCommandsMapOntoTheBridge() {
     #expect(UIMenuCommand.jump.bridgeCommand == .jump)
     #expect(UIMenuCommand.forYou.bridgeCommand == .forYou)
-    #expect(UIMenuCommand.newChannel.bridgeCommand == .newChannel)
     #expect(UIMenuCommand.settings.bridgeCommand == .settings)
     #expect(UIMenuCommand.toggleTheme.bridgeCommand == .toggleTheme)
     for command in [UIMenuCommand.newWindow, .closeWindow, .reload, .actualSize, .zoomIn, .zoomOut, .back, .forward, .help] {
@@ -163,10 +161,10 @@ struct BridgeOutboxTests {
     var outbox = BridgeOutbox()
     _ = outbox.ready()
     outbox.pageWillLoad()
-    let sent = outbox.send(.newChannel)
+    let sent = outbox.send(.settings)
     #expect(sent.isEmpty)
     let flushed = outbox.ready()
-    #expect(flushed == [.newChannel])
+    #expect(flushed == [.settings])
   }
 
   @Test func onlyTheLatestNavigationSurvives() {

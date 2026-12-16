@@ -436,7 +436,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     case .forward: webView.goForward()
     case .settings where endpoint == nil:
       connectView.focusPort()
-    case .settings, .newChannel, .toggleTheme, .jump, .forYou:
+    case .settings, .toggleTheme, .jump, .forYou:
       guard isPrimary else { return app.perform(command) }
       if let bridge = command.bridgeCommand { send(bridge) }
     }
@@ -454,7 +454,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate, NSMen
     case .forward: return showingPage && webView.canGoForward
     case .settings: return true
     // Auxiliary windows hand these to a primary window via the app.
-    case .newChannel, .toggleTheme, .jump, .forYou: return !isPrimary || endpoint != nil
+    case .toggleTheme, .jump, .forYou: return !isPrimary || endpoint != nil
     }
   }
 

@@ -321,22 +321,12 @@ export const api = {
     const total = Number(/\/(\d+)$/.exec(res.headers.get("content-range") ?? "")?.[1] ?? 0);
     return { text: await res.text(), truncated: res.status === 206 && total > maxBytes };
   },
-  createChannel: (name: string, type: "public" | "private", topic?: string, memberNames?: string[], project?: string) =>
-    req<{ channel: Channel }>("/api/ui/channels", {
-      method: "POST",
-      body: JSON.stringify({ name, type, topic, memberNames, project }),
-    }),
   openDm: (name: string) =>
     req<{ channel: Channel }>("/api/ui/dms", { method: "POST", body: JSON.stringify({ name }) }),
   invite: (channelId: string, names: string[]) =>
     req<{ channel: Channel }>(`/api/ui/channels/${encodeURIComponent(channelId)}/invite`, {
       method: "POST",
       body: JSON.stringify({ names }),
-    }),
-  clearContext: (name: string) =>
-    req<{ message: Message }>("/api/ui/clear-context", {
-      method: "POST",
-      body: JSON.stringify({ name }),
     }),
 };
 

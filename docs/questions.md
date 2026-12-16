@@ -123,8 +123,7 @@ part of the set for a retry: the same `requestId` with other files is refused (4
 On the set's message, each question and option carries its files as `attachments` in place of the ids, in the order
 they were named, with what `fetch_file` needs: `[{ "id": "…", "name": "cards.png", "mime": "image/png", "bytes": 48213 }]`.
 A question or an option without files has no `attachments`. The set's message itself lists the agent's uploads it
-took, in the card's order. `expand_digest` lists every file of a message that fits its 64 KiB; when they do not all
-fit, it lists the first ones, `attachmentCount` says how many there are and `recovery` reads them all from history.
+took, in the card's order.
 
 **Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
 composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question
@@ -294,7 +293,7 @@ deleted with its message, for example when the project is deleted. Retention nev
   conversation on questions and options, 10 of each, who can read them, and every refusal (unknown, another agent's,
   another channel's or project's, too many, twice) writing nothing; Human's 10 files in the answer, on the answered
   set and in the asking agent's `wait`, readable to the readers of the conversation only; the order files were sent
-  in, the same in history, `wait`, `expand_digest` and the card; a set of 90 files in `expand_digest`; a large
+  in, the same in history, `wait` and the card; a large
   answer that keeps its choices and counts its files in `wait`; a task thread moved to another channel, with the
   file left behind hidden and a card loaded before the move refused.
 - `src/server/migrations/runner.test.ts`: migration 58 numbers each message's files in upload order.

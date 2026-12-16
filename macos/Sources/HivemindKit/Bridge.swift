@@ -789,7 +789,6 @@ public func dockBadgeLabel(count: Int, unread: Bool = false) -> String? {
 public enum BridgeCommand: Equatable, Sendable {
   case jump
   case forYou
-  case newChannel
   case settings
   case toggleTheme
   /// Go to an in-app hash route ("#/…").
@@ -802,7 +801,6 @@ public enum BridgeCommand: Equatable, Sendable {
     switch self {
     case .jump: "jump"
     case .forYou: "for-you"
-    case .newChannel: "new-channel"
     case .settings: "settings"
     case .toggleTheme: "toggle-theme"
     case .navigate: "navigate"

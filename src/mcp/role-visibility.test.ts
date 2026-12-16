@@ -14,10 +14,7 @@ import { leanSchema } from './lean-schema.ts';
 import { TOOL_ANNOTATIONS } from './tool-annotations.ts';
 import type { ToolName } from './tool-text.ts';
 
-const BRAIN_ONLY = [
-  'assign_task', 'job_event', 'worker_templates', 'request_worker', 'relaunch_worker', 'release_worker',
-  'create_channel', 'invite', 'clear_context',
-].sort();
+const BRAIN_ONLY = ['worker_templates', 'request_worker', 'relaunch_worker', 'release_worker', 'invite'].sort();
 
 const names = async (client: Client) => (await client.listTools()).tools.map(tool => tool.name).sort();
 const without = (all: string[], visible: string[]) => all.filter(name => !visible.includes(name));
@@ -29,11 +26,12 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
  * the tool list"): every agent carries it in its context. Set about 3% above the size after the slimming of #471
  * (24 183, 24 183 and 16 546: attach merged into send, shorter texts, no safe-integer bounds; the budgets were 27 450,
  * 27 450 and 18 950 before it) at 24 850, 24 850 and 17 000; ask_human's file fields of #457 brought the lists to
- * 24 429, 24 429 and 16 792. Without set_thread_status (#472) they are 24 008, 24 008 and 16 371, and the budgets
- * keep the margin they had (421, 421 and 208 bytes), so a new tool or a longer definition raises them on purpose,
- * not unnoticed.
+ * 24 429, 24 429 and 16 792. Since then the budgets keep the margin they had (421, 421 and 208 bytes) over the lists:
+ * 24 008, 24 008 and 16 371 without set_thread_status (#472); 19 577, 19 577 and 15 283 without assign_task,
+ * expand_digest, get_task_timeline, job_event, clear_context and create_channel (#473). A new tool or a longer
+ * definition raises them on purpose, not unnoticed.
  */
-const BUDGET = { 'no role': 24_429, brain: 24_429, worker: 16_579 } as const;
+const BUDGET = { 'no role': 19_998, brain: 19_998, worker: 15_491 } as const;
 
 test('role hint is exact and a preloaded credential falls back to all tools', () => {
   assert.equal(configuredToolRole({}), null);

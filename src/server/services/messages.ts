@@ -23,7 +23,7 @@ import { now } from "./rows.ts";
 
 export type MessageServiceDeps = Core & {
   readonly identity: AgentDirectory & { touch(agentId: string, online?: boolean): void };
-  readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "canPost" | "addMember" | "openDm">;
+  readonly channels: Pick<ChannelService, "getChannel" | "canSeeChannel" | "canPost" | "addMember">;
   readonly messageQueries: Pick<MessageQueries, "getMessageById" | "getMessageBySeq" | "decorate">;
   readonly files: Pick<FileService, "validateAttachments" | "bindAttachments">;
   readonly delivery: Pick<DeliveryService, "wakeMembers">;
@@ -32,14 +32,11 @@ export type MessageServiceDeps = Core & {
   readonly archives: Pick<ChannelArchiveStore, "archived">;
   readonly tasks: Pick<TaskStore, "has">;
   readonly timeline: Pick<TimelineStore, "prepare" | "recordMessage">;
-  readonly lifecycleLog?: { record(input: { agentId: string; projectId: string | null; actorId: string | null;
-    kind: 'context_cleared'; summary: string; source: 'server' }): unknown };
 };
 
 /**
  * The message write path: posting (with idempotent request IDs, recipients,
- * attachments and trace provenance), system notices,
- * clear_context control messages and reactions.
+ * attachments and trace provenance), system notices and reactions.
  */
 export class MessageService implements MessagePoster {
 
@@ -103,18 +100,15 @@ export class MessageService implements MessagePoster {
     if (kind === "system" && actor.role !== "human") {
       throw new HiveError(403, "Only Human can post system messages");
     }
-    if (kind === "control") {
-      if (actor.role === "worker") throw new HiveError(403, "Only a brain or Human can send control");
-      if (input.control && input.control !== "clear_context") {
-        throw new HiveError(400, "Unknown control action");
-      }
-    }
+    if (kind === "control" && actor.role === "worker") throw new HiveError(403, "Only a brain or Human can send control");
 
     // Validate the complete attachment set before any mutation. The transaction
     // below then owns every remaining database write caused by the send.
     return this.deps.storage.transaction(() => {
+      // The null held a control action until clear_context was removed: a retry within 24 hours of an upgrade
+      // still matches the fingerprint stored before it.
       if (input.requestId !== undefined) return this.deps.sendRequests.run(actor.id, ch.projectId, input.requestId,
-        [ch.id, body, input.threadId ?? null, kind, input.control ?? null, "hive",
+        [ch.id, body, input.threadId ?? null, kind, null, "hive",
           input.eventType ?? null, attachmentIds, [...recipients].sort(), trace.traceId, trace.causeMessageId],
         () => this.postMessage(actor, { ...input, requestId: undefined }, persistReceipt), id => this.deps.messageQueries.getMessageById(id));
       if (attachmentIds.length) this.deps.files.validateAttachments(actor, attachmentIds);
@@ -126,7 +120,7 @@ export class MessageService implements MessagePoster {
         `INSERT INTO messages (id, channel_id, thread_id, author_id, body, kind, control, mentions, created_at, event_type, recipients)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       ).run(id, ch.id, input.threadId ?? null, actor.id, body, kind,
-        input.control ?? null, JSON.stringify(mentions), t, input.eventType ?? null, JSON.stringify(recipients));
+        null, JSON.stringify(mentions), t, input.eventType ?? null, JSON.stringify(recipients));
       this.deps.timeline.recordMessage(id, { traceId: trace.traceId, causeMessageId: trace.causeMessageId });
       if (attachmentIds.length) this.deps.files.bindAttachments(id, attachmentIds);
       // Transport receipts participate in the same message/attachment transaction.
@@ -186,26 +180,6 @@ export class MessageService implements MessagePoster {
     } catch {
       // bootstrap edge
     }
-  }
-
-  clearContext(actor: Agent, targetName: string): Message {
-    if (actor.role === "worker") throw new HiveError(403, "Only a brain or Human can clear context");
-    const target = this.deps.identity.getAgentByName(targetName);
-    if (!target) throw new HiveError(404, `No agent named ${targetName}`);
-    if (target.role !== "worker") throw new HiveError(400, "clear_context is for workers");
-    const dm = this.deps.channels.openDm(actor, target.name);
-    return this.deps.storage.transaction(() => {
-      const message = this.postMessage(actor, {
-        channel: dm.id,
-        body: `CONTROL clear_context: before following this request, use get_handoffs and save a checkpoint for relevant active tasks where possible (task_event checkpoint with the current revision). Then discard prior task memory, keeping your Hivemind identity (${target.name}) and standing orders, and wait. This is an instruction only: Hivemind has not erased host context or stopped execution. Do not clear automatically after every result.`,
-        kind: "control",
-        control: "clear_context",
-      });
-      this.deps.lifecycleLog?.record({ agentId: target.id, projectId: target.projectId, actorId: actor.id,
-        kind: 'context_cleared', summary: 'A clear-context instruction was sent; host context was not erased by the server.',
-        source: 'server' });
-      return message;
-    });
   }
 
   /** Publish only after the structured event and its message commit atomically. */

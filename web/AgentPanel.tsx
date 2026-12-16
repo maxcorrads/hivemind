@@ -58,9 +58,8 @@ function ConversationFact({ conversation, host }: { conversation: AgentConversat
   </Fact>;
 }
 
-export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onClear, onResume, onOpenTask, onOpenThread, onChanged }: {
+export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage, onResume, onOpenTask, onOpenThread, onChanged }: {
   agentId: string; agents: Agent[]; projects: Project[]; tick: number; onClose: () => void; onMessage: (agent: Agent) => void;
-  onClear: (agent: Agent) => void;
   /** Opens Launch agent to resume `agent`: on `host` where its session ran (null for this Mac), or where it last ran. */
   onResume: (agent: Agent, host?: string | null) => void; onOpenTask: (item: NonNullable<AgentOverview['currentTask']>) => void;
   onOpenThread: (item: NonNullable<AgentOverview['currentTask']>) => void;
@@ -234,16 +233,15 @@ export function AgentPanel({ agentId, agents, projects, tick, onClose, onMessage
 
   /**
    * The agent actions every view shares (docs/needs-you.md#agent-actions), by the same rules and through the same
-   * confirmation and stop as Needs you's cards (session-actions.tsx), with the panel's own Message and Clear context
-   * and no Open agent: each that is off says why under the buttons. A task-bound worker resumes the same way: it
-   * rejoins by name, with launch settings chosen afresh; its session ends when it is removed, below.
+   * confirmation and stop as Needs you's cards (session-actions.tsx), with the panel's own Message and no Open agent:
+   * each that is off says why under the buttons. A task-bound worker resumes the same way: it rejoins by name,
+   * with launch settings chosen afresh; its session ends when it is removed, below.
    */
   const panelActions = (agent: Agent): AgentAction[] => {
     const [terminal, resume, stop] = sessionActionBar(actions, agent, { onTerminal: setTerminalSession });
     return [
       { id: 'message', label: 'Message', blocked: active ? null : actions.terminalBlocker, onClick: () => onMessage(agent) },
       terminal!, resume!,
-      ...(active && agent.role === 'worker' ? [{ id: 'clear', label: 'Clear context…', onClick: () => onClear(agent) }] : []),
       { ...stop!, busy: stop!.busy || Boolean(busy) },
     ];
   };

@@ -45,7 +45,7 @@ test("empty legacy arrays are dropped; non-empty ones stay", () => {
   const view = createWaitView();
   const empty = view(mail(1));
   for (const key of ["control", "mentions", "messages"]) assert.equal(key in empty, false);
-  const control = [{ messageId: "x", rootId: "x", channelId: "c", seq: 9, from: "Atlas", action: "clear_context" as const, body: "clear" }];
+  const control = [{ messageId: "x", rootId: "x", channelId: "c", seq: 9, from: "Atlas", body: "CONTROL identity_changed" }];
   assert.deepEqual(view(mail(2, { control })).control, control);
 });
 

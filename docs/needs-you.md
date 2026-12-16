@@ -84,7 +84,7 @@ with Stop session, Wake up, Open terminal and Resume disabled, each saying why, 
 Needs you's cards, the [agent panel](guide.md#the-agent-panel) and [restart recovery](terminal-broker.md#restart-recovery)
 offer one set of agent actions, under the same labels and in the same order: **Open terminal** · **Resume…** ·
 **Open agent** · **Stop session…**, the destructive one last. An agent that is not listening has **Wake up** first; the
-panel adds **Message** and, for a worker, **Clear context…**, and has no Open agent since it is that agent's panel.
+panel adds **Message**, and has no Open agent since it is that agent's panel.
 They are one implementation (`web/session-actions.tsx`): the same rules, the same confirmation and the same stop.
 Restart recovery, whose sessions are gone, offers **Resume** (that agent alone, where it ran, with its account and
 its last conversation, as **Resume N agents** does) and **Open agent** on each row, and says once under the list that

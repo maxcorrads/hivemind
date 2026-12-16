@@ -40,8 +40,6 @@ function help() {
   hivemind backup [--to FOLDER] [--keep 7] [--quiet MINUTES] [--json]
   hivemind restore BACKUP_FOLDER [--json]
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
-  hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
-  hivemind task assign --input FILE.json
   hivemind task handoffs [--before TASK_ID]
   hivemind task handoff --id TASK_ID
   hivemind task get --id TASK_ID
@@ -52,7 +50,6 @@ function help() {
   hivemind channels
   hivemind whoami
   hivemind standing-orders
-  hivemind clear-context --agent NAME
   hivemind invite --channel NAME --member NAME
   hivemind doctor
   hivemind leave
@@ -324,11 +321,10 @@ export async function runCli(argv: string[]): Promise<void> {
       return;
     }
     const file = arg(argv, '--input');
-    if (!file || !['assign', 'event'].includes(operation) || (operation !== 'assign' && !id))
-      throw new Error('task assign --input FILE.json | task get --id ID | task event --id ID --input FILE.json');
+    if (!file || operation !== 'event' || !id)
+      throw new Error('task handoffs | task handoff --id ID | task get --id ID | task event --id ID --input FILE.json');
     const input = JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(await agentRequest('POST', operation === 'assign' ? '/api/agent/tasks' :
-      `/api/agent/tasks/${encodeURIComponent(id!)}/events`, input, token), null, 2));
+    console.log(JSON.stringify(await agentRequest('POST', `/api/agent/tasks/${encodeURIComponent(id)}/events`, input, token), null, 2));
     return;
   }
 
@@ -371,16 +367,6 @@ export async function runCli(argv: string[]): Promise<void> {
     // A file's id is what `ask --input` takes to show it on a question or an option (docs/questions.md#files).
     const files = result.attachments ?? [];
     console.log([`sent ${result.id} seq ${result.seq}`, ...files.map(file => `file ${file.id}`)].join(" "));
-    return;
-  }
-
-  if (cmd === "expand") {
-    const channel = arg(argv, "--channel");
-    const ids = arg(argv, "--ids");
-    if (!channel || !ids) throw new Error("expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]");
-    const after = arg(argv, "--after");
-    console.log(JSON.stringify(await agentRequest("POST", "/api/agent/messages/expand",
-      { channel, messageIds: ids.split(","), ...(after === undefined ? {} : { afterSeq: integerArgument(after) }) }, token), null, 2));
     return;
   }
 
@@ -502,19 +488,6 @@ export async function runCli(argv: string[]): Promise<void> {
   if (cmd === "standing-orders") {
     const result = await agentRequest<{ standingOrders: string }>("GET", "/api/agent/me?orders=1", undefined, token);
     console.log(result.standingOrders);
-    return;
-  }
-
-  if (cmd === "clear-context") {
-    const name = arg(argv, "--agent") ?? arg(argv, "--to");
-    if (!name) throw new Error("clear-context --agent NAME");
-    const result = await agentRequest<{ message: Message }>(
-      "POST",
-      "/api/agent/clear-context",
-      { name },
-      token,
-    );
-    console.log(`clear_context sent to ${name} (${result.message.id})`);
     return;
   }
 
