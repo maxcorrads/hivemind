@@ -6,7 +6,8 @@
 // home, app or tmux. The script never deletes data: it only reads the data
 // folder and copies it to a new sibling folder.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -58,6 +59,34 @@ export function backupPath(home, version, sha, now) {
   return `${home}-backup-${version}-${sha}-${stamp}`;
 }
 
+/** The data folder the server app will use: its saved setting (absolute path), else the default. HIVEMIND_HOME never reaches the app. */
+export function appDataHome(deps) {
+  const r = deps.run("defaults", ["read", SERVER_BUNDLE_ID, "dataHome"]);
+  const saved = r.status === 0 ? r.stdout.trim() : "";
+  return saved.startsWith("/") ? path.resolve(saved) : dataHome({}, deps.homedir);
+}
+
+/** Resolves the data folder and refuses when HIVEMIND_HOME names another folder than the one the app uses. */
+export function resolveHome(deps) {
+  const appHome = appDataHome(deps);
+  const requested = deps.env.HIVEMIND_HOME ? path.resolve(deps.env.HIVEMIND_HOME) : null;
+  if (requested && deps.realpath(requested) !== deps.realpath(appHome)) {
+    throw new DeployError(`HIVEMIND_HOME (${requested}) is not the data folder the server app uses (${appHome}, from its settings). The app ignores HIVEMIND_HOME; unset it or change the folder in the server app's menu.`);
+  }
+  return appHome;
+}
+
+/** The build deletes folders inside the checkout (dist/node, macos/.cache/stage, macos/dist): keep data and backup out of it. */
+export function checkLocations(deps, home, backup) {
+  const repo = deps.realpath(deps.repo);
+  for (const [what, dir] of [["data folder", home], ["backup folder", backup]]) {
+    const rel = path.relative(repo, deps.realpath(dir));
+    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
+      throw new DeployError(`The ${what} ${dir} is inside the checkout, where the build deletes files. Use a folder outside ${deps.repo}.`);
+    }
+  }
+}
+
 export function parsePort(text) {
   const n = Number(String(text ?? "").trim());
   return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : DEFAULT_PORT;
@@ -71,7 +100,7 @@ export function buildPlan({ branch, home, backup, port, identity, repo }) {
     `./macos/build.sh (${identity ? "signing with HIVEMIND_CODESIGN_IDENTITY" : "ad-hoc signature"})`,
     `codesign --verify --deep --strict on ${path.join(repo, "macos/dist")}/{${UI_APP},${SERVER_APP}}.app`,
     `quit ${UI_APP} and ${SERVER_APP}, wait for the server in ${path.join(home, "server.lock")} to exit`,
-    `back up ${home} to ${backup} (ditto; nothing is deleted)`,
+    `back up ${home} (the server app's data folder) to ${backup} (ditto; nothing is deleted)`,
     `open ${SERVER_APP}.app, wait for http://127.0.0.1:${port}/api/health`,
     `open ${UI_APP}.app`,
     "report the schema version and the number of tmux -L hivemind sessions",
@@ -82,6 +111,10 @@ export function realDeps() {
   return {
     platform: process.platform,
     env: process.env,
+    homedir: os.homedir(),
+    realpath: file => { try { return realpathSync.native(file); } catch { return path.resolve(file); } },
+    /** Exclusive create: throws when the folder (or a link of that name) already exists. */
+    mkdirExclusive: dir => mkdirSync(dir, { mode: 0o700 }),
     repo: path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."),
     log: line => console.log(line),
     warn: line => console.warn(line),
@@ -92,9 +125,20 @@ export function realDeps() {
     isAlive: pid => {
       try { process.kill(pid, 0); return true; } catch (error) { return error.code === "EPERM"; }
     },
-    health: async url => {
-      try { return (await fetch(url, { signal: AbortSignal.timeout(2000) })).ok; } catch { return false; }
-    },
+    /** True only for HTTP 200 with the Hivemind health body; redirects and other services do not count. */
+    health: port => new Promise(resolve => {
+      const req = http.get({ host: "127.0.0.1", port, path: "/api/health", timeout: 2000 }, res => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", chunk => { if (body.length < 4096) body += chunk; });
+        res.on("end", () => {
+          try { const j = JSON.parse(body); resolve(res.statusCode === 200 && j.ok === true && j.name === "hivemind"); } catch { resolve(false); }
+        });
+        res.on("error", () => resolve(false));
+      });
+      req.on("timeout", () => req.destroy());
+      req.on("error", () => resolve(false));
+    }),
     schemaVersion: async file => {
       const { DatabaseSync } = await import("node:sqlite");
       const db = new DatabaseSync(file, { readOnly: true });
@@ -126,13 +170,16 @@ export function checkRepo(deps, branch) {
   return { sha, version };
 }
 
+/** The pid in the data folder's server.lock; null only when there is no lock. An unreadable or malformed lock is an error. */
 export function lockPid(deps, home) {
   const file = path.join(home, "server.lock");
   if (!deps.exists(file)) return null;
-  try {
-    const pid = JSON.parse(deps.readText(file)).pid;
-    return Number.isInteger(pid) && pid > 0 ? pid : null;
-  } catch { return null; }
+  let pid;
+  try { pid = JSON.parse(deps.readText(file)).pid; } catch (error) {
+    throw new DeployError(`Cannot read ${file} (${error.message}); fix or move it, then rerun.`);
+  }
+  if (!Number.isInteger(pid) || pid <= 0) throw new DeployError(`${file} has no valid server pid; fix or move it, then rerun.`);
+  return pid;
 }
 
 export async function waitFor(deps, what, check, { timeoutMs, intervalMs = 500 }) {
@@ -145,9 +192,9 @@ export async function waitFor(deps, what, check, { timeoutMs, intervalMs = 500 }
 
 export function countTmuxSessions(deps) {
   const r = deps.run("tmux", ["-L", TMUX_SOCKET, "list-sessions", "-F", "#{session_name}"]);
-  if (r.status === 127) return null;
-  if (r.status !== 0) return 0; // no server running: no sessions
-  return r.stdout.split("\n").filter(Boolean).length;
+  if (r.status === 0) return r.stdout.split("\n").filter(Boolean).length;
+  if (/no server running|error connecting to|no sessions/i.test(r.stderr)) return 0; // tmux is up, nothing runs
+  throw new DeployError(`Could not list tmux sessions (exit ${r.status}): ${r.stderr.trim() || "tmux not found?"}`);
 }
 
 export async function deploy(argv, deps = realDeps()) {
@@ -155,7 +202,7 @@ export async function deploy(argv, deps = realDeps()) {
   if (options.help) { deps.log(USAGE); return 0; }
   const { env, log, warn, repo } = deps;
   const { sha, version } = checkRepo(deps, options.branch);
-  const home = dataHome(env);
+  const home = resolveHome(deps);
   const identity = env.HIVEMIND_CODESIGN_IDENTITY || "";
   const portText = deps.run("defaults", ["read", SERVER_BUNDLE_ID, "port"]);
   const port = parsePort(portText.status === 0 ? portText.stdout : "");
@@ -165,6 +212,7 @@ export async function deploy(argv, deps = realDeps()) {
   if (!identity) warn("HIVEMIND_CODESIGN_IDENTITY is not set: the apps get an ad-hoc signature and macOS drops their privacy grants (Documents folder, Full Disk Access) on every rebuild.");
   log(`${options.dryRun ? "Plan (dry run)" : "Plan"} for ${version} (${sha}):`);
   plan.forEach((line, i) => log(`  ${i + 1}. ${line}`));
+  checkLocations(deps, home, backup);
   if (deps.exists(backup)) throw new DeployError(`The backup folder ${backup} already exists; wait a second and retry.`);
   if (options.dryRun) { log("Dry run: checks passed, nothing was changed."); return 0; }
 
@@ -180,35 +228,40 @@ export async function deploy(argv, deps = realDeps()) {
   }
 
   log("\n[5/9] Quitting the apps (agents in tmux keep running)");
+  const pid = lockPid(deps, home);
   for (const app of [UI_APP, SERVER_APP]) {
     must(deps, `Quitting ${app}`, "osascript", ["-e", `if application "${app}" is running then tell application "${app}" to quit`]);
   }
-  const pid = lockPid(deps, home);
   if (pid) {
     await waitFor(deps, `the server (pid ${pid}) to exit; quit it from its menu or stop it, then rerun`, () => !deps.isAlive(pid), { timeoutMs: 60000 });
   }
+  const late = lockPid(deps, home);
+  if (late && deps.isAlive(late)) throw new DeployError(`Another server (pid ${late}) holds ${path.join(home, "server.lock")} now; stop it and rerun.`);
 
   log(`\n[6/9] Backing up ${home}`);
-  if (deps.exists(home)) must(deps, "Backup", "ditto", [home, backup]);
-  else warn(`${home} does not exist yet: nothing to back up.`);
-  log(`Backup: ${backup}`);
+  if (deps.exists(home)) {
+    try { deps.mkdirExclusive(backup); } catch (error) {
+      throw new DeployError(`Cannot reserve the backup folder ${backup} (${error.message}); nothing was copied.`);
+    }
+    must(deps, `Backup (${backup} is incomplete; the data folder is untouched)`, "ditto", [home, backup]);
+    log(`Backup: ${backup}`);
+  } else warn(`${home} does not exist yet: nothing to back up.`);
 
   log("\n[7/9] Starting the server");
   must(deps, `Opening ${SERVER_APP}.app`, "open", [path.join(dist, `${SERVER_APP}.app`)]);
   const url = `http://127.0.0.1:${port}/api/health`;
-  await waitFor(deps, `${url} to answer`, () => deps.health(url), { timeoutMs: 90000 });
+  await waitFor(deps, `${url} to answer as Hivemind (another program may hold port ${port})`, () => deps.health(port), { timeoutMs: 90000 });
   log("[8/9] Opening the UI");
   must(deps, `Opening ${UI_APP}.app`, "open", [path.join(dist, `${UI_APP}.app`)]);
 
   log("\n[9/9] Report");
-  let schema = "unknown";
   const db = path.join(home, "hive.db");
-  if (deps.exists(db)) {
-    try { schema = String(await deps.schemaVersion(db)); } catch (error) { warn(`Could not read the schema version: ${error.message}`); }
-  }
+  if (!deps.exists(db)) throw new DeployError(`The server answered but ${db} does not exist; is it using another data folder?`);
+  let schema;
+  try { schema = String(await deps.schemaVersion(db)); } catch (error) { throw new DeployError(`Could not read the schema version of ${db}: ${error.message}`); }
   const sessions = countTmuxSessions(deps);
   log(`Schema version: ${schema}`);
-  log(`tmux sessions (-L ${TMUX_SOCKET}): ${sessions ?? "unknown (tmux not found)"}`);
+  log(`tmux sessions (-L ${TMUX_SOCKET}): ${sessions}`);
   log("Agents in tmux survive quitting the apps; they were not stopped.");
   log(`Done: ${version} (${sha}) is running on port ${port}.`);
   return 0;
