@@ -25,6 +25,8 @@ import type { useSend } from "./use-send.ts";
 import type { ThreadOpenAnchor } from "./use-thread-scroll-anchor.ts";
 
 const NO_MESSAGES: Message[] = [];
+/** The most roots one settled-threads request may ask about (the server refuses more). */
+const SETTLED_BATCH = 500;
 
 export type ChannelTab = "messages" | "terminal";
 
@@ -80,9 +82,13 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const shownKey = shownRoots?.join(",");
   useEffect(() => {
     if (!settledTick || !shownRoots?.length) return;
-    const controller = new AbortController(), roots = shownRoots.slice(-500), asked = new Set(roots);
-    api.settledThreads(roots, controller.signal).then(({ settledThreadIds }) => {
+    // Every shown root, a held history pane's too, in batches the server takes; all answers land at once.
+    const controller = new AbortController(), asked = new Set(shownRoots);
+    const batches = Array.from({ length: Math.ceil(shownRoots.length / SETTLED_BATCH) },
+      (_, i) => shownRoots.slice(i * SETTLED_BATCH, (i + 1) * SETTLED_BATCH));
+    Promise.all(batches.map((roots) => api.settledThreads(roots, controller.signal))).then((answers) => {
       if (controller.signal.aborted) return;
+      const settledThreadIds = answers.flatMap((answer) => answer.settledThreadIds);
       setPane((current) => current?.channel.id === channelId ? { ...current,
         settledThreadIds: [...(current.settledThreadIds ?? []).filter((id) => !asked.has(id)), ...settledThreadIds] } : current);
     }).catch(() => undefined);

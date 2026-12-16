@@ -5,7 +5,8 @@ import { act, createElement, useState } from "react";
 import type { Agent, Channel, Message } from "../src/shared/types.ts";
 import type { ChannelPayload } from "./api.ts";
 
-// The channel desk on its own, against a stubbed API: where Mark unread puts the "New messages" divider.
+// The channel desk on its own, against a stubbed API: where Mark unread puts the "New messages" divider, and which shown
+// roots it asks about after a task or job event.
 
 const window = new Window({ url: "http://127.0.0.1:7420/" });
 Object.assign(globalThis, { window, document: window.document, localStorage: window.localStorage, CustomEvent: window.CustomEvent,
@@ -13,6 +14,7 @@ Object.assign(globalThis, { window, document: window.document, localStorage: win
   requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0), cancelAnimationFrame: (id: number) => clearTimeout(id) });
 const { createRoot } = await import("react-dom/client");
 const { ChannelDesk } = await import("./ChannelDesk.tsx");
+const { api } = await import("./api.ts");
 after(() => window.happyDOM.close());
 
 const agent = (name: string, patch: Partial<Agent> = {}): Agent =>
@@ -27,11 +29,20 @@ const payload = (channel: Channel, count: number): ChannelPayload => ({ channel,
   messages: Array.from({ length: count }, (_, i) => message(i + 1, channel.id)), threads: [], replyCounts: {}, snapshotSeq: count,
   hasOlder: false, hasNewer: false, firstUnreadSeq: null });
 const ref = <T,>(current: T) => ({ current });
+const settle = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 
+const restores: Array<() => void> = [];
+/** Replaces one API call for this test. */
+function stub<K extends keyof typeof api>(name: K, value: typeof api[K]) {
+  const original = api[name];
+  api[name] = value;
+  restores.push(() => { api[name] = original; });
+}
 let unmounts: Array<() => void> = [];
 afterEach(() => {
   for (const unmount of unmounts.reverse()) unmount();
   unmounts = [];
+  for (const restore of restores.splice(0).reverse()) restore();
   document.body.innerHTML = "";
 });
 
@@ -90,4 +101,23 @@ test("only the latest Mark unread places the New messages divider; a refused one
   await act(async () => answers[3]!.reject(new Error("Server unavailable")));
   assert.equal(divider(), 1);
   assert.deepEqual(errors, ["Error: Server unavailable"]);
+});
+
+test("a task or job event asks about every shown root, in batches the server takes", async () => {
+  const asked: string[][] = [], signals: AbortSignal[] = [];
+  stub("settledThreads", async (rootIds, signal) => {
+    asked.push(rootIds); signals.push(signal!);
+    // The oldest root shown is a settled task thread; one that was is not any more.
+    return { settledThreadIds: rootIds.filter(id => id === "m1") };
+  });
+  const { controls } = await mountDesk(room, 1_001, async () => null);
+  await act(async () => controls.set({ settledTick: 1 }));
+  await settle();
+  assert.deepEqual(asked.map(roots => roots.length), [500, 500, 1]);
+  assert.deepEqual(asked.flat(), controls.pane!.messages.map(m => m.id), "every shown root, once");
+  assert.deepEqual(controls.pane!.settledThreadIds, ["m1"], "an older root beyond the newest 500 is drawn settled");
+  // A newer event cancels every batch of the one before.
+  await act(async () => controls.set({ settledTick: 2 }));
+  assert.ok(signals.slice(0, 3).every(signal => signal.aborted));
+  await settle();
 });
