@@ -37,6 +37,18 @@
  },
  {
   "type": "index",
+  "name": "idx_agents_live",
+  "tbl": "agents",
+  "sql": "CREATE INDEX idx_agents_live ON agents(role, seniority, name) WHERE removed_at IS NULL AND archived_at IS NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_agents_lname",
+  "tbl": "agents",
+  "sql": "CREATE INDEX idx_agents_lname ON agents(lower(name))"
+ },
+ {
+  "type": "index",
   "name": "idx_agents_project_role",
   "tbl": "agents",
   "sql": "CREATE INDEX idx_agents_project_role ON agents(project_id, role)"
@@ -52,6 +64,12 @@
   "name": "idx_agents_template",
   "tbl": "agents",
   "sql": "CREATE INDEX idx_agents_template ON agents(template_id) WHERE template_id IS NOT NULL"
+ },
+ {
+  "type": "index",
+  "name": "idx_agents_token",
+  "tbl": "agents",
+  "sql": "CREATE INDEX idx_agents_token ON agents(token_hash) WHERE removed_at IS NULL AND archived_at IS NULL"
  },
  {
   "type": "index",
@@ -127,9 +145,9 @@
  },
  {
   "type": "index",
-  "name": "idx_messages_channel_seq",
-  "tbl": "messages",
-  "sql": "CREATE INDEX idx_messages_channel_seq ON messages(channel_id, seq)"
+  "name": "idx_launcher_commands_request",
+  "tbl": "launcher_commands",
+  "sql": "CREATE INDEX idx_launcher_commands_request ON launcher_commands(request_id, kind)"
  },
  {
   "type": "index",
@@ -142,12 +160,6 @@
   "name": "idx_messages_human_chat",
   "tbl": "messages",
   "sql": "CREATE INDEX idx_messages_human_chat ON messages(created_at) WHERE author_id = 'human' AND kind = 'chat'"
- },
- {
-  "type": "index",
-  "name": "idx_messages_thread",
-  "tbl": "messages",
-  "sql": "CREATE INDEX idx_messages_thread ON messages(thread_id)"
  },
  {
   "type": "index",
@@ -249,13 +261,13 @@
   "type": "index",
   "name": "idx_task_updated_page",
   "tbl": "task_records",
-  "sql": "CREATE INDEX idx_task_updated_page ON task_records (COALESCE(CAST(json_extract(snapshot,'$.updatedAt') AS INTEGER),0) DESC,id DESC)"
+  "sql": "CREATE INDEX idx_task_updated_page ON task_records (COALESCE(CAST(json_extract(snapshot,'$.updatedAt') AS INTEGER),0) DESC,id DESC,channel_id)"
  },
  {
   "type": "index",
-  "name": "idx_tasks_job",
+  "name": "idx_tasks_job_state",
   "tbl": "task_records",
-  "sql": "CREATE INDEX idx_tasks_job ON task_records(job_id)"
+  "sql": "CREATE INDEX idx_tasks_job_state ON task_records(job_id, json_extract(snapshot,'$.state'))"
  },
  {
   "type": "index",
@@ -310,6 +322,12 @@
   "name": "task_event_task",
   "tbl": "task_events",
   "sql": "CREATE INDEX task_event_task ON task_events(task_id)"
+ },
+ {
+  "type": "index",
+  "name": "task_open",
+  "tbl": "task_records",
+  "sql": "CREATE INDEX task_open ON task_records(CAST(json_extract(snapshot,'$.updatedAt') AS INTEGER) DESC) WHERE json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')"
  },
  {
   "type": "index",

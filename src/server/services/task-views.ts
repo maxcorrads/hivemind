@@ -53,10 +53,12 @@ export class TaskViews {
     const cursor = rawCursor ? decodeCursor(rawCursor, scope) : null;
     return this.deps.storage.transaction(() => {
       // Project and channel scope are applied before the page limit; every task belongs to its channel's real project.
+      // CROSS JOIN keeps task_records the outer loop, so the page walks idx_task_updated_page in order and stops at the
+      // limit, whatever the planner's statistics say about a project's size; the channel is told from that index too.
       const rows = this.db.prepare(`SELECT t.id, COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0) AS updated_at,
           p.id AS project_id, p.slug AS project_slug
-        FROM task_records t JOIN channels c ON c.id=t.channel_id JOIN projects p ON p.id=c.project_id
-        WHERE (? IS NULL OR p.id=?) AND (? IS NULL OR c.id=?)
+        FROM task_records t CROSS JOIN channels c ON c.id=t.channel_id JOIN projects p ON p.id=c.project_id
+        WHERE (? IS NULL OR p.id=?) AND (? IS NULL OR t.channel_id=?)
           AND (? IS NULL OR COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0) < ?
             OR (COALESCE(CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER),0)=? AND t.id<?))
         ORDER BY updated_at DESC,t.id DESC LIMIT ?`)

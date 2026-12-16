@@ -6,6 +6,7 @@ import type { AgentWork } from '../../shared/tasks.ts';
 import type { TaskOverview } from '../../shared/task-views.ts';
 import { terminalSessionName } from '../../shared/terminal-session.ts';
 import type { Core } from './ports.ts';
+import { OPEN_TASK_SQL } from './rows.ts';
 
 type Deps = Core & {
   readonly identity: { getAgent(id: string): Agent; editIdentity(actor: Agent, id: string, input: unknown): Agent };
@@ -76,11 +77,10 @@ export class AgentManagement {
   private impact(actor: Agent, id: string): AgentRemoveImpact {
     const agent = this.target(actor, id);
     if (agent.removedAt !== undefined || agent.archivedAt !== undefined) throw new HiveError(409, 'Agent is no longer active');
-    const open = `json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`;
     const cancelled = this.db.prepare(`SELECT id,json_extract(snapshot,'$.revision') AS revision FROM task_records
-      WHERE worker_id=? AND ${open} ORDER BY id`).all(id) as ImpactRow[];
+      WHERE worker_id=? AND ${OPEN_TASK_SQL} ORDER BY id`).all(id) as ImpactRow[];
     const unreviewed = this.db.prepare(`SELECT id,json_extract(snapshot,'$.revision') AS revision FROM task_records
-      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${open} ORDER BY id`).all(id, id) as ImpactRow[];
+      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${OPEN_TASK_SQL} ORDER BY id`).all(id, id) as ImpactRow[];
     const terminalSession = agent.terminalSession ?? null;
     const request = this.db.prepare(`SELECT id,state,session FROM launch_requests WHERE agent_id=?
       ORDER BY requested_at DESC,rowid DESC LIMIT 1`).get(id) as

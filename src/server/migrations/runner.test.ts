@@ -211,9 +211,12 @@ test("a populated current-main (user_version 2) hive upgrades with every row and
     "upload_usage_insert", "upload_usage_delete", "upload_usage_change", "idx_launch_requests_agent", "idx_task_updated_page", "idx_launch_task_worker",
     "idx_messages_thread_author_seq", "idx_messages_unread_cover", "idx_task_events_assignee", "idx_messages_human_chat",
     "idx_task_events_review", "idx_task_events_block", "idx_task_open", "idx_task_events_state"];
+  // hot_query_indexes (#478) drops two message indexes that wider ones start with.
+  const superseded = ["idx_messages_channel_seq", "idx_messages_thread"];
+  for (const name of superseded) assert.ok(before.schema.some(row => row.name === name) && !after.schema.some(row => row.name === name), name);
   const objects = (schema: SchemaRow[]) => schema.filter(row => !dropped.includes(row.tbl) && !rewritten.includes(row.tbl)
-    && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !row.name.startsWith("inbox_receipts_")
-    && !row.name.startsWith("messages_fts_"));
+    && !added.includes(row.tbl) && row.name !== "adaptive_channel_deleted" && !performance.includes(row.name) && !superseded.includes(row.name)
+    && !row.name.startsWith("inbox_receipts_") && !row.name.startsWith("messages_fts_"));
   assert.deepEqual(objects(after.schema), objects(before.schema));
   assert.deepEqual(after.schema, JSON.parse(fixture("main-schema.json")));
   open(t, file).db.close();

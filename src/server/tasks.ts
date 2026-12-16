@@ -5,6 +5,7 @@ import { validated } from '../shared/api-contract.ts';
 import { checkpointFreshness, type HandoffSummary } from '../shared/handoffs.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import type { TaskStoreDeps } from './services/ports.ts';
+import { OPEN_TASK_SQL } from './services/rows.ts';
 import { agentLabel, BODY_MAX, HiveError, HUMAN_ID, type Agent, type Channel } from '../shared/types.ts';
 import { STORED_TASK_ENVELOPE_MAX, TASK_ENVELOPE_MAX_BYTES, assignTaskSchema, taskEventSchema, taskBody, BLOCK_REASONS, type AgentWork, type ChannelTaskPage, type BlockReason, type TaskContract, type TaskEnvelope, type TaskSnapshot, type TaskState } from '../shared/tasks.ts';
 
@@ -372,12 +373,18 @@ export class TaskStore {
     return duplicate! ?? this.published(actor, taskId, messageId);
   }
 
-  /** Durable grace sweep: a restart reads the deadline from the task snapshot. */
+  /**
+   * Durable grace sweep: a restart reads the deadline from the task snapshot. A paused task is open, so the open-task
+   * term changes no result: it lets the sweep read the few open tasks (index task_open), not every task's JSON. The
+   * index gives them newest first; they are stopped in the order they were stored, as before it, so their stop messages
+   * and worker closes keep that order.
+   */
   sweepHardPauses(at = Date.now()): number {
-    const rows = this.db.prepare(`SELECT id FROM task_records WHERE json_extract(snapshot,'$.state')='paused'
+    const rows = (this.db.prepare(`SELECT rowid AS row_order, id FROM task_records WHERE json_extract(snapshot,'$.state')='paused'
       AND json_extract(snapshot,'$.pause.mode')='hard'
       AND CAST(json_extract(snapshot,'$.pause.graceUntil') AS INTEGER) <= ?
-      AND json_extract(snapshot,'$.pause.stopRequestedAt') IS NULL`).all(at) as { id: string }[];
+      AND json_extract(snapshot,'$.pause.stopRequestedAt') IS NULL AND ${OPEN_TASK_SQL}`).all(at) as { row_order: number; id: string }[])
+      .sort((a, b) => a.row_order - b.row_order);
     for (const row of rows) this.transaction(() => {
       const task = this.get(this.deps.identity.getAgent(HUMAN_ID), row.id);
       if (task.state !== 'paused' || task.pause?.mode !== 'hard' || task.pause.stopRequestedAt ||
@@ -507,7 +514,7 @@ export class TaskStore {
   /** True when the task is assigned to the worker and not finished (accepted-complete, rejected or cancelled). */
   isOpenFor(taskId: string, workerId: string): boolean {
     return Boolean(this.db.prepare(`SELECT 1 FROM task_records t WHERE t.id=? AND t.worker_id=?
-      AND json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`).get(taskId, workerId));
+      AND ${OPEN_TASK_SQL}`).get(taskId, workerId));
   }
   /**
    * Current work per agent id: unfinished tasks, the
@@ -528,7 +535,7 @@ export class TaskStore {
           FROM task_events e WHERE e.task_id=t.id AND json_extract(e.envelope,'$.action.type')='block'
           ORDER BY e.rowid DESC LIMIT 1) END AS block_reason
       FROM task_records t
-      WHERE json_extract(t.snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')
+      WHERE ${OPEN_TASK_SQL}
       ORDER BY CAST(json_extract(t.snapshot,'$.updatedAt') AS INTEGER) DESC`).all() as Array<Record<string, unknown>>;
     const work: Record<string, AgentWork> = {};
     // Newest first, so an agent's first row is its latest change.
@@ -556,8 +563,7 @@ export class TaskStore {
    * open, so their workers can still checkpoint and submit; they are only counted.
    */
   closeForRemovedAgent(agent: Agent): { cancelled: number; unreviewed: number } {
-    const open = `json_extract(snapshot,'$.state') NOT IN ('accepted_complete','rejected','cancelled')`;
-    const assigned = this.db.prepare(`SELECT id, snapshot FROM task_records WHERE worker_id=? AND ${open}`).all(agent.id) as Array<Pick<Row, 'id' | 'snapshot'>>;
+    const assigned = this.db.prepare(`SELECT id, snapshot FROM task_records WHERE worker_id=? AND ${OPEN_TASK_SQL}`).all(agent.id) as Array<Pick<Row, 'id' | 'snapshot'>>;
     const at = Date.now(), human = this.deps.identity.getAgent(HUMAN_ID);
     for (const row of assigned) {
       const task = JSON.parse(row.snapshot) as TaskSnapshot;
@@ -568,7 +574,7 @@ export class TaskStore {
       if (task.jobId) this.deps.jobs?.syncForTask(task.id);
     }
     const unreviewed = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM task_records
-      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${open}`).get(agent.id, agent.id) as { n: number }).n);
+      WHERE json_extract(snapshot,'$.assignerId')=? AND worker_id!=? AND ${OPEN_TASK_SQL}`).get(agent.id, agent.id) as { n: number }).n);
     // The bus defers these until the removal commits.
     for (const row of assigned) this.deps.bus.emit('task', this.view(human, row.id));
     return { cancelled: assigned.length, unreviewed };
