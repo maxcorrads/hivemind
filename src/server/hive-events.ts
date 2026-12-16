@@ -39,6 +39,8 @@ export type HiveEvents = {
   "agent-work": { agentWork: Record<string, AgentWork> };
   /** A channel was archived or unarchived: `archived` is its state after the change (sidebar projection). */
   "channel-archive": { channelId: string; archived: boolean };
+  /** Human muted or unmuted a channel: `muted` is its state after the change; clients fetch the read state again. */
+  "channel-mute": { channelId: string; muted: boolean };
   /** A project's worker templates were created, edited or deleted; clients refetch them. */
   "worker-templates": { projectId: string };
   /** The account catalog (order, paths, policy) changed; clients refetch it. */

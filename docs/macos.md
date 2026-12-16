@@ -122,7 +122,9 @@ Native parts of the app:
 - **`hivemind://needs-you`**: the only URL the app opens from outside, which
   Hivemind Server.app's notifications use. It shows Needs you in the frontmost
   window (or a new one); any other `hivemind://` URL is ignored.
-- **Dock badge**: shows the same attention count as the browser tab title.
+- **Dock badge**: shows the same For you count as the browser tab title, or a
+  dot when nothing is For you but an unmuted channel or a DM has unread
+  messages (see [Badges](unread-navigation.md#badges)).
 - **Window state**: macOS restores open windows when the app is reopened.
 
 The page and the app exchange a few small messages through a WebKit message
@@ -130,7 +132,7 @@ handler named `hivemind`. `web/native-bridge.ts` is active only when that
 handler exists, so a normal browser behaves exactly as before. The contract is
 `macos/Sources/HivemindKit/Bridge.swift`:
 
-- Page → app: `{type: "ready"}`, `{type: "badge", count}` and
+- Page → app: `{type: "ready"}`, `{type: "badge", count, unread}` and
   `{type: "notify", title, body, tag, target}`, where `target` is a `#/…` route.
   Only the main frame of the local server's origin is heard.
 - App → page: `window.dispatchEvent(new CustomEvent("hivemind:native", {detail:

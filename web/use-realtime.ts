@@ -173,6 +173,11 @@ export function useRealtime({ selection, hive, channel, thread, inboxLoad, chang
         }
         return;
       }
+      // A mute in another window, or a job that ended (its finished task threads settle), changes the read state.
+      if (ev.type === 'channel-mute' || ev.type === 'job') {
+        readRefresh.current?.request();
+        if (ev.type === 'channel-mute') return;
+      }
       if (ev.type === 'channel-archive') {
         const payload = ev.payload as { channelId: string; archived?: boolean };
         // Archive/unarchive also changes navigation for channels that are not currently selected.

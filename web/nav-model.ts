@@ -43,30 +43,42 @@ export function projectLanding(slug: string, snap: Pick<Snapshot, "channels">): 
 /** DMs between the Human and one agent; conversations between agents never count as the Human's unread. */
 export const isHumanDm = (channel: Channel) => channel.type === "dm" && channel.memberIds.includes("human");
 
+/**
+ * How a channel or DM row shows its unread messages (docs/unread-navigation.md#badges): bold with a dot for any unread
+ * message, a number only for unread For you messages. A muted channel shows no bold and no dot, only the number.
+ */
+export function channelMarks(snap: Pick<Snapshot, "unread" | "forYou" | "mutedChannelIds">, channelId: string) {
+  const unread = snap.unread[channelId] ?? 0, forYou = snap.forYou?.[channelId] ?? 0;
+  const muted = snap.mutedChannelIds?.includes(channelId) ?? false;
+  return { unread, forYou, muted, bold: unread > 0 && !muted };
+}
+
 export type ProjectAttention = {
-  /** Unread mentions of the Human plus unread messages in the Human's DMs. */
+  /** Unread For you messages (mentions, the Human's DMs, what asks the Human in its threads): the number. */
   alerts: number;
-  /** Any unread message in an active channel or a Human DM. */
+  /** Any unread message in an active, unmuted channel or a Human DM: the dot. */
   unread: boolean;
 };
 
-export function projectAttention(snap: Pick<Snapshot, "channels" | "unread" | "mentionCounts" | "archivedChannelIds">,
+/** The rail follows the sidebar's rule: a number for For you, a dot for any other unread message. */
+export function projectAttention(snap: Pick<Snapshot, "channels" | "unread" | "mentionCounts" | "archivedChannelIds" | "mutedChannelIds">,
   slug: string): ProjectAttention {
-  const archived = new Set(snap.archivedChannelIds ?? []);
-  let dmUnread = 0, unread = false;
-  for (const channel of snap.channels) {
-    if (channel.project !== slug) continue;
-    const n = snap.unread[channel.id] ?? 0;
-    if (!n) continue;
-    if (isHumanDm(channel)) { dmUnread += n; unread = true; }
-    else if (channel.type !== "dm" && !archived.has(channel.id)) unread = true;
-  }
-  return { alerts: (snap.mentionCounts[slug] ?? 0) + dmUnread, unread };
+  const archived = new Set(snap.archivedChannelIds ?? []), muted = new Set(snap.mutedChannelIds ?? []);
+  const unread = snap.channels.some(channel => channel.project === slug && (snap.unread[channel.id] ?? 0) > 0 &&
+    (isHumanDm(channel) || (channel.type !== "dm" && !archived.has(channel.id) && !muted.has(channel.id))));
+  return { alerts: snap.mentionCounts[slug] ?? 0, unread };
 }
 
-/** The count shown in the browser tab: every project's alerts. */
-export function attentionTotal(snap: Pick<Snapshot, "projects" | "channels" | "unread" | "mentionCounts" | "archivedChannelIds">) {
+type AttentionSnap = Pick<Snapshot, "projects" | "channels" | "unread" | "mentionCounts" | "archivedChannelIds" | "mutedChannelIds">;
+
+/** The count shown in the browser tab and the Dock: every project's For you messages. */
+export function attentionTotal(snap: AttentionSnap) {
   return snap.projects.reduce((sum, project) => sum + projectAttention(snap, project.slug).alerts, 0);
+}
+
+/** The Dock's dot: some project has unread messages its rail tile marks with a dot. */
+export function attentionUnread(snap: AttentionSnap) {
+  return snap.projects.some(project => projectAttention(snap, project.slug).unread);
 }
 
 export function documentTitle(count: number) {

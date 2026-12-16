@@ -35,6 +35,7 @@ export const Msg = memo(function Msg({
   grouped = false,
   threadOpen = false,
   taskRoute,
+  settled = false,
   onThread,
   onReact,
   onMarkUnread,
@@ -46,6 +47,8 @@ export const Msg = memo(function Msg({
   threadOpen?: boolean;
   /** "Assigner → Worker" for a task event, resolved by the caller. */
   taskRoute?: string;
+  /** The root of a settled task thread (its task and job ended): drawn muted, it no longer counts as unread. */
+  settled?: boolean;
   onThread?: (anchor: HTMLElement) => void;
   onReact?: (emoji: string) => void;
   onMarkUnread?: (m: Message) => void;
@@ -97,7 +100,7 @@ export const Msg = memo(function Msg({
     <article
       ref={row}
       data-message-seq={m.seq}
-      className={`msg role-${m.authorRole} kind-${m.kind} ${grouped ? "grouped" : ""} ${toolsOpen ? "tools-open" : ""}`}
+      className={`msg role-${m.authorRole} kind-${m.kind} ${grouped ? "grouped" : ""} ${toolsOpen ? "tools-open" : ""} ${settled ? "settled" : ""}`}
       // Focusable so a tap on touch screens reveals the toolbar (:focus-within), as hover does with a mouse.
       tabIndex={-1}
       onPointerDown={tools ? (event) => {

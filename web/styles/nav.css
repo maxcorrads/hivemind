@@ -108,11 +108,14 @@
 .nav em { display: inline-grid; place-items: center; flex: none; min-width: 18px; height: 18px; margin-left: auto; padding: 0 5px; border-radius: 9px;
   background: var(--badge); color: var(--badge-ink); font-style: normal; font-size: 11px; font-weight: 600; line-height: 1;
   font-variant-numeric: tabular-nums; text-align: center; }
-/* Channels count softly; DMs with the Human and For you are the red ones. */
-.between-agents .nav em, .group > .nav em, .archived-channels > .nav em { background: var(--active); color: var(--ink); }
+/* A number counts only what is For you, so every one is red; other unread messages are a bold row with a dot.
+   A muted channel is neither bold nor dotted (docs/unread-navigation.md#badges). */
 .unread-jump { display: grid; place-items: center; flex: none; min-width: 30px; min-height: 30px; margin: 0; padding: 0 6px; border-radius: 6px; }
 .unread-jump:hover { background: var(--hover); }
 .unread-jump em { margin: 0; }
+.unread-dot { display: block; width: 7px; height: 7px; border-radius: 50%; background: var(--ink2); }
+.nav.muted { color: var(--mute); }
+.nav-muted { flex: none; margin-right: 9px; color: var(--mute); }
 
 .group { display: flex; flex-direction: column; gap: 1px; margin: 0; }
 .project-sec .group { margin-top: 0.35rem; }

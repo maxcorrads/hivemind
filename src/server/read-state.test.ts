@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import type { Agent, Message } from "../shared/types.ts";
+import type { Agent, Message, MessageEventType } from "../shared/types.ts";
 import type { ActivityItem, ActivityPage, ReadSnapshot } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
 import { createApp } from "./app.ts";
@@ -372,15 +372,92 @@ test("thread replies are For you once the reader took part; DMs between agents a
   const worker = f.hive.identity.join({ role: "worker", seniority: "mid", project: f.first.slug }).agent;
   const between = f.hive.channels.openDm(f.brain, worker.name);
   f.post("agents talking", null, f.brain, between.id);
+  const ask = (body: string, threadId: string) => f.hive.messages.postMessage(f.brain, { channel: f.room.id, body, threadId, eventType: "question" });
   const root = f.post("ordinary root");
-  f.post("before the Human replied", root.id);
+  ask("before the Human replied", root.id);
   f.post("the Human replies", root.id, f.human);
-  const after = f.post("after the Human replied", root.id);
+  const after = ask("after the Human replied", root.id);
   const humanRoot = f.post("the Human starts a thread", null, f.human);
-  const reply = f.post("reply to the Human", humanRoot.id);
+  const reply = ask("reply to the Human", humanRoot.id);
   const all = f.hive.reads.activity(f.human, { projectId: f.first.id, unreadOnly: false });
   assert.deepEqual(entries(all.items), [[reply.id, "thread", false], [after.id, "thread", false]]);
   assert.equal(f.hive.reads.readSnapshot(f.human).mentionCounts[f.first.slug], 2);
+});
+
+test("in a thread the Human took part in only questions, blockers, decisions and action_required are For you (#461)", (t) => {
+  const f = fixture(t);
+  const root = f.post("ordinary root");
+  f.post("the Human replies", root.id, f.human);
+  const reply = (eventType?: MessageEventType, body = `a ${eventType ?? "chat"} reply`) =>
+    f.hive.messages.postMessage(f.brain, { channel: f.room.id, body, threadId: root.id, eventType });
+  const updates = [reply(), reply("progress"), reply("acknowledgement"), reply("assignment")];
+  const asks = (["question", "blocker", "decision", "action_required"] as const).map((type) => reply(type));
+  const named = reply("progress", "@Human progress that names you");
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const direct = f.hive.messages.postMessage(f.brain, { channel: dm.id, body: "progress in a DM", eventType: "progress" });
+  const forYou = [direct, named, ...[...asks].reverse()];
+  const unread = () => f.hive.reads.activity(f.human, { projectId: f.first.id, unreadOnly: true });
+  assert.deepEqual(entries(unread().items), [[direct.id, "direct", false], [named.id, "mention", false],
+    ...[...asks].reverse().map((m) => [m.id, "thread", false])]);
+  let snapshot = f.hive.reads.readSnapshot(f.human);
+  assertIds(snapshot.mentions, forYou);
+  assert.equal(snapshot.mentionCounts[f.first.slug], forYou.length);
+  assert.deepEqual(snapshot.forYou, { [f.room.id]: 5, [dm.id]: 1 }, "the number beside each channel");
+  assert.equal(snapshot.unread[f.room.id], 1 + updates.length + asks.length + 1, "every unread message still makes the channel bold");
+  // Activity lists the other replies as updates, which no count includes.
+  const all = f.hive.reads.activity(f.human, { projectId: f.first.id, unreadOnly: false });
+  assert.deepEqual(entries(all.items).filter(([, reason]) => reason === "update"),
+    [...updates].reverse().map((m) => [m.id, "update", false]));
+  assert.deepEqual(f.hive.reads.activity(f.human, { projectId: f.first.id, unreadOnly: true, reasons: ["update"] }).items, []);
+  // Mark all read marks what For you counts and leaves the updates unread in the channel.
+  f.hive.reads.markMentionsSeen(f.human, f.first.id);
+  snapshot = f.hive.reads.readSnapshot(f.human);
+  assert.equal(snapshot.mentionCounts[f.first.slug], 0);
+  assert.deepEqual(snapshot.forYou, {});
+  assert.equal(snapshot.unread[f.room.id], 1 + updates.length);
+  assert.equal(snapshot.unread[dm.id], 0);
+});
+
+test("the For you number jumps to the newest unread For you message, the dot to the newest unread one", async (t) => {
+  const f = fixture(t), app = createApp(f.hive);
+  const mention = f.post();
+  const chatter = f.post("ordinary chatter");
+  const jump = async (query = "") => (await (await app.request(`/api/ui/channels/${f.room.id}/last-unread${query}`)).json() as
+    { target: { seq: number } | null }).target?.seq;
+  assert.equal(await jump(), chatter.seq);
+  assert.equal(await jump("?forYou=1"), mention.seq);
+  f.hive.reads.markMessagesRead(f.human, f.room.id, [mention.seq]);
+  assert.equal(await jump("?forYou=1"), undefined);
+});
+
+test("Human mutes a channel: kept across restarts, in the read state, announced, and the counts stay", async (t) => {
+  const f = fixture(t), app = createApp(f.hive);
+  const events: { channelId: string; muted: boolean }[] = [];
+  f.hive.bus.on("channel-mute", (event) => events.push(event));
+  f.post("ordinary chatter");
+  f.post();
+  const before = f.hive.reads.readSnapshot(f.human);
+  assert.deepEqual(before.mutedChannelIds, []);
+  const mute = async (method: "POST" | "DELETE", id = f.room.id) => app.request(`/api/ui/channels/${encodeURIComponent(id)}/mute`, { method });
+  const muted = await mute("POST");
+  assert.equal(muted.status, 200);
+  const body = await muted.json() as ReadSnapshot & { muted: boolean };
+  assert.equal(body.muted, true);
+  assert.deepEqual(body.mutedChannelIds, [f.room.id]);
+  assert.ok(body.readRevision > before.readRevision, "a mute moves the read revision, so an older read state cannot undo it");
+  assert.deepEqual([body.unread[f.room.id], body.forYou?.[f.room.id], body.mentionCounts[f.first.slug]], [2, 1, 1],
+    "muting hides the bold and the dot, not what is For you");
+  assert.equal((await mute("POST")).status, 200, "muting twice is idempotent");
+  f.reopen();
+  assert.deepEqual(f.hive.reads.readSnapshot(f.human).mutedChannelIds, [f.room.id]);
+  const reopened = createApp(f.hive);
+  assert.equal((await reopened.request(`/api/ui/channels/${f.room.id}/mute`, { method: "DELETE" })).status, 200);
+  assert.deepEqual(f.hive.reads.readSnapshot(f.human).mutedChannelIds, []);
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  assert.equal((await reopened.request(`/api/ui/channels/${dm.id}/mute`, { method: "POST" })).status, 400);
+  assert.equal((await reopened.request("/api/ui/channels/no-such-channel/mute", { method: "POST" })).status, 404);
+  assert.throws(() => f.hive.reads.setMuted(f.brain, f.room.id, true), /Only Human/);
+  assert.deepEqual(events, [{ channelId: f.room.id, muted: true }, { channelId: f.room.id, muted: true }]);
 });
 
 test("Activity pages newest first through read and unread entries, per project and type", (t) => {

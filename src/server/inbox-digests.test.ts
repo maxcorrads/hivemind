@@ -217,7 +217,8 @@ test("an existing schema migrates without classifying legacy messages or breakin
   const f = fixture(t);
   const message = f.send("Unclassified blocker after upgrade"); f.other();
   const batch = await f.wait();
-  f.hive.db.exec("ALTER TABLE messages DROP COLUMN event_type"); // schema-level assertion
+  // Schema-level assertion; the unread cover index carries the column, so it goes first (the migrations rebuild it).
+  f.hive.db.exec("DROP INDEX idx_messages_unread_cover; ALTER TABLE messages DROP COLUMN event_type");
   markLegacyStorage(f.hive); f.reopen();
   const replay = await f.wait();
   assert.equal(replay.delivery!.id, batch.delivery!.id);

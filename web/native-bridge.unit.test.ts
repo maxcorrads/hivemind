@@ -120,14 +120,22 @@ test("a notice crosses as its hash route, the form the app hands back as navigat
   assert.deepEqual(calls, [`navigate ${JSON.stringify(target)}`]);
 });
 
-test("the badge is sent only when the count changes, and retried after a refused post", () => {
-  const sent: number[] = [];
+test("the badge is sent only when it changes, and retried after a refused post", () => {
+  const sent: string[] = [];
   let accept = true;
-  const send = badgeSync(message => { if (!accept) return false; sent.push((message as { count: number }).count); return true; });
-  send(0); send(0); send(3); send(3); send(1);
-  accept = false; send(5);
-  accept = true; send(5); send(5);
-  assert.deepEqual(sent, [0, 3, 1, 5]);
+  const send = badgeSync(message => {
+    if (!accept) return false;
+    const { count, unread } = message as { count: number; unread: boolean };
+    sent.push(`${count}${unread ? "•" : ""}`);
+    return true;
+  });
+  const badge = (count: number, unread = false) => send({ count, unread });
+  badge(0); badge(0); badge(3); badge(3); badge(1);
+  accept = false; badge(5);
+  accept = true; badge(5); badge(5);
+  // The dot: no For you message, other unread ones.
+  badge(0, true); badge(0, true); badge(0);
+  assert.deepEqual(sent, ["0", "3", "1", "5", "0•", "0"]);
 });
 
 test("every native command reaches its handler; malformed ones are ignored", () => {
@@ -148,17 +156,17 @@ test("every native command reaches its handler; malformed ones are ignored", () 
 test("inside the app the page listens for commands, reports ready once it has a snapshot, and mirrors the badge", async () => {
   installBridge();
   const { calls, handlers } = recorder();
-  let props: { ready: boolean; badge: number | null } = { ready: false, badge: null };
+  let props: { ready: boolean; badge: { count: number; unread: boolean } | null } = { ready: false, badge: null };
   const view = await mount(() => { useNativeBridge({ ...props, handlers }); return null; });
   assert.deepEqual(posted, []);
 
-  props = { ready: true, badge: 2 };
+  props = { ready: true, badge: { count: 2, unread: true } };
   await view.rerender();
-  props = { ready: true, badge: 2 };
+  props = { ready: true, badge: { count: 2, unread: true } };
   await view.rerender();
-  props = { ready: true, badge: 0 };
+  props = { ready: true, badge: { count: 0, unread: true } };
   await view.rerender();
-  assert.deepEqual(posted, [{ type: "badge", count: 2 }, { type: "ready" }, { type: "badge", count: 0 }]);
+  assert.deepEqual(posted, [{ type: "badge", count: 2, unread: true }, { type: "ready" }, { type: "badge", count: 0, unread: true }]);
 
   window.dispatchEvent(new window.CustomEvent(NATIVE_EVENT, { detail: { command: "for-you" } }));
   window.dispatchEvent(new window.CustomEvent(NATIVE_EVENT, { detail: { command: "navigate", hash: "#/c/general" } }));
@@ -170,7 +178,7 @@ test("inside the app the page listens for commands, reports ready once it has a 
 
 test("in a browser the bridge hook sends nothing and ignores command events", async () => {
   const { calls, handlers } = recorder();
-  await mount(() => { useNativeBridge({ ready: true, badge: 4, handlers }); return null; });
+  await mount(() => { useNativeBridge({ ready: true, badge: { count: 4, unread: false }, handlers }); return null; });
   window.dispatchEvent(new window.CustomEvent(NATIVE_EVENT, { detail: { command: "jump" } }));
   assert.deepEqual(calls, []);
   assert.deepEqual(posted, []);

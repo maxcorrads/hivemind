@@ -14,7 +14,7 @@ import { LaunchSheet } from "./LaunchSheet.tsx";
 import { channelBack, mobileScreen, mobileTab, tabTarget, useMobile } from "./mobile-nav.ts";
 import { MobileDms, MobileTabs, projectDms } from "./MobileNav.tsx";
 import { useNativeBridge } from "./native-bridge.ts";
-import { attentionTotal, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
+import { attentionTotal, attentionUnread, documentTitle, loadSelectedProject, projectLanding, saveProjectView, saveSelectedProject, type SwitchItem } from "./nav-model.ts";
 import { WorkerTemplatesSheet } from "./WorkerTemplates.tsx";
 import { AuthorizationRulesSheet } from "./AuthorizationRules.tsx";
 import { ProjectRail } from "./ProjectRail.tsx";
@@ -216,7 +216,9 @@ export function App() {
   // The macOS app's menus and Dock badge; inert in a browser.
   const [settingsRequest, setSettingsRequest] = useState(0);
   const toggleTheme = () => setTheme((t) => (t === "dark" ? "light" : "dark"));
-  useNativeBridge({ ready: Boolean(snap), badge: snap ? attention : null, handlers: {
+  // The Dock follows the rail: the For you number, else a dot for other unread messages.
+  const dockDot = snap ? attentionUnread(snap) : false;
+  useNativeBridge({ ready: Boolean(snap), badge: snap ? { count: attention, unread: dockDot } : null, handlers: {
     // Opens rather than toggles: a ⌘K the page already handled may reach the app's menu too.
     jump: () => setSwitcher("all"),
     forYou: () => { if (selectedProject) navigate({ kind: "inbox", project: selectedProject }); },
@@ -257,6 +259,13 @@ export function App() {
     },
   };
   const railProject = projects.some(p => p.slug === selectedProject) ? selectedProject : projects[0]?.slug ?? "";
+  // A mute changes the read state; its answer is one, ordered like any other read state.
+  const muteChannel = (channelId: string, muted: boolean) => {
+    const ticket = hive.readFence.current.ticket();
+    api.setChannelMuted(channelId, muted)
+      .then(next => { if (!hive.acceptRead(next, ticket)) hive.readRefresh.current?.request(); })
+      .catch(error => setErr(String(error)));
+  };
   const threadVisible = Boolean(threadId && threadPane && sel.kind === "channel" &&
     threadPane.channel.id === sel.id && threadPane.threadId === threadId);
 
@@ -272,7 +281,7 @@ export function App() {
           onNewProject={() => projectSheets.setCreatingProject(true)} settings={settings} live={live} />
       )}
       {/* Settings lives at the foot of the rail or in the top bar, never in the sidebar. */}
-      <Sidebar snap={snap} sel={sel} go={navigate} live={live} unified={unified} onUnread={openUnread}
+      <Sidebar snap={snap} sel={sel} go={navigate} live={live} unified={unified} onUnread={openUnread} onMute={muteChannel}
         resizable={!mobile} threadOpen={threadVisible}
         query={search.query} setQuery={search.setQuery} onSearchNow={search.searchNow} onLaunch={openLaunch}
         selectedProject={selectedProject} onSwitcher={() => setSwitcher("all")} onProjectSwitcher={() => setSwitcher("projects")}

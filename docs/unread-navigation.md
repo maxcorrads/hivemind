@@ -1,10 +1,72 @@
-# Jump to the latest unread message
+# Unread badges and the jump to the latest unread message
 
-The unread-count badge beside a channel or direct conversation is a separate
-button. Click it (or focus it and press Enter/Space) to open the **newest** unread
-message in that conversation. Replies open their thread, including old threads
-and replies beyond the initial page. The destination is briefly highlighted and
-receives keyboard focus. Clicking the conversation name keeps normal navigation.
+## Badges
+
+A badge counts only what is **For you**; anything else unread is shown, not
+counted.
+
+- **For you** holds: messages that mention Human or are addressed to Human
+  (`recipients`), task events addressed to Human, every message in Human's
+  DMs, and replies in a thread Human took part in (started it, or replied
+  before) when the reply is a `question`, `blocker`, `decision` or
+  `action_required`. Progress, chat, acknowledgements, assignments and other
+  updates in such a thread stay readable in the thread and in Activity (as
+  **Thread update**), but no badge, the Unread tab or **Mark all read** counts
+  them. All of these share one definition (`ReadState.reason` in
+  `src/server/read-state.ts`).
+- **A channel or DM row** is bold with a dot when it has unread messages. A
+  number appears only for its unread For you messages. The dot jumps to the
+  newest unread message, the number to the newest unread For you message.
+- **The project rail**, the project card in the single-sidebar layout and the
+  **Dock** follow the same rule: the project's For you count as a number,
+  otherwise a dot when an active, unmuted channel or a Human DM has unread
+  messages. The browser tab title shows the For you total. A Human DM is
+  counted once: its messages are For you.
+
+The read state (`GET /api/ui/read-state` and the snapshot) carries `unread`
+(per channel), `forYou` (unread For you per channel, only channels that have
+some), `mentionCounts` (For you per project slug, the sum of its channels) and
+`mutedChannelIds`. One walk over the unread rows computes both per-channel
+counts; the For you page then looks only in channels that have For you
+messages.
+
+## Mute
+
+The ··· menu of a channel in the sidebar has **Mute channel** and **Unmute
+channel**. A muted channel shows no bold and no dot, only its For you number
+(a mention of Human, a question in a thread Human took part in). It also gives
+no dot to the project rail or the Dock. Muting is Human's preference, stored in
+the database (`channel_mutes`) and kept across restarts:
+`POST /api/ui/channels/:id/mute` mutes, `DELETE` unmutes; both answer with the
+read state and `muted`. A mute moves the read revision, so an older read state
+cannot undo it, and a `channel-mute` event makes other windows fetch theirs.
+Direct messages cannot be muted.
+
+## Settled task threads
+
+A task thread whose task ended (accepted, rejected or cancelled) and whose job,
+if it has one, is done or cancelled is **settled**: its messages no longer
+count as unread anywhere — not the channel's bold and dot, the jump, the "New
+messages" divider, For you, the Unread tab or **Mark all read**. A message in it
+that mentions or addresses Human, or is a `question`, `blocker`, `decision` or
+`action_required`, still counts. The same predicate (`unread` in
+`src/server/read-state.ts`) decides it everywhere. The channel shows settled
+task roots muted (`settledThreadIds` on the channel page); they stay readable,
+and Activity still lists their For you entries, as read.
+
+Migration 58 (`meaningful_badges`) adds `channel_mutes`, adds `event_type` to
+the unread cover index (a reply now counts by its type) and indexes each task's
+state and job (`idx_task_records_settled`), so the predicates read no message
+body and no task snapshot.
+
+## Jump to the latest unread message
+
+The badge beside a channel or direct conversation is a separate button. Click
+it (or focus it and press Enter/Space) to open the **newest** unread message in
+that conversation, or with a number the newest unread For you message. Replies
+open their thread, including old threads and replies beyond the initial page.
+The destination is briefly highlighted and receives keyboard focus. Clicking
+the conversation name keeps normal navigation.
 
 The jump loads a bounded historical page ending at the destination; it does not
 load the whole conversation. Use Jump to recent or Refresh thread to resume live
@@ -17,7 +79,8 @@ already read them, the UI reports that none remain and refreshes the counts.
 `GET /api/ui/channels/:id/last-unread` is Human-session protected and returns
 `{ target: { channelId, threadId, seq } }`, or `{ target: null }`. It applies the
 same visibility, author exclusion, legacy read-through and individual receipt
-rules as the badge count. It returns ordinary unread messages, not only mentions.
+rules as the badge count. It returns ordinary unread messages; with `forYou=1`
+only unread For you messages.
 The lookup creates no read receipts and does not move a channel's read cursor.
 
 Existing receipt semantics remain: only pages actually committed to the current
@@ -40,9 +103,9 @@ Cancelling a pending thread jump also clears its owned load/return-to-live
 state, including after a failed request. Cleanup cannot clear a newer jump,
 send confirmation or explicit live-navigation action.
 
-No schema migration, agent restart, permission change or monitor change is
-required by this feature. Deploy the UI and server endpoint together; a frontend
-asset refresh alone cannot add the endpoint to an already-running server.
+The jump itself needs no schema migration, agent restart, permission change or
+monitor change. Deploy the UI and server endpoint together; a frontend asset
+refresh alone cannot add the endpoint to an already-running server.
 
 The split navigation/badge buttons retain the active page's accessibility marker
 and work in both the project sidebar and the mobile DM list. The existing

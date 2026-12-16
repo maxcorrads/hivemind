@@ -21,11 +21,12 @@ export function useUnreadJump({ selection, channel, thread, go, clearSearch, ref
   const selected = sel.kind === 'channel' ? sel.id : null;
   const matches = (t: UnreadTarget) => selRef.current.kind === 'channel' && selRef.current.id === t.channelId && threadIdRef.current === t.threadId;
 
-  const openUnread = async (channelId: string) => {
+  /** `forYou`: the number beside the conversation was clicked, so go to the newest unread message For you. */
+  const openUnread = async (channelId: string, forYou = false) => {
     const from = selRef.current, request = lookup.current.begin();
     setTarget(null);
     try {
-      const { target: next } = await api.lastUnread(channelId, request.signal);
+      const { target: next } = await api.lastUnread(channelId, request.signal, forYou);
       if (!request.valid() || selRef.current !== from) return;
       if (!next) { setErr('No unread messages remain in this conversation.'); await refreshSnap(); return; }
       if (next.channelId !== channelId || !Number.isSafeInteger(next.seq) || next.seq < 1 || next.seq >= Number.MAX_SAFE_INTEGER)

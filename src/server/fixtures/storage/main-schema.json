@@ -135,7 +135,7 @@
   "type": "index",
   "name": "idx_messages_unread_cover",
   "tbl": "messages",
-  "sql": "CREATE INDEX idx_messages_unread_cover ON messages(channel_id, seq, author_id, thread_id, id, mentions, recipients)"
+  "sql": "CREATE INDEX idx_messages_unread_cover ON messages(channel_id, seq, author_id, thread_id, event_type, id, mentions, recipients)"
  },
  {
   "type": "index",
@@ -154,6 +154,12 @@
   "name": "idx_task_events_assignee",
   "tbl": "task_events",
   "sql": "CREATE INDEX idx_task_events_assignee ON task_events(json_extract(envelope,'$.workerId')) WHERE json_extract(envelope,'$.action.type') IN ('assign','revise')"
+ },
+ {
+  "type": "index",
+  "name": "idx_task_records_settled",
+  "tbl": "task_records",
+  "sql": "CREATE INDEX idx_task_records_settled ON task_records(id, json_extract(snapshot, '$.state'), job_id)"
  },
  {
   "type": "index",
@@ -316,6 +322,12 @@
   "name": "channel_members",
   "tbl": "channel_members",
   "sql": "CREATE TABLE channel_members ( channel_id TEXT NOT NULL, agent_id TEXT NOT NULL, PRIMARY KEY (channel_id, agent_id) )"
+ },
+ {
+  "type": "table",
+  "name": "channel_mutes",
+  "tbl": "channel_mutes",
+  "sql": "CREATE TABLE channel_mutes ( agent_id TEXT NOT NULL REFERENCES agents(id) ON DELETE CASCADE, channel_id TEXT NOT NULL REFERENCES channels(id) ON DELETE CASCADE, muted_at INTEGER NOT NULL, PRIMARY KEY (agent_id, channel_id) )"
  },
  {
   "type": "table",
@@ -508,6 +520,18 @@
   "name": "timeline_message_default",
   "tbl": "messages",
   "sql": "CREATE TRIGGER timeline_message_default AFTER INSERT ON messages BEGIN INSERT OR IGNORE INTO message_provenance(message_id, trace_id, parent_message_id, cause_message_id, source, created_at) VALUES (NEW.id, COALESCE(NEW.thread_id, NEW.id), NEW.thread_id, NULL, 'hive', NEW.created_at); END"
+ },
+ {
+  "type": "trigger",
+  "name": "ui_read_channel_mutes_delete",
+  "tbl": "channel_mutes",
+  "sql": "CREATE TRIGGER ui_read_channel_mutes_delete AFTER DELETE ON channel_mutes BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
+ },
+ {
+  "type": "trigger",
+  "name": "ui_read_channel_mutes_insert",
+  "tbl": "channel_mutes",
+  "sql": "CREATE TRIGGER ui_read_channel_mutes_insert AFTER INSERT ON channel_mutes BEGIN UPDATE ui_read_revision SET revision = revision + 1 WHERE singleton = 1; END"
  },
  {
   "type": "trigger",

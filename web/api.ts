@@ -73,6 +73,8 @@ export type ChannelPayload = {
   deferredLive?: boolean;
   /** Oldest unread root when the channel was opened (or marked unread): where "New messages" starts. */
   firstUnreadSeq?: number | null;
+  /** Roots on this page whose task thread is settled (task and job ended): drawn muted. */
+  settledThreadIds?: string[];
   task?: TaskSnapshot;
   channel: Channel;
   threadId: string | null;
@@ -165,6 +167,9 @@ export const api = {
     }),
   markUnread: (channelId: string, fromSeq: number) =>
     req<ReadSnapshot>("/api/ui/unread", { method: "POST", body: JSON.stringify({ channelId, fromSeq }) }),
+  /** Mutes a channel for Human (no bold, no dot, only its For you number); answers with the read state. */
+  setChannelMuted: (channel: string, muted: boolean) =>
+    req<ReadSnapshot & { muted: boolean }>(`/api/ui/channels/${encodeURIComponent(channel)}/mute`, { method: muted ? "POST" : "DELETE" }),
   activity: (view: { project: string; unreadOnly: boolean; reasons: readonly ActivityReason[]; beforeSeq?: number },
     signal?: AbortSignal) => {
     const q = new URLSearchParams({ project: view.project, unread: view.unreadOnly ? "1" : "0" });
@@ -215,9 +220,10 @@ export const api = {
     if (limit) params.set("limit", String(limit));
     return req<{ hits: SearchHit[]; hasMore: boolean }>(`/api/ui/search?${params}`, { signal });
   },
-  lastUnread: (id: string, signal?: AbortSignal) =>
+  /** With `forYou`, the newest unread For you message: what the number beside a channel counts. */
+  lastUnread: (id: string, signal?: AbortSignal, forYou = false) =>
     req<{ target: UnreadTarget | null }>(
-      `/api/ui/channels/${encodeURIComponent(id)}/last-unread`, { signal }),
+      `/api/ui/channels/${encodeURIComponent(id)}/last-unread${forYou ? "?forYou=1" : ""}`, { signal }),
   messages: (id: string, threadId?: string | null, beforeSeq?: number, signal?: AbortSignal, afterSeq?: number) => {
     const q = new URLSearchParams();
     if (threadId) q.set("threadId", threadId);

@@ -87,17 +87,29 @@ public struct BridgeOutbox: Sendable {
 
 /// The Dock badge across windows. Every window reports the same Human's
 /// attention total, so the badge is their maximum: a window still loading
-/// (or on the connect screen) must not blank what another one shows.
+/// (or on the connect screen) must not blank what another one shows. The
+/// dot for other unread messages shows while any window reports one.
 public struct BadgeAggregator<Window: Hashable>: Sendable where Window: Sendable {
   private var counts: [Window: Int] = [:]
+  private var dots: Set<Window> = []
 
   public init() {}
 
   public var count: Int { counts.values.max() ?? 0 }
 
-  public mutating func set(_ count: Int, for window: Window) { counts[window] = max(0, count) }
+  public var unread: Bool { !dots.isEmpty }
 
-  public mutating func remove(_ window: Window) { counts[window] = nil }
+  public var label: String? { dockBadgeLabel(count: count, unread: unread) }
+
+  public mutating func set(_ count: Int, unread: Bool = false, for window: Window) {
+    counts[window] = max(0, count)
+    if unread { dots.insert(window) } else { dots.remove(window) }
+  }
+
+  public mutating func remove(_ window: Window) {
+    counts[window] = nil
+    dots.remove(window)
+  }
 }
 
 /// Which pages may talk to the native bridge: the main frame of the local

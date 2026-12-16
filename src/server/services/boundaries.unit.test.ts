@@ -48,7 +48,7 @@ const OWNERSHIP: Record<string, { modules: string[]; tables: string[] }> = {
     tables: ["projects", "authorization_rules", "agents", "retired_agent_names", "agent_lifecycle_events", "channels", "channel_members", "messages", "threads", "reactions", "reads",
       "message_reads", "ui_read_revision", "attachments", "question_sets", "inbox_sessions",
       "inbox_deliveries", "inbox_receipts", "inbox_early_receipts", "inbox_receipt_totals", "send_requests", "upload_reservations", "upload_usage",
-      "needs_you_policy"],
+      "needs_you_policy", "channel_mutes"],
   },
   // Structured tasks with their dependencies and consumed request IDs, and channel archives (plus the dropped Human
   // decision tables of baseline v20).
@@ -90,6 +90,9 @@ const CROSS_DOMAIN_EXCEPTIONS: Record<string, string> = {
   "inbox-reader.ts task_events": "task flag and bounded envelope of delivered task messages",
   // The For you predicate classifies addressed task events in the statement it pages and counts with.
   "read-state.ts task_events": "For you: structured task events addressed to the reader",
+  // The unread predicate leaves out settled task threads (task ended, job done) in the statement it counts with.
+  "read-state.ts task_records": "unread: whether a message's thread is a task that ended",
+  "read-state.ts jobs": "unread: whether that task's job is done",
 };
 
 const SQL_TABLE = /\b(?:FROM|JOIN|INTO|UPDATE|TABLE)\s+([a-z_][a-z0-9_]*)\b/g;

@@ -45,6 +45,8 @@
 .msg { grid-template-columns: 32px minmax(0, 1fr); gap: 12px; padding: 6px 20px; }
 .msg > .avatar { margin-top: 2px; }
 .msg.grouped { padding-top: 1px; padding-bottom: 2px; }
+/* The root of a settled task thread (task and job ended): still there to read, no longer asking for attention. */
+.msg.settled:not(:hover, :focus-within) { opacity: 0.6; }
 .gutter-time { font-family: var(--mono); font-size: 10px; line-height: 22px; }
 .msg-h { gap: 8px; align-items: baseline; }
 .msg-h strong { font-size: 14px; font-weight: 600; color: var(--ink); }

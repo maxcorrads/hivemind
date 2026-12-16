@@ -23,6 +23,11 @@ test("a realtime entry is added newest first only where the view shows it", () =
   const review = { ...activity, reasons: filterReasons("review") };
   assert.equal(receiveActivity(loaded, review, item("x", 9, { reason: "direct" })), loaded);
   assert.deepEqual(ids(receiveActivity(loaded, review, item("t", 9, { reason: "task" }))), ["t", "b", "a"]);
+  // A thread update (progress, chat in a thread you took part in) is listed by Activity, never by Unread (#461).
+  assert.deepEqual(ids(receiveActivity(loaded, activity, item("u", 9, { reason: "update" }))), ["u", "b", "a"]);
+  assert.equal(receiveActivity(loaded, { ...activity, unreadOnly: true }, item("u", 9, { reason: "update" })), loaded);
+  const threads = { ...activity, reasons: filterReasons("thread") };
+  assert.deepEqual(ids(receiveActivity(loaded, threads, item("u", 9, { reason: "update" }))), ["u", "b", "a"]);
 });
 
 test("merging the newest page keeps older loaded pages and takes fresher read state", () => {

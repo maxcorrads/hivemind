@@ -207,6 +207,23 @@ struct BadgeAggregatorTests {
     #expect(badge.count == 0)
     #expect(dockBadgeLabel(count: badge.count) == nil)
   }
+
+  @Test func showsADotWhileAnyWindowHasOtherUnreadMessages() {
+    var badge = BadgeAggregator<String>()
+    badge.set(0, unread: true, for: "a")
+    badge.set(0, for: "b")
+    #expect(badge.unread)
+    #expect(badge.label == "•")
+    badge.set(2, unread: true, for: "b")
+    #expect(badge.label == "2")
+    badge.set(0, for: "a")
+    badge.set(0, for: "b")
+    #expect(!badge.unread)
+    #expect(badge.label == nil)
+    badge.set(0, unread: true, for: "a")
+    badge.remove("a")
+    #expect(badge.label == nil)
+  }
 }
 
 struct BridgeOriginGateTests {

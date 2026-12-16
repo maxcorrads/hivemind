@@ -65,6 +65,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
   const { pane, setPane, channelStream, channelJournal, loadChannel } = channel;
   const loaded = pane?.channel.id === channelId;
   const statuses = useMemo(() => new Map<string, ThreadStatus | null>((pane?.threads ?? []).map((t) => [t.id, t.status])), [pane?.threads]);
+  const settled = useMemo(() => new Set(pane?.settledThreadIds ?? []), [pane?.settledThreadIds]);
   const firstUnreadSeq = loaded ? pane.firstUnreadSeq ?? null : null;
   const messages = loaded ? pane.messages : NO_MESSAGES;
   const rows = useMemo(() => streamRows(messages, { firstUnreadSeq }), [messages, firstUnreadSeq]);
@@ -213,6 +214,7 @@ export function ChannelDesk({ channelId, activeChannel, archived = false, agents
             status={statuses.get(row.message.id) ?? null}
             taskRoute={row.message.taskEvent &&
               `${agentNames[row.message.taskEvent.assignerId] ?? "Brain"} → ${agentNames[row.message.taskEvent.workerId] ?? "worker"}`}
+            settled={settled.has(row.message.id)}
             onThread={onThread}
             onReact={onReact}
             onMarkUnread={markUnread}

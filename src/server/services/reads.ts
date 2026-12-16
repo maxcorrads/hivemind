@@ -48,12 +48,27 @@ export class ReadService {
     return this.deps.readState.counts(actor.id, this.unreadChannels(actor).map((channel) => channel.id));
   }
 
-  /** Locate the newest unread root or reply without changing any receipt. */
-  latestUnread(actor: Agent, channelId: string) {
+  /** Locate the newest unread root or reply (with `forYou`, the newest unread For you one) without changing any receipt. */
+  latestUnread(actor: Agent, channelId: string, forYou = false) {
     this.deps.identity.getAgent(actor.id);
     const channel = this.deps.channels.getChannel(channelId, actor.projectId);
     if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, "Cannot read this channel");
-    return this.deps.readState.latestUnread(actor.id, channel.id);
+    return this.deps.readState.latestUnread(actor.id, channel.id, forYou);
+  }
+
+  /**
+   * Human mutes or unmutes a channel: it then shows no bold and no dot, only its For you number. Answers with the read
+   * state, which a mute changes; `channel-mute` tells the other windows to fetch theirs.
+   */
+  setMuted(actor: Agent, channelId: string, muted: boolean): ReadSnapshot & { muted: boolean } {
+    if (actor.role !== "human") throw new HiveError(403, "Only Human mutes channels");
+    if (typeof muted !== "boolean") throw new HiveError(400, "muted must be a boolean");
+    const channel = this.deps.channels.getChannel(channelId, actor.projectId);
+    if (!this.deps.channels.canSeeChannel(actor, channel)) throw new HiveError(403, "Cannot read this channel");
+    if (channel.type === "dm") throw new HiveError(400, "Direct messages cannot be muted");
+    this.deps.readState.setMuted(actor.id, channel.id, muted);
+    this.deps.bus.emit("channel-mute", { channelId: channel.id, muted });
+    return { ...this.readSnapshot(actor), muted };
   }
 
   /** Explicit receipts for the rendered channel/thread page, not a global cursor. */
@@ -72,13 +87,12 @@ export class ReadService {
 
   /** Oldest unread root message of the channel, for the UI's "New messages" divider; null when all are read. */
   firstUnreadSeq(actor: Agent, channelId: string): number | null {
-    const row = this.db.prepare(`SELECT MIN(m.seq) AS seq FROM messages m
-      LEFT JOIN reads r ON r.agent_id = ? AND r.channel_id = m.channel_id
-      LEFT JOIN message_reads seen ON seen.agent_id = ? AND seen.message_id = m.id
-      WHERE m.channel_id = ? AND m.thread_id IS NULL AND m.author_id != ?
-        AND m.seq > COALESCE(r.last_read_seq, 0) AND seen.message_id IS NULL`)
-      .get(actor.id, actor.id, channelId, actor.id) as { seq: number | null } | undefined;
-    return row?.seq ?? null;
+    return this.deps.readState.firstUnreadRoot(actor.id, channelId);
+  }
+
+  /** The roots among `rootIds` whose task thread is settled: the channel shows them muted. */
+  settledThreads(rootIds: readonly string[]): string[] {
+    return this.deps.readState.settledThreads(rootIds);
   }
 
   /**
@@ -152,18 +166,27 @@ export class ReadService {
     });
   }
 
+  /**
+   * Counts, the newest For you page and the muted channels in one consistent read. One walk over the unread rows
+   * counts both the unread and the For you messages of every channel; the page then only looks in the channels that
+   * have For you messages, and each project's For you badge is the sum of its channels' numbers.
+   */
   readSnapshot(actor: Agent): ReadSnapshot {
     return this.deps.readState.snapshot(() => {
       const channels = this.deps.channels.listChannels(actor);
-      const ids = this.unreadChannels(actor).map((channel) => channel.id);
-      const page = this.deps.readState.page(actor.id, ids);
-      const counts = this.deps.readState.mentionCounts(actor.id, ids);
+      const scope = this.unreadChannels(actor);
+      const { unread, forYou } = this.deps.readState.tally(actor.id, scope.map((channel) => channel.id));
+      const page = this.deps.readState.page(actor.id, scope.filter((channel) => forYou[channel.id]).map((channel) => channel.id));
+      const mentionCounts: Record<string, number> = Object.fromEntries(channels.map((channel) => [channel.project, 0]));
+      for (const channel of scope) mentionCounts[channel.project] = (mentionCounts[channel.project] ?? 0) + (forYou[channel.id] ?? 0);
       return {
         ...this.deps.readState.stamp(),
-        unread: this.deps.readState.counts(actor.id, ids),
+        unread,
+        forYou,
+        mutedChannelIds: this.deps.readState.mutedChannelIds(actor.id, channels.map((channel) => channel.id)),
         mentions: this.deps.messageQueries.loadMessagesByIds(page.ids, actor.id),
         mentionsHasMore: page.hasMore,
-        mentionCounts: Object.fromEntries(channels.map((channel) => [channel.project, counts[channel.projectId] ?? 0])),
+        mentionCounts,
       };
     });
   }

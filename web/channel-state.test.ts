@@ -26,6 +26,18 @@ test("the New messages divider stays where it was when the channel opened, acros
   assert.equal(reconcileChannelSnapshot(opened, other, beginChannelJournal("d"))!.firstUnreadSeq, 1);
 });
 
+test("settled task roots stay muted across older pages and leave with their roots (#461)", () => {
+  const opened = reconcileChannelSnapshot(null, { ...pane([message(5), message(6)], 6), settledThreadIds: ["m5"] }, beginChannelJournal("c"))!;
+  assert.deepEqual(opened.settledThreadIds, ["m5"]);
+  const older = reconcileChannelSnapshot(opened, { ...pane([message(3), message(4)], 6), settledThreadIds: ["m3"] },
+    beginChannelJournal("c"), true)!;
+  assert.deepEqual(older.settledThreadIds, ["m5", "m3"]);
+  const fresh = reconcileChannelSnapshot(older, { ...pane([message(6), message(7)], 7), settledThreadIds: ["m6"] }, beginChannelJournal("c"))!;
+  assert.deepEqual(fresh.settledThreadIds, ["m6"], "a live refresh takes the server's page as it is");
+  assert.equal("settledThreadIds" in reconcileChannelSnapshot(null, pane(), beginChannelJournal("c"))!, false,
+    "an older server's page stays as it was");
+});
+
 test('an unread jump retains its target before trimming a full live arrival window', () => {
   const journal = beginChannelJournal('c');
   for (let seq = 2; seq <= LIVE_MESSAGE_WINDOW + 1; seq++) recordChannelMessage(journal, message(seq));

@@ -5,8 +5,8 @@ import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
 import { AgentList } from "./AgentList.tsx";
 import type { Snapshot } from "./api.ts";
-import { ChannelItem, DmRow } from "./ChannelNav.tsx";
-import { projectAttention, projectInitials, SWITCHER_SHORTCUT } from "./nav-model.ts";
+import { ChannelRow, DmRow } from "./ChannelNav.tsx";
+import { channelMarks, projectAttention, projectInitials, SWITCHER_SHORTCUT } from "./nav-model.ts";
 import { SessionsSheet } from "./SessionsSheet.tsx";
 import { SidebarResizer } from "./SidebarResizer.tsx";
 import type { InboxBox, Sel } from "./selection.ts";
@@ -28,7 +28,7 @@ type AgentActions = {
  */
 export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearchNow, onLaunch, selectedProject,
   onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, needsYou = 0, onUnread,
-  resizable, threadOpen }: {
+  onMute, resizable, threadOpen }: {
   snap: Snapshot;
   sel: Sel;
   go: (next: Sel) => void;
@@ -49,7 +49,10 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
   agentWork: Record<string, AgentWork>;
   /** What waits for Human across every project (Needs you). */
   needsYou?: number;
-  onUnread: (channelId: string) => void;
+  /** Jumps to the newest unread message of a conversation, or with `forYou` to the newest one For you. */
+  onUnread: (channelId: string, forYou: boolean) => void;
+  /** Mutes or unmutes a channel (its ··· menu). */
+  onMute?: (channelId: string, muted: boolean) => void;
   resizable?: boolean;
   threadOpen?: boolean;
 }) {
@@ -128,7 +131,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
           <ProjectSection key={project.id} project={project} snap={snap} sel={sel} go={go} unified={unified} tools={tools} find={find}
             onProjectSwitcher={onProjectSwitcher}
             onSettings={() => projectSheets.editProject(project)} inboxBox={inboxBox} onNewChannel={onNewChannel}
-            dms={dms} agentActions={agentActions} onLaunch={onLaunch} onUnread={onUnread}
+            dms={dms} agentActions={agentActions} onLaunch={onLaunch} onUnread={onUnread} onMute={onMute}
             agentWork={agentWork} needsYou={needsYou} />
         )}
       </div>
@@ -192,7 +195,7 @@ function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Pro
 }
 
 function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, onNewChannel, dms,
-  agentActions, onLaunch, agentWork, needsYou, onUnread }: {
+  agentActions, onLaunch, agentWork, needsYou, onUnread, onMute }: {
   project: Project;
   snap: Snapshot;
   sel: Sel;
@@ -211,7 +214,8 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   onLaunch: (project: string) => void;
   agentWork: Record<string, AgentWork>;
   needsYou: number;
-  onUnread: (channelId: string) => void;
+  onUnread: (channelId: string, forYou: boolean) => void;
+  onMute?: (channelId: string, muted: boolean) => void;
 }) {
   const { closedDms, closeDm, reopenDm, dmPicker, setDmPicker, dmPickQ, setDmPickQ, dmMenu, setDmMenu } = dms;
   const channels = snap.channels ?? [];
@@ -266,26 +270,36 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   const n = snap.mentionCounts[project.slug] ?? 0;
   const inboxActive = sel.kind === "inbox" && sel.project === project.slug;
   const tasksActive = sel.kind === "tasks" && sel.project === project.slug;
-  const channelRow = (ch: Channel) => (
-    <ChannelItem
-      key={ch.id}
-      ch={ch}
-      unread={snap.unread[ch.id] ?? 0}
-      active={sel.kind === "channel" && sel.id === ch.id}
-      onClick={() => go({ kind: "channel", id: ch.id })}
-      onUnread={() => onUnread(ch.id)}
-    />
-  );
+  // One row menu is open at a time, DM or channel: `dmMenu` holds its conversation id.
+  const channelRow = (ch: Channel) => {
+    const marks = channelMarks(snap, ch.id);
+    return (
+      <ChannelRow
+        key={ch.id}
+        ch={ch}
+        unread={marks.unread}
+        forYou={marks.forYou}
+        muted={marks.muted}
+        active={sel.kind === "channel" && sel.id === ch.id}
+        menuOpen={dmMenu === ch.id}
+        onClick={() => go({ kind: "channel", id: ch.id })}
+        onUnread={(forYou) => { setDmMenu(null); onUnread(ch.id, forYou); }}
+        onMenu={() => setDmMenu((cur) => (cur === ch.id ? null : ch.id))}
+        onMute={(muted) => { setDmMenu(null); onMute?.(ch.id, muted); }}
+      />
+    );
+  };
   const dmRow = (ch: Channel) => (
     <DmRow
       key={ch.id}
       ch={ch}
       unread={snap.unread[ch.id] ?? 0}
+      forYou={snap.forYou?.[ch.id] ?? 0}
       active={sel.kind === "channel" && sel.id === ch.id}
       peer={ch.memberIds.includes("human") ? snap.agents.find(a => a.id !== "human" && ch.memberIds.includes(a.id)) : undefined}
       menuOpen={dmMenu === ch.id}
       onClick={() => go({ kind: "channel", id: ch.id })}
-      onUnread={() => { setDmMenu(null); onUnread(ch.id); }}
+      onUnread={(forYou) => { setDmMenu(null); onUnread(ch.id, forYou); }}
       onMenu={() => setDmMenu((cur) => (cur === ch.id ? null : ch.id))}
       onClose={() => hideDm(ch)}
     />
