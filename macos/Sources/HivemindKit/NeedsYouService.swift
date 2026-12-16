@@ -166,10 +166,10 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
     return !id.isEmpty && id.count <= 200 && id.unicodeScalars.allSatisfy(idCharacters.contains)
   }
 
-  /// What an item is, from its id's prefix: the server knows blocked tasks, question sets and agents that are not
-  /// listening (`stalled`) from its own state, but disconnected sessions and host problems only from what this app
-  /// reports.
-  public enum Kind: String, Sendable { case blocked, question, stalled, disconnected, host }
+  /// What an item is, from its id's prefix: the server knows blocked tasks, question sets, agents that are not
+  /// listening (`stalled`) and agents waiting at a prompt in their terminal (`prompt`) from its own state, but
+  /// disconnected sessions and host problems only from what this app reports.
+  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, disconnected, host }
 
   static func kind(of id: String) -> Kind? {
     id.split(separator: ":", maxSplits: 1).first.flatMap { Kind(rawValue: String($0)) }
@@ -186,7 +186,7 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
 /// Long-polls the server's Needs you notices and presents each item once. What already waits when the app starts is
 /// only learned (Human saw it before, or will in the view), so a restart raises no old notice: blocked tasks, question
-/// sets and agents that are not listening from the first answer, disconnected sessions and host problems from the first answer in which the
+/// sets, agents that are not listening and agents waiting at a prompt from the first answer, disconnected sessions and host problems from the first answer in which the
 /// server holds this app's session list or host catalog (until then their absence is no evidence). Every item that
 /// appears after that is presented once, also across server restarts. An item that leaves the server's list of all
 /// that waits is withdrawn; one of a kind the server cannot know yet is kept.
@@ -270,7 +270,7 @@ public final class NeedsYouNotices {
   }
 
   private func receive(_ answer: Answer) {
-    var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled]
+    var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled, .prompt]
     if answer.sessionsKnown { known.insert(.disconnected) }
     if answer.hostsKnown { known.insert(.host) }
     let learning = known.subtracting(baselined)

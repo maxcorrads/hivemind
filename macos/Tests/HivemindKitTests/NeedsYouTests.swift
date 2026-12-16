@@ -256,6 +256,23 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(presenter.presented.map(\.id) == ["stalled:b:200", "stalled:a:900"], "each stall once")
   }
 
+  @Test func anAgentWaitingAtItsTerminalIsNotifiedOncePerPromptAndWithdrawnWhenItGoesOn() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    // The server knows prompts from its own state (the hook, the broker's reads): known from the first answer.
+    #expect(NeedsYouNotice.kind(of: "prompt:a:100") == .prompt)
+    await http.answer(200, notices("p1.1", [], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("p1.2", [("prompt:a:100", "Atlas is waiting at its terminal · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["prompt:a:100"])
+    await http.answer(200, notices("p1.3", [], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["prompt:a:100"]], "answered: its notification goes")
+  }
+
   @Test func whatWaitedBeforeTheSessionListAndHostCatalogArrivedIsLearnedNotNotifiedAndNotWithdrawnMeanwhile() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let current = Box<LauncherService.Server?>(server())

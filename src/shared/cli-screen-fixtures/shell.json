@@ -1,0 +1,13 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "composer.none"
+  },
+  "fixture": 1,
+  "note": "Only a shell: no composer.",
+  "patterns": 1,
+  "screen": [
+    "Last login: Mon Dec 14 09:12:44",
+    "user@host project % "
+  ]
+}

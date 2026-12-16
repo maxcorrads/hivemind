@@ -4,9 +4,10 @@ import type { HostProblemKind } from "../../shared/hosts.ts";
 import { checkpointFreshness } from "../../shared/handoffs.ts";
 import {
   DEFAULT_DISCONNECTED_AFTER_MS, DEFAULT_STALLED_AFTER_MS, HOST_PROBLEM_GRACE_MS, NEEDS_YOU_ACTIVE_LIMIT, NEEDS_YOU_NOTICE_LIMIT,
-  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, sessionKey, type NeedsYouDisconnected, type NeedsYouHost,
+  NEEDS_YOU_QUESTION_LIMIT, needsYouSettingsSchema, noticeText, PROMPT_CHECK_EVERY_MS, PROMPT_CHECK_LIMIT, PROMPT_CHECK_QUIET_MS,
+  PROMPT_HOOK_CONFIRM_MS, promptCheckResultsSchema, promptWords, sessionKey, type NeedsYouDisconnected, type NeedsYouHost,
   type NeedsYouItem, type NeedsYouNotice, type NeedsYouNotices, type NeedsYouProject, type NeedsYouSettings, type NeedsYouSummary,
-  type NeedsYouView, type ReportedSession,
+  type NeedsYouView, type PromptCheck, type ReportedSession,
 } from "../../shared/needs-you.ts";
 import type { TaskEnvelope, TaskSnapshot } from "../../shared/tasks.ts";
 import { HiveError, type Agent } from "../../shared/types.ts";
@@ -22,8 +23,11 @@ export type NeedsYouDeps = Core & {
   readonly questions: Pick<QuestionService, "open" | "openDigest">;
   readonly hosts: Pick<HostCatalog, "list" | "known">;
   readonly terminalSessions: Pick<TerminalSessionCatalog, "known" | "list">;
-  /** Which agents are not listening (mail queued, no wait in flight), as the activity projection sees them now. */
-  readonly activity: Pick<AgentActivityService, "stall">;
+  /**
+   * Which agents are not listening (mail queued, no wait in flight), and which wait at a prompt in their terminal or
+   * look busy but quiet, as the activity projection sees them now; and where the broker's reads of their panes go.
+   */
+  readonly activity: Pick<AgentActivityService, "stall" | "prompt" | "quiet" | "screenChecked">;
 };
 
 type OpenTaskRow = { id: string; channel_id: string; project_id: string; snapshot: string; block: string | null };
@@ -58,8 +62,8 @@ export class NeedsYouService {
   private generation = 0;
   private signature: string | null = null;
   private last: NeedsYouSummary | null = null;
-  /** Each stall's session as first matched, by item id: a stall stays bound to it (`stalled`). */
-  private readonly stallSessions = new Map<string, string>();
+  /** Each stall's or prompt's session as first matched, by item id: the item stays bound to it (`bind`). */
+  private readonly boundSessions = new Map<string, string>();
 
   constructor(private readonly deps: NeedsYouDeps) {}
 
@@ -177,7 +181,10 @@ export class NeedsYouService {
       const live = agents.filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
       const match = this.matchSessions(live);
       this.disconnected(live, groups, settings, at, match);
-      this.stalled(live, groups, settings, at, match);
+      const bound = new Set<string>();
+      const prompted = this.prompts(live, groups, at, match, bound);
+      this.stalled(live, groups, settings, at, match, prompted, bound);
+      for (const id of this.boundSessions.keys()) if (!bound.has(id)) this.boundSessions.delete(id);
       const hosts = this.hostProblems(at);
       const list = [...groups.values()];
       for (const group of list) group.items.sort((a, b) => a.since - b.since || a.id.localeCompare(b.id));
@@ -270,8 +277,7 @@ export class NeedsYouService {
    * stall. And a stall stays bound to the session it first named: should another match later, the card names none.
    */
   private stalled(live: Agent[], groups: Map<string, NeedsYouProject>, settings: NeedsYouSettings, at: number,
-    match: SessionMatch | null): void {
-    const listed = new Set<string>();
+    match: SessionMatch | null, prompted: Set<string>, bound: Set<string>): void {
     for (const agent of live) {
       if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
       const group = groups.get(agent.projectId);
@@ -279,16 +285,121 @@ export class NeedsYouService {
       // A stall after a finished turn is no agent busy without calling a tool: it is listed at once.
       if (!group || !stall || (!stall.turnEnded && at - stall.since < settings.stalledAfterMs)) continue;
       const id = `stalled:${agent.id}:${stall.since}`;
-      listed.add(id);
+      // An agent the broker saw waiting at a prompt is listed as such: that is why it does not listen, and Wake up would
+      // refuse. The hook's word alone is the agent session's own, so it hides nothing.
+      if (prompted.has(agent.id)) { bound.add(id); continue; }
       const found = match ? agentSession(agent, match) : undefined;
-      const session = found && found.createdAt <= stall.quietSince ? found : undefined;
-      const identity = session && `${sessionKey(session)}@${session.createdAt}`;
-      const bound = this.stallSessions.get(id);
-      if (identity && bound === undefined) this.stallSessions.set(id, identity);
       group.items.push({ kind: "stalled", id, since: stall.since, agent, queued: stall.queued,
-        session: session && match && (bound === undefined || bound === identity) ? shownSession(session, match) : null });
+        session: this.bind(id, found && found.createdAt <= stall.quietSince ? found : undefined, match, bound) });
     }
-    for (const id of this.stallSessions.keys()) if (!listed.has(id)) this.stallSessions.delete(id);
+  }
+
+  /**
+   * Agents waiting at a prompt in their terminal (docs/needs-you.md#waiting-at-its-terminal): a permission prompt
+   * Claude Code's hook reported, or a prompt the broker read on the agent's pane, since the agent last did anything
+   * Hivemind saw, while it looks busy (online, no wait in flight). Listed at once, one item per wait
+   * (`prompt:<agent>:<since>`); the session is matched and bound as a stalled agent's is, and once the broker read a
+   * prompt on one session, no other is the card's. Gives the agents the broker saw at a prompt.
+   */
+  private prompts(live: Agent[], groups: Map<string, NeedsYouProject>, at: number, match: SessionMatch | null,
+    bound: Set<string>): Set<string> {
+    const prompted = new Set<string>();
+    for (const agent of live) {
+      if ((agent.role !== "brain" && agent.role !== "worker") || agent.pending || !agent.projectId) continue;
+      const group = groups.get(agent.projectId);
+      const prompt = group ? this.deps.activity.prompt(agent, at) : null;
+      if (!group || !prompt) continue;
+      if (prompt.session !== null) prompted.add(agent.id);
+      const id = `prompt:${agent.id}:${prompt.since}`;
+      const found = match ? agentSession(agent, match) : undefined;
+      const own = found && found.createdAt <= prompt.quietSince && (prompt.session === null || prompt.session === sessionIdentity(found));
+      group.items.push({ kind: "prompt", id, since: prompt.since, agent, text: prompt.text, source: prompt.source, queued: prompt.queued,
+        session: this.bind(id, own ? found : undefined, match, bound) });
+    }
+    return prompted;
+  }
+
+  /**
+   * The session item `id` names: the one it first named stays its own, and when another matches later the card names
+   * none (Wake up, Resume and Open terminal are then off).
+   */
+  private bind(id: string, session: ReportedSession | undefined, match: SessionMatch | null, bound: Set<string>) {
+    bound.add(id);
+    const identity = session && sessionIdentity(session);
+    const first = this.boundSessions.get(id);
+    if (identity && first === undefined) this.boundSessions.set(id, identity);
+    return session && match && (first === undefined || first === identity) ? shownSession(session, match) : null;
+  }
+
+  /**
+   * The agents whose panes Server.app's broker should read for a prompt (docs/needs-you.md#waiting-at-its-terminal):
+   * those that look busy (online, no wait in flight) and either have done nothing Hivemind saw for
+   * PROMPT_CHECK_QUIET_MS, or have a prompt Claude Code's hook reported PROMPT_HOOK_CONFIRM_MS ago that no read has
+   * seen since; none read in the last PROMPT_CHECK_EVERY_MS. Each with its session (`checkedSession`, created before the
+   * agent went quiet; none, no check). The hook's prompts to confirm first, then those never read, then the least
+   * recently read, the quietest first among equals: at most PROMPT_CHECK_LIMIT, so every agent's turn comes. None
+   * before Server.app reported its sessions.
+   */
+  promptChecks(at = Date.now()): { checks: PromptCheck[] } {
+    const live = this.liveAgents();
+    const match = this.matchSessions(live);
+    if (!match) return { checks: [] };
+    const due = live.flatMap(agent => {
+      const quiet = agent.projectId ? this.deps.activity.quiet(agent, at) : null;
+      if (!quiet || (quiet.checkedAt !== null && at - quiet.checkedAt < PROMPT_CHECK_EVERY_MS)) return [];
+      const confirm = quiet.hookPromptAt !== null && at - quiet.hookPromptAt >= PROMPT_HOOK_CONFIRM_MS &&
+        (quiet.checkedAt === null || quiet.checkedAt < quiet.hookPromptAt);
+      if (!confirm && at - quiet.quietSince < PROMPT_CHECK_QUIET_MS) return [];
+      const session = this.checkedSession(agent, match, at);
+      if (!session || session.createdAt > quiet.quietSince) return [];
+      return [{ confirm, checkedAt: quiet.checkedAt ?? -1, quietSince: quiet.quietSince, check: { agentId: agent.id,
+        session: { name: session.name, ...(session.host ? { host: session.host } : {}), createdAt: session.createdAt } } }];
+    });
+    due.sort((a, b) => Number(b.confirm) - Number(a.confirm) || a.checkedAt - b.checkedAt || a.quietSince - b.quietSince ||
+      a.check.agentId.localeCompare(b.check.agentId));
+    return { checks: due.slice(0, PROMPT_CHECK_LIMIT).map(entry => entry.check) };
+  }
+
+  /**
+   * What the broker read on the panes it was asked about (`PUT /api/launcher/prompts`). A read counts only for the
+   * session `checkedSession` gives now (its host, name and creation time): one of another session, made since, another
+   * agent's, or another than the one a listed prompt is bound to, says nothing about this agent. Each read is dated
+   * when it began, at the latest now. Refused whole when it does not validate.
+   */
+  recordPromptChecks(raw: unknown, at = Date.now()): void {
+    const { results } = validated(promptCheckResultsSchema, raw);
+    const live = this.liveAgents();
+    const match = this.matchSessions(live);
+    if (!match) return;
+    const agents = new Map(live.map(agent => [agent.id, agent]));
+    for (const result of results) {
+      const agent = agents.get(result.agentId);
+      const session = agent && this.checkedSession(agent, match, at);
+      if (!agent || !session || session.name !== result.session.name || (session.host ?? undefined) !== result.session.host ||
+        session.createdAt !== result.session.createdAt) continue;
+      const text = result.state === "prompt" ? promptWords(result.text ?? "") : "";
+      this.deps.activity.screenChecked(agent.id, result.state === "prompt" && !text ? "unknown" : result.state, text || undefined,
+        Math.min(result.at, at), sessionIdentity(session));
+    }
+    this.refresh(at);
+  }
+
+  /**
+   * The session whose pane the prompt check reads for `agent`, and whose reads count: the agent's session (matched as a
+   * stalled agent's is), and, while a prompt of it is listed, only the session that item is bound to and the one the
+   * broker read it on. A session that took the name or the match meanwhile is never read in that one's place.
+   */
+  private checkedSession(agent: Agent, match: SessionMatch, at: number): ReportedSession | undefined {
+    const session = agentSession(agent, match);
+    const prompt = session && this.deps.activity.prompt(agent, at);
+    if (!session || !prompt) return session;
+    const identity = sessionIdentity(session), bound = this.boundSessions.get(`prompt:${agent.id}:${prompt.since}`);
+    return (bound === undefined || bound === identity) && (prompt.session === null || prompt.session === identity) ? session : undefined;
+  }
+
+  private liveAgents(): Agent[] {
+    return this.deps.identity.listAgents(this.deps.identity.getAgent("human"))
+      .filter(agent => agent.removedAt === undefined && agent.archivedAt === undefined);
   }
 
   /** Each live agent's claim on the broker's sessions (see `disconnected`); null until Server.app reported them. */
@@ -336,6 +447,11 @@ function recorded(agent: Agent, sessions: ReportedSession[], claimed: Set<string
   return matches.length === 1 ? matches[0] : undefined;
 }
 
+/** A session as an item binds it, and as a read of its pane counts: its host, name and creation time. */
+function sessionIdentity(session: ReportedSession): string {
+  return `${sessionKey(session)}@${session.createdAt}`;
+}
+
 /** `agent`'s session: the one its label names when the broker agrees, else the only unclaimed one recorded for it. */
 function agentSession(agent: Agent, match: SessionMatch): ReportedSession | undefined {
   return agent.terminalSession ? match.claims.get(agent.id) : recorded(agent, match.sessions, match.claimed);
@@ -358,6 +474,11 @@ function itemNotice(item: Exclude<NeedsYouItem, { kind: "question" }>, project: 
   const title = (text: string) => noticeText(`${text} · ${project}`, 120);
   if (item.kind === "blocked")
     return { id: item.id, title: title(`${item.worker.name} is blocked`), body: noticeText(item.needed || item.task.objective, 240) };
+  if (item.kind === "prompt") {
+    // The hook's words reach the server as the agent session's own report: said as such until the screen shows them.
+    return { id: item.id, title: title(`${item.agent.name} is waiting at its terminal`),
+      body: noticeText(item.source === "hook" ? `Its session reports: ${item.text}` : item.text, 240) };
+  }
   if (item.kind === "stalled") {
     const mail = `${item.queued} message${item.queued === 1 ? " waits" : "s wait"} for it`;
     return { id: item.id, title: title(`${item.agent.name} is not listening`),

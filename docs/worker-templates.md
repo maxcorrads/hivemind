@@ -170,8 +170,8 @@ from [Launch agent](#launch-agent) all get it.
 **Claude.** The session's shell first runs `hivemind claude-settings <profile>` with this Hivemind's own CLI (the
 remote runtime's on a [remote host](remote-hosts.md#launch)), which writes a settings file and prints its path; Claude
 then starts with `--settings <that file>`, and does not start at all when the file could not be written. Every Claude
-launch writes one, for Hivemind's [Stop hook](agent-connection.md#claude-code-the-stop-hook); with a profile it also
-holds the profile's `permissions`:
+launch writes one, for Hivemind's [Stop hook](agent-connection.md#claude-code-the-stop-hook) and its
+[prompt hook](needs-you.md#the-hivemind-settings-file); with a profile it also holds the profile's `permissions`:
 
 - Read-only and Development use the `dontAsk` mode: a tool that no allow rule covers is refused at once instead of
   asked. Both allow `Read`, `Glob`, `Grep` and Hivemind's own tools (`mcp__hivemind`), and deny the file tools in

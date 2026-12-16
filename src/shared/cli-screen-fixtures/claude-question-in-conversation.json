@@ -1,0 +1,19 @@
+{
+  "expect": {
+    "readiness": "ready",
+    "rule": "footer.shortcuts"
+  },
+  "fixture": 1,
+  "note": "The agent's own words ask a question above an idle input box: not a prompt.",
+  "patterns": 1,
+  "screen": [
+    "⏺ Would you like me to open a pull request? Do you want the tests first?",
+    "  1. Open it",
+    "  2. Wait",
+    "",
+    "────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────",
+    "  ? for shortcuts"
+  ]
+}

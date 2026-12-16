@@ -9,7 +9,7 @@ import { API_JSON_BYTES, channelInputSchema, cursorSchema, integerArgument,
 import { assignTaskSchema, taskEventSchema } from "../shared/tasks.ts";
 import { requestWorkerSchema, releaseWorkerSchema, relaunchWorkerSchema } from "../shared/worker-orchestration.ts";
 import { answerQuestionsSchema, askHumanSchema } from "../shared/questions.ts";
-import { needsYouSettingsSchema } from "../shared/needs-you.ts";
+import { needsYouSettingsSchema, promptReportSchema } from "../shared/needs-you.ts";
 import { ACCOUNT_DRIVERS, ACCOUNT_LIMITS, ACCOUNT_POLICIES } from "../shared/accounts.ts";
 import { PERMISSION_PROFILES } from "../shared/permission-profiles.ts";
 import { HiveError } from "../shared/types.ts";
@@ -60,6 +60,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (path === "/api/agent/questions" && method === "POST") return askHumanSchema;
   if (/^\/api\/ui\/questions\/[^/]+\/answer$/.test(path) && method === "POST") return answerQuestionsSchema;
   if (path === "/api/ui/needs-you/settings" && method === "PUT") return needsYouSettingsSchema;
+  if (path === "/api/agent/prompt" && method === "POST") return promptReportSchema;
   if (/^\/api\/ui\/projects\/[^/]+\/authorization-rules$/.test(path) && method === "PUT") return authorizationRulesEnvelope;
   if (path.endsWith('/api/agent/join')) return join;
   if (/\/channels\/[^/]+\/messages$/.test(path)) return sendInputSchema;

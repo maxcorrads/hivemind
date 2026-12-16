@@ -1,0 +1,20 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "menu.pointer-number",
+    "text": "Which database should we use?\n❯ 1. PostgreSQL\n2. SQLite\nEnter to select · ↑/↓ to navigate · Esc to cancel"
+  },
+  "fixture": 1,
+  "note": "Claude Code asks a multiple-choice question.",
+  "patterns": 1,
+  "screen": [
+    " ☐ Database",
+    "",
+    "Which database should we use?",
+    "",
+    "❯ 1. PostgreSQL",
+    "  2. SQLite",
+    "",
+    "Enter to select · ↑/↓ to navigate · Esc to cancel"
+  ]
+}

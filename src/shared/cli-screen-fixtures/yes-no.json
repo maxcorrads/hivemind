@@ -1,0 +1,13 @@
+{
+  "expect": {
+    "readiness": "prompt",
+    "rule": "prompt.yes-no",
+    "text": "Overwrite the file? (y/n)"
+  },
+  "fixture": 1,
+  "note": "A yes/no question at the bottom.",
+  "patterns": 1,
+  "screen": [
+    "Overwrite the file? (y/n)"
+  ]
+}

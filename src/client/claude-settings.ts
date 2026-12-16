@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { PROMPT_HOOK_COMMAND, PROMPT_HOOK_MATCHER, PROMPT_HOOK_TIMEOUT_SEC } from "../mcp/prompt-hook.ts";
 import { CLAUDE_STOP_HOOK_COMMAND, CLAUDE_STOP_HOOK_TIMEOUT_SEC } from "../mcp/session-hooks.ts";
 import { shSingleQuote } from "../shared/launch-prompt.ts";
 import { cliLaunchArgs } from "../shared/package-root.ts";
@@ -71,10 +72,28 @@ export function claudeSettingsWithStopHook(settings: Record<string, unknown>, co
   return { ...settings, hooks: { ...hooks, Stop: [...stop, { hooks: [{ type: "command", command, timeout: CLAUDE_STOP_HOOK_TIMEOUT_SEC }] }] } };
 }
 
+/** This CLI, run as it runs now, with `prompt-hook`: the command of the settings file's Notification hook. */
+export function promptHookCommand(): string {
+  return [process.execPath, ...cliLaunchArgs([PROMPT_HOOK_COMMAND])].map(shSingleQuote).join(" ");
+}
+
+/**
+ * `settings` with Hivemind's Notification hook added to its own (docs/needs-you.md#waiting-at-its-terminal): when Claude
+ * shows a permission prompt, `command` (`hivemind prompt-hook`) tells the session's MCP process, so Needs you lists the
+ * agent as waiting at its terminal. Claude merges hooks, so the other hooks keep running.
+ */
+export function withPromptHook(settings: Record<string, unknown>, command: string): Record<string, unknown> {
+  const hooks = isObject(settings.hooks) ? settings.hooks : {};
+  const notification = Array.isArray(hooks.Notification) ? hooks.Notification : [];
+  return { ...settings, hooks: { ...hooks, Notification: [...notification,
+    { matcher: PROMPT_HOOK_MATCHER, hooks: [{ type: "command", command, timeout: PROMPT_HOOK_TIMEOUT_SEC }] }] } };
+}
+
 /**
  * `hivemind claude-settings [profile] [--merge <file>]`: writes the Claude settings file of a launch and returns its
  * path, which the launch command passes to `--settings` (docs/agent-connection.md#claude-code-the-stop-hook). The file
- * holds Hivemind's Stop hook; the profile's `permissions` when the launch has a permission profile
+ * holds Hivemind's Stop hook; its Notification hook, which reports permission prompts to Needs you
+ * (docs/needs-you.md#waiting-at-its-terminal); the profile's `permissions` when the launch has a permission profile
  * (docs/worker-templates.md#permissions); the status-line tap's settings when the session has them
  * (HIVEMIND_CLAUDE_SETTINGS); and the settings file the launch's own CLI flags passed to `--settings` (`own`, read from
  * the folder the launch runs in, as Claude would), since Claude reads only the last `--settings`. An own file that
@@ -84,7 +103,8 @@ export function claudeSettingsWithStopHook(settings: Record<string, unknown>, co
  * with them.
  */
 export function writeClaudeLaunchSettings(profile: string | undefined, env: NodeJS.ProcessEnv = process.env,
-  warn: (line: string) => void = line => console.error(line), stopHook = claudeStopHookCommand(), own?: string): string {
+  warn: (line: string) => void = line => console.error(line), stopHook = claudeStopHookCommand(), own?: string,
+  promptHook = promptHookCommand()): string {
   if (profile !== undefined && !isPermissionProfile(profile)) throw new Error(CLAUDE_SETTINGS_USAGE);
   const base = baseSettings(env[TAP_SETTINGS_VARIABLE]);
   if (base.problem) warn(`hivemind: the Claude status-line tap is left out (${base.problem})`);
@@ -95,7 +115,7 @@ export function writeClaudeLaunchSettings(profile: string | undefined, env: Node
     settings = claudeSettingsWithOwn(settings, read.settings);
   }
   if (profile) settings = claudeSettingsWithProfile(settings, profile);
-  const text = `${JSON.stringify(claudeSettingsWithStopHook(settings, stopHook), null, 2)}\n`;
+  const text = `${JSON.stringify(withPromptHook(claudeSettingsWithStopHook(settings, stopHook), promptHook), null, 2)}\n`;
   const folder = path.join(path.resolve(env.HIVEMIND_HOME ?? path.join(os.homedir(), ".hivemind")), "claude-settings");
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);

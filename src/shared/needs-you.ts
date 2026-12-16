@@ -100,7 +100,81 @@ export type NeedsYouStalled = {
   queued: number;
   session: { name: string; host: { id: string; label: string } | null; createdAt: number } | null;
 };
-export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled;
+/**
+ * An agent waiting at a prompt in its terminal (docs/needs-you.md#waiting-at-its-terminal): a permission, trust or update
+ * question, a menu, that its CLI shows and nobody answers. `text` is the prompt's words, plain text, one line of the
+ * screen per line; `source` says where they come from: Claude Code's Notification hook, reported by the agent's MCP
+ * process (`hook`), or the broker's read of the agent's pane (`screen`). `since` is when Hivemind first learned of the
+ * prompt; `queued` how much mail waits meanwhile. `session` is the agent's session as a stalled agent's is, or null.
+ */
+export type NeedsYouPrompt = {
+  kind: "prompt"; id: string; since: number;
+  agent: Agent;
+  text: string;
+  source: PromptSource;
+  queued: number;
+  session: { name: string; host: { id: string; label: string } | null; createdAt: number } | null;
+};
+export type NeedsYouItem = NeedsYouBlocked | NeedsYouQuestion | NeedsYouDisconnected | NeedsYouStalled | NeedsYouPrompt;
+
+/** Where a prompt's words come from: Claude Code's hook through the MCP process, or the broker's read of the screen. */
+export type PromptSource = "hook" | "screen";
+/**
+ * The broker reads the pane of an agent that looks busy (online, no wait in flight) once Hivemind has seen nothing from
+ * it for this long, and again at most this often while it stays so.
+ */
+export const PROMPT_CHECK_QUIET_MS = 3 * MINUTE_MS;
+export const PROMPT_CHECK_EVERY_MS = 2 * MINUTE_MS;
+/** A prompt Claude Code's hook reported is read on the screen this long after, to see it is still there. */
+export const PROMPT_HOOK_CONFIRM_MS = MINUTE_MS;
+/** The most agents one list of checks names. */
+export const PROMPT_CHECK_LIMIT = 16;
+/** A prompt's words, at most: lines and characters (the broker's PromptCheck bounds). */
+export const PROMPT_TEXT_LINES = 12;
+export const PROMPT_TEXT_MAX = 1000;
+
+/**
+ * A prompt's words as Needs you keeps them: plain text, control and format characters dropped, each line trimmed with
+ * its runs of spaces made one, empty lines dropped, at most PROMPT_TEXT_LINES lines and PROMPT_TEXT_MAX code points.
+ */
+export function promptWords(text: string): string {
+  const lines = text.replace(/\r\n?/g, "\n").split(/[\n\u2028\u2029]/)
+    .map(line => line.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ").replace(/\s+/g, " ").trim())
+    .filter(Boolean).slice(0, PROMPT_TEXT_LINES);
+  const points = Array.from(lines.join("\n"));
+  return points.length > PROMPT_TEXT_MAX ? `${points.slice(0, PROMPT_TEXT_MAX - 1).join("").trimEnd()}…` : points.join("");
+}
+
+/** What an agent's MCP process reports when Claude Code's Notification hook saw a permission prompt (`POST /api/agent/prompt`). */
+export const promptReportSchema = z.object({
+  text: z.string().max(8 * PROMPT_TEXT_MAX).transform(promptWords).refine(text => text.length > 0, { message: "Expected the prompt's words" }),
+}).strict();
+
+const checkedSession = z.object({
+  name: z.string().regex(TERMINAL_SESSION_PATTERN),
+  host: hostIdSchema.optional(),
+  createdAt: z.number().int().nonnegative().safe(),
+}).strict();
+
+/** One agent whose pane Server.app's broker should read (`GET /api/launcher/prompt-checks`). */
+export type PromptCheck = { agentId: string; session: z.infer<typeof checkedSession> };
+
+/**
+ * What the broker found (`PUT /api/launcher/prompts`): per agent and the exact session it read, `prompt` with its words,
+ * `clear` (no prompt: the CLI waits at its composer, runs a turn, or exited) or `unknown`; the rule of the screen
+ * patterns that decided; and when it read the pane (Unix ms).
+ */
+export const promptCheckResultsSchema = z.object({
+  results: z.array(z.object({
+    agentId: z.string().regex(/^[A-Za-z0-9-]{1,64}$/),
+    session: checkedSession,
+    state: z.enum(["prompt", "clear", "unknown"]),
+    rule: z.string().regex(/^[a-z0-9.-]{1,64}$/),
+    text: z.string().max(8 * PROMPT_TEXT_MAX).optional(),
+    at: z.number().int().nonnegative().safe(),
+  }).strict()).max(PROMPT_CHECK_LIMIT * 2),
+}).strict();
+export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
 
 /**
  * The one line Wake up types into a stalled agent's terminal, followed by Return (docs/needs-you.md): what waits and

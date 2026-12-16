@@ -1,0 +1,17 @@
+{
+  "expect": {
+    "readiness": "busy",
+    "rule": "busy.interrupt"
+  },
+  "fixture": 1,
+  "note": "Claude Code runs a turn.",
+  "patterns": 1,
+  "screen": [
+    "✻ Cogitating… (12s · ↑ 1.2k tokens · esc to interrupt)",
+    "",
+    "────────────────────────────────────────────────────────────",
+    ">",
+    "────────────────────────────────────────────────────────────",
+    "  ? for shortcuts"
+  ]
+}

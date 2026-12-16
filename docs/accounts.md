@@ -743,7 +743,8 @@ still goes to `--settings`) and the broker log says why. The file holds:
   merges it with the other hooks.
 
 Claude reads only the last `--settings` it is given, so the tap never goes on a flag of its own: its settings are merged
-into the file Hivemind writes for every launch, with the Stop hook, a [permission profile](worker-templates.md#permissions)'s
+into the file Hivemind writes for every launch, with the Stop hook, the prompt hook
+([Waiting at its terminal](needs-you.md#the-hivemind-settings-file)), a [permission profile](worker-templates.md#permissions)'s
 permissions and a `--settings` file of the launch's own CLI flags
 ([Keeping agents listening](agent-connection.md#claude-code-the-stop-hook)), so all of them work together.
 

@@ -1,0 +1,14 @@
+{
+  "expect": {
+    "readiness": "unknown",
+    "rule": "composer.unrecognized"
+  },
+  "fixture": 1,
+  "note": "A user's line in a transcript, not a composer.",
+  "patterns": 1,
+  "screen": [
+    "› fix the build",
+    "",
+    "• Ran npm test"
+  ]
+}
