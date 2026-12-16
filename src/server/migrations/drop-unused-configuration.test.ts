@@ -135,7 +135,9 @@ test("the upgrade keeps what was read, drops the removed tables and columns, and
   // The upgraded home opens as a hive and reads all of it.
   const hive = home.open();
   const human = hive.identity.getAgent("human"), brain = hive.identity.getAgent("b");
-  assert.equal(hive.reads.unreadCounts(human).c, 2, "only the messages past the cursor are unread");
+  // Past the cursor are `after` and the task t1; t1 is finished in a done job, so its thread is settled and not counted (#461).
+  assert.equal(hive.reads.unreadCounts(human).c, 1, "only the messages past the cursor are unread");
+  assert.deepEqual(hive.reads.settledThreads(["t1"]), ["t1"]);
   assert.equal(hive.reads.firstUnreadSeq(human, "c"), home.seqs.after);
   assert.deepEqual(hive.workerTemplates.list("p").map(template => [template.slug, "environment" in template.spec, "secretNames" in template.spec]),
     [["empty", false, false], ["newer", false, false], ["with-both", false, false], ["with-secret", false, false]]);
