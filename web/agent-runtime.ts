@@ -20,6 +20,25 @@ export function agentSessionLabel(agent: Pick<Agent, "terminalSession"> | null |
   return terminalSessionName(agent?.terminalSession);
 }
 
+/**
+ * Whether the broker's record makes `session` `agent`'s: launched for the agent's project and its name, or for no agent
+ * yet (a new agent's hm-<project>-new-<n>) in its project and named by the label the agent reported. The label alone
+ * never does: any agent can report any session, so a session recorded for another employee stays that employee's.
+ */
+export function ownsSession(agent: Pick<Agent, "name" | "project" | "terminalSession">,
+  session: { name: string; project: string | null; agent: string | null }): boolean {
+  if (!agent.project || session.project !== agent.project) return false;
+  if (session.agent != null) return session.agent.toLowerCase() === agent.name.toLowerCase();
+  return agentSessionLabel(agent) === session.name;
+}
+
+/** The live session `agent` runs in by ownsSession, its reported one first; null when none. */
+export function ownedLiveSession(agent: Pick<Agent, "name" | "project" | "terminalSession">,
+  sessions: readonly TerminalSessionInfo[]): TerminalSessionInfo | null {
+  const owned = sessions.filter(session => session.alive && ownsSession(agent, session));
+  return owned.find(session => session.name === agentSessionLabel(agent)) ?? owned[0] ?? null;
+}
+
 /** Only one unclaimed, live session recorded for this project and name may stand in for a missing join label. */
 export function recordedAgentSession(agent: AgentIdentity, roster: Roster,
   sessions: readonly TerminalSessionInfo[]): TerminalSessionInfo | null {

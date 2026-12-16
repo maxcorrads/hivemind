@@ -93,6 +93,13 @@ final class ShellHosts: BrokerRemoteHosts {
     return await SSHProcessRunner().run(ssh.transport().commandSpec(fakeHost, command: RemoteRuntime.remote(script)),
                                         input: input, timeout: timeout)
   }
+
+  func stream(onHost id: String, script: String, stdin: Data, timeout: TimeInterval,
+              line: @escaping @MainActor (String) -> Void) async -> SSHResult {
+    scripts.append(script)
+    return await SSHProcessRunner().stream(ssh.transport().commandSpec(fakeHost, command: RemoteRuntime.remote(script)),
+                                           stdin: stdin, timeout: timeout, line: line)
+  }
 }
 
 /// A broker with one host, Build Mac, whose home is FakeSSH's remote home, and a project folder there.
@@ -237,29 +244,311 @@ struct RemoteHostLaunchTests {
     #expect(transport.events().first == .launched(names: [SessionName("hm-acme-new-3")!], created: [SessionName("hm-acme-new-3")!], errors: []))
   }
 
-  @Test func aHostWithoutTheProjectClonesItFromThisMacsOrigin() async throws {
+  @Test func aHostWithoutTheProjectAsksBeforeCloningWithItsSize() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    let target = r.home + "/work/acme"
+    r.h.origins[target] = "https://git.example.com/acme.git"
+    r.h.repositorySizes[target] = 12 * 1024 * 1024
+    try FileManager.default.createDirectory(atPath: r.home + "/work", withIntermediateDirectories: true)
+    try Data().write(to: URL(fileURLWithPath: r.home + "/work/file"))
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    await r.h.send(connection, .launch([try r.launch(cwd: target), try r.launch("Bea", cwd: r.home + "/nowhere"),
+                                        try r.launch("Cy", cwd: r.home + "/work/file")]))
+    guard case .launched(let names, let created, let errors) = transport.events().first else { Issue.record("no answer"); return }
+    #expect(names == [nil, nil, nil])
+    #expect(created.isEmpty)
+    // Nothing is cloned without Human: the failure carries what a clone would take.
+    #expect(errors.first == BrokerLaunchFailure(index: 0, code: .cloneRequired,
+      message: "launches[0].cwd: `\(target)` is missing on Build Mac; clone the project there first",
+      clone: BrokerCloneOffer(host: fakeHost.id, cwd: target, bytes: 12 * 1024 * 1024)))
+    #expect(!FileManager.default.fileExists(atPath: target))
+    #expect(errors[1] == BrokerLaunchFailure(index: 1, code: .cwdMissing,
+      message: "launches[1].cwd: not a folder on Build Mac, and this Mac's copy has no origin to clone it from"))
+    #expect(errors[2] == BrokerLaunchFailure(index: 2, code: .cwdMissing, message: "launches[2].cwd: not a folder on Build Mac"))
+    #expect(r.h.tmux.calls("new-session").isEmpty && r.read(r.state + "/calls")?.contains("new-session") != true)
+    // The offer reaches the page with the failure (docs/terminal-broker.md#bridge).
+    let line = try BrokerEventFrame(.launched(names: [nil], created: [], errors: [errors[0]])).line()
+    guard case .launched(_, _, let decoded) = try BrokerEventFrame.decode(line.dropLast()).event else { Issue.record("no decode"); return }
+    #expect(decoded == [errors[0]])
+  }
+
+  @Test func theCloneSizeIsThisMacsCheckoutPacksAndLooseObjects() {
+    let output = "count: 491\nsize: 3288\nin-pack: 12737\npacks: 3\nsize-pack: 11909\nprune-packable: 0\ngarbage: 0\nsize-garbage: 0\n"
+    #expect(RemoteHostScripts.repositoryBytes(countObjects: output) == Int64((3288 + 11909) * 1024))
+    #expect(RemoteHostScripts.repositoryBytes(countObjects: "fatal: not a git repository\n") == nil)
+    #expect(RemoteHostScripts.cloneProgress("hivemind-clone-progress Receiving objects:  45%") == "Receiving objects:  45%")
+    #expect(RemoteHostScripts.cloneProgress("Receiving objects") == nil)
+    #expect(RemoteHostScripts.parseClone("noise\nhivemind-clone-failed fatal: no such repo\n") == .failed("fatal: no such repo"))
+    #expect(RemoteHostScripts.parseClone("hivemind-clone-progress x\n") == nil)
+  }
+
+  @Test func credentialsInThisMacsOriginNeverReachTheHost() async throws {
+    // docs/remote-hosts.md#launch: the host clones with its own credentials.
+    #expect(RemoteHostScripts.cloneOrigin("https://x-access-token:ghp_secret@git.example.com/acme.git") == "https://git.example.com/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin("https://ghp_secret@git.example.com:8443/acme.git?x=1") == "https://git.example.com:8443/acme.git?x=1")
+    #expect(RemoteHostScripts.cloneOrigin("HTTP://user:p%40ss@git.example.com/a") == "HTTP://git.example.com/a")
+    #expect(RemoteHostScripts.cloneOrigin("ssh://git:secret@git.example.com/acme.git") == "ssh://git@git.example.com/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin("ssh://git@git.example.com:2222/acme.git") == "ssh://git@git.example.com:2222/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin("git@git.example.com:team/acme.git") == "git@git.example.com:team/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin("https://git.example.com/user@team/acme.git") == "https://git.example.com/user@team/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin(" https://git.example.com/acme.git ") == "https://git.example.com/acme.git")
+    #expect(RemoteHostScripts.cloneOrigin("https://git.example.com/a\nb") == nil)
+    #expect(RemoteHostScripts.cloneOrigin("") == nil)
+    #expect(RemoteHostScripts.redactingCredentials("fatal: repository 'https://u:tok@git.example.com/a.git/' not found")
+      == "fatal: repository 'https://git.example.com/a.git/' not found")
+    #expect(RemoteHostScripts.cloneProgress("hivemind-clone-progress Cloning from https://tok@git.example.com/a.git")
+      == "Cloning from https://git.example.com/a.git")
+    #expect(RemoteHostScripts.parseClone("hivemind-clone-failed fatal: https://tok@h.example/x\n") == .failed("fatal: https://h.example/x"))
+
+    // What reaches the host is the URL without them, on stdin.
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    let git = r.ssh.root.appendingPathComponent("bin/fake-git").path
+    try Data("""
+      #!/bin/sh
+      echo "$4" > "$HOME/origin-seen"
+      mkdir -p "$5/.git"
+      """.utf8).write(to: URL(fileURLWithPath: git))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git)
+    r.h.remoteGit = git
+    let target = r.home + "/work/acme"
+    r.h.origins[target] = "https://x-access-token:ghp_secret@git.example.com/acme.git"
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    await r.h.send(connection, .clone(host: fakeHost.id, cwd: target, tag: "t"), id: "c")
+    #expect(transport.take().last == BrokerEventFrame(id: "c", .cloned(host: fakeHost.id, cwd: target)))
+    #expect(r.read(r.home + "/origin-seen") == "https://git.example.com/acme.git\n")
+    #expect(!r.ssh.calls().joined(separator: "\n").contains("ghp_secret"))
+    #expect(!r.h.logs.joined(separator: "\n").contains("ghp_secret"))
+    #expect(r.h.logs.contains("[broker] Build Mac: cloning \(target) (the origin's credentials stay on this Mac)"))
+  }
+
+  @Test func aConfirmedCloneRelaysItsProgressThenTheLaunchStartsThere() async throws {
     let r = try RemoteFixture()
     defer { r.remove() }
     let origin = r.ssh.root.appendingPathComponent("origin repo").path
     try makeOrigin(at: origin)
-    let target = r.home + "/work/acme"
+    let target = r.home + "/work/deep/acme"
     r.h.origins[target] = origin
-    let missing = r.home + "/work/gone"
-    r.h.origins[missing] = r.ssh.root.appendingPathComponent("no such repo").path
     await r.h.start()
     let (transport, connection) = await r.h.client()
-    await r.h.send(connection, .launch([try r.launch(cwd: target), try r.launch("Bea", cwd: missing),
-                                        try r.launch("Cy", cwd: r.home + "/nowhere")]))
-    guard case .launched(let names, let created, let errors) = transport.events().first else { Issue.record("no answer"); return }
-    #expect(names == [atlas, nil, nil])
-    #expect(created == [atlas])
+    await r.h.send(connection, .clone(host: fakeHost.id, cwd: target, tag: "t1"), id: "c")
+    let frames = transport.take()
+    #expect(frames.last == BrokerEventFrame(id: "c", .cloned(host: fakeHost.id, cwd: target)))
+    let progress = frames.compactMap { frame -> String? in if case .cloneProgress("t1", let text) = frame.event { text } else { nil } }
+    #expect(progress.first == "Cloning into '\(target)'...", "git's own progress, pushed with the tag, naming the project folder")
+    #expect(frames.dropLast().allSatisfy { $0.id == nil }, "progress is pushed, not an answer")
     #expect(FileManager.default.fileExists(atPath: target + "/.git"), "cloned at the same path")
-    #expect(errors.count == 2)
-    #expect(errors.first?.message.hasPrefix("launches[1].cwd: cannot clone the project into `\(missing)` on Build Mac: ") == true)
-    #expect(errors.last == BrokerLaunchFailure(index: 2, code: .cwdMissing,
-      message: "launches[2].cwd: not a folder on Build Mac, and this Mac's copy has no origin to clone it from"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: r.home + "/work/deep") == ["acme"], "no staging folder is left")
     // The origin went on stdin, never into a script.
     #expect(!r.hosts.scripts.joined().contains(origin))
+    await r.h.send(connection, .launch([try r.launch(cwd: target)]))
+    #expect(transport.events().first == .launched(names: [atlas], created: [atlas], errors: []))
+
+    // A failed clone says git's reason and leaves nothing behind; a second clone of a folder that is there is a no-op.
+    let missing = r.home + "/work/gone/acme"
+    r.h.origins[missing] = r.ssh.root.appendingPathComponent("no such repo").path
+    await r.h.send(connection, .clone(host: fakeHost.id, cwd: missing, tag: "t2"), id: "f")
+    guard case .error(let code, let message, _) = transport.take().last?.event else { Issue.record("no error"); return }
+    #expect(code == .internal)
+    #expect(message.hasPrefix("cannot clone the project into `\(missing)` on Build Mac: "))
+    #expect(!FileManager.default.fileExists(atPath: r.home + "/work/gone"), "the parents it created go too")
+    await r.h.send(connection, .clone(host: fakeHost.id, cwd: target, tag: "t3"), id: "again")
+    #expect(transport.take().last == BrokerEventFrame(id: "again", .cloned(host: fakeHost.id, cwd: target)))
+  }
+
+  @Test func aCloneWhoseConnectionFallsSilentStopsByItselfAndRemovesWhatItCloned() throws {
+    // The connection dropped without the host noticing: the broker's heartbeat stops arriving on stdin, which stays open.
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hm-clone-silence-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let git = root.appendingPathComponent("fake-git").path
+    try Data("""
+      #!/bin/sh
+      touch "$5/partial"
+      exec sleep 60
+      """.utf8).write(to: URL(fileURLWithPath: git))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git)
+    let target = root.appendingPathComponent("work/acme").path
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", RemoteHostScripts.clone(cwd: target, git: git, silence: 1)]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    defer { try? input.fileHandleForWriting.close() }
+    try input.fileHandleForWriting.write(contentsOf: Data("https://git.example.com/acme.git\n".utf8))
+    let started = Date()
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    #expect(text.hasSuffix("hivemind-clone-cancelled\n"), "\(text)")
+    #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("work").path), "nothing it created is left")
+    #expect(Date().timeIntervalSince(started) < 20)
+    #expect(RemoteHostScripts.clone(cwd: target).hasSuffix(" 'git' \(RemoteHostScripts.cloneSilence)\n"))
+  }
+
+  /// Runs the clone script for `target` with the fake `git`; `during` runs once `ready` says the clone is under way,
+  /// then stdin closes when `cancel`, else stays open until the script ends. What the script printed.
+  private func runClone(_ target: String, git: String, cancel: Bool, ready: () -> Bool, during: () throws -> Void) throws -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/bin/sh")
+    process.arguments = ["-c", RemoteHostScripts.clone(cwd: target, git: git, silence: 0)]
+    let input = Pipe(), output = Pipe()
+    process.standardInput = input
+    process.standardOutput = output
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    try input.fileHandleForWriting.write(contentsOf: Data("https://git.example.com/acme.git\n".utf8))
+    for _ in 0..<400 where !ready() { Thread.sleep(forTimeInterval: 0.025) }
+    try during()
+    if cancel { try input.fileHandleForWriting.close() }
+    let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    process.waitUntilExit()
+    if !cancel { try? input.fileHandleForWriting.close() }
+    return text
+  }
+
+  @Test func aCloneAppearsWholeAndRemovesOnlyTheStagingFolderItMade() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent("hm-clone-stage-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root.appendingPathComponent("work"), withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let target = root.appendingPathComponent("work/acme").path
+    let stageFile = root.appendingPathComponent("stage").path
+    let release = root.appendingPathComponent("release").path
+    // A git that clones into the folder it is given, says where, and waits for the test before it finishes.
+    let git = root.appendingPathComponent("fake-git").path
+    try Data("""
+      #!/bin/sh
+      mkdir -p "$5/.git" && touch "$5/README"
+      echo "$5" > '\(stageFile)'
+      while [ ! -e '\(release)' ]; do sleep 0.05; done
+      """.utf8).write(to: URL(fileURLWithPath: git))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git)
+    let staged = { (try? String(contentsOfFile: stageFile, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) }
+    func reset() {
+      try? FileManager.default.removeItem(atPath: stageFile)
+      try? FileManager.default.removeItem(atPath: release)
+    }
+
+    // Complete: the project folder appears only at the end, with what git cloned, and no staging folder is left.
+    var text = try runClone(target, git: git, cancel: false, ready: { staged() != nil }) {
+      #expect(!FileManager.default.fileExists(atPath: target), "no launch can start in a half-cloned folder")
+      #expect(staged()?.hasPrefix(root.appendingPathComponent("work/.acme.hivemind-clone-").path) == true)
+      FileManager.default.createFile(atPath: release, contents: nil)
+    }
+    #expect(text.hasSuffix("hivemind-cloned\n"), "\(text)")
+    #expect(FileManager.default.fileExists(atPath: target + "/README"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("work").path) == ["acme"])
+
+    // Something put at the path while it cloned is left alone; the clone is removed instead.
+    try FileManager.default.removeItem(atPath: target)
+    reset()
+    text = try runClone(target, git: git, cancel: false, ready: { staged() != nil }) {
+      try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: false)
+      FileManager.default.createFile(atPath: target + "/mine", contents: nil)
+      FileManager.default.createFile(atPath: release, contents: nil)
+    }
+    #expect(text.hasSuffix("hivemind-clone-failed something was put at \(target) while cloning; it was left alone\n"), "\(text)")
+    #expect(FileManager.default.fileExists(atPath: target + "/mine") && !FileManager.default.fileExists(atPath: target + "/README"))
+    #expect(try FileManager.default.contentsOfDirectory(atPath: root.appendingPathComponent("work").path) == ["acme"])
+
+    // The staging folder was moved away and something else put in its place: cancelling removes neither.
+    try FileManager.default.removeItem(atPath: target)
+    reset()
+    let moved = root.appendingPathComponent("moved").path
+    var replaced = ""
+    text = try runClone(target, git: git, cancel: true, ready: { staged() != nil }) {
+      replaced = try #require(staged())
+      try FileManager.default.moveItem(atPath: replaced, toPath: moved)
+      try FileManager.default.createDirectory(atPath: replaced, withIntermediateDirectories: false)
+      FileManager.default.createFile(atPath: replaced + "/unrelated", contents: nil)
+    }
+    #expect(text.hasSuffix("hivemind-clone-cancelled\n"), "\(text)")
+    #expect(FileManager.default.fileExists(atPath: replaced + "/unrelated"), "what the script did not make is never removed")
+    #expect(FileManager.default.fileExists(atPath: moved + "/README"))
+    #expect(!FileManager.default.fileExists(atPath: target))
+  }
+
+  @Test func aCancelledOrAbandonedCloneStopsOnTheHostAndRemovesWhatItCloned() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    // A git that prints progress, writes into the folder, and leaves a child running in its process group.
+    let git = r.ssh.root.appendingPathComponent("bin/fake-git").path
+    try Data("""
+      #!/bin/sh
+      name=$(basename "$4" .git)
+      echo "Cloning into '$5'..."
+      printf 'Receiving objects:  10%% (1/10)\\r'
+      touch "$5/partial"
+      echo "$5" > "$HOME/stage-$name"
+      sleep 60 &
+      echo $! > "$HOME/child-$name.pid"
+      wait
+      """.utf8).write(to: URL(fileURLWithPath: git))
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: git)
+    r.h.remoteGit = git
+    for name in ["one", "two"] { r.h.origins[r.home + "/work/\(name)"] = "https://git.example.com/\(name).git" }
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+
+    func waitFor(_ condition: () -> Bool) async {
+      for _ in 0..<400 where !condition() { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+    func staged(_ name: String) -> String? {
+      r.read(r.home + "/stage-\(name)")?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    func childAlive(_ name: String) -> Bool {
+      guard let text = r.read(r.home + "/child-\(name).pid"), let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+        return false
+      }
+      return kill(pid, 0) == 0
+    }
+
+    // Cancelled: the host stops git's whole group and removes the folder and the parent it created.
+    connection.received(try BrokerRequestFrame(id: "c1", .clone(host: fakeHost.id, cwd: r.home + "/work/one", tag: "one")).line())
+    var seen: [BrokerEventFrame] = []
+    await waitFor {
+      seen += transport.take()
+      return seen.contains { if case .cloneProgress("one", let text) = $0.event { text.hasPrefix("Receiving objects") } else { false } }
+        && staged("one").map { FileManager.default.fileExists(atPath: $0 + "/partial") } == true && childAlive("one")
+    }
+    #expect(childAlive("one"), "the clone runs")
+    #expect(!FileManager.default.fileExists(atPath: r.home + "/work/one"), "the project folder appears only once the clone is complete")
+    #expect(staged("one")?.hasPrefix(r.home + "/work/.one.hivemind-clone-") == true)
+    // Neither a second clone of the folder nor a launch in it gets in while it runs.
+    let refusedClone = BrokerEventFrame(id: "c1b", .error(code: .internal,
+      message: "`\(r.home)/work/one` is already being cloned on Build Mac", stream: nil))
+    let refusedLaunch = BrokerEventFrame(id: "l1", .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0,
+      code: .internal, message: "launches[0].cwd: `\(r.home)/work/one` is being cloned on Build Mac; launch again once the clone is done")]))
+    connection.received(try BrokerRequestFrame(id: "c1b", .clone(host: fakeHost.id, cwd: r.home + "/work/one", tag: "again")).line())
+    connection.received(try BrokerRequestFrame(id: "l1", .launch([try r.launch(cwd: r.home + "/work/one")])).line())
+    await waitFor {
+      seen += transport.take()
+      return seen.contains(refusedClone) && seen.contains(refusedLaunch)
+    }
+    #expect(seen.contains(refusedClone))
+    #expect(seen.contains(refusedLaunch))
+    connection.received(try BrokerRequestFrame(.cloneCancel(tag: "one")).line())
+    await r.h.broker.settle()
+    seen += transport.take()
+    #expect(seen.last == BrokerEventFrame(id: "c1", .error(code: .internal,
+      message: "The clone was cancelled; Build Mac removed what it had cloned", stream: nil)))
+    #expect(!FileManager.default.fileExists(atPath: r.home + "/work"), "nothing it created is left")
+    #expect(!childAlive("one"), "its process group is gone")
+
+    // Abandoned: the client went away, so nobody waits for the clone.
+    connection.received(try BrokerRequestFrame(id: "c2", .clone(host: fakeHost.id, cwd: r.home + "/work/two", tag: "two")).line())
+    await waitFor { childAlive("two") }
+    #expect(childAlive("two"))
+    connection.closed()
+    await r.h.broker.settle()
+    #expect(!FileManager.default.fileExists(atPath: r.home + "/work"))
+    #expect(!childAlive("two"))
+    #expect(r.h.logs.contains("[broker] Build Mac: clone of \(r.home)/work/two cancelled"))
   }
 
   @Test func aHostSessionAttachesInAStreamOverTheMasterAndIsKilledThere() async throws {

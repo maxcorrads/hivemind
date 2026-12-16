@@ -71,7 +71,7 @@ export function conversationSession(agent: AgentIdentity, agents: readonly Agent
 export async function newestConversation(hub: Pick<TerminalHub, "findConversations">,
   agent: { id: string; name: string; worktree: string | null }, places: readonly (string | null)[],
   homes: readonly ConversationHome[] = []): Promise<CliConversation | null> {
-  const answers = await Promise.allSettled(places.map(place => hub.findConversations(place, [agent], homes)));
+  const answers = await Promise.allSettled(places.map(place => hub.findConversations(place, [agent], { homes })));
   let newest: CliConversation | null = null;
   let failure: unknown = null;
   let answered = false;

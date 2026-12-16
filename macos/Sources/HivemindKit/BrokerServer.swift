@@ -59,6 +59,14 @@ public final class TerminalBroker {
     /// conversations cannot be read, and `conversations.find` with no host says so. Server.app gives
     /// ConversationScan on SSHProcessRunner.
     public var localConversations: (@MainActor (Data) async -> SSHResult)?
+    /// Where the sessions that run, and the ones lost to a restart, are recorded (docs/terminal-broker.md#restart-recovery);
+    /// nil by default: no record, and recovery.list answers nothing. Server.app gives HivemindPaths.sessionRecord.
+    public var sessionRecord: SessionRecordStore?
+    /// An estimate of what cloning this Mac's checkout at a folder downloads (`git count-objects -v`), shown before a
+    /// clone on a host (docs/remote-hosts.md#launch); nil when git cannot tell.
+    public var repositorySize: @MainActor (String) async -> Int64?
+    /// The git a host's clone runs ("git" on its PATH; the tests give a fake).
+    public var remoteGit: String
     /// Never given a secret or a variable's value: the broker logs names,
     /// counts and paths only.
     public var log: (String) -> Void
@@ -73,6 +81,8 @@ public final class TerminalBroker {
       remoteHosts: (any BrokerRemoteHosts)? = nil, originURL: @escaping @MainActor (String) async -> String? = { _ in nil },
       remoteTmux: RemoteTmuxLookup = .standard, accountIdentity: (any AccountIdentityReading)? = nil,
       remoteCodex: RemoteCodexLookup = .standard, localConversations: (@MainActor (Data) async -> SSHResult)? = nil,
+      sessionRecord: SessionRecordStore? = nil,
+      repositorySize: @escaping @MainActor (String) async -> Int64? = { _ in nil }, remoteGit: String = "git",
       log: @escaping (String) -> Void = { _ in }
     ) {
       self.tmux = tmux
@@ -94,6 +104,9 @@ public final class TerminalBroker {
       self.accountIdentity = accountIdentity
       self.remoteCodex = remoteCodex
       self.localConversations = localConversations
+      self.sessionRecord = sessionRecord
+      self.repositorySize = repositorySize
+      self.remoteGit = remoteGit
       self.log = log
     }
   }
@@ -112,7 +125,7 @@ public final class TerminalBroker {
   let deps: Dependencies
   let tmuxEnvironment: [String: String]
   let attachEnvironment: [String: String]
-  private var connections: [BrokerConnection] = []
+  var connections: [BrokerConnection] = []
   private var pollTimer: (any Cancellable)?
   private var polling: Task<Result<[BrokerSession], BrokerProtocolError>, Never>?
   private var pollAgain = false
@@ -135,6 +148,11 @@ public final class TerminalBroker {
   /// The Codex accounts found the same on a host and here, with the two login files' stamps then: a new login on
   /// either side asks `account/read` again (docs/remote-hosts.md#accounts).
   var matchedCodexLogins: [String: String] = [:]
+  /// The sessions that run and the ones lost to a restart (BrokerRecovery.swift), read at start; nil without
+  /// `deps.sessionRecord`.
+  var record: SessionRecord?
+  /// The clones running now, by host and folder (`cloneOnHost`).
+  var cloning: Set<String> = []
 
   public init(token: BrokerToken, configPath: String, dependencies: Dependencies) {
     self.token = token
@@ -151,6 +169,7 @@ public final class TerminalBroker {
     isRunning = true
     _ = relocateTmux()
     deps.log("[broker] started; tmux: \(tmuxPath ?? "not found")")
+    loadRecord()
     sweepSecrets()
     refreshSoon()
     onChange?()
@@ -292,13 +311,16 @@ public final class TerminalBroker {
     return .success((sessions + (await remoteSessions(remote))).sorted { $0.name < $1.name })
   }
 
-  /// This Mac's sessions.
+  /// This Mac's sessions. Each list tmux answers goes to the session record.
   func listLocalSessions() async -> Result<[BrokerSession], BrokerProtocolError> {
     guard let tmux else { return .success([]) }
     let result = await run(tmux, tmux.listSessions())
-    if result.succeeded { return .success(TmuxCommand.parseSessions(result.stdout)) }
-    if TmuxCommand.isNoServer(stderr: result.stderr) { return .success([]) }
-    return .failure(BrokerProtocolError(.tmuxFailed, result.firstErrorLine))
+    var listed: [BrokerSession]?
+    if result.succeeded { listed = TmuxCommand.parseSessions(result.stdout) }
+    else if TmuxCommand.isNoServer(stderr: result.stderr) { listed = [] }
+    guard let listed else { return .failure(BrokerProtocolError(.tmuxFailed, result.firstErrorLine)) }
+    recordListed(listed, host: nil)
+    return .success(listed)
   }
 
   /// Lists the sessions now (joining a list already running) and pushes the
@@ -444,6 +466,8 @@ public final class BrokerConnection {
   private var flushTimer: (any Cancellable)?
   private var queue: Task<Void, Never>?
   private var waiting = 0
+  /// This connection's clones running now, by tag: a cancel, or the connection closing, stops them.
+  private var clones: [String: Task<Void, Never>] = [:]
 
   /// Requests waiting their turn; more are refused rather than queued.
   public static let maxWaitingRequests = 64
@@ -567,19 +591,28 @@ public final class BrokerConnection {
         let preparation = await broker.prepareOnHost(account, host: host)
         self?.send(.accountPrepared(preparation), id: id)
       }
-    case .conversationsFind(let host, let agents, let homes):
+    case .conversationsFind(let host, let agents, let homes, let accounts, let since):
       // A scan of transcripts, over SSH for a host's: in a task of its own, as a Prepare on a host.
       guard let broker else { return }
       broker.track { [weak self, weak broker] in
         guard let broker else { return }
         // Where the conversations live: on the host named, or with none on this Mac.
         let found = if let host {
-          await broker.conversationsOnHost(host, agents: agents, homes: homes)
+          await broker.conversationsOnHost(host, agents: agents, homes: homes, accounts: accounts, since: since)
         } else {
-          await broker.conversationsHere(agents: agents, homes: homes)
+          await broker.conversationsHere(agents: agents, homes: homes, accounts: accounts, since: since)
         }
         self?.reply(found.map { .conversations($0) }, id: id)
       }
+    case .recoveryList:
+      send(.recovery(broker?.record?.recoverable ?? []), id: id)
+    case .recoveryDismiss(let sessions):
+      broker?.dismissRecovered(sessions)
+      send(.recovery(broker?.record?.recoverable ?? []), id: id)
+    case .clone(let host, let cwd, let tag):
+      clone(host: host, cwd: cwd, tag: tag, id: id)
+    case .cloneCancel(let tag):
+      clones[tag]?.cancel()
     case .sessionsList, .sessionsSubscribe, .sessionsUnsubscribe, .launch, .attach, .kill, .attachCommand:
       enqueue(frame)
     }
@@ -612,6 +645,22 @@ public final class BrokerConnection {
     let outcome = preparation.error ?? (preparation.loggedIn ? "ready" : "not logged in")
     broker.deps.log("[broker] account \(account.id) (\(account.driver.rawValue)): prepare: \(outcome)")
     send(.accountPrepared(preparation), id: id)
+  }
+
+  /// A clone on a host, after Human confirmed it (docs/remote-hosts.md#launch): in a task of its own, so this
+  /// connection's other requests go on; its progress is pushed with `tag`, and the answer comes once it ended.
+  private func clone(host: String, cwd: String, tag: String, id: String?) {
+    guard let broker else { return }
+    guard clones[tag] == nil else {
+      return send(.error(BrokerProtocolError(.badMessage, "tag: a clone with this tag is running")), id: id)
+    }
+    clones[tag] = broker.track { [weak self, weak broker] in
+      guard let broker else { return }
+      let result = await broker.cloneOnHost(host, cwd: cwd) { text in self?.send(.cloneProgress(tag: tag, text: text)) }
+      guard let self else { return }
+      self.clones[tag] = nil
+      self.reply(result.map { .cloned(host: host, cwd: cwd) }, id: id)
+    }
   }
 
   private static func vaultCall<T>(_ work: () throws(BrokerFiles.Failure) -> T) throws(BrokerProtocolError) -> T {
@@ -650,6 +699,9 @@ public final class BrokerConnection {
       if isOpen, !isSubscribed {
         isSubscribed = true
         broker?.subscriptionsChanged()
+        // The lost sessions as the refresh left them: a recovery.list answered while it ran may have come before
+        // they were found, and their push went only to connections subscribed then.
+        if let recoverable = broker?.record?.recoverable { push(recovery: recoverable) }
       }
     case .sessionsUnsubscribe:
       if isSubscribed {
@@ -664,7 +716,8 @@ public final class BrokerConnection {
       await kill(session, id: id)
     case .attachCommand(let session):
       await attachCommand(session, id: id)
-    case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind:
+    case .hello, .input, .resize, .detach, .secretsList, .secretsSet, .secretsDelete, .accountPrepare, .conversationsFind,
+         .recoveryList, .recoveryDismiss, .clone, .cloneCancel:
       break
     }
   }
@@ -749,7 +802,9 @@ public final class BrokerConnection {
     }
     broker.sweepSecrets()
     var existing = Set(running.map(\.name))
-    let names = BrokerLaunch.sessionNames(for: launches, existing: running)
+    // Recorded names the lists have not confirmed are never taken by a new session (docs/terminal-broker.md#restart-recovery).
+    let reserved = (broker.record?.reservedNames ?? [:]).filter { !existing.contains($0.key) }
+    let names = BrokerLaunch.sessionNames(for: launches, existing: running, reserved: Set(reserved.keys))
     var results: [SessionName?] = []
     var created: [SessionName] = []
     var errors: [BrokerLaunchFailure] = []
@@ -760,11 +815,20 @@ public final class BrokerConnection {
         results.append(name)
         continue
       }
+      if let held = reserved[name] {
+        results.append(nil)
+        errors.append(BrokerLaunchFailure(index: index, code: .internal,
+                                          message: "launches[\(index)]: \(broker.reservedReason(held))"))
+        continue
+      }
       if let host = launch.host {
         let outcome = await broker.launchOnHost(host, launch, name: name, index: index)
         results.append(outcome.started ? name : nil)
         if outcome.started { existing.insert(name) }
-        if outcome.created { created.append(name) }
+        if outcome.created {
+          created.append(name)
+          broker.recordStarted(name, launch: launch)
+        }
         if let failure = outcome.failure { errors.append(failure) }
         continue
       }
@@ -922,7 +986,10 @@ public final class BrokerConnection {
         // leaves a session to use; "duplicate session" is another launch's.
         existing.insert(name)
         results.append(name)
-        if !result.stderr.contains("duplicate session") { created.append(name) }
+        if !result.stderr.contains("duplicate session") {
+          created.append(name)
+          broker.recordStarted(name, launch: launch)
+        }
         if !result.succeeded { broker.deps.log("[broker] \(name): \(result.firstErrorLine)") }
       } else {
         results.append(nil)
@@ -1062,6 +1129,7 @@ public final class BrokerConnection {
     guard let broker else { return }
     if result.succeeded {
       broker.deps.log("[broker] killed \(session)")
+      broker.recordEnded(session)
       send(.killed(session: session), id: id)
       broker.refreshSoon()
     } else if Self.noSuchSession(result) {
@@ -1136,6 +1204,10 @@ public final class BrokerConnection {
     send(.sessions(sessions))
   }
 
+  func push(recovery: [RecordedSession]) {
+    send(.recovery(recovery))
+  }
+
   private func reply(_ result: Result<BrokerEvent, BrokerProtocolError>, id: String?) {
     switch result {
     case .success(let event): send(event, id: id)
@@ -1174,6 +1246,9 @@ public final class BrokerConnection {
     let hadStreams = !streams.isEmpty
     for entry in streams.values { entry.terminal.terminate() }
     streams.removeAll()
+    // Nobody waits for these clones any more: the hosts stop them and remove what they cloned.
+    for clone in clones.values { clone.cancel() }
+    clones.removeAll()
     isSubscribed = false
     if closeTransport { transport.close() }
     broker?.removed(self)

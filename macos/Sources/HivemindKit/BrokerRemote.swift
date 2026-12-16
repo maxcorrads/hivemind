@@ -46,6 +46,9 @@ extension TerminalBroker {
     guard let remoteHosts = deps.remoteHosts else { return [] }
     let now = deps.scheduler.now()
     var waits: [Task<Void, Never>] = []
+    // The record forgets removed hosts, and a host that is not ready lists as a first one when it is back.
+    recordConfiguredHosts(remoteHosts.brokerHosts)
+    for host in remoteHosts.brokerHosts where !host.ready { recordUnreachable(host.id) }
     for host in remoteHosts.brokerHosts where host.ready {
       let listing = remoteListings[host.id]
       let due = listing.map { now.timeIntervalSince($0.listedAt) >= BrokerLimits.remoteSessionsPollInterval } ?? true
@@ -95,6 +98,7 @@ extension TerminalBroker {
     let result = await remoteHosts.run(onHost: host.id, script: scripts.probe, stdin: Data(), timeout: RemoteHostScripts.stepTimeout)
     guard result.succeeded, let probe = RemoteHostScripts.parseProbe(result.stdout, host: host.id) else {
       deps.log("[broker] \(host.label): list failed: \(result.reason ?? "status \(result.status)")")
+      recordUnreachable(host.id)
       // Asked again once the interval has passed, not on every poll; its last sessions stay.
       remoteListings[host.id, default: RemoteListing(probe: nil, sessions: [], listedAt: .distantPast)].listedAt = deps.scheduler.now()
       return nil
@@ -103,8 +107,12 @@ extension TerminalBroker {
     listing.probe = probe
     listing.listedAt = deps.scheduler.now()
     switch probe.sessions {
-    case .success(let sessions): listing.sessions = sessions
-    case .failure(let error): deps.log("[broker] \(host.label): list-sessions failed: \(error.message)")
+    case .success(let sessions):
+      listing.sessions = sessions
+      recordListed(sessions, host: host.id)
+    case .failure(let error):
+      deps.log("[broker] \(host.label): list-sessions failed: \(error.message)")
+      recordUnreachable(host.id)
     }
     remoteListings[host.id] = listing
     return probe
@@ -186,6 +194,10 @@ extension TerminalBroker {
       return failed(.internal, "host", "no such host")
     }
     guard host.ready, let folder = host.runtimeFolder else { return failed(.internal, "host", "\(host.label) is offline") }
+    // A folder a clone is filling there is not launched in until the clone is done.
+    if cloning.contains(Self.cloneKey(host: host.id, cwd: launch.cwd)) {
+      return failed(.internal, "cwd", "`\(launch.cwd)` is being cloned on \(host.label); launch again once the clone is done")
+    }
     let scripts = RemoteHostScripts(runtimeFolder: folder, tmux: deps.remoteTmux)
     var listed = remoteListings[host.id]?.probe
     if listed == nil { listed = await self.probe(host) }
@@ -195,7 +207,7 @@ extension TerminalBroker {
     }
     let home = probe.home
 
-    // The facts every check below reads, after the folder is cloned there if it is missing.
+    // The facts every check below reads. A missing project folder is not cloned here: Human confirms a clone first.
     var request = RemoteFactsRequest(cwd: launch.cwd)
     let thread = launch.account != nil ? CodexThreadLock.resumedThread(in: launch.command, account: launch.account) : nil
     if let thread {
@@ -213,20 +225,28 @@ extension TerminalBroker {
     }
     // The account's login there, for the same-account check below (docs/remote-hosts.md#accounts).
     if let account = launch.account { request.login = .init(AccountLogin(account, home: home), driver: account.driver) }
-    let origin = await deps.originURL(launch.cwd)
     let preparing = await remoteHosts.run(onHost: host.id, script: RemoteHostScripts.prepare(cwd: launch.cwd),
-                                          stdin: RemoteHostScripts.prepareInput(origin: origin, request: request),
-                                          timeout: RemoteHostScripts.cloneTimeout)
+                                          stdin: RemoteHostScripts.prepareInput(request: request),
+                                          timeout: RemoteHostScripts.stepTimeout)
     guard preparing.succeeded else {
       return failed(.internal, "host", "\(host.label): \(preparing.reason ?? "ssh exited with status \(preparing.status)")")
     }
     let facts: RemoteFacts
     switch RemoteHostScripts.parsePrepare(preparing.stdout) {
-    case .cloneFailed(let reason): return failed(.internal, "cwd", "cannot clone the project into `\(launch.cwd)` on \(host.label): \(reason)")
     case .failed(let reason): return failed(.internal, "host", "\(host.label): \(reason)")
-    case .facts(let read, let cloned):
-      facts = read
-      if cloned { deps.log("[broker] \(name): cloned the project on \(host.label)") }
+    case .facts(let read): facts = read
+    }
+    // Nothing at the project's path there: a clone from this Mac's origin can fill it, once Human confirms it with
+    // its size (docs/remote-hosts.md#launch). Nothing else runs for this launch until then.
+    if facts.cwd.exists == false {
+      guard let origin = await deps.originURL(launch.cwd), RemoteHostScripts.cloneOrigin(origin) != nil else {
+        return failed(.cwdMissing, "cwd", "not a folder on \(host.label), and this Mac's copy has no origin to clone it from")
+      }
+      let bytes = await deps.repositorySize(launch.cwd)
+      return RemoteLaunchOutcome(failure: BrokerLaunchFailure(
+        index: index, code: .cloneRequired,
+        message: "launches[\(index)].cwd: `\(launch.cwd)` is missing on \(host.label); clone the project there first",
+        clone: BrokerCloneOffer(host: host.id, cwd: launch.cwd, bytes: bytes)))
     }
 
     // The one-writer checks run on the host that has the conversation (docs/accounts.md, "Live sessions").
@@ -277,11 +297,7 @@ extension TerminalBroker {
       return RemoteLaunchOutcome(failure: BrokerLaunchFailure(index: index, code: .badMessage,
                                                               message: BrokerConnection.tooLongForTmux(index: index, bytes: bytes)))
     }
-    guard facts.cwd.directory else {
-      return failed(.cwdMissing, "cwd", origin == nil
-        ? "not a folder on \(host.label), and this Mac's copy has no origin to clone it from"
-        : "not a folder on \(host.label)")
-    }
+    guard facts.cwd.directory else { return failed(.cwdMissing, "cwd", "not a folder on \(host.label)") }
     // The template's secrets come from this Mac's vault, never from the client.
     var templateSecrets: [String: String] = [:]
     if let template = launch.template, let vault = deps.templateSecrets {
@@ -351,5 +367,53 @@ extension TerminalBroker {
         createdAt: Int64(deps.scheduler.now().timeIntervalSince1970 * 1000), host: host.id))
     }
     return RemoteLaunchOutcome(started: true, created: !started.duplicate)
+  }
+
+  // MARK: Clone
+
+  /// What `cloning` holds for a clone of `cwd` on host `host`.
+  static func cloneKey(host: String, cwd: String) -> String { host + "\u{0}" + cwd }
+
+  /// Clones the project folder `cwd` on host `id` from this Mac's origin, after Human confirmed it
+  /// (docs/remote-hosts.md#launch). Each line of git's progress goes to `progress` as it comes. Cancelling the task
+  /// closes the script's stdin, and ends ssh if the host does not answer: the host then stops the clone's process
+  /// group and removes what it cloned (`RemoteHostScripts.clone`). One clone at a time per folder.
+  func cloneOnHost(_ id: String, cwd: String, progress: @escaping @MainActor (String) -> Void) async -> Result<Void, BrokerProtocolError> {
+    guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else {
+      return .failure(BrokerProtocolError(.internal, "That host is not configured in Hivemind Server"))
+    }
+    guard host.ready else { return .failure(BrokerProtocolError(.internal, "\(host.label) is offline")) }
+    let key = Self.cloneKey(host: id, cwd: cwd)
+    // Taken before anything waits, so a second request for the same folder never gets past here meanwhile.
+    guard cloning.insert(key).inserted else {
+      return .failure(BrokerProtocolError(.internal, "`\(cwd)` is already being cloned on \(host.label)"))
+    }
+    defer { cloning.remove(key) }
+    guard let raw = await deps.originURL(cwd), let origin = RemoteHostScripts.cloneOrigin(raw) else {
+      return .failure(BrokerProtocolError(.cwdMissing, "this Mac's copy of `\(cwd)` has no origin to clone it from"))
+    }
+    // Credentials in this Mac's origin stay here: the host clones with its own (docs/remote-hosts.md#launch).
+    let stripped = origin != raw.trimmingCharacters(in: .whitespaces)
+    deps.log("[broker] \(host.label): cloning \(cwd)\(stripped ? " (the origin's credentials stay on this Mac)" : "")")
+    // The origin goes on stdin, never into the script.
+    let ran = await remoteHosts.stream(onHost: id, script: RemoteHostScripts.clone(cwd: cwd, git: deps.remoteGit),
+                                       stdin: Data((origin + "\n").utf8), timeout: RemoteHostScripts.cloneTimeout) { line in
+      if let text = RemoteHostScripts.cloneProgress(line) { progress(text) }
+    }
+    remoteListings[id]?.listedAt = .distantPast
+    switch RemoteHostScripts.parseClone(ran.stdout) {
+    case .cloned?, .exists?:
+      deps.log("[broker] \(host.label): cloned \(cwd)")
+      return .success(())
+    case .cancelled?:
+      deps.log("[broker] \(host.label): clone of \(cwd) cancelled")
+      return .failure(BrokerProtocolError(.internal, "The clone was cancelled; \(host.label) removed what it had cloned"))
+    case .failed(let reason)?:
+      deps.log("[broker] \(host.label): clone of \(cwd) failed")
+      return .failure(BrokerProtocolError(.internal, "cannot clone the project into `\(cwd)` on \(host.label): \(reason)"))
+    case nil:
+      if Task.isCancelled { return .failure(BrokerProtocolError(.internal, "The clone was cancelled")) }
+      return .failure(BrokerProtocolError(.internal, "\(host.label): \(RemoteHostScripts.redactingCredentials(ran.reason ?? "the clone did not answer"))"))
+    }
   }
 }

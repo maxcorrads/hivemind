@@ -268,6 +268,92 @@ struct BridgeTerminalMessageTests {
       == .answer(.error(id: "c1", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
   }
 
+  @Test func recoveryAndCloneMessagesAreParsedWhole() {
+    // docs/terminal-broker.md#restart-recovery and docs/remote-hosts.md#launch.
+    #expect(BridgeMessage(body: ["type": "recovery-list", "id": "r1"]) == .recoveryList(id: "r1"))
+    #expect(BridgeMessage(body: ["type": "recovery-dismiss", "id": "r2", "sessions": ["hm-acme-atlas", "hm-acme-atlas"]])
+      == .recoveryDismiss(id: "r2", sessions: [SessionName("hm-acme-atlas")!]))
+    #expect(BridgeMessage(body: ["type": "project-clone", "id": "c1", "host": fakeHost.id, "cwd": "/Users/me/acme"])
+      == .projectClone(id: "c1", host: fakeHost.id, cwd: "/Users/me/acme"))
+    #expect(BridgeMessage(body: ["type": "project-clone-cancel", "id": "c1"]) == .projectCloneCancel(id: "c1"))
+    let accounts: [[String: Any]] = [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]]
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "accounts": accounts])
+      == .conversationsFind(id: "c1", host: fakeHost.id, agents: [],
+                            accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")]))
+    // Restart recovery looks back as far as the lost sessions ran (docs/terminal-broker.md#restart-recovery).
+    #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "since": 1_700_000_000_000])
+      == .conversationsFind(id: "c1", host: fakeHost.id, agents: [], since: 1_700_000_000_000))
+    for since: Any in [-1, 1.5, "1700000000000", true] {
+      #expect(BridgeMessage(body: ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [], "since": since]) == nil, "\(since)")
+    }
+    let bad: [[String: Any]] = [
+      ["type": "recovery-dismiss", "id": "r2", "sessions": []],
+      ["type": "recovery-dismiss", "id": "r2", "sessions": ["nope"]],
+      ["type": "project-clone", "host": fakeHost.id, "cwd": "/Users/me/acme"],
+      ["type": "project-clone", "id": "c1", "host": fakeHost.id, "cwd": "~/acme"],
+      ["type": "project-clone", "id": "c1", "host": "Build Mac", "cwd": "/Users/me/acme"],
+      ["type": "project-clone-cancel"],
+      ["type": "conversations-find", "id": "c1", "host": fakeHost.id, "agents": [],
+       "accounts": [["id": "acc-1", "driver": "cursor", "homePath": "", "shadowPath": ""]]],
+    ]
+    for body in bad { #expect(BridgeMessage(body: body) == nil, "\(body)") }
+  }
+
+  @Test @MainActor func lostSessionsAndClonesGoThroughTheRouterToTheirPage() throws {
+    let client = FakeBrokerClient()
+    let recorder = RouterRecorder()
+    let router = TerminalBridgeRouter(client: client, environment: .init(
+      home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
+      deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
+    let lost = RecordedSession(name: SessionName("hm-acme-atlas")!, project: "acme", agent: "Atlas", host: fakeHost.id, account: "acc-1",
+                               driver: .claude, createdAt: 1, lostAt: 2)
+    router.handle(.recoveryList(id: "r1"))
+    #expect(client.sent == [.recoveryList])
+    client.answer(.recovery([lost]))
+    router.handle(.recoveryDismiss(id: "r2", sessions: [lost.name]))
+    #expect(client.sent.last == .recoveryDismiss(sessions: [lost.name]))
+    client.answer(.recovery([]))
+    #expect(recorder.delivered == [.recovery(id: "r1", [lost]), .recovery(id: "r2", [])])
+    let item = try #require((BridgeTerminalEvent.recovery(id: "r1", [lost]).detail["items"] as? [[String: Any]])?.first)
+    #expect(item["name"] as? String == "hm-acme-atlas" && item["host"] as? String == fakeHost.id && item["account"] as? String == "acc-1"
+      && item["driver"] as? String == "claude" && item["lostAt"] as? Int64 == 2)
+    // A push reaches a page that watches sessions only.
+    client.push(.recovery([lost]))
+    #expect(recorder.delivered.count == 2)
+    router.handle(.sessionsSubscribe)
+    recorder.delivered = []
+    client.push(.recovery([lost]))
+    #expect(recorder.delivered == [.recovery(id: nil, [lost])])
+
+    // A clone: its tag is the router's, its progress and answer the page's id.
+    recorder.delivered = []
+    router.handle(.projectClone(id: "c1", host: fakeHost.id, cwd: "/Users/me/acme"))
+    let cloneReply = try #require(client.replies.last ?? nil)
+    guard case .clone(let host, let cwd, let tag) = client.sent.last else { Issue.record("no clone"); return }
+    #expect(host == fakeHost.id && cwd == "/Users/me/acme")
+    client.push(.cloneProgress(tag: tag, text: "Receiving objects:  45%"))
+    client.push(.cloneProgress(tag: "other", text: "not ours"))
+    router.handle(.projectCloneCancel(id: "c1"))
+    #expect(client.sent.last == .cloneCancel(tag: tag))
+    cloneReply(.error(code: .internal, message: "The clone was cancelled", stream: nil))
+    #expect(recorder.delivered == [.cloneProgress(id: "c1", text: "Receiving objects:  45%"),
+                                   .error(id: "c1", code: .internal, message: "The clone was cancelled", stream: nil)])
+    // A clone of a page that is gone is stopped.
+    recorder.clock += 2
+    router.handle(.projectClone(id: "c2", host: fakeHost.id, cwd: "/Users/me/acme"))
+    guard case .clone(_, _, let second) = client.sent.last else { Issue.record("no clone"); return }
+    router.pageDidChange()
+    #expect(client.sent.last == .cloneCancel(tag: second))
+    #expect(TerminalTrustGate.refusal(.projectClone(id: "c3", host: fakeHost.id, cwd: "/x"))
+      == .answer(.error(id: "c3", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
+    // A clone-required failure carries its offer to the page.
+    let failure = BrokerLaunchFailure(index: 0, code: .cloneRequired, message: "missing",
+                                      clone: BrokerCloneOffer(host: fakeHost.id, cwd: "/Users/me/acme", bytes: nil))
+    let errors = BridgeTerminalEvent.launched(id: "l", names: [nil], created: [], errors: [failure]).detail["errors"] as? [[String: Any]]
+    let offer = try #require(errors?.first?["clone"] as? [String: Any])
+    #expect(offer["host"] as? String == fakeHost.id && offer["cwd"] as? String == "/Users/me/acme" && offer["bytes"] is NSNull)
+  }
+
   @Test @MainActor func thisMacsConversationsGoToTheBrokerWithNoHostAndReachThePageWithTheirSize() throws {
     // The agent panel's conversation size (docs/terminal-broker.md#conversation-size).
     let client = FakeBrokerClient()

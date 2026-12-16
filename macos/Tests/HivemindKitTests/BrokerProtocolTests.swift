@@ -70,6 +70,13 @@ struct BrokerRequestTests {
       .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)])),
       .init(id: "c", .conversationsFind(agents: [ConversationAgent(id: "a1", name: "Atlas", worktree: nil)],
                                         homes: [ConversationHome(driver: .codex, path: "~/accounts/codex")])),
+      .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [],
+                                        accounts: [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")])),
+      .init(id: "c", .conversationsFind(host: "20000000-0000-4000-8000-000000000001", agents: [], since: 1_700_000_000_000)),
+      .init(id: "r", .recoveryList),
+      .init(id: "d", .recoveryDismiss(sessions: [atlas])),
+      .init(id: "g", .clone(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", tag: "w1")),
+      .init(.cloneCancel(tag: "w1")),
     ]
     for frame in frames {
       let line = try frame.line()
@@ -361,10 +368,38 @@ struct BrokerEventTests {
       .init(id: "c", .conversations(["a1": BrokerConversation(cli: "codex", software: "codex", id: "01a13757-5872-7e90-8bde-22d6bdb43926",
                                                               cwd: nil, at: 1_700_000_000_000, host: nil, size: 5_368_709_120)])),
       .init(id: "p", .accountPrepared(AccountPreparation(loggedIn: true, error: "`/Users/me/.codex_work/sessions` is a real file"))),
+      .init(id: "c", .conversations(["a1": BrokerConversation(cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
+                                                              cwd: nil, at: 1, host: nil, folder: "~/.claude", accounts: ["acc-1"])])),
+      .init(id: "l", .launched(names: [nil], created: [], errors: [BrokerLaunchFailure(index: 0, code: .cloneRequired, message: "missing",
+        clone: BrokerCloneOffer(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme", bytes: 4096))])),
+      .init(id: "r", .recovery([RecordedSession(name: atlas, project: "acme", agent: "Atlas", host: nil, account: "acc-1", driver: .codex,
+                                                createdAt: 1, lostAt: 2)])),
+      .init(.recovery([])),
+      .init(id: "g", .cloned(host: "20000000-0000-4000-8000-000000000001", cwd: "/Users/me/acme")),
+      .init(.cloneProgress(tag: "w1", text: "Receiving objects:  45% (556/1234)")),
     ]
     for frame in frames {
       let line = try frame.line()
       #expect(try BrokerEventFrame.decode(line.dropLast()) == frame, "\(frame)")
+    }
+  }
+
+  @Test func recoveryAndCloneRequestsAreCheckedWhole() {
+    // docs/terminal-broker.md#restart-recovery and docs/remote-hosts.md#launch.
+    let host = "20000000-0000-4000-8000-000000000001"
+    let bad = [
+      #"{"type":"recovery.dismiss","sessions":[]}"#,
+      #"{"type":"recovery.dismiss","sessions":["not a session"]}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"relative","tag":"t"}"#,
+      #"{"type":"clone","host":"Build Mac","cwd":"/x","tag":"t"}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"/x"}"#,
+      #"{"type":"clone","host":"\#(host)","cwd":"/x","tag":""}"#,
+      #"{"type":"clone.cancel"}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"cursor","homePath":"","shadowPath":""}]}"#,
+      #"{"type":"conversations.find","host":"\#(host)","agents":[],"accounts":[{"id":"a","driver":"claude","homePath":"rel","shadowPath":""}]}"#,
+    ]
+    for line in bad {
+      #expect(throws: BrokerProtocolError.self, "\(line)") { try BrokerRequestFrame.decode(Data(line.utf8)) }
     }
   }
 

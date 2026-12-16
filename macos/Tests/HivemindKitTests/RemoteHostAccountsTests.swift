@@ -249,6 +249,8 @@ struct RemoteHostAccountsTests {
     let written = try #require(JSONSerialization.jsonObject(with: Data(sent.utf8)) as? [String: [[String: Any]]])
     #expect(written["agents"]?.last?["worktree"] is NSNull, "no worktree is written as null, not left out")
 
+    #expect(written["accounts"] == nil, "no catalog, no accounts key")
+
     // The account homes go along, as the catalog stores them: the host expands `~/` with its own home.
     let homes = [ConversationHome(driver: .codex, path: "~/accounts/codex")]
     await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents, homes: homes), id: "c3")
@@ -257,7 +259,26 @@ struct RemoteHostAccountsTests {
     let withHomes = try #require(r.read(r.home + "/.node-stdin"))
     #expect(try JSONDecoder().decode(Input.self, from: Data(withHomes.utf8)) == Input(agents: agents, homes: homes))
 
+    // With the catalog's accounts the host's scan gets them, and each conversation names the ones holding it.
+    let accounts = [ConversationAccount(id: "acc-1", driver: .claude, homePath: "", shadowPath: "~/.claude-work")]
+    try write("""
+      #!/bin/sh
+      cat > "$HOME/.node-stdin"
+      echo '{"conversations":{"a1":{"cli":"claude","software":"claude","id":"c1a2b3c4-0000-4000-8000-000000000001","cwd":null,"at":1,"folder":"~/.claude","accounts":["acc-1"]}}}'
+      """, runtime + "/node")
+    await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents, accounts: accounts), id: "c3")
+    #expect(transport.events() == [.conversations(["a1": BrokerConversation(cli: "claude", software: "claude",
+      id: "c1a2b3c4-0000-4000-8000-000000000001", cwd: nil, at: 1, host: fakeHost.id, folder: "~/.claude", accounts: ["acc-1"])])])
+    let withAccounts = try #require(r.read(r.home + "/.node-stdin"))
+    let input = try #require(JSONSerialization.jsonObject(with: Data(withAccounts.utf8)) as? [String: Any])
+    #expect((input["accounts"] as? [[String: String]]) == [["id": "acc-1", "driver": "claude", "homePath": "", "shadowPath": "~/.claude-work"]])
+
     try write("", r.home + "/.node-fails")
+    try write("""
+      #!/bin/sh
+      echo "node: a warning"
+      if [ -f "$HOME/.node-fails" ]; then echo "Error: conversations: stdin is not JSON"; exit 1; fi
+      """, runtime + "/node")
     await r.h.send(connection, .conversationsFind(host: fakeHost.id, agents: agents), id: "c2")
     #expect(transport.events() == [.error(code: .internal, message: "Build Mac: node: a warning", stream: nil)])
   }

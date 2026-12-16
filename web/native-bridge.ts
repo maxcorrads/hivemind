@@ -4,7 +4,7 @@ import { launchEnvironmentProblem } from "../src/shared/launch-environment.ts";
 import { accountCommandProblem, accountPathProblem, accountSpecSchema, ACCOUNT_DRIVERS, ACCOUNT_LIMITS, type LaunchAccount } from "../src/shared/accounts.ts";
 import { workerSecretNameProblem } from "../src/shared/worker-templates.ts";
 import { HOST_ID_PATTERN } from "../src/shared/hosts.ts";
-import type { CliConversation, ConversationHome } from "../src/shared/cli-conversations.ts";
+import { MAX_CONVERSATION_ACCOUNTS, type CliConversation, type ConversationAccount, type ConversationHome } from "../src/shared/cli-conversations.ts";
 import { hashFor, parseHash, type Sel } from "./selection.ts";
 
 // Hivemind.app on the Mac (macos/) loads this UI in a WKWebView and registers
@@ -245,9 +245,24 @@ export type TerminalMessage =
   /**
    * Find last conversations on a remote host (docs/remote-hosts.md#conversations), or with no `host` on this Mac, which
    * the agent panel asks for its conversation's size (docs/terminal-broker.md#conversation-size); answered with
-   * conversations-found. `homes`: account homes the scan reads besides `~/.claude*` and `~/.codex*`.
+   * conversations-found. `homes`: account homes the scan reads besides `~/.claude*` and `~/.codex*`. With the catalog's
+   * `accounts`, each conversation names the ones whose config folder holds it there; `since` (Unix ms) looks further
+   * back than the last week (restart recovery).
    */
-  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[]; homes?: ConversationHome[] };
+  | { type: "conversations-find"; id: string; host?: string; agents: ConversationAgent[]; homes?: ConversationHome[];
+      accounts?: ConversationAccount[]; since?: number }
+  /** The sessions a restart took (docs/terminal-broker.md#restart-recovery); answered with recovery. */
+  | { type: "recovery-list"; id: string }
+  /** Human resumed or dismissed these lost sessions (1–64 names); answered with recovery, what is left. */
+  | { type: "recovery-dismiss"; id: string; sessions: string[] }
+  /**
+   * Clone a project folder missing on a remote host from this Mac's origin, once Human confirmed it
+   * (docs/remote-hosts.md#launch): answered with project-cloned or terminal-error, its progress coming as clone-progress
+   * with the same id.
+   */
+  | { type: "project-clone"; id: string; host: string; cwd: string }
+  /** Stop that clone: the host stops it and removes what it cloned. */
+  | { type: "project-clone-cancel"; id: string };
 
 /** An agent Find last conversations looks for: the server's `lastConversations` input. */
 export type ConversationAgent = { id: string; name: string; worktree: string | null };
@@ -266,7 +281,21 @@ export type TerminalSessionInfo = {
   host?: string;
 };
 
-export type TerminalLaunchFailure = { index: number; code: string; message: string };
+/** A project folder missing on a remote host, which a clone from this Mac's origin can fill (code clone-required). */
+export type CloneOffer = { host: string; cwd: string; bytes: number | null };
+export type TerminalLaunchFailure = { index: number; code: string; message: string; clone?: CloneOffer };
+/** A session a restart took (HivemindKit RecordedSession): where it ran, and the account it started under, when known. */
+export type RecoveredSession = {
+  name: string;
+  project: string | null;
+  agent: string | null;
+  host?: string;
+  account?: string;
+  driver?: "codex" | "claude";
+  /** Unix ms. */
+  createdAt: number;
+  lostAt?: number;
+};
 /** A session of a batch terminal-kill that did not end; `code` no-such-session when it had already gone. */
 export type TerminalKillFailure = { session: string; code: string; message: string };
 
@@ -289,6 +318,12 @@ export type TerminalEvent =
   | { type: "account-prepared"; id: string | null; ok: boolean; loggedIn: boolean; error?: string }
   /** The answer to conversations-find: each agent's last conversation, by agent id; a host's carries the host, this Mac's none. */
   | { type: "conversations-found"; id: string | null; conversations: Record<string, CliConversation> }
+  /** The sessions a restart took: answering recovery-list or recovery-dismiss, or pushed (id null) when they change. */
+  | { type: "recovery"; id: string | null; items: RecoveredSession[] }
+  /** The answer to project-clone: the folder is there now. */
+  | { type: "project-cloned"; id: string | null; host: string; cwd: string }
+  /** A line of a project-clone's progress. */
+  | { type: "clone-progress"; id: string; text: string }
   /** `code` is a BrokerErrorCode (bad-message, no-such-session, tmux-missing, …). */
   | { type: "terminal-error"; id: string | null; code: string; message: string; stream: number | null };
 
@@ -318,13 +353,43 @@ const CLIS = new Set(["claude", "codex", "cursor"]);
  */
 function brokerConversation(value: unknown): CliConversation | null {
   if (!isRecord(value)) return null;
-  const { cli, software, id, cwd, at, host, size } = value;
+  const { cli, software, id, cwd, at, host, size, folder, accounts } = value;
   if (typeof cli !== "string" || !CLIS.has(cli) || typeof software !== "string" || !software || typeof id !== "string" || !id) return null;
   if (!(cwd === null || typeof cwd === "string") || typeof at !== "number" || !Number.isFinite(at)) return null;
   if (host !== undefined && host !== null && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
   if (size !== undefined && size !== null && (!Number.isSafeInteger(size) || (size as number) < 0)) return null;
+  if (folder !== undefined && typeof folder !== "string") return null;
+  if (accounts !== undefined && !(Array.isArray(accounts) && accounts.length <= MAX_CONVERSATION_ACCOUNTS &&
+      accounts.every(item => typeof item === "string" && item))) return null;
   return { cli: cli as CliConversation["cli"], software, id, cwd, at,
-    ...(typeof size === "number" ? { size } : {}), ...(typeof host === "string" ? { host } : {}) };
+    ...(typeof size === "number" ? { size } : {}), ...(typeof host === "string" ? { host } : {}),
+    ...(typeof folder === "string" ? { folder } : {}), ...(Array.isArray(accounts) ? { accounts: accounts as string[] } : {}) };
+}
+
+/** A clone-required failure's offer, or null when it is malformed; undefined when there is none. */
+function cloneOffer(value: unknown): CloneOffer | null | undefined {
+  if (value === undefined) return undefined;
+  if (!isRecord(value)) return null;
+  const { host, cwd, bytes } = value;
+  if (typeof host !== "string" || !HOST_ID_PATTERN.test(host) || typeof cwd !== "string" || !cwd.startsWith("/")) return null;
+  if (!(bytes === null || bytes === undefined || (typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0))) return null;
+  return { host, cwd, bytes: typeof bytes === "number" ? bytes : null };
+}
+
+/** A lost session as the app relays it (HivemindKit RecordedSession), or null. */
+function recoveredSession(value: unknown): RecoveredSession | null {
+  if (!isRecord(value)) return null;
+  const name = terminalSessionName(value.name);
+  const project = nullableString(value.project);
+  const agent = nullableString(value.agent);
+  const { host, account, driver, createdAt, lostAt } = value;
+  if (!name || project === undefined || agent === undefined || typeof createdAt !== "number" || !Number.isFinite(createdAt)) return null;
+  if (host !== undefined && (typeof host !== "string" || !HOST_ID_PATTERN.test(host))) return null;
+  if (account !== undefined && (typeof account !== "string" || !account)) return null;
+  if (driver !== undefined && driver !== "codex" && driver !== "claude") return null;
+  if (lostAt !== undefined && (typeof lostAt !== "number" || !Number.isFinite(lostAt))) return null;
+  return { name, project, agent, createdAt, ...(typeof host === "string" ? { host } : {}), ...(typeof account === "string" ? { account } : {}),
+    ...(driver ? { driver } : {}), ...(typeof lostAt === "number" ? { lostAt } : {}) };
 }
 
 /** A worker template's id as the server issues it (crypto.randomUUID). */
@@ -360,9 +425,12 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       if (!Array.isArray(names) || !names.every(name => name === null || terminalSessionName(name))) return null;
       if (!Array.isArray(created) || !created.every(name => terminalSessionName(name))) return null;
       if (!Array.isArray(errors) || !errors.every(e => isRecord(e) && Number.isInteger(e.index) &&
-          typeof e.code === "string" && typeof e.message === "string")) return null;
+          typeof e.code === "string" && typeof e.message === "string" && cloneOffer(e.clone) !== null)) return null;
       return { type: "terminal-launched", id, names: names as (string | null)[], created: created as string[],
-        errors: (errors as TerminalLaunchFailure[]).map(({ index, code, message }) => ({ index, code, message })) };
+        errors: (errors as TerminalLaunchFailure[]).map(({ index, code, message, clone }) => {
+          const offer = cloneOffer(clone);
+          return { index, code, message, ...(offer ? { clone: offer } : {}) };
+        }) };
     }
     case "terminal-attached": {
       const session = terminalSessionName(detail.session);
@@ -406,6 +474,16 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
       if (!entries.every(([, value]) => value !== null)) return null;
       return { type: "conversations-found", id, conversations: Object.fromEntries(entries) as Record<string, CliConversation> };
     }
+    case "recovery": {
+      if (!Array.isArray(detail.items)) return null;
+      const items = detail.items.map(recoveredSession);
+      return items.every(item => item !== null) ? { type: "recovery", id, items: items as RecoveredSession[] } : null;
+    }
+    case "project-cloned":
+      return typeof detail.host === "string" && HOST_ID_PATTERN.test(detail.host) && typeof detail.cwd === "string"
+        ? { type: "project-cloned", id, host: detail.host, cwd: detail.cwd } : null;
+    case "clone-progress":
+      return id && typeof detail.text === "string" ? { type: "clone-progress", id, text: detail.text } : null;
     case "terminal-error": {
       const stream = nullableStream(detail.stream);
       return typeof detail.code === "string" && typeof detail.message === "string" && stream !== undefined

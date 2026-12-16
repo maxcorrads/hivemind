@@ -75,6 +75,9 @@ final class TerminalBrokerService {
         // The same-account check of a launch or a Prepare on a host (docs/remote-hosts.md#accounts).
         accountIdentity: LocalAccountIdentity(codex: CodexAppServerProbe()),
         localConversations: localConversations,
+        // Which sessions run, so the next start can offer the ones a restart took (docs/terminal-broker.md#restart-recovery).
+        sessionRecord: SessionRecordStore(paths: paths),
+        repositorySize: { folder in await Self.repositorySize(of: folder) },
         log: { log.append($0) }))
     broker.onChange = { [weak self] in self?.onChange?() }
     self.broker = broker
@@ -113,11 +116,24 @@ final class TerminalBrokerService {
   /// `git remote get-url origin` in `folder` on this Mac, for a host that has no copy of the project to clone it from;
   /// nil when the folder has no origin or git cannot tell.
   private static func origin(of folder: String) async -> String? {
+    guard let output = await git(["-C", folder, "remote", "get-url", "origin"]) else { return nil }
+    let url = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    return !url.isEmpty && !url.contains("\n") ? url : nil
+  }
+
+  /// What a clone of `folder`'s checkout downloads, about: its objects as `git count-objects -v` counts them.
+  private static func repositorySize(of folder: String) async -> Int64? {
+    guard let output = await git(["-C", folder, "count-objects", "-v"]) else { return nil }
+    return RemoteHostScripts.repositoryBytes(countObjects: output)
+  }
+
+  /// `/usr/bin/git` with `arguments`, off the main thread: its output when it succeeded, else nil.
+  private static func git(_ arguments: [String]) async -> String? {
     await withCheckedContinuation { continuation in
       DispatchQueue.global(qos: .utility).async {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        process.arguments = ["-C", folder, "remote", "get-url", "origin"]
+        process.arguments = arguments
         process.environment = ["PATH": "/usr/bin:/bin", "HOME": NSHomeDirectory(), "GIT_TERMINAL_PROMPT": "0"]
         let out = Pipe()
         process.standardOutput = out
@@ -126,8 +142,7 @@ final class TerminalBrokerService {
         do { try process.run() } catch { return continuation.resume(returning: nil) }
         let data = out.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let url = String(decoding: data.prefix(4096), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        continuation.resume(returning: process.terminationStatus == 0 && !url.isEmpty && !url.contains("\n") ? url : nil)
+        continuation.resume(returning: process.terminationStatus == 0 ? String(decoding: data.prefix(4096), as: UTF8.self) : nil)
       }
     }
   }

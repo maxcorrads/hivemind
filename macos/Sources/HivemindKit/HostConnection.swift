@@ -34,6 +34,20 @@ public struct SSHResult: Equatable, Sendable {
   /// Runs `spec` the same way with `stdin` as its standard input: a launch's private file, which never goes on a command
   /// line (docs/remote-hosts.md#launch), or a request for the host's facts.
   func run(_ spec: LaunchSpec, stdin: Data, timeout: TimeInterval) async -> SSHResult
+  /// Runs `spec` with `stdin` and keeps its standard input open after it until `spec` exits, writing a newline to it every
+  /// `SSHProcessRunner.heartbeat`, and hands each line of its standard output to `line` as it comes (a clone,
+  /// docs/remote-hosts.md#launch). Cancelling the task closes the input, then ends `spec` if it has not exited within
+  /// `SSHProcessRunner.cancelGrace`.
+  func stream(_ spec: LaunchSpec, stdin: Data, timeout: TimeInterval, line: @escaping @MainActor (String) -> Void) async -> SSHResult
+}
+
+extension SSHRunning {
+  /// Without streaming: the lines once `spec` has exited.
+  public func stream(_ spec: LaunchSpec, stdin: Data, timeout: TimeInterval, line: @escaping @MainActor (String) -> Void) async -> SSHResult {
+    let result = await run(spec, stdin: stdin, timeout: timeout)
+    for text in result.stdout.split(whereSeparator: \.isNewline) { line(String(text)) }
+    return result
+  }
 }
 
 /// The `ssh` command lines of a host connection. Every one runs with `BatchMode=yes` (a password or passphrase prompt

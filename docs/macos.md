@@ -210,12 +210,22 @@ running, and with **Install tmux: `brew install tmux`** when tmux is missing.
 There is no launch outside tmux.
 
 Once Hivemind Server has a [remote host](remote-hosts.md#launch), the sheet has a
-**Host** field: **This Mac** (the default) or a host. Every session the sheet
-starts goes to that host, with its MCP; **Open in Terminal** then opens a
-Terminal.app window attached to it over SSH, and the Terminals sheet lists it
-"on <host>" and opens it in the app like this Mac's
-([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). With no host
-there is no field and nothing changes.
+**Host** field: **This Mac** (the default) or a host. A new agent starts on that
+host, with its MCP; with **Resume same employees** each card has its own **Host**,
+where that employee last ran ([Resume where it ran](remote-hosts.md#resume-where-it-ran)),
+and the sheet's is for employees whose host is not known. **Open in Terminal** then
+opens a Terminal.app window attached to a host's session over SSH, and the
+Terminals sheet lists it "on <host>" and opens it in the app like this Mac's
+([Sessions and terminals](remote-hosts.md#sessions-and-terminals)). A launch on a
+host whose project folder is missing there asks before cloning it, with its size
+and git's progress ([Launch](remote-hosts.md#launch)). With no host there is no
+field and nothing changes.
+
+**After a restart.** When the Mac (or a remote host) restarted, the agents'
+tmux sessions are gone. Hivemind.app then shows **N agents were running before
+Hivemind stopped**, all selected: **Resume selected** starts each one again where
+it ran, with its account and its last conversation, and **Dismiss** stops
+offering them ([Restart recovery](terminal-broker.md#restart-recovery)).
 
 **Advanced launch options** have an **Environment variables** field for any
 software: one `NAME=value` per line (for example `NO_COLOR=1` or
@@ -389,6 +399,7 @@ server about hosts.
 | Terminal broker log | `~/Library/Logs/Hivemind/broker.log` |
 | Terminal broker socket and token | `~/Library/Application Support/Hivemind/broker.sock` (`0600`) and `broker.token` (`0600`), new on every broker start |
 | Hivemind's tmux config | `~/Library/Application Support/Hivemind/tmux.conf`, rewritten on every broker start |
+| Session record ([restart recovery](terminal-broker.md#restart-recovery)) | `~/Library/Application Support/Hivemind/sessions.json` (`0600`): the Hivemind sessions that run and the ones a restart took, with their agent, host and account id; no command or secret |
 | App settings | Each app's own preferences (`com.maxcorrads.hivemind`, `com.maxcorrads.hivemind.server`) |
 | Open in Terminal scripts | `$TMPDIR/Hivemind/terminal/`, each deleted when Terminal runs it |
 | Remote hosts ([remote hosts](remote-hosts.md#hosts)) | `~/Library/Application Support/Hivemind/hosts.json` (`0600`) |

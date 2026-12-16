@@ -1,14 +1,14 @@
 import { useSyncExternalStore } from "react";
 import type { Agent } from "../src/shared/types.ts";
 import type { LaunchAccount } from "../src/shared/accounts.ts";
-import type { CliConversation, ConversationHome } from "../src/shared/cli-conversations.ts";
+import type { CliConversation, ConversationAccount, ConversationHome } from "../src/shared/cli-conversations.ts";
 import { terminalSessionName } from "../src/shared/terminal-session.ts";
 import { agentSessionLabel, recordedAgentSession } from "./agent-runtime.ts";
 import {
   BROKER_UNAVAILABLE_HINT, SERVER_UNVERIFIED_HINT, TERMINAL_EVENT, TMUX_INSTALL_HINT, decodeTerminalData, encodeTerminalInput, inNativeApp,
   launchAccountProblem, parseTerminalEvent, postNative, terminalDataLength, terminalLaunchItems,
   templateSecretNameProblem, templateSecretValueProblem, terminalSessionLaunchProblem, terminalSize,
-  TERMINAL_BROKER_LIMITS, type ConversationAgent, type TerminalEvent,
+  TERMINAL_BROKER_LIMITS, type ConversationAgent, type RecoveredSession, type TerminalEvent,
   type TerminalKillFailure, type TerminalMessage, type TerminalSessionInfo, type TerminalSessionLaunch,
 } from "./native-bridge.ts";
 
@@ -36,6 +36,8 @@ export type TerminalState = {
   lastKnownSessions?: TerminalSessionInfo[] | null;
   /** The latest error that answered no request of this page, e.g. Open in Terminal on a session that just ended. */
   lastError: { code: string; message: string } | null;
+  /** The sessions a restart took (docs/terminal-broker.md#restart-recovery); null until the app answered or pushed them. */
+  recovery?: RecoveredSession[] | null;
 };
 
 /** A refused request: `code` is the broker's (BrokerErrorCode), or "no-answer" / "not-sent" from the page. */
@@ -91,6 +93,8 @@ type Pending =
   | { kind: "account"; resolve: (result: AccountPreparation) => void; reject: (error: TerminalRequestError) => void; timer: number }
   | { kind: "conversations"; resolve: (found: Record<string, CliConversation>) => void; reject: (error: TerminalRequestError) => void;
       timer: number }
+  | { kind: "recovery"; resolve: (items: RecoveredSession[]) => void; reject: (error: TerminalRequestError) => void; timer: number }
+  | { kind: "clone"; resolve: () => void; reject: (error: TerminalRequestError) => void; timer: number; progress: (text: string) => void }
   | { kind: "attach"; stream: StreamEntry };
 type StreamEntry = {
   handlers: TerminalStreamHandlers;
@@ -115,6 +119,8 @@ const HOST_PREPARE_TIMEOUT = 16 * 60_000;
 const SCAN_TIMEOUT = 60_000;
 /** How many sessions the hub remembers after they stop being listed. */
 const SEEN_SESSIONS = 512;
+/** A clone on a host may run this long (HivemindKit RemoteHostScripts.cloneTimeout), plus a margin. */
+const CLONE_TIMEOUT = 61 * 60_000;
 
 export type TerminalHub = ReturnType<typeof createTerminalHub>;
 
@@ -277,6 +283,28 @@ export function createTerminalHub(win: Win,
         request.resolve(detail.conversations);
         return;
       }
+      case "recovery": {
+        setState({ recovery: detail.items });
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "recovery") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve(detail.items);
+        return;
+      }
+      case "clone-progress": {
+        const request = pending.get(detail.id);
+        if (request?.kind === "clone") request.progress(detail.text);
+        return;
+      }
+      case "project-cloned": {
+        const request = detail.id ? pending.get(detail.id) : undefined;
+        if (request?.kind !== "clone") return;
+        pending.delete(detail.id!);
+        win.clearTimeout(request.timer);
+        request.resolve();
+        return;
+      }
       case "terminal-attached": {
         const request = detail.id ? pending.get(detail.id) : undefined;
         if (request?.kind !== "attach") return;
@@ -351,8 +379,8 @@ export function createTerminalHub(win: Win,
     }, linger);
   };
 
-  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations", message: TerminalMessage & { id?: string },
-    timeout = requestTimeout) {
+  function request<T>(kind: "launch" | "kill" | "kill-many" | "secrets" | "account" | "conversations" | "recovery" | "clone",
+    message: TerminalMessage & { id?: string }, timeout = requestTimeout, extra: Partial<Pending> = {}) {
     return new Promise<T>((resolve, reject) => {
       const id = message.id!;
       if (!post(message)) { reject(new TerminalRequestError("not-sent", "Terminals are available only in Hivemind.app")); return; }
@@ -360,7 +388,7 @@ export function createTerminalHub(win: Win,
         pending.delete(id);
         reject(new TerminalRequestError("no-answer", NO_ANSWER));
       }, timeout);
-      pending.set(id, { kind, resolve, reject, timer } as Pending);
+      pending.set(id, { kind, resolve, reject, timer, ...extra } as Pending);
     });
   }
 
@@ -451,13 +479,17 @@ export function createTerminalHub(win: Win,
     /**
      * Find last conversations where they live: on a remote host (docs/remote-hosts.md#conversations), each one carrying
      * the host, or with `host` null on this Mac, none carrying one (docs/terminal-broker.md#conversation-size). `homes`
-     * are account homes to read besides `~/.claude*` and `~/.codex*`. An answer from anywhere else is refused. An older
-     * app drops a find with no host, and nothing answers.
+     * are account homes to read besides `~/.claude*` and `~/.codex*`; with the catalog's `accounts`, each conversation names
+     * the ones whose config folder holds it there; `since` (Unix ms) looks further back than the last week (restart
+     * recovery). An answer from anywhere else is refused. An older app drops a find with no host, and nothing answers.
      */
     async findConversations(host: string | null, agents: ConversationAgent[],
-      homes: readonly ConversationHome[] = []): Promise<Record<string, CliConversation>> {
+      scan: { homes?: readonly ConversationHome[]; accounts?: readonly ConversationAccount[]; since?: number } = {}):
+      Promise<Record<string, CliConversation>> {
+      const { homes = [], accounts = [], since } = scan;
       const found = await request<Record<string, CliConversation>>("conversations",
-        { type: "conversations-find", id: newId(), ...(host ? { host } : {}), agents, ...(homes.length ? { homes: [...homes] } : {}) },
+        { type: "conversations-find", id: newId(), ...(host ? { host } : {}), agents, ...(homes.length ? { homes: [...homes] } : {}),
+          ...(accounts.length ? { accounts: [...accounts] } : {}), ...(since === undefined ? {} : { since: Math.max(0, Math.floor(since)) }) },
         scanTimeout);
       if (Object.values(found).some(conversation => (conversation.host ?? null) !== host)) {
         throw new TerminalRequestError("bad-message", "The conversations are not from where they were asked for");
@@ -467,6 +499,25 @@ export function createTerminalHub(win: Win,
     /** The session `name` as this page last saw it listed, listed now or not; undefined when it never was. */
     seenSession(name: string): TerminalSessionInfo | undefined {
       return seen.get(name);
+    },
+    /** The sessions a restart took (docs/terminal-broker.md#restart-recovery), also kept in `state.recovery`. */
+    recovery(): Promise<RecoveredSession[]> {
+      return request<RecoveredSession[]>("recovery", { type: "recovery-list", id: newId() });
+    },
+    /** Human resumed or dismissed these lost sessions; resolves with what is left. */
+    dismissRecovery(sessions: readonly string[]): Promise<RecoveredSession[]> {
+      const names = [...new Set(sessions)].filter(name => terminalSessionName(name));
+      if (names.length === 0) return Promise.resolve(state.recovery ?? []);
+      return request<RecoveredSession[]>("recovery", { type: "recovery-dismiss", id: newId(), sessions: names.slice(0, 64) });
+    },
+    /**
+     * Clones a project folder missing on a remote host, after Human confirmed it (docs/remote-hosts.md#launch). `progress`
+     * gets each line of git's progress; `cancel` stops it, and the host removes what it cloned.
+     */
+    clone(host: string, cwd: string, progress: (text: string) => void): { done: Promise<void>; cancel: () => void } {
+      const id = newId();
+      const done = request<void>("clone", { type: "project-clone", id, host, cwd }, CLONE_TIMEOUT, { progress } as Partial<Pending>);
+      return { done, cancel: () => { post({ type: "project-clone-cancel", id }); } };
     },
     attach(session: string, cols: number, rows: number, handlers: TerminalStreamHandlers): TerminalAttachment {
       const entry: StreamEntry = {

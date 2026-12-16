@@ -127,7 +127,12 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const agents = hive.identity.listAgents().filter(agent => agent.role === "brain" || agent.role === "worker")
       .map(agent => ({ id: agent.id, name: agent.name,
         worktree: agent.projectId ? hive.projects.getProject(agent.projectId).worktree ?? null : null }));
-    return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents) });
+    // Each conversation names the accounts whose folder holds it (docs/accounts.md#resuming-a-conversation).
+    const accounts = hive.accounts.list().accounts.map(({ id, driver, homePath, shadowPath }) => ({ id, driver, homePath, shadowPath }));
+    // `since` (Unix ms) looks further back than the last week: restart recovery, for sessions that ran long.
+    const since = Number(c.req.query("since"));
+    return c.json({ conversations: await lastConversations(process.env.HIVEMIND_CLI_HOME || os.homedir(), agents, Date.now(), accounts,
+      Number.isSafeInteger(since) && since >= 0 ? since : undefined) });
   });
   // Roster status lines, refreshed on task events.
   ui.get("/nav-status", c => c.json({ agentWork: hive.tasks.workStatus() }));

@@ -9,7 +9,9 @@ import { buildLaunchPrompt, type LaunchInput } from "../shared/launch-prompt.ts"
 import { standingOrders } from "../shared/standing-orders.ts";
 import type { Agent } from "../shared/types.ts";
 import { JOIN_SESSION, joinNext } from "../mcp/tool-text.ts";
-import { conversationsAnswer, lastConversations } from "./cli-conversations.ts";
+import { conversationsAnswer, lastConversations, MAX_LOOKBACK_MS, scanSince } from "./cli-conversations.ts";
+import { Hive } from "./hive.ts";
+import { createApp } from "./app.ts";
 
 const NOW = Date.UTC(2026, 9, 14, 0, 0);
 const HOUR = 3_600_000;
@@ -98,6 +100,73 @@ test("each agent gets its newest conversation in its own CLI home, by the first 
   });
   assert.equal(found.atlas!.cwd, repo);
   assert.equal(found.atlas!.at, NOW - 2 * HOUR);
+  // Restart recovery looks back as far as the lost session ran (docs/terminal-broker.md#restart-recovery): Dee's month-old
+  // conversation is found then, and never further back than 90 days.
+  const recovering = await lastConversations(home, agents, NOW, [], NOW - 40 * 24 * HOUR);
+  assert.equal(recovering.dee?.id, "c1a2b3c4-0000-4000-8000-000000000004");
+  assert.equal(scanSince(NOW), NOW - 7 * 24 * HOUR);
+  assert.equal(scanSince(NOW, NOW - HOUR), NOW - 7 * 24 * HOUR, "never less than the week");
+  assert.equal(scanSince(NOW, 0), NOW - MAX_LOOKBACK_MS);
+});
+
+test("each conversation names its folder and the accounts whose config folder holds it, shadows included", async t => {
+  // docs/accounts.md#resuming-a-conversation: a Claude shadow links `projects` to its shared tree, a Codex shadow links
+  // `sessions` to its home, so a conversation is in every account on that tree; an account folder named nothing like
+  // ~/.claude* is scanned too, and reached only with its account.
+  const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const repo = "/Users/me/acme";
+  write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-00000000000a.jsonl"),
+    `{"type":"user","cwd":"${repo}","message":"Call the hivemind MCP tool join with role=worker, resume=Atlas"}\n`, NOW - HOUR);
+  mkdirSync(path.join(home, ".claude-personal"));
+  symlinkSync(path.join(home, ".claude/projects"), path.join(home, ".claude-personal/projects"));
+  write(path.join(home, "work/claude-config/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-00000000000b.jsonl"),
+    `{"type":"user","cwd":"${repo}","message":"Call the hivemind MCP tool join with role=worker, resume=Bea"}\n`, NOW - HOUR);
+  write(path.join(home, ".claude2/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-00000000000c.jsonl"),
+    `{"type":"user","cwd":"${repo}","message":"Call the hivemind MCP tool join with role=worker, resume=Cy"}\n`, NOW - HOUR);
+  write(path.join(home, ".codex/sessions/2026/10/13/rollout-x-01a13757-5872-7e90-8bde-22d6bdb4392d.jsonl"),
+    `{"type":"session_meta","payload":{"id":"01a13757-5872-7e90-8bde-22d6bdb4392d","cwd":"${repo}"}}\nCall the hivemind MCP tool join with role=worker, resume=Dee\n`, NOW - HOUR);
+  mkdirSync(path.join(home, ".codex_personal"));
+  symlinkSync(path.join(home, ".codex/sessions"), path.join(home, ".codex_personal/sessions"));
+  const accounts = [
+    { id: "claude-main", driver: "claude" as const, homePath: "", shadowPath: "" },
+    { id: "claude-personal", driver: "claude" as const, homePath: "", shadowPath: "~/.claude-personal" },
+    { id: "claude-work", driver: "claude" as const, homePath: path.join(home, "work/claude-config"), shadowPath: "" },
+    { id: "codex-personal", driver: "codex" as const, homePath: "", shadowPath: "~/.codex_personal" },
+  ];
+  const agents = ["Atlas", "Bea", "Cy", "Dee"].map(name => ({ id: name.toLowerCase(), name, worktree: repo }));
+  const found = await lastConversations(home, agents, NOW, accounts);
+  assert.deepEqual(Object.fromEntries(Object.entries(found).map(([id, c]) => [id, [c.software, c.folder, c.accounts]])), {
+    atlas: ["claude", "~/.claude", ["claude-main", "claude-personal"]],
+    bea: ["claude", "~/work/claude-config", ["claude-work"]],
+    cy: ["claude2", "~/.claude2", []],
+    dee: ["codex", "~/.codex", ["codex-personal"]],
+  });
+  // Without the catalog every conversation is found as before, in no account.
+  const plain = await lastConversations(home, agents, NOW);
+  assert.deepEqual(Object.keys(plain).sort(), ["atlas", "cy", "dee"]);
+  assert.deepEqual(plain.atlas!.accounts, []);
+});
+
+test("the server's Find last conversations looks back further only when `since` asks", async t => {
+  const home = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "hm-cli-conversations-hive-"));
+  const hive = new Hive(path.join(dir, "hive.db"));
+  const previous = process.env.HIVEMIND_CLI_HOME;
+  process.env.HIVEMIND_CLI_HOME = home;
+  t.after(() => {
+    if (previous === undefined) delete process.env.HIVEMIND_CLI_HOME; else process.env.HIVEMIND_CLI_HOME = previous;
+    hive.db.close(); rmSync(dir, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true });
+  });
+  const { agent } = hive.identity.join({ role: "worker", seniority: "mid" });
+  write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-00000000000e.jsonl"),
+    `{"type":"user","cwd":"/Users/me/acme","message":"Call the hivemind MCP tool join with role=worker, resume=${agent.name}"}\n`, Date.now() - 20 * 24 * HOUR);
+  const app = createApp(hive);
+  const ask = async (query: string) => (await (await app.request(`/api/ui/agents/conversations${query}`)).json()) as
+    { conversations: Record<string, { id: string }> };
+  assert.deepEqual((await ask("")).conversations, {}, "the last week only");
+  assert.deepEqual((await ask("?since=nonsense")).conversations, {});
+  assert.equal((await ask(`?since=${Date.now() - 30 * 24 * HOUR}`)).conversations[agent.id]?.id, "c1a2b3c4-0000-4000-8000-00000000000e");
 });
 
 test("a Claude or Codex conversation carries its transcript's size in bytes, a Cursor chat none", async t => {
@@ -176,7 +245,7 @@ test("account homes elsewhere are read too, each transcript once, under the firs
   assert.deepEqual(Object.keys(await lastConversations(home, agents, NOW)).length, 1, "without the account homes only the default's");
   const accounts = [{ driver: "claude", path: "~/accounts/claude-work" }, { driver: "claude", path: "~/accounts/claude" },
     { driver: "codex", path: path.join(elsewhere, "codex") }, { driver: "codex", path: "~/missing" }] as const;
-  const found = await lastConversations(home, agents, NOW, accounts);
+  const found = await lastConversations(home, agents, NOW, [], undefined, accounts);
   assert.deepEqual([found.a1?.id, found.a1?.software], ["c1a2b3c4-0000-4000-8000-000000000032", "claude"]);
   assert.deepEqual([found.b1?.id, found.b1?.software], ["01a13757-5872-7e90-8bde-22d6bdb43931", "codex"]);
   // The same through `hivemind conversations`, as the broker passes the catalog's homes.
@@ -194,7 +263,18 @@ test("hivemind conversations answers the same scan for the agents on stdin, and 
   const input = JSON.stringify({ agents: [{ id: "a1", name: "Atlas", worktree: "/Users/me/acme" }, { id: "b1", name: "Bea", worktree: null }] });
   const answer = await conversationsAnswer(input, home, NOW);
   assert.deepEqual(answer, { conversations: { a1: { cli: "claude", software: "claude", id: "c1a2b3c4-0000-4000-8000-000000000001",
-    cwd: "/Users/me/acme", at: NOW - HOUR, size: Buffer.byteLength(transcript) } } });
+    cwd: "/Users/me/acme", at: NOW - HOUR, size: Buffer.byteLength(transcript), folder: "~/.claude", accounts: [] } } });
+  // With the catalog's accounts, the one whose folder holds it is named; paths expand with this home.
+  const withAccounts = await conversationsAnswer(JSON.stringify({ agents: [{ id: "a1", name: "Atlas", worktree: null }],
+    accounts: [{ id: "acc-1", driver: "claude", homePath: "", shadowPath: "" }] }), home, NOW);
+  assert.deepEqual(withAccounts.conversations.a1!.accounts, ["acc-1"]);
+  // `since` looks further back than the week.
+  write(path.join(home, ".claude/projects/-Users-me-acme/c1a2b3c4-0000-4000-8000-000000000009.jsonl"),
+    `{"type":"user","cwd":"/Users/me/acme","message":"Call the hivemind MCP tool join with role=worker, resume=Bea"}\n`, NOW - 20 * 24 * HOUR);
+  const beaInput = { agents: [{ id: "b1", name: "Bea", worktree: null }] };
+  assert.deepEqual((await conversationsAnswer(JSON.stringify(beaInput), home, NOW)).conversations, {});
+  assert.equal((await conversationsAnswer(JSON.stringify({ ...beaInput, since: NOW - 30 * 24 * HOUR }), home, NOW)).conversations.b1?.id,
+    "c1a2b3c4-0000-4000-8000-000000000009");
   // The answer never names a host: the app adds the host it ran on.
   assert.equal("host" in answer.conversations.a1!, false);
   for (const bad of ["", "not json", "[]", JSON.stringify({ agents: [{ id: "a1", name: "Atlas" }] }),
@@ -203,7 +283,10 @@ test("hivemind conversations answers the same scan for the agents on stdin, and 
     JSON.stringify({ agents: [], homes: [{ driver: "claude", path: "accounts/claude" }] }),
     JSON.stringify({ agents: [], homes: [{ driver: "claude", path: "/Users/me/../x" }] }),
     JSON.stringify({ agents: [], homes: [{ driver: "claude", path: "" }] }),
-    JSON.stringify({ agents: [], homes: Array.from({ length: 33 }, (_, i) => ({ driver: "codex", path: `/a/${i}` })) })]) {
+    JSON.stringify({ agents: [], homes: Array.from({ length: 33 }, (_, i) => ({ driver: "codex", path: `/a/${i}` })) }),
+    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "claude", homePath: "relative", shadowPath: "" }] }),
+    JSON.stringify({ agents: [], accounts: [{ id: "x", driver: "cursor", homePath: "", shadowPath: "" }] }),
+    JSON.stringify({ agents: [], since: -1 }), JSON.stringify({ agents: [], since: "yesterday" })]) {
     await assert.rejects(conversationsAnswer(bad, home, NOW), /conversations: stdin/);
   }
 });

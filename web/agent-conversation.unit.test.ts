@@ -28,7 +28,7 @@ const conversation = (at: number, where?: string): CliConversation =>
 /** A hub whose places answer from `answers`: a conversation, nothing, or a failure. */
 function hub(answers: Map<string | null, CliConversation | null | Error>) {
   const asked: Array<{ place: string | null; agents: unknown; homes?: unknown }> = [];
-  return { asked, async findConversations(place: string | null, agents: Array<{ id: string }>, homes: readonly unknown[] = []) {
+  return { asked, async findConversations(place: string | null, agents: Array<{ id: string }>, { homes = [] }: { homes?: readonly unknown[] } = {}) {
     asked.push({ place, agents, ...(homes.length ? { homes } : {}) });
     const answer = answers.get(place);
     if (answer instanceof Error) throw answer;

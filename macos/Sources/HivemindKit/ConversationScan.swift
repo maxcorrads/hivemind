@@ -24,14 +24,19 @@ public struct ConversationScan: Equatable, Sendable {
                environment: ["HOME": home, "PATH": "/usr/bin:/bin"], workingDirectory: URL(fileURLWithPath: home, isDirectory: true))
   }
 
-  /// The command's stdin, here or on a host: `{"agents": [{id, name, worktree}], "homes": [{driver, path}]}`, a
-  /// missing worktree written as null and no `homes` key when there is none (as before account homes).
-  public static func input(_ agents: [ConversationAgent], homes: [ConversationHome] = []) -> Data {
+  /// The command's stdin, here or on a host: `{"agents": [{id, name, worktree}], "homes": [{driver, path}],
+  /// "accounts": [{id, driver, homePath, shadowPath}], "since": ms}`, a missing worktree written as null and no `homes`,
+  /// `accounts` or `since` key when there is none (as before account homes).
+  public static func input(_ agents: [ConversationAgent], homes: [ConversationHome] = [], accounts: [ConversationAccount] = [],
+                           since: Int64? = nil) -> Data {
     struct Input: Encodable {
       let agents: [ConversationAgent]
       let homes: [ConversationHome]?
+      let accounts: [ConversationAccount]?
+      let since: Int64?
     }
-    return (try? JSONEncoder().encode(Input(agents: agents, homes: homes.isEmpty ? nil : homes))) ?? Data("{}".utf8)
+    return (try? JSONEncoder().encode(Input(agents: agents, homes: homes.isEmpty ? nil : homes,
+                                            accounts: accounts.isEmpty ? nil : accounts, since: since))) ?? Data("{}".utf8)
   }
 
   /// The conversations a run on this Mac found, none carrying a host; or why it failed: the last line the command
@@ -52,12 +57,12 @@ public struct ConversationScan: Equatable, Sendable {
 
 extension TerminalBroker {
   /// Find last conversations on this Mac: the scan a host runs (`conversationsOnHost`), here, none carrying a host.
-  func conversationsHere(agents: [ConversationAgent], homes: [ConversationHome] = []) async
-    -> Result<[String: BrokerConversation], BrokerProtocolError> {
+  func conversationsHere(agents: [ConversationAgent], homes: [ConversationHome] = [], accounts: [ConversationAccount] = [],
+                         since: Int64? = nil) async -> Result<[String: BrokerConversation], BrokerProtocolError> {
     guard let scan = deps.localConversations else {
       return .failure(BrokerProtocolError(.internal, "This Hivemind Server cannot read this Mac's conversations"))
     }
-    switch ConversationScan.parse(await scan(ConversationScan.input(agents, homes: homes))) {
+    switch ConversationScan.parse(await scan(ConversationScan.input(agents, homes: homes, accounts: accounts, since: since))) {
     case .failure(let error):
       deps.log("[broker] this Mac: conversations failed: \(error.message)")
       return .failure(BrokerProtocolError(.internal, "This Mac: \(error.message)"))

@@ -201,6 +201,13 @@
 .search-hit-open .msg:hover { background: transparent; }
 .open-link { font-size: 12.5px; color: var(--accent); }
 
+/* Restart recovery (web/RestartRecovery.tsx) and a clone on a host (web/CloneLaunch.tsx). */
+.recovery-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sheet .recovery-list label.check { gap: 8px; align-items: flex-start; }
+.recovery-list .recovery-where { color: var(--mute); font-size: 13px; }
+.recovery-list .err { margin: 4px 0 0 24px; }
+.sheet .clone-progress { overflow-wrap: anywhere; font-size: 12px; }
+
 /* ---- Narrow screens: #223 keeps its one-screen layout, only the spacing tightens ---------------------------------------- */
 @media (max-width: 960px) {
   .inbox-header { padding: 12px 14px; }

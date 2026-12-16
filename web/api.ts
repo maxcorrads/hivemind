@@ -142,7 +142,9 @@ export const api = {
   resolveAccount: (body: { driver: AccountDriver; accountId?: string | null; record?: boolean }) =>
     req<{ selection: AccountSelection }>("/api/ui/accounts/resolve", { method: "POST", body: JSON.stringify(body) }),
   snapshot: (signal?: AbortSignal) => req<Snapshot>("/api/ui/snapshot", { signal }),
-  agentConversations: () => req<{ conversations: Record<string, CliConversation> }>("/api/ui/agents/conversations"),
+  /** Each employee's last conversation on this Mac; `since` (Unix ms) looks further back than the last week. */
+  agentConversations: (since?: number) => req<{ conversations: Record<string, CliConversation> }>(
+    `/api/ui/agents/conversations${since === undefined ? "" : `?since=${Math.max(0, Math.floor(since))}`}`),
   readState: (signal?: AbortSignal) => req<ReadSnapshot>("/api/ui/read-state", { signal }),
   navStatus: (signal?: AbortSignal) => req<NavStatus>("/api/ui/nav-status", { signal }),
   markMessagesSeen: (channelId: string, threadId: string | null, messageSeqs: number[], signal?: AbortSignal) =>
