@@ -24,10 +24,14 @@ type RequestRow = { id: string; project_id: string; brain_id: string; template_i
   /** The profile the launch was handed out with, `unmanaged` included; NULL before it was, and for launches before profiles. */
   launched_profile: string | null;
   /** The task event of the permission block a relaunch answers; NULL for every other launch. */
-  block_event_id: string | null };
+  block_event_id: string | null;
+  /** The tmux creation time (Unix ms) of the session the launch started, as Server.app reported it; NULL when unknown. */
+  session_created_at: number | null };
 type CommandRow = { id: string; request_id: string | null; kind: "launch" | "kill";
   state: "queued" | "dispatched" | "done" | "failed" | "cancelled"; payload: string;
   created_at: number; updated_at: number; error: string | null };
+/** A command as next() reads it, with its request's host, session and that session's creation time (NULL without a request). */
+type QueuedCommand = CommandRow & { host_id: string | null; request_session: string | null; session_created_at: number | null };
 
 export type LaunchRequestView = { id: string; projectId: string; brainId: string; templateId: string; templateLabel: string;
   taskId: string | null; jobId: string | null; agentId: string; state: RequestState; reason: string | null;
@@ -50,10 +54,18 @@ export const RELAUNCH_STARTUP_MS = 10 * 60_000;
 /**
  * `account`: the template launch's resolved account; `host`: the remote host it runs on. Each is omitted when none, so
  * the native journal's digest of a command without them is unchanged.
+ *
+ * A kill's `createdAt` is the tmux creation time its launch reported (launch_requests.session_created_at), with the
+ * launch's `host` (absent for this Mac): Server.app then closes only the session with that host, name and creation
+ * time, and reports `killed` when that session is gone even if another one holds the name now. Without it, as for a
+ * launch whose time is unknown, the kill closes whatever session has the name, as before.
  */
 export type LauncherCommand = { id: string; kind: "launch"; requestId: string; templateId: string;
   project: string; agent: string; title: string; session: string; command: string; cwd: string | null;
-  environment?: Record<string, string>; account?: LaunchAccount; host?: string } | { id: string; kind: "kill"; session: string };
+  environment?: Record<string, string>; account?: LaunchAccount; host?: string } |
+  { id: string; kind: "kill"; session: string; host?: string; createdAt?: number };
+/** What Server.app reports for a dispatched command; `createdAt` only with a launch's `launched` (see LauncherCommand). */
+export type LauncherResult = { status: "launched" | "failed" | "killed"; session?: string; createdAt?: number; error?: string };
 
 export type LauncherQueueDeps = Core & { readonly home: string;
   readonly identity: { getAgent(id: string): Agent; archiveTaskWorker(agentId: string): Agent; suspendSession(agentId: string): Agent;
@@ -612,9 +624,10 @@ export class LauncherQueue {
    */
   next(serverUrl: string): LauncherCommand | null {
     return this.deps.storage.transaction(() => {
-      const commands = this.db.prepare(`SELECT c.*, r.host_id AS host_id FROM launcher_commands c LEFT JOIN launch_requests r ON r.id = c.request_id
+      const commands = this.db.prepare(`SELECT c.*, r.host_id AS host_id, r.session AS request_session, r.session_created_at AS session_created_at
+        FROM launcher_commands c LEFT JOIN launch_requests r ON r.id = c.request_id
         WHERE c.state = 'dispatched' OR (c.state = 'queued' AND (c.kind = 'kill' OR r.state = 'approved'))
-        ORDER BY c.created_at, c.id`).all() as (CommandRow & { host_id: string | null })[];
+        ORDER BY c.created_at, c.id`).all() as QueuedCommand[];
       for (const command of commands) {
         if (command.state === "dispatched") return this.cipher.open<LauncherCommand>(command.payload);
         if (!this.hostReady(command.host_id)) continue;
@@ -629,10 +642,17 @@ export class LauncherQueue {
     });
   }
 
-  private killPayload(command: CommandRow): LauncherCommand {
+  /**
+   * The session's identity is read from its request as the kill is handed out, not when it was queued: a close queued
+   * while its launch was still running gets the creation time that launch reported since (Server.app runs one command
+   * at a time). It goes only with the session it was reported for; without it the kill names the session alone.
+   */
+  private killPayload(command: QueuedCommand): LauncherCommand {
     const privatePayload = this.cipher.open<{ session: string }>(command.payload);
     if (!terminalSessionName(privatePayload.session)) throw new HiveError(500, "Invalid queued session");
-    return { id: command.id, kind: "kill", session: privatePayload.session };
+    const createdAt = command.request_session === privatePayload.session ? command.session_created_at : null;
+    return { id: command.id, kind: "kill", session: privatePayload.session,
+      ...(createdAt === null ? {} : { ...(command.host_id ? { host: command.host_id } : {}), createdAt }) };
   }
 
   /** The launch to hand out; `waits` while its template has no free slot; null once a launch that can no longer start is settled. */
@@ -698,8 +718,9 @@ export class LauncherQueue {
     // The account decides the command the worker runs (docs/accounts.md#command); Software stays the template's.
     const built = buildLaunchCommand({ ...input, account, conversation });
     const session = workerSession(project.slug, agent.name);
-    this.db.prepare("UPDATE launch_requests SET state = 'launching', session = ?, template_snapshot = ?, launched_profile = ? WHERE id = ?")
-      .run(session, templateLaunchSnapshot(template), profile, row.id);
+    // A creation time from an earlier launch never names this one's session: its result reports its own.
+    this.db.prepare(`UPDATE launch_requests SET state = 'launching', session = ?, template_snapshot = ?, launched_profile = ?,
+      session_created_at = NULL WHERE id = ?`).run(session, templateLaunchSnapshot(template), profile, row.id);
     this.changed(row.id);
     return { id: command.id, kind: "launch", requestId: row.id, templateId: template.id,
       project: project.slug, agent: agent.name, title: template.spec.label,
@@ -708,10 +729,20 @@ export class LauncherQueue {
       ...(account ? { account } : {}), ...(row.host_id ? { host: row.host_id } : {}) };
   }
 
-  result(id: string, input: { status: "launched" | "failed" | "killed"; session?: string; error?: string }): void {
+  result(id: string, input: LauncherResult): void {
+    if (input.createdAt !== undefined && (input.status !== "launched" || !Number.isSafeInteger(input.createdAt) || input.createdAt < 0))
+      throw new HiveError(400, "createdAt belongs only to a launched result, as a Unix time in milliseconds");
     this.deps.storage.transaction(() => {
       const command = this.db.prepare("SELECT * FROM launcher_commands WHERE id = ?").get(id) as CommandRow | undefined;
       if (!command) throw new HiveError(404, "Launcher command not found");
+      if (input.createdAt !== undefined && command.kind !== "launch") throw new HiveError(400, "createdAt belongs only to a launch's result");
+      if (command.state === "cancelled" && command.kind === "launch" && input.status === "launched" && input.createdAt !== undefined &&
+        command.request_id) {
+        // A launch called off while Server.app ran it may still have started its session: the close queued for it
+        // then stops exactly that session. Only the first report of the session the request named is kept.
+        this.db.prepare(`UPDATE launch_requests SET session_created_at = ? WHERE id = ? AND state = 'cancelled' AND session = ?
+          AND session_created_at IS NULL`).run(input.createdAt, command.request_id, input.session ?? null);
+      }
       if (command.state === "done" || command.state === "failed" || command.state === "cancelled") return;
       if (command.state !== "dispatched") throw new HiveError(409, "Launcher command was not dispatched");
       const payload = this.cipher.open<LauncherCommand>(command.payload);
@@ -722,8 +753,9 @@ export class LauncherQueue {
         const state = input.status === "launched" ? "launched" : "failed";
         // Native failure text may contain shell output or secrets. Keep only a fixed public error.
         const error = state === "failed" ? "Launch failed in Hivemind Server.app" : null;
-        this.db.prepare("UPDATE launch_requests SET state = ?, error = ? WHERE id = ? AND state = 'launching'")
-          .run(state, error, command.request_id);
+        // The session's creation time, when Server.app could read it, lets its close name exactly that session.
+        this.db.prepare("UPDATE launch_requests SET state = ?, error = ?, session_created_at = ? WHERE id = ? AND state = 'launching'")
+          .run(state, error, state === "launched" ? input.createdAt ?? null : null, command.request_id);
         this.db.prepare("UPDATE launcher_commands SET state = ?, payload = '', updated_at = ?, error = ? WHERE id = ?")
           .run(state === "launched" ? "done" : "failed", Date.now(), error, id);
         if (command.request_id) {

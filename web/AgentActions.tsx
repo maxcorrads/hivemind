@@ -39,6 +39,8 @@ export const SESSION_REASONS = {
     "or Hivemind Server has not reported its sessions yet",
   notListed: (session: string) => `the broker does not list ${session} running`,
   notOwned: (agent: string) => `the broker does not list this exact session as ${agent}'s`,
+  /** Just started on a host: its creation time is only the broker's estimate until the host lists it (#481). */
+  starting: (session: string) => `${session} just started: wait until its host lists it`,
   namesake: (session: string) => `another session named ${session} is listed too: open it from Terminals instead`,
   running: (agent: string) => `a session of ${agent} is running: stop it first`,
   taskBound: "a task-bound worker's session ends when the worker is removed, from its agent panel",

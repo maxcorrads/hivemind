@@ -48,18 +48,31 @@ private func wake(host: String? = nil, createdAt: Int64, project: String = "acme
 }
 
 struct NeedsYouWireTests {
-  @Test func aKillNamesItsExpectedSessionOnlyWithACreationTimeAndARetryNamesAHost() throws {
+  @Test func anExactKillIsAKillExactWithACreationTimeAndARetryNamesAHost() throws {
     let decode = { (json: String) throws(BrokerProtocolError) in try BrokerRequestFrame.decode(Data(json.utf8)) }
-    #expect(try decode(#"{"type":"kill","session":"hm-acme-atlas","createdAt":5}"#)
-      == .init(.kill(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: 5))))
-    #expect(throws: BrokerProtocolError.invalid("host", "is only set with createdAt")) {
-      try decode(#"{"type":"kill","session":"hm-acme-atlas","host":"\#(hostID)"}"#)
+    #expect(try decode(#"{"type":"kill.exact","session":"hm-acme-atlas","createdAt":5}"#)
+      == .init(.killExact(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: 5))))
+    #expect(try decode(#"{"type":"kill.exact","session":"hm-acme-atlas","createdAt":5,"host":"\#(hostID)"}"#)
+      == .init(.killExact(session: atlas, expect: BrokerSessionExpectation(host: hostID, createdAt: 5))))
+    let request = BrokerRequestFrame(id: "k", .killExact(session: atlas, expect: BrokerSessionExpectation(host: hostID, createdAt: 5)))
+    #expect(try decode(String(decoding: try request.line().dropLast(), as: UTF8.self)) == request, "it round-trips")
+    // A kill that names a creation time or a host means one exact session: never taken as a kill by name.
+    for json in [#"{"type":"kill","session":"hm-acme-atlas","createdAt":5}"#,
+                 #"{"type":"kill","session":"hm-acme-atlas","host":"\#(hostID)"}"#] {
+      #expect(throws: BrokerProtocolError.invalid("createdAt", "names one exact session: send kill.exact"), "\(json)") { try decode(json) }
+    }
+    #expect(try decode(#"{"type":"kill","session":"hm-acme-atlas"}"#) == .init(.kill(session: atlas)))
+    #expect(throws: BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")) {
+      try decode(#"{"type":"kill.exact","session":"hm-acme-atlas","createdAt":"5"}"#)
     }
     #expect(throws: BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")) {
-      try decode(#"{"type":"kill","session":"hm-acme-atlas","createdAt":"5"}"#)
+      try decode(#"{"type":"kill.exact","session":"hm-acme-atlas"}"#)
+    }
+    #expect(throws: BrokerProtocolError.invalid("createdAt", "must be a Unix time in milliseconds")) {
+      try decode(#"{"type":"kill.exact","session":"hm-acme-atlas","createdAt":-1}"#)
     }
     #expect(throws: BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)")) {
-      try decode(#"{"type":"kill","session":"hm-acme-atlas","createdAt":5,"host":"mini.local"}"#)
+      try decode(#"{"type":"kill.exact","session":"hm-acme-atlas","createdAt":5,"host":"mini.local"}"#)
     }
     #expect(throws: BrokerProtocolError.invalid("host", "must be a host id (a lowercase UUID)")) {
       try decode(#"{"type":"host.retry","host":"mini.local"}"#)
@@ -67,26 +80,49 @@ struct NeedsYouWireTests {
   }
 
   @Test func thePageAsksForAnExactKillAndAHostRetry() {
-    #expect(BridgeMessage(body: ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas",
-                                 "expect": ["host": NSNull(), "createdAt": 1_700_000_001_000]])
-      == .terminalKill(id: "k", session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: 1_700_000_001_000)))
-    #expect(BridgeMessage(body: ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": hostID, "createdAt": 5]])
-      == .terminalKill(id: "k", session: atlas, expect: BrokerSessionExpectation(host: hostID, createdAt: 5)))
+    let item = { (host: Any, createdAt: Any) -> [String: Any] in ["name": "hm-acme-atlas", "host": host, "createdAt": createdAt] }
+    #expect(BridgeMessage(body: ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), 1_700_000_001_000)]])
+      == .terminalKillExact(id: "k", sessions: [ExactSession(name: atlas, expect: .init(host: nil, createdAt: 1_700_000_001_000))]))
+    #expect(BridgeMessage(body: ["type": "terminal-kill-exact", "id": "k", "sessions": [item(hostID, 5), item(hostID, 5), item(NSNull(), 5)]])
+      == .terminalKillExact(id: "k", sessions: [ExactSession(name: atlas, expect: .init(host: hostID, createdAt: 5)),
+                                                ExactSession(name: atlas, expect: .init(host: nil, createdAt: 5))]), "repeats dropped")
     #expect(BridgeMessage(body: ["type": "host-retry", "id": "r", "host": hostID]) == .hostRetry(id: "r", host: hostID))
     let bad: [[String: Any]] = [
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["createdAt": 5]],
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": NSNull(), "createdAt": -1]],
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": NSNull(), "createdAt": 1.5]],
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": "mini.local", "createdAt": 5]],
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": NSNull(), "createdAt": 5, "name": "x"]],
-      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": 5],
+      // A page of a7c02bb's kill with `expect`: dropped, never taken as a kill by name.
+      ["type": "terminal-kill", "id": "k", "session": "hm-acme-atlas", "expect": ["host": NSNull(), "createdAt": 5]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": []],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": Array(repeating: item(NSNull(), 5), count: BridgeMessage.maxKillSessions + 1)],
+      ["type": "terminal-kill-exact", "id": "k", "session": "hm-acme-atlas"],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [["name": "hm-acme-atlas", "createdAt": 5]]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), -1)]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), 1.5)]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [item("mini.local", 5)]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), 5).merging(["extra": 1]) { a, _ in a }]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [item(NSNull(), 5), ["name": "not a session", "host": NSNull(), "createdAt": 5]]],
+      ["type": "terminal-kill-exact", "id": "k", "sessions": [5]],
       ["type": "host-retry", "id": "r", "host": "mini.local"],
     ]
     for body in bad { #expect(BridgeMessage(body: body) == nil, "\(body)") }
     #expect(TerminalTrustGate.refusal(.hostRetry(id: "r", host: hostID))
       == .answer(.error(id: "r", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
+    #expect(TerminalTrustGate.refusal(.terminalKillExact(id: "k", sessions: [ExactSession(name: atlas, expect: .init(host: nil, createdAt: 5))]))
+      == .answer(.error(id: "k", code: .unauthorized, message: TerminalTrustGate.unverifiedMessage, stream: nil)))
     let detail = BridgeTerminalEvent.hostRetried(id: "r", host: hostID).detail
     #expect(detail["type"] as? String == "host-retried" && detail["host"] as? String == hostID && detail["id"] as? String == "r")
+  }
+
+  @Test func aSessionJustStartedOnAHostIsProvisionalAndItsEstimateNeverVouchesForAnExactAction() throws {
+    let estimate = BrokerSession(name: atlas, project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1_700_000_000_123,
+                                 host: hostID, provisional: true)
+    #expect(estimate.isProvisional && estimate.on(host: hostID).isProvisional)
+    #expect(!BrokerSessionExpectation(host: hostID, createdAt: estimate.createdAt).matches(estimate), "only tmux's time counts")
+    let wire = String(decoding: try BrokerEventFrame(.sessions([estimate])).line(), as: UTF8.self)
+    #expect(wire.contains(#""provisional":true"#))
+    #expect(try BrokerEventFrame.decode(Data(wire.utf8).dropLast()) == BrokerEventFrame(.sessions([estimate])), "it round-trips")
+    let listed = BrokerSession(name: atlas, project: "acme", agent: "Atlas", alive: true, attached: 0, createdAt: 1_700_000_000_000, host: hostID)
+    #expect(!String(decoding: try BrokerEventFrame(.sessions([listed])).line(), as: UTF8.self).contains("provisional"), "absent otherwise")
+    let items = BridgeTerminalEvent.sessions([estimate, listed]).detail["items"] as? [[String: Any]]
+    #expect(items?.map { $0["provisional"] as? Bool } == [true, nil], "the page hears it too")
   }
 
   @Test func aWakeNamesTheExactSessionItsOwnerAndOneLineOfPrintableText() throws {
@@ -172,41 +208,78 @@ struct NeedsYouWireTests {
     #expect(recorder.delivered.last == .error(id: "w2", code: .internal, message: TerminalBridgeRouter.throttledMessage, stream: nil))
   }
 
-  @Test @MainActor func theRouterRelaysTheExpectationAndTheRetryWithThePagesIDs() {
+  @Test @MainActor func theRouterRelaysEachExactKillAndTheRetryWithThePagesIDs() {
     let client = FakeBrokerClient()
     let recorder = RouterRecorder()
     let router = TerminalBridgeRouter(client: client, environment: .init(
       home: "/Users/me", tmuxConfigPath: "/tmp/tmux.conf", now: { recorder.clock },
       deliver: { recorder.delivered.append($0) }, openTerminals: { recorder.opened.append($0) }, scheduler: FakeScheduler()))
-    let expect = BrokerSessionExpectation(host: hostID, createdAt: 5)
-    router.handle(.terminalKill(id: "k", session: atlas, expect: expect))
-    #expect(client.sent == [.kill(session: atlas, expect: expect)])
+    let forge = SessionName("hm-acme-forge")!, nova = SessionName("hm-acme-nova")!
+    let there = BrokerSessionExpectation(host: hostID, createdAt: 5), here = BrokerSessionExpectation(host: nil, createdAt: 7)
+    router.handle(.terminalKillExact(id: "k", sessions: [ExactSession(name: atlas, expect: there), ExactSession(name: forge, expect: here),
+                                                         ExactSession(name: nova, expect: here)]))
+    // One after another, each as the page confirmed it; never a kill by name.
+    #expect(client.sent == [.killExact(session: atlas, expect: there)])
     client.answer(.killed(session: atlas))
+    #expect(client.sent.last == .killExact(session: forge, expect: here))
+    client.answer(.error(code: .noSuchSession, message: "hm-acme-forge is no longer the session you confirmed; nothing was stopped", stream: nil))
+    // An older Server.app's broker does not know kill.exact: refused, with words that say why.
+    #expect(client.sent.last == .killExact(session: nova, expect: here))
+    client.answer(.error(code: .unknownType, message: "unknown message type \"kill.exact\"", stream: nil))
+    #expect(recorder.delivered.last == .killedMany(id: "k", sessions: [atlas], errors: [
+      BridgeKillFailure(session: forge, code: .noSuchSession, message: "hm-acme-forge is no longer the session you confirmed; nothing was stopped"),
+      BridgeKillFailure(session: nova, code: .unknownType, message: TerminalBridgeRouter.exactKillUnsupported)]))
+    #expect(!client.sent.contains { if case .kill = $0 { true } else { false } })
     router.handle(.hostRetry(id: "r", host: hostID))
     #expect(client.sent.last == .hostRetry(host: hostID))
     client.answer(.hostRetried(host: hostID))
-    #expect(recorder.delivered.suffix(2) == [.killed(id: "k", session: atlas), .hostRetried(id: "r", host: hostID)])
+    #expect(recorder.delivered.last == .hostRetried(id: "r", host: hostID))
   }
 }
 
 @MainActor
 struct NeedsYouBrokerTests {
-  @Test func anExpectedKillEndsOnlyTheSessionWithThatCreationTime() async {
+  @Test func anExactKillEndsOnlyTheSessionWithThatCreationTimeInOneGuardedTmuxCall() async {
     let h = BrokerHarness()
     h.tmux.add("hm-acme-atlas", agent: "Atlas")
     await h.start()
     let created = Int64(h.tmux.clock) * 1000
     let (transport, connection) = await h.client()
     // Another session took the name since the page saw it.
-    await h.send(connection, .kill(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: created - 1000)), id: "k1")
+    await h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: created - 1000)), id: "k1")
     #expect(errorCode(transport.events().first) == .noSuchSession)
-    #expect(h.tmux.calls("kill-session").isEmpty, "nothing is killed")
-    await h.send(connection, .kill(session: atlas, expect: BrokerSessionExpectation(host: hostID, createdAt: created)), id: "k2")
+    #expect(h.tmux.calls("kill-session").isEmpty && h.tmux.calls("if-shell").isEmpty, "nothing is killed")
+    await h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: hostID, createdAt: created)), id: "k2")
     #expect(errorCode(transport.events().first) == .internal, "a host this broker does not have is not this Mac's session")
-    #expect(h.tmux.calls("kill-session").isEmpty)
-    await h.send(connection, .kill(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: created)), id: "k3")
+    #expect(h.tmux.calls("if-shell").isEmpty)
+    await h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: created)), id: "k3")
     #expect(transport.take().first == BrokerEventFrame(id: "k3", .killed(session: atlas)))
-    #expect(h.tmux.calls("kill-session") == [["kill-session", "-t", "=hm-acme-atlas"]])
+    // Its pane by name once, then the kill only while that pane is still the session's, never a kill-session by name.
+    let pane = "%0"
+    #expect(h.tmux.calls("display-message").map { $0[3] } == ["=hm-acme-atlas:"])
+    #expect(h.tmux.calls("kill-session").isEmpty)
+    #expect(h.tmux.calls("if-shell") == [["if-shell", "-F", "-t", pane,
+      "#{&&:#{==:#{pane_id},\(pane)},#{&&:#{==:#{session_name},hm-acme-atlas},#{==:#{session_created},\(created / 1000)}}}",
+      "kill-session -t \(pane) ; display-message -p hivemind-kill-killed", "display-message -p hivemind-kill-changed"]])
+    #expect(h.tmux.sessions["hm-acme-atlas"] == nil)
+  }
+
+  @Test func anExactKillKillsNothingWhenTheNameChangesHandsBetweenItsLookupAndItsKill() async {
+    let h = BrokerHarness()
+    h.tmux.add("hm-acme-atlas", agent: "Atlas")
+    await h.start()
+    let created = Int64(h.tmux.clock) * 1000
+    let (transport, connection) = await h.client()
+    // The session ends and another takes its name, with the same creation second, after the pane was found: the guard
+    // sees another pane.
+    let original = h.tmux.sessions["hm-acme-atlas"]!
+    var replacement = original
+    replacement.pane = "%9"
+    h.tmux.afterDisplay = { tmux in tmux.sessions["hm-acme-atlas"] = replacement }
+    await h.send(connection, .killExact(session: atlas, expect: BrokerSessionExpectation(host: nil, createdAt: created)), id: "k")
+    #expect(transport.take().first?.event == .error(code: .noSuchSession,
+      message: "hm-acme-atlas is no longer the session you confirmed; nothing was stopped", stream: nil))
+    #expect(h.tmux.sessions["hm-acme-atlas"]?.pane == "%9", "the replacement keeps running")
   }
 
   @Test func aRetryListsAReadyHostAgainAndReconnectsOneThatIsNot() async {

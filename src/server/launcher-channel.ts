@@ -7,6 +7,7 @@ import { HiveError } from "../shared/types.ts";
 import { requestJson } from "./api-input.ts";
 import { readLimitedJson } from "./ingress.ts";
 import type { Hive } from "./hive.ts";
+import type { LauncherResult } from "./launcher-queue.ts";
 
 export const LAUNCHER_CONTEXT = "hivemind-launcher-v1";
 const HEX = /^[0-9a-f]{64}$/;
@@ -196,7 +197,7 @@ export function installLauncherChannel(app: Hono, hive: Hive, secret: Buffer | n
   app.post(`${PULL_REQUESTS_PATH}/:id`, async c =>
     c.json(hive.pullRequests.report(c.req.param("id"), await readLimitedJson(c.req.raw, PULL_REQUEST_BODY))));
   app.post("/api/launcher/:id/result", async c => {
-    hive.launcherQueue.result(c.req.param("id"), await requestJson(c.req.raw) as { status: "launched" | "failed" | "killed"; session?: string; error?: string });
+    hive.launcherQueue.result(c.req.param("id"), await requestJson(c.req.raw) as LauncherResult);
     return c.json({ ok: true });
   });
 }

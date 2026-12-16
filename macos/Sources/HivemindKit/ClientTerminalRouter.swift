@@ -184,15 +184,20 @@ public final class TerminalBridgeRouter {
     case .terminalAck(let stream, let bytes):
       guard streams.contains(stream), !detaching.contains(stream) else { return }
       applyFlow(flow.acked(bytes, on: stream))
-    case .terminalKill(let id, let session, let expect):
+    case .terminalKill(let id, let session):
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
       begin()
-      kill(id: id, session: session, expect: expect)
+      kill(id: id, session: session)
     case .terminalKillMany(let id, let sessions):
       // Terminate all: one request against the throttle, however many it names.
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
       begin()
       killMany(id: id, sessions: sessions[...])
+    case .terminalKillExact(let id, let sessions):
+      // Stop and Terminate: one request against the throttle, however many it names.
+      guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
+      begin()
+      killExact(id: id, sessions: sessions[...])
     case .sessionsSubscribe:
       begin()
       subscribed = true
@@ -367,9 +372,9 @@ public final class TerminalBridgeRouter {
     }
   }
 
-  private func kill(id: String?, session: SessionName, expect: BrokerSessionExpectation?) {
+  private func kill(id: String?, session: SessionName) {
     let page = page
-    client.send(.kill(session: session, expect: expect)) { [weak self] event in
+    client.send(.kill(session: session)) { [weak self] event in
       guard let self, self.page == page else { return }
       self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id))
     }
@@ -397,6 +402,34 @@ public final class TerminalBridgeRouter {
       self?.killMany(id: id, sessions: sessions.dropFirst(), page: page, killed: killed, errors: errors)
     }
   }
+
+  /// The broker's exact kills, one after another, then one answer with what ended and what did not, as killMany. A
+  /// broker that does not know kill.exact (an older Hivemind Server.app) refuses it, and nothing is killed by name.
+  private func killExact(
+    id: String?, sessions: ArraySlice<ExactSession>, page: Int? = nil,
+    killed: [SessionName] = [], errors: [BridgeKillFailure] = []
+  ) {
+    let page = page ?? self.page
+    guard let session = sessions.first else {
+      if self.page == page { deliver(.killedMany(id: id, sessions: killed, errors: errors)) }
+      return
+    }
+    client.send(.killExact(session: session.name, expect: session.expect)) { [weak self] event in
+      var killed = killed, errors = errors
+      switch event {
+      case .killed: killed.append(session.name)
+      case .error(.unknownType, _, _):
+        errors.append(BridgeKillFailure(session: session.name, code: .unknownType, message: Self.exactKillUnsupported))
+      case .error(let code, let message, _): errors.append(BridgeKillFailure(session: session.name, code: code, message: message))
+      default: errors.append(BridgeKillFailure(session: session.name, code: .internal, message: "No answer to the kill"))
+      }
+      self?.killExact(id: id, sessions: sessions.dropFirst(), page: page, killed: killed, errors: errors)
+    }
+  }
+
+  /// An older Hivemind Server.app's broker refused kill.exact.
+  public nonisolated static let exactKillUnsupported =
+    "Hivemind Server.app is too old to stop exactly this session: update it. Nothing was stopped"
 
   /// One Terminal.app window per session, each running `exec tmux attach`.
   private func openTerminals(_ sessions: [(name: SessionName, title: String)]) {

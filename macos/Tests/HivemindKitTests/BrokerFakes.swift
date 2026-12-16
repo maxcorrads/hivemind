@@ -51,6 +51,8 @@ final class FakeTmux: TmuxRunning {
   /// Suspends every call this many times before answering, as a real child
   /// process would, so requests of two connections can interleave.
   var yields = 0
+  /// Runs once after the next display-message is answered: what changes in tmux between two calls of the broker's.
+  var afterDisplay: (@MainActor (FakeTmux) -> Void)?
 
   nonisolated static let baseCount = 5
 
@@ -97,6 +99,7 @@ final class FakeTmux: TmuxRunning {
       }
       var out = "\(session.pane)|\(name)|\(session.created)|\(session.dead ? 1 : 0)|\(session.inMode ? 1 : 0)|\(session.command)\n"
       if args.contains("capture-pane") { out += session.shown + "\n" }
+      if let change = afterDisplay { afterDisplay = nil; change(self) }
       return TmuxResult(status: 0, stdout: out)
     case "set-buffer":
       // Wake up's line, pasted by the chained if-shell only into the pane its condition names.
@@ -104,6 +107,12 @@ final class FakeTmux: TmuxRunning {
       return conditional(args) { $0.typed += text.hasSuffix("\\;") ? String(text.dropLast(2)) + ";" : text }
         ? TmuxResult(status: 0, stdout: "hivemind-wake-typed\n") : TmuxResult(status: 0, stdout: "hivemind-wake-changed\n")
     case "if-shell":
+      // An exact kill: the session of the pane its condition names, only while the pane is still that session's.
+      if args.contains(where: { $0.hasPrefix("kill-session -t %") }) {
+        guard let name = conditionalSession(args) else { return TmuxResult(status: 0, stdout: "hivemind-kill-changed\n") }
+        sessions[name] = nil
+        return TmuxResult(status: 0, stdout: "hivemind-kill-killed\n")
+      }
       return conditional(args) { $0.returns += 1 }
         ? TmuxResult(status: 0, stdout: "hivemind-wake-entered\n") : TmuxResult(status: 0, stdout: "hivemind-wake-changed\n")
     case "delete-buffer":
@@ -129,16 +138,22 @@ final class FakeTmux: TmuxRunning {
   /// An `if-shell -F -t %N <condition>` in `args`: true, after `change` to the session, when the pane, the session's name
   /// and its creation time are all the condition's.
   private func conditional(_ args: [String], _ change: (inout Session) -> Void) -> Bool {
-    guard let shell = args.firstIndex(of: "if-shell") else { return false }
+    guard let name = conditionalSession(args) else { return false }
+    change(&sessions[name]!)
+    return true
+  }
+
+  /// The session whose pane, name and creation time are all those of the `if-shell -F -t %N <condition>` in `args`.
+  private func conditionalSession(_ args: [String]) -> String? {
+    guard let shell = args.firstIndex(of: "if-shell") else { return nil }
     let pane = args[shell + 3], condition = args[shell + 4]
     func value(_ name: String) -> String? {
       guard let range = condition.range(of: "#{==:#{\(name)},") else { return nil }
       return String(condition[range.upperBound...].prefix { $0 != "}" })
     }
     guard let (name, session) = sessions.first(where: { $0.value.pane == pane }), value("pane_id") == pane,
-          value("session_name") == name, value("session_created") == String(session.created) else { return false }
-    change(&sessions[name]!)
-    return true
+          value("session_name") == name, value("session_created") == String(session.created) else { return nil }
+    return name
   }
 
   private func target(_ args: [String]) -> String {

@@ -38,15 +38,21 @@ public enum BridgeMessage: Equatable, Sendable {
   /// The page drew `bytes` (decoded) of a stream's terminal-output; the app
   /// stops reading the broker while too much is not acked (TerminalOutputFlow).
   case terminalAck(stream: BrokerStreamID, bytes: Int)
-  /// Kill a session (after the page's confirm modal); answered with terminal-killed. With `expect` (`host`, null for
-  /// this Mac, and `createdAt`), only that exact session (Needs you's Stop): BrokerRequest.kill.
-  case terminalKill(id: String?, session: SessionName, expect: BrokerSessionExpectation? = nil)
+  /// Kill a session by name (after the page's confirm modal); answered with terminal-killed. Pages since #481 send
+  /// terminal-kill-exact instead; one with an `expect` is dropped, never taken as a kill by name.
+  case terminalKill(id: String?, session: SessionName)
   /// Kill several sessions (Terminate all, after the page's confirm modal):
   /// terminal-kill with `sessions` instead of `session`, 1–`maxKillSessions`
   /// names, each valid, repeats dropped. The app kills them one after
   /// another, counted as one request against the kill throttle, and answers
   /// once with terminal-killed carrying `sessions` and `errors`.
   case terminalKillMany(id: String?, sessions: [SessionName])
+  /// Kill exactly the sessions the page confirmed (Stop and Terminate, after the page's confirm modal): `sessions`,
+  /// 1–`maxKillSessions` of `{name, host, createdAt}` (`host` null for this Mac) as the page saw them listed, repeats
+  /// dropped. The app asks the broker's `kill.exact` for each, one after another, counted as one request against the
+  /// kill throttle, and answers once with terminal-killed carrying `sessions` and `errors`. A type of its own, so an
+  /// app that does not know it drops it instead of killing by name.
+  case terminalKillExact(id: String?, sessions: [ExactSession])
   /// terminal-status and sessions now, then sessions on every change.
   case sessionsSubscribe
   case sessionsUnsubscribe
@@ -151,19 +157,23 @@ public enum BridgeMessage: Equatable, Sendable {
         guard object["session"] == nil, let sessions = Self.sessions(names) else { return nil }
         self = .terminalKillMany(id: id, sessions: sessions)
       } else {
-        guard let session = Self.session(object["session"]) else { return nil }
-        switch object["expect"] {
-        case nil:
-          self = .terminalKill(id: id, session: session)
-        case let fields as [String: Any]:
-          // Exactly host (a host id, or null for this Mac) and createdAt (Unix ms).
-          guard Set(fields.keys) == ["host", "createdAt"], let createdAt = Self.timestamp(fields["createdAt"]),
-                let host = Self.host(fields["host"]) else { return nil }
-          self = .terminalKill(id: id, session: session, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
-        default:
-          return nil
-        }
+        // An `expect` names one exact session, which only terminal-kill-exact ends.
+        guard object["expect"] == nil, let session = Self.session(object["session"]) else { return nil }
+        self = .terminalKill(id: id, session: session)
       }
+    case "terminal-kill-exact":
+      guard let id = Self.requestID(object["id"]), let items = object["sessions"] as? [Any],
+            (1...Self.maxKillSessions).contains(items.count) else { return nil }
+      var sessions: [ExactSession] = []
+      for item in items {
+        // Exactly name, host (a host id, or null for this Mac) and createdAt (Unix ms).
+        guard let fields = item as? [String: Any], Set(fields.keys) == ["name", "host", "createdAt"],
+              let name = Self.session(fields["name"]), let host = Self.host(fields["host"]),
+              let createdAt = Self.timestamp(fields["createdAt"]) else { return nil }
+        let exact = ExactSession(name: name, expect: BrokerSessionExpectation(host: host, createdAt: createdAt))
+        if !sessions.contains(exact) { sessions.append(exact) }
+      }
+      self = .terminalKillExact(id: id, sessions: sessions)
     case "sessions-subscribe":
       self = .sessionsSubscribe
     case "sessions-unsubscribe":
@@ -656,6 +666,8 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
                                      "alive": item.alive, "attached": item.attached, "createdAt": item.createdAt]
         // Only a host's session has the key (docs/remote-hosts.md#sessions-and-terminals), so this Mac's read as before.
         if let host = item.host { fields["host"] = host }
+        // Only a session just started on a host and not listed there yet: its createdAt is the broker's estimate.
+        if item.isProvisional { fields["provisional"] = true }
         return fields
       }
     case .launched(let id, let names, let created, let errors):
@@ -744,6 +756,17 @@ public enum BridgeTerminalEvent: Equatable, Sendable {
 
   public var javaScript: String {
     BridgeScript.dispatch(event: bridgeTerminalEventName, detail: detail)
+  }
+}
+
+/// One session of a terminal-kill-exact: its name, and the host and tmux creation time the page saw it listed with.
+public struct ExactSession: Equatable, Sendable {
+  public let name: SessionName
+  public let expect: BrokerSessionExpectation
+
+  public init(name: SessionName, expect: BrokerSessionExpectation) {
+    self.name = name
+    self.expect = expect
   }
 }
 

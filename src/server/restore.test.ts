@@ -13,7 +13,7 @@ import { Hive } from "./hive.ts";
 import { InstanceLockError, acquireInstanceLock } from "./instance-lock.ts";
 import { LATEST_VERSION } from "./migrations/index.ts";
 import { moveAll, restoreCommand, runRestore } from "./restore.ts";
-import { countRows, findRow } from "./test-fixtures.ts";
+import { countRows, findRow, listRows } from "./test-fixtures.ts";
 
 // `hivemind restore` (docs/storage-and-backup.md#restoring-an-automatic-backup), each test in a temporary home.
 const skip = canBackUp ? false : "this Node.js has no node:sqlite backup()";
@@ -108,8 +108,8 @@ const spec: WorkerTemplateSpec = { label: "Worker", description: "Task worker", 
 const contract = { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] };
 const URL = "http://127.0.0.1:7480";
 /** Queued or dispatched launcher commands; `sealed: false`, those with no payload. */
-const pendingCommands = (hive: Hive, sealed = true) => Number((hive.db.prepare(`SELECT count(*) AS n FROM launcher_commands
-  WHERE state IN ('queued','dispatched') AND (payload ${sealed ? "<>" : "="} '')`).get() as { n: number }).n);
+const pendingCommands = (hive: Hive, sealed = true) => listRows(hive, "launcher_commands", { columns: ["state", "payload"] })
+  .filter(row => (row.state === "queued" || row.state === "dispatched") && (row.payload !== "") === sealed).length;
 
 test("into an empty data folder, the launches and closes waiting at backup time are settled and the hive works on", { skip }, async t => {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), "hive-restore-launches-")));

@@ -125,9 +125,12 @@ at once, as **Find last conversations** does; nothing launches until you choose 
   the agent reported it on join, the confirmation says Hivemind cannot vouch that it is the agent's and shows when it
   started, and you decide. A confirmation lasts only while the session, its record and the agent's presence stay as
   they were: if any changes, it is withdrawn and you are asked again. The broker lists the session again right before
-  the kill and refuses it (nothing is stopped) when the session of that name is another one. A card that leaves the
-  view while its action is under way stops nothing; for an agent waiting at its terminal the page also asks the server
-  right before the kill, and stops nothing once the prompt is answered (the agent may work on in that same session).
+  the kill and refuses it (nothing is stopped) when the session of that name is another one; it then kills it in one
+  tmux call bound to its pane, its name and its creation time, so a session made again under the name in between is
+  never killed either (`kill.exact`, see [Terminal broker](terminal-broker.md)). A session just started on a host is
+  not offered until the host's list gives its creation time. A card that leaves the view while its action is under way
+  stops nothing; for an agent waiting at its terminal the page also asks the server right before the kill, and stops
+  nothing once the prompt is answered (the agent may work on in that same session).
 - **Resume** of a session that ran on a remote host checks that the host is online before anything is stopped, then
   opens Launch agent with that host in its Host field. If Hivemind Server no longer lists the host, Launch agent asks
   you to choose where to resume.

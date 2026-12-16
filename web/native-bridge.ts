@@ -250,15 +250,14 @@ export type TerminalMessage =
    */
   | { type: "terminal-ack"; stream: number; bytes: number }
   /**
-   * Answered with terminal-killed. The page confirms with the user first. With `expect`, only that exact session (its
-   * host, null for this Mac, and tmux creation time, as listed): one replaced meanwhile is refused with no-such-session.
+   * Stop, Terminate and Terminate all, after the page confirmed with the user: 1–24 sessions (TERMINAL_BROKER_LIMITS.kills),
+   * each exactly as the page saw it listed (its host, null for this Mac, name and tmux creation time). The app asks the
+   * broker's kill.exact for each, one after another, counted as one request against its kill throttle, and answers once
+   * with terminal-killed carrying `sessions` and `errors`; one that ended or that another session replaced under its
+   * name is an error (no-such-session), never killed. The page no longer kills by name (terminal-kill): an app that
+   * does not know this message drops it.
    */
-  | { type: "terminal-kill"; id?: string; session: string; expect?: { host: string | null; createdAt: number } }
-  /**
-   * Terminate all: 1–24 sessions (TERMINAL_BROKER_LIMITS.kills), killed one after another and counted as one request
-   * against the app's kill throttle. Answered once, with terminal-killed carrying `sessions` and `errors`.
-   */
-  | { type: "terminal-kill"; id?: string; sessions: string[] }
+  | { type: "terminal-kill-exact"; id?: string; sessions: { name: string; host: string | null; createdAt: number }[] }
   /** terminal-status and sessions now, then sessions on every change. */
   | { type: "sessions-subscribe" }
   | { type: "sessions-unsubscribe" }
@@ -348,10 +347,15 @@ export type TerminalSessionInfo = {
   alive: boolean;
   /** tmux clients attached: Terminal.app windows and in-app terminals alike. */
   attached: number;
-  /** Unix ms. */
+  /** Unix ms, when tmux created it (to the second); the broker's estimate while `provisional`. */
   createdAt: number;
   /** The remote host the session runs on (docs/remote-hosts.md#sessions-and-terminals); absent on this Mac. */
   host?: string;
+  /**
+   * Just started on a host and not listed there yet: `createdAt` is only the broker's estimate, so nothing that ends or
+   * types into exactly this session (Stop, Terminate, Wake up) is offered until a list has it. Absent otherwise.
+   */
+  provisional?: true;
 };
 
 /** A project folder missing on a remote host, which a clone from this Mac's origin can fill (code clone-required). */
@@ -413,17 +417,18 @@ const isStream = (value: unknown): value is number => Number.isInteger(value) &&
 const nullableString = (value: unknown) => value === null || value === undefined ? null : typeof value === "string" ? value : undefined;
 const nullableStream = (value: unknown) => value === null || value === undefined ? null : isStream(value) ? value : undefined;
 
-function sessionInfo(value: unknown): TerminalSessionInfo | null {
+/** A session as the app relays it; null when malformed, "untimed" when only its creation time is missing or not a number. */
+function sessionInfo(value: unknown): TerminalSessionInfo | null | "untimed" {
   if (!isRecord(value)) return null;
   const name = terminalSessionName(value.name);
   const project = nullableString(value.project);
   const agent = nullableString(value.agent);
   if (!name || project === undefined || agent === undefined || typeof value.alive !== "boolean" ||
-      !Number.isInteger(value.attached) || (value.attached as number) < 0 || typeof value.createdAt !== "number" ||
-      !Number.isFinite(value.createdAt)) return null;
+      !Number.isInteger(value.attached) || (value.attached as number) < 0) return null;
   if (value.host !== undefined && value.host !== null && (typeof value.host !== "string" || !HOST_ID_PATTERN.test(value.host))) return null;
+  if (typeof value.createdAt !== "number" || !Number.isFinite(value.createdAt)) return "untimed";
   return { name, project, agent, alive: value.alive, attached: value.attached as number, createdAt: value.createdAt,
-    ...(typeof value.host === "string" ? { host: value.host } : {}) };
+    ...(typeof value.host === "string" ? { host: value.host } : {}), ...(value.provisional === true ? { provisional: true as const } : {}) };
 }
 
 const CLIS = new Set(["claude", "codex", "cursor"]);
@@ -500,7 +505,10 @@ export function parseTerminalEvent(detail: unknown): TerminalEvent | null {
     case "sessions": {
       if (!Array.isArray(detail.items)) return null;
       const items = detail.items.map(sessionInfo);
-      return items.every(item => item !== null) ? { type: "sessions", items: items as TerminalSessionInfo[] } : null;
+      if (items.some(item => item === null)) return null;
+      // A session without a creation time is left out, not the whole list: nothing may act on its exact identity, and
+      // what changed in the rest (a replaced or ended session above all) still withdraws what the page asked about it.
+      return { type: "sessions", items: items.filter((item): item is TerminalSessionInfo => item !== null && item !== "untimed") };
     }
     case "terminal-launched": {
       const { names, created, errors } = detail;
