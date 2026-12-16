@@ -1,4 +1,4 @@
-import { sendInputSchema, validated } from "../shared/api-contract.ts";
+import { ATTACHMENTS_MAX, sendInputSchema, validated } from "../shared/api-contract.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream, statSync } from "node:fs";
 import path from "node:path";
@@ -27,6 +27,9 @@ export async function sendOperation(input: Input, token: string, key: string = r
     eventType: input.eventType, recipients: input.recipients, traceId: input.traceId,
     causeMessageId: input.causeMessageId, requestId: key });
   requestIdSchema.parse(key);
+  // Checked before the journal and the upload: a fifth file would be uploaded, then refused, on every retry.
+  if (input.file && (input.attachmentIds?.length ?? 0) >= ATTACHMENTS_MAX)
+    throw new Error(`A message carries at most ${ATTACHMENTS_MAX} attachments: with a file, pass at most ${ATTACHMENTS_MAX - 1} attachmentIds`);
   const scope = createHash("sha256").update(hiveUrl()).update("\0").update(token).digest("hex");
   let journal: SendJournal | undefined, nonce: string | undefined;
   try {

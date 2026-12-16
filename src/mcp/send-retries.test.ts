@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -18,7 +19,7 @@ import { BODY_MAX } from "../shared/types.ts";
 import { childEnv } from "../test-support/child-process.ts";
 
 // Actual CLI process restart, upload, HTTP after-commit loss and stdio tool calls.
-test("CLI and MCP preserve send keys and uploaded IDs across lost replies and process restarts", { timeout: 25_000 }, async t => {
+test("CLI and MCP preserve send keys and uploaded IDs across lost replies and process restarts", { timeout: 40_000 }, async t => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../.."), dir = mkdtempSync(path.join(os.tmpdir(), "hive-send-transports-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const brain = hive.identity.join({ role: "brain" }), worker = hive.identity.join({ role: "worker", seniority: "mid" });
@@ -58,12 +59,18 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   await assert.rejects(cli(), /another local payload/);
   assert.equal(uploads, 1);
 
-  transport = new StdioClientTransport({ command: process.execPath,
-    args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
-    env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: env.HIVEMIND_HOME, HIVEMIND_URL: url, HIVEMIND_TOKEN: brain.token }), stderr: "pipe" });
-  client = new Client({ name: "send-retry-fixture", version: "1" }); await client.connect(transport);
+  // One MCP process; a second start is a restart, with the same HIVEMIND_HOME and so the same send journal.
+  const startMcp = async () => {
+    transport = new StdioClientTransport({ command: process.execPath,
+      args: ["--import", path.join(root, "node_modules/tsx/dist/loader.mjs"), path.join(root, "src/cli.ts"), "mcp"], cwd: dir,
+      env: childEnv({ PATH: process.env.PATH ?? "", HIVEMIND_HOME: env.HIVEMIND_HOME, HIVEMIND_URL: url, HIVEMIND_TOKEN: brain.token }), stderr: "pipe" });
+    client = new Client({ name: "send-retry-fixture", version: "1" }); await client.connect(transport);
+  };
+  await startMcp();
+  const raw = async (name: string, args: Record<string, unknown>) =>
+    CallToolResultSchema.parse(await client!.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: 5000, signal: t.signal }));
   const call = async (name: string, args: Record<string, unknown>) => {
-    const result = CallToolResultSchema.parse(await client!.callTool({ name, arguments: args }, CallToolResultSchema, { timeout: 5000, signal: t.signal }));
+    const result = await raw(name, args);
     assert.notEqual(result.isError, true, JSON.stringify(result));
     const text = result.content[0]!; assert.equal(text.type, "text");
     return JSON.parse((text as { text: string }).text);
@@ -82,13 +89,35 @@ test("CLI and MCP preserve send keys and uploaded IDs across lost replies and pr
   const af = await call("send", attached), bf = await call("send", attached);
   assert.equal(af.id, bf.id); assert.equal(uploads, 2); assert.equal(messages.length, 3);
 
+  // A fifth file is refused before anything is uploaded, on the first call and on every retry of its key (#471).
+  const fifth = { ...attached, requestId: "mcp-fifth-file", attachmentIds: [randomUUID(), randomUUID(), randomUUID(), randomUUID()] };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const refused = await raw("send", fifth);
+    assert.equal(refused.isError, true); assert.match(JSON.stringify(refused.content), /at most 4 attachments/);
+  }
+  assert.equal(uploads, 2); assert.equal(messages.length, 3);
+
+  // The reply to a file send is lost and the MCP process restarts: the same requestId finds the uploaded file and the
+  // posted message, so there is one upload and one message.
+  const lost = { channel: dm.id, file, body: "MCP lost reply", requestId: "mcp-lost-file" };
+  drop = true;
+  const unknown = await raw("send", lost);
+  assert.equal(unknown.isError, true); assert.match(JSON.stringify(unknown.content), /mcp-lost-file/);
+  assert.equal(uploads, 3); assert.equal(messages.length, 4);
+  await client!.close(); await transport!.close();
+  await startMcp();
+  const replayed = await call("send", lost);
+  assert.equal(replayed.id, messages[3]); assert.equal(replayed.requestId, lost.requestId);
+  assert.equal(hive.messageQueries.getMessageById(replayed.id).attachments?.length, 1);
+  assert.equal(uploads, 3); assert.equal(messages.length, 4);
+
   // A BODY_MAX body (UTF-8 worst case) passes the MCP send schema end-to-end; one more unit does not.
   const long = "界".repeat(BODY_MAX);
   const accepted = await call("send", { channel: dm.id, body: long, requestId: "mcp-long" });
   assert.equal(hive.messageQueries.getMessageById(accepted.id).body, long);
-  const over = await client.callTool({ name: "send", arguments: { channel: dm.id, body: "x".repeat(BODY_MAX + 1) } },
+  const over = await client!.callTool({ name: "send", arguments: { channel: dm.id, body: "x".repeat(BODY_MAX + 1) } },
     CallToolResultSchema, { timeout: 5000, signal: t.signal }).then(result => CallToolResultSchema.parse(result), (error: unknown) => error instanceof Error ? error : new Error(String(error)));
   if (over instanceof Error) assert.match(over.message, /body/);
   else assert.equal(over.isError, true, JSON.stringify(over));
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 5);
 });

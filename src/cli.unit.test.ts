@@ -393,7 +393,7 @@ test("send validates its flags before contacting the hive", async (t) => {
   await assert.rejects(runCli(["send", "--channel", "general", "--body", "x", "--thread", "not-a-uuid"]));
   await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(work, "missing.bin")]), /File not found/);
   // The same sensitive-file refusal as MCP send's file, now that any type uploads.
-  await assert.rejects(runCli(["send", "--to", "Ada", "--file", path.join(work, ".env")]), /attach refused .*looks like a secret/);
+  await assert.rejects(runCli(["send", "--to", "Ada", "--file", path.join(work, ".env")]), /upload refused .*looks like a secret/);
   await assert.rejects(runCli(["send", "--channel", "general", "--file", path.join(home, "inside.txt")]), /Hivemind data directory/);
   assert.equal(calls.length, 0);
 });

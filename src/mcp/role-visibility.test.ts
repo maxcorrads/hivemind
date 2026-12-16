@@ -26,8 +26,8 @@ const bytes = (value: unknown) => value === undefined ? 0 : Buffer.byteLength(JS
 
 /**
  * The most tools/list may weigh for each role, in bytes and without annotations (docs/agent-connection.md, "Size of
- * the tool list"): every agent carries it in its context. About 3% above the size when it was set (24 130, 24 130 and
- * 16 493, after the slimming of #471: attach merged into send, shorter texts, no safe-integer bounds; the budgets were
+ * the tool list"): every agent carries it in its context. About 3% above the size when it was set (24 183, 24 183 and
+ * 16 546, after the slimming of #471: attach merged into send, shorter texts, no safe-integer bounds; the budgets were
  * 27 450, 27 450 and 18 950 before it), so a new tool or a longer definition raises it on purpose, not unnoticed.
  */
 const BUDGET = { 'no role': 24_850, brain: 24_850, worker: 17_000 } as const;

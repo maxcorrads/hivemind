@@ -8,6 +8,8 @@ import { standingOrders } from "./standing-orders.ts";
 import { WAIT_NEXT, type Agent } from "./types.ts";
 import { assignTaskSchema, taskEventSchema } from "./tasks.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, WAIT_NEXT_REPEAT, joinNext, type ToolName } from "../mcp/tool-text.ts";
+import { leanSchema } from "../mcp/lean-schema.ts";
+import { sendToolSchema } from "../mcp/send-input.ts";
 
 const agent = (role: AgentRole): Agent => ({
   id: `${role}-id`, name: role === "brain" ? "Atlas" : "Forge", role, seniority: role === "worker" ? "senior" : null,
@@ -266,6 +268,33 @@ test("every checklist rule is implemented by an audited phrase for each of its r
   }
 });
 
+/** The checklist's numeric contract limits are not repeated in descriptions (#471): the schema a model sees holds them. */
+test("the contract limits in the checklist are the ones the advertised schema holds", () => {
+  const rule = AGENT_RULES.find(entry => entry.id === "task.contract-shape")!.rule;
+  const limits = /objective <=(\d+) chars, <=(\d+) items of <=(\d+) chars/.exec(rule);
+  assert.ok(limits, rule);
+  const [objective, items, item] = limits.slice(1).map(Number);
+  type Node = { maxLength?: number; maxItems?: number; items?: Node; properties?: Record<string, Node> };
+  for (const schema of [assignTaskSchema, taskEventSchema]) {
+    const json = leanSchema(z.toJSONSchema(schema, { io: "input", unrepresentable: "any" })) as Node;
+    const contracts: Node[] = [];
+    const walk = (node: unknown): void => {
+      if (!node || typeof node !== "object") return;
+      const record = node as Record<string, unknown>;
+      if (record.properties && typeof record.properties === "object" && "objective" in record.properties) contracts.push(node as Node);
+      for (const value of Object.values(record)) walk(value);
+    };
+    walk(json);
+    assert.equal(contracts.length, 1, "one contract in each schema");
+    const contract = contracts[0]!.properties!;
+    assert.equal(contract.objective!.maxLength, objective);
+    for (const list of ["scope", "nonGoals", "acceptanceCriteria"]) {
+      assert.equal(contract[list]!.maxItems, items, list);
+      assert.equal(contract[list]!.items!.maxLength, item, list);
+    }
+  }
+});
+
 test("standing orders carry the project's authorization rules as Human saved them, catalog first", () => {
   const ruled = standingOrders(agent("worker"), { authorization: { revision: 3, rules: [
     { action: "merge_pull_request", decision: "allow", requireCiGreen: true, requireBrainAccepted: true },
@@ -381,10 +410,17 @@ test("merged tools keep one name per concept, and no agent text mentions the rem
   // Jev advice was removed: brains decide the plan from the task.
   for (const text of texts) assert.doesNotMatch(text, /\bJev\b|jevAdvice/);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:standing_orders|get_handoff|export_task_timeline|get_task_decisions|set_subscription|reset_subscription|suggest_workers|record_routing_\w+)\b/);
-  // attach was merged into send, which takes a local file as `hivemind send --file` does (#471).
+  // attach was merged into send, which takes a local file as `hivemind send --file` does (#471): no agent text, orders
+  // of any worker included, sends an agent to attach, and the file's warning is in the schema send advertises.
   assert.ok(!names.includes("attach"), "attach should be merged into send");
+  const agentTexts = [...texts, templateWorkerOrders, readOnlyWorkerOrders, ...params, WAIT_NEXT_REPEAT, SEARCH_NEXT,
+    ...AGENT_RULES.map(rule => rule.rule)];
+  for (const text of agentTexts) assert.doesNotMatch(text, /\battach\b/, text);
   assert.match(TOOL_DESCRIPTIONS.send, /local file/);
-  assert.match(PARAM_DESCRIPTIONS.file, /private keys are refused, symlinks included/);
+  const sendFile = (leanSchema(z.toJSONSchema(sendToolSchema, { io: "input" })) as
+    { properties: Record<string, { description?: string }> }).properties.file!;
+  assert.equal(sendFile.description, PARAM_DESCRIPTIONS.file);
+  assert.match(sendFile.description, /Credential stores \(~\/\.ssh.*\.env\* files and private keys are refused, symlinks included/);
   // The Human decision queue was removed: brains ask Human in chat, or with ask_human, whose question set is a message.
   for (const gone of ["request_human_decision", "get_decisions", "decision_event"]) assert.ok(!names.includes(gone), `${gone} was removed`);
   for (const text of texts) assert.doesNotMatch(text, /\b(?:request_human_decision|get_decisions|decision_event)\b/);

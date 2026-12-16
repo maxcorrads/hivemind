@@ -50,19 +50,22 @@ test('real MCP: merged timeline, #name on invite/send, legacy executionId and th
     assert.equal(hive.messageQueries.getMessageById(posted.id).attachments?.[0]?.name, 'report.txt');
     // A file alone is a message too.
     const fileOnly = await call('send', { channel: '#merged-room', file: report });
-    assert.equal(hive.messageQueries.getMessageById(fileOnly.id).attachments?.length, 1);
+    assert.equal(hive.messageQueries.getMessageById(fileOnly.id).attachments?.[0]?.mime, 'text/plain');
+    // mime overrides the type guessed from the name, as attach's did.
+    const typed = await call('send', { channel: '#merged-room', file: report, mime: 'application/vnd.hivemind-test' });
+    assert.equal(hive.messageQueries.getMessageById(typed.id).attachments?.[0]?.mime, 'application/vnd.hivemind-test');
     const messagesBefore = countRows(hive, 'messages', { channel_id: room.id });
 
     writeFileSync(path.join(home, '.ssh', 'config'), 'Host *');
     writeFileSync(path.join(work, '.env'), 'TOKEN=secret');
     symlinkSync(path.join(home, '.ssh', 'config'), path.join(work, 'notes.txt'));
     symlinkSync(path.join(home, '.ssh'), path.join(work, 'keys'));
-    await refused({ file: path.join(home, '.ssh', 'config') }, /attach refused .*inside ~\/\.ssh/);
-    await refused({ file: '.env' }, /attach refused .*looks like a secret/);
-    await refused({ file: 'notes.txt' }, /attach refused .*inside ~\/\.ssh/);
-    await refused({ file: path.join('keys', 'config') }, /attach refused .*inside ~\/\.ssh/);
+    await refused({ file: path.join(home, '.ssh', 'config') }, /upload refused .*inside ~\/\.ssh/);
+    await refused({ file: '.env' }, /upload refused .*looks like a secret/);
+    await refused({ file: 'notes.txt' }, /upload refused .*inside ~\/\.ssh/);
+    await refused({ file: path.join('keys', 'config') }, /upload refused .*inside ~\/\.ssh/);
     mkdirSync(path.join(dir, 'client'), { recursive: true }); writeFileSync(path.join(dir, 'client', 'journal.db'), 'state');
-    await refused({ file: path.join(dir, 'client', 'journal.db') }, /attach refused .*Hivemind data directory/);
+    await refused({ file: path.join(dir, 'client', 'journal.db') }, /upload refused .*Hivemind data directory/);
     await refused({ file: 'missing.txt' }, /File not found/);
     assert.equal(countRows(hive, 'messages', { channel_id: room.id }), messagesBefore, 'nothing was posted');
 
