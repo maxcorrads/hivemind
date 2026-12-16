@@ -186,7 +186,7 @@ test('mention autocomplete: arrows move, Enter/Tab insert, Escape closes, Enter 
   assert.equal(f.textarea().selectionStart, 14, 'the next keystroke keeps its own caret');
 });
 
-test('the @ and emoji buttons type at the caret: @ opens the mention list, emoji comes from the reaction picker', async t => {
+test('the @ and emoji buttons type at the caret: @ opens the mention list, emoji comes from the emoji picker', async t => {
   const f = mount(t);
   const agents = [agent('Ada'), agent('Bob', 'brain')];
   await f.render(<Composer agents={agents} placeholder="Message" onSend={async () => true} />);

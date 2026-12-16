@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +10,7 @@ import { Hive } from '../server/hive.ts';
 import { startServer } from '../server/serve.ts';
 import { childEnv } from '../test-support/child-process.ts';
 
-test('real MCP clients receive/accept/result/review an assignment and CLI reads the same durable task', { timeout: 25_000 }, async () => {
+test('real MCP clients receive/accept/result/review an assignment and HTTP reads the same durable task', { timeout: 25_000 }, async () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
   const dir = mkdtempSync(path.join(os.tmpdir(), 'hive-task-clients-'));
   const hive = new Hive(path.join(dir, 'hive.db'));
@@ -72,8 +70,8 @@ test('real MCP clients receive/accept/result/review an assignment and CLI reads 
       summary: 'Regression added', artifacts: [], checks: [], gaps: [], evidenceSeqs: [shared.seq] } } });
     await call(assigner, 'task_event', { taskId, requestId: 'mcp-review', expectedRevision: 5,
       action: { type: 'review', decision: 'accepted', summary: 'Evidence checked', evidenceSeqs: [] } });
-    const cli = await promisify(execFile)(process.execPath, [...args, 'task', 'get', '--id', taskId], { cwd: dir, env: env(brain.token), timeout: 10000 });
-    assert.equal(JSON.parse(cli.stdout).task.state, 'accepted_complete');
+    const read = await fetch(`http://127.0.0.1:${port}/api/agent/tasks/${taskId}`, { headers: { authorization: `Bearer ${brain.token}` } });
+    assert.equal((await read.json() as { task: { state: string } }).task.state, 'accepted_complete');
     assert.equal(hive.messageQueries.listMessages(brain.agent, assigned.task.channelId, { threadId: taskId }).messages.filter(m => m.taskEvent).length, 6);
   } finally {
     for (const client of clients) await client.close();

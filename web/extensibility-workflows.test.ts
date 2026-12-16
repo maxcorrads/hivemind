@@ -243,13 +243,14 @@ test("brain DMs have no routing selector and post only the Human message (#211)"
   assert.deepEqual(sent.map(row => row.body), ["Handle this directly"]);
 });
 
-test("threads support Human replies, reactions, thread status and mentions", async t => {
+test("threads support Human replies, an agent's reaction, thread status and mentions", async t => {
   const f = await fixture(t);
   f.hive.channels.invite(f.human, f.channel.id, [f.brainA.name]);
   const message = f.hive.messages.postMessage(f.brainA, { channel: f.channel.id, body: "Review this update" });
+  f.hive.messages.setReaction(f.brainA, message.seq, "👀", true);
   await act(async () => f.root.render(createElement(App)));
-  await f.click(f.host.querySelector<HTMLButtonElement>(".react-pick button")!);
-  assert.match(f.host.querySelector(".reacts")!.textContent!, /1/);
+  assert.equal(f.host.querySelector(".reacts")!.textContent, "👀1");
+  assert.equal(f.host.querySelector(".react-pick, .reacts button"), null, "Human sees reactions but adds none (#476)");
   await f.click(f.host.querySelector<HTMLButtonElement>('button[aria-label="Reply in thread"]')!);
   const thread = f.host.querySelector<HTMLElement>("aside.thread")!;
   await f.change(thread.querySelector("textarea")!, "Human follow-up");
@@ -258,7 +259,6 @@ test("threads support Human replies, reactions, thread status and mentions", asy
   await f.click([...thread.querySelectorAll<HTMLButtonElement>(".status-menu [role=menuitemradio]")]
     .find(item => item.textContent === "In progress")!);
   assert.equal(thread.querySelector("[data-thread-status]")!.getAttribute("data-thread-status"), "in_progress");
-  await f.click(thread.querySelector<HTMLButtonElement>(".react-pick button")!);
   assert.ok(f.requests.includes(`/api/ui/threads/${message.id}/status`));
   await f.click(thread.querySelector<HTMLButtonElement>('button[aria-label="Close thread"]')!);
   assert.equal(f.host.querySelector("aside.thread"), null);

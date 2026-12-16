@@ -539,7 +539,6 @@ kbd { font-family: var(--mono); font-size: 11px; }
 .msg:hover .msg-tools,
 .msg:focus-within .msg-tools,
 .msg.tools-open .msg-tools { display: flex; }
-.react-pick { display: flex; }
 .emoji-picker {
   position: absolute;
   right: 0;

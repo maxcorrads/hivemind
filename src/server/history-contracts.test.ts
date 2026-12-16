@@ -18,40 +18,6 @@ async function json(base: string, url: string, token: string) {
   return { status: res.status, data: (await res.json().catch(() => ({}))) as Record<string, any> };
 }
 
-function runCli(args: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", "tsx", path.join(rootDir, "src/cli.ts"), ...args], {
-      cwd: rootDir,
-      env: childEnv(env),
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      void stopChild(child);
-      reject(new Error(`CLI timeout: ${stderr}`));
-    }, 8_000);
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += String(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += String(chunk);
-    });
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.once("exit", (code, signal) => {
-      clearTimeout(timer);
-      if (code !== 0) {
-        reject(new Error(`CLI exited ${code ?? signal}: ${stderr}`));
-        return;
-      }
-      resolve({ stdout, stderr });
-    });
-  });
-}
-
 function rpcRequest(
   child: ChildProcessWithoutNullStreams,
   id: number,
@@ -157,7 +123,7 @@ test("storage history visits 200+ eligible messages exactly once through sequenc
   }
 });
 
-test("HTTP, CLI, and real MCP stdio expose the same history cursor semantics", async (t) => {
+test("HTTP and real MCP stdio expose the same history cursor semantics", async (t) => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "hive-history-contract-"));
   const hive = new Hive(path.join(dir, "hive.db"));
   const human = hive.identity.getAgent("human");
@@ -240,12 +206,6 @@ test("HTTP, CLI, and real MCP stdio expose the same history cursor semantics", a
     HIVEMIND_TOKEN: reader.token,
     HIVEMIND_HOME: dir,
   };
-  const cli = await runCli(
-    ["history", "--channel", "general", "--since", String(startSeq), "--limit", "17"],
-    env,
-  );
-  assert.match(cli.stdout, new RegExp(`newer: history --channel general --since ${expected[16]}(?:\\s|$)`));
-
   mcp = spawn(process.execPath, ["--import", "tsx", path.join(rootDir, "src/cli.ts"), "mcp"], {
     cwd: rootDir,
     env: childEnv(env),

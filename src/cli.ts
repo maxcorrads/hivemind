@@ -1,32 +1,35 @@
 #!/usr/bin/env node
 import { integerArgument, MAX_WAIT_MS, sendInputSchema, validated } from "./shared/api-contract.ts";
 import { sendOperation } from "./client/send-operation.ts";
-import { resolve, basename, resolve as resolvePath } from "node:path";
+import { resolve, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import { DEFAULT_AGENT_PORT, DEFAULT_PORT, DEFAULT_WAIT_MS, MCP_HEARTBEAT_MS, MESSAGE_EVENT_TYPES, type MessageEventType } from "./shared/types.ts";
 import { guessMime } from "./shared/mime.ts";
-import {
-  agentDownloadToFile,
-  agentRequest,
-  currentToken,
-  hiveUrl,
-} from "./client/http.ts";
-import { mkdirSync, readFileSync, realpathSync } from "node:fs";
-import type { Agent, Channel, Message, WaitResult } from "./shared/types.ts";
+import { agentRequest, currentToken, hiveUrl } from "./client/http.ts";
+import { realpathSync } from "node:fs";
+import type { Agent, Channel, WaitResult } from "./shared/types.ts";
 import { parseJoinArgs } from "./shared/join-args.ts";
 import { CODEX_MCP_ENV_VARS, MCP_STARTUP_TIMEOUT_SEC, MCP_TOOL_TIMEOUT_SEC } from "./shared/launch-prompt.ts";
 import { terminalSessionFields } from "./shared/terminal-session.ts";
 import { COMPILED_CLI, packageRoot, runningCompiled } from "./shared/package-root.ts";
 import { CURSOR_HOOK_TIMEOUT_SEC, CURSOR_STOP_HOOK_COMMAND } from "./mcp/cursor-idle.ts";
 import { attachablePath } from "./mcp/attach-guard.ts";
-import { askHumanSchema } from "./shared/questions.ts";
 
 function help() {
   console.log(`hivemind — local hive for Human, brains, and workers
 
   hivemind serve [--port ${DEFAULT_PORT}] [--agent-port ${DEFAULT_AGENT_PORT}]
+  hivemind mcp
+  hivemind mcp-config [--codex | --cursor | --cursor-hooks]
+  hivemind doctor
+  hivemind gc
+  hivemind conversations < agents.json
+  hivemind claude-settings read-only|development|full
+  hivemind cursor-stop-hook
+
+Fallback for an agent without MCP (agents use the MCP tools; docs/agent-connection.md):
   hivemind join --as worker junior|mid|senior [--focus …] [--project slug] [--resume Name]
   hivemind join --as worker --seniority junior|mid|senior [--project slug]
   hivemind join --as brain [--focus …] [--project slug] [--resume Name]
@@ -34,32 +37,13 @@ function help() {
   hivemind ack DELIVERY_ID --session UUID
   hivemind send --channel NAME --body TEXT [--thread ID] [--file PATH] [--event-type progress|blocker|question|action_required]
   hivemind send --to NAME --body TEXT [--file PATH] [--request-id KEY]
-  hivemind fetch --id ATT_ID [--out DIR]
-  hivemind react --seq N --emoji 👍 [--remove]
-  hivemind gc
-  hivemind history --channel NAME [--thread ID] [--since N | --before N]
-  hivemind task handoffs [--before TASK_ID]
-  hivemind task handoff --id TASK_ID
-  hivemind task get --id TASK_ID
-  hivemind task event --id TASK_ID --input FILE.json
-  hivemind ask --input FILE.json
-  hivemind search --q TEXT [--channel NAME] [--before N]
-  hivemind agents
-  hivemind channels
-  hivemind whoami
-  hivemind standing-orders
-  hivemind invite --channel NAME --member NAME
-  hivemind doctor
-  hivemind leave
-  hivemind mcp
-  hivemind mcp-config [--codex | --cursor | --cursor-hooks]
-  hivemind cursor-stop-hook
-  hivemind conversations < agents.json
-  hivemind claude-settings read-only|development|full
 
 Environment: HIVEMIND_URL (default ${hiveUrl()})  HIVEMIND_TOKEN  HIVEMIND_HOME
 `);
 }
+
+/** The agent commands of the fallback that need a session key (`join` makes one). */
+const SESSION_COMMANDS = new Set(["wait", "ack", "send"]);
 
 export function arg(args: string[], name: string): string | undefined {
   const i = args.indexOf(name);
@@ -231,7 +215,7 @@ export async function runCli(argv: string[]): Promise<void> {
       console.log(result.standingOrders);
     } else {
       // Orders are not resent to a returning agent: reread them if they show another authorization rules revision.
-      console.log(`orders not resent (authorization rules revision ${result.authorizationRevision ?? 0}) — hivemind standing-orders`);
+      console.log(`orders not resent (authorization rules revision ${result.authorizationRevision ?? 0}) — GET /api/agent/me?orders=1`);
     }
     return;
   }
@@ -241,6 +225,21 @@ export async function runCli(argv: string[]): Promise<void> {
     if (!res.ok) throw new Error(`server not healthy (${res.status})`);
     console.log(`ok ${hiveUrl()}`);
     return;
+  }
+
+  if (cmd === "gc") {
+    const { Hive } = await import("./server/hive.ts");
+    // Standalone: it upgrades the schema only while no (older) server is using the hive.
+    const hive = new Hive(undefined, { standalone: true });
+    const result = hive.files.gcFiles();
+    hive.close();
+    console.log(`gc attachments=${result.attachments} blobs=${result.blobs}`);
+    return;
+  }
+
+  if (!SESSION_COMMANDS.has(cmd)) {
+    help();
+    throw new Error(`unknown command ${cmd}`);
   }
 
   const token = arg(argv, "--token") ?? currentToken();
@@ -283,43 +282,6 @@ export async function runCli(argv: string[]): Promise<void> {
     return;
   }
 
-  if (cmd === 'task') {
-    const operation = argv[1];
-    const id = arg(argv, '--id');
-    if (operation === 'handoffs') {
-      const before = arg(argv, '--before');
-      console.log(JSON.stringify(await agentRequest('GET', `/api/agent/handoffs${before ? `?beforeTask=${encodeURIComponent(before)}` : ''}`, undefined, token), null, 2));
-      return;
-    }
-    if (operation === 'handoff' && id) {
-      console.log(JSON.stringify(await agentRequest('GET', `/api/agent/tasks/${encodeURIComponent(id)}/handoff`, undefined, token), null, 2));
-      return;
-    }
-    if (operation === 'get' && id) {
-      console.log(JSON.stringify(await agentRequest('GET', `/api/agent/tasks/${encodeURIComponent(id)}`, undefined, token), null, 2));
-      return;
-    }
-    const file = arg(argv, '--input');
-    if (!file || operation !== 'event' || !id)
-      throw new Error('task handoffs | task handoff --id ID | task get --id ID | task event --id ID --input FILE.json');
-    const input = JSON.parse(readFileSync(file, 'utf8'));
-    console.log(JSON.stringify(await agentRequest('POST', `/api/agent/tasks/${encodeURIComponent(id)}/events`, input, token), null, 2));
-    return;
-  }
-
-  // A question set for Human (docs/questions.md), or an authorization request (docs/authorization-rules.md): the file
-  // holds what the MCP tool ask_human takes.
-  if (cmd === "ask") {
-    const file = arg(argv, "--input");
-    if (!file) throw new Error("ask --input FILE.json  ({questions | authorization: {action, request}, channel?, threadId?, requestId?})");
-    const input = validated(askHumanSchema, JSON.parse(readFileSync(file, "utf8")));
-    // The key is printed before the call, so an uncertain outcome can be retried without a second card.
-    const requestId = input.requestId ?? randomUUID();
-    console.error(`Ask requestId: ${requestId}`);
-    console.log(JSON.stringify(await agentRequest("POST", "/api/agent/questions", { ...input, requestId }, token), null, 2));
-    return;
-  }
-
   if (cmd === "send") {
     const eventType = arg(argv, "--event-type") as MessageEventType | undefined;
     const recipients = arg(argv, '--recipients')?.split(',');
@@ -344,152 +306,7 @@ export async function runCli(argv: string[]): Promise<void> {
     const result = await sendOperation({ channel, body, threadId: thread, eventType, recipients,
       ...(file && attached ? { file: { path: attached, name: basename(file), mime: guessMime(file) } } : {}) }, token, requestId);
     console.log(`sent ${result.id} seq ${result.seq}`);
-    return;
   }
-
-  if (cmd === "fetch") {
-    const id = arg(argv, "--id");
-    if (!id) throw new Error("fetch --id ATT_ID");
-    const out = arg(argv, "--out") ?? ".hivemind-inbox";
-    mkdirSync(out, { recursive: true });
-    const saved = await agentDownloadToFile(`/api/agent/files/${encodeURIComponent(id)}`, token, resolvePath(out), id.slice(0, 8));
-    console.log(saved.path);
-    return;
-  }
-
-  if (cmd === "react") {
-    const seq = integerArgument(arg(argv, "--seq") ?? "", 1);
-    const emoji = arg(argv, "--emoji");
-    if (!seq || !emoji) throw new Error("react --seq N --emoji 👍");
-    await agentRequest("POST", `/api/agent/messages/${seq}/reactions`, { emoji, present: !argv.includes("--remove") }, token);
-    console.log(`reacted ${emoji} on ${seq}`);
-    return;
-  }
-
-  if (cmd === "gc") {
-    const { Hive } = await import("./server/hive.ts");
-    // Standalone: it upgrades the schema only while no (older) server is using the hive.
-    const hive = new Hive(undefined, { standalone: true });
-    const result = hive.files.gcFiles();
-    hive.close();
-    console.log(`gc attachments=${result.attachments} blobs=${result.blobs}`);
-    return;
-  }
-
-  if (cmd === "search") {
-    const q = arg(argv, "--q") ?? arg(argv, "--query");
-    if (!q) throw new Error("search --q TEXT");
-    const channel = arg(argv, "--channel");
-    const before = arg(argv, "--before");
-    const limit = arg(argv, "--limit");
-    const params = new URLSearchParams({ q });
-    if (channel) params.set("channel", channel);
-    if (before) params.set("beforeSeq", before);
-    if (limit) params.set("limit", limit);
-    const result = await agentRequest<{
-      hits: Array<{ seq: number; channelName: string; channelType: string; authorName: string; body: string }>;
-      hasMore: boolean;
-    }>("GET", `/api/agent/search?${params}`, undefined, token);
-    if (result.hits.length === 0) {
-      console.log("no hits");
-      return;
-    }
-    for (const hit of result.hits) {
-      const where = hit.channelType === "dm" ? hit.channelName : `#${hit.channelName}`;
-      console.log(`${hit.seq} ${where} ${hit.authorName}: ${hit.body}`);
-    }
-    if (result.hasMore) console.log("more: search --q … --before " + result.hits[result.hits.length - 1]!.seq);
-    return;
-  }
-
-  if (cmd === "history") {
-    const channel = arg(argv, "--channel");
-    if (!channel) throw new Error("history --channel NAME");
-    const thread = arg(argv, "--thread");
-    const since = arg(argv, "--since");
-    const before = arg(argv, "--before");
-    if (since !== undefined && before !== undefined) throw new Error("Use --since or --before, not both");
-    const query = new URLSearchParams({
-      limit: arg(argv, "--limit") ?? "20",
-      meta: arg(argv, "--meta") ?? "0",
-    });
-    if (thread) query.set("threadId", thread);
-    if (since !== undefined) query.set("afterSeq", since);
-    if (before !== undefined) query.set("beforeSeq", before);
-    const result = await agentRequest<{
-      messages: Message[];
-      cursors?: { before?: number; after?: number };
-    }>(
-      "GET",
-      `/api/agent/channels/${encodeURIComponent(channel)}/messages?${query}`,
-      undefined,
-      token,
-    );
-    for (const m of result.messages) {
-      const when = new Date(m.createdAt).toISOString().slice(11, 19);
-      console.log(`[${when}] ${m.authorName}: ${m.body}`);
-    }
-    if (result.cursors?.before !== undefined) {
-      console.log(`older: history --channel ${channel} --before ${result.cursors.before}${thread ? ` --thread ${thread}` : ""}`);
-    }
-    if (result.cursors?.after !== undefined) {
-      console.log(`newer: history --channel ${channel} --since ${result.cursors.after}${thread ? ` --thread ${thread}` : ""}`);
-    }
-    return;
-  }
-
-  if (cmd === "agents") {
-    const result = await agentRequest<{ agents: Agent[] }>("GET", "/api/agent/agents", undefined, token);
-    for (const a of result.agents) {
-      const tag = a.online ? "online" : "offline";
-      const extra = [a.role, a.seniority, a.focus].filter(Boolean).join(" ");
-      console.log(`${tag.padEnd(8)} ${a.name.padEnd(12)} ${extra}`);
-    }
-    return;
-  }
-
-  if (cmd === "channels") {
-    const result = await agentRequest<{ channels: Channel[] }>("GET", "/api/agent/channels", undefined, token);
-    for (const ch of result.channels) {
-      console.log(`${ch.type.padEnd(8)} ${ch.type === "dm" ? ch.name : "#" + ch.name}`);
-    }
-    return;
-  }
-
-  if (cmd === "whoami") {
-    const result = await agentRequest<{ you: Agent; authorizationRevision?: number }>("GET", "/api/agent/me", undefined, token);
-    console.log(JSON.stringify(result, null, 2));
-    return;
-  }
-
-  if (cmd === "standing-orders") {
-    const result = await agentRequest<{ standingOrders: string }>("GET", "/api/agent/me?orders=1", undefined, token);
-    console.log(result.standingOrders);
-    return;
-  }
-
-  if (cmd === "invite") {
-    const channel = arg(argv, "--channel");
-    const member = arg(argv, "--member") ?? arg(argv, "--name");
-    if (!channel || !member) throw new Error("invite --channel NAME --member NAME");
-    const result = await agentRequest<{ channel: Channel }>(
-      "POST",
-      `/api/agent/channels/${encodeURIComponent(channel)}/invite`,
-      { names: [member] },
-      token,
-    );
-    console.log(`invited ${member} to ${result.channel.type === "dm" ? result.channel.name : "#" + result.channel.name}`);
-    return;
-  }
-
-  if (cmd === "leave") {
-    await agentRequest("POST", "/api/agent/leave", {}, token);
-    console.log("offline");
-    return;
-  }
-
-  help();
-  throw new Error(`unknown command ${cmd}`);
 }
 
 /**

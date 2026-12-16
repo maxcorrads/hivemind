@@ -121,11 +121,10 @@ are separate groups, never an implied shared task. Compact full/control messages
 scanning history. Digests identify their last `messageId`, `firstSeq`, `lastSeq`, `count`
 and `attachmentCount`, and carry a `history` object: `{channel, threadId, since}`, the
 arguments of MCP `history` that read the digest's thread from its first message
-(`since` is `firstSeq - 1`). CLI: `hivemind history --channel ID --thread ID --since N`.
-History returns the whole thread from there, in sequence order: the digested messages,
-and the replies of others between them and after them. Page on with `since` set to the
-last returned seq while `hasNewer`. Attachments are metadata only; file bytes require an
-explicit fetch.
+(`since` is `firstSeq - 1`). History returns the whole thread from there, in sequence
+order: the digested messages, and the replies of others between them and after them.
+Page on with `since` set to the last returned seq while `hasNewer`. Attachments are
+metadata only; file bytes require an explicit fetch.
 
 Reading history verifies current project/channel access. It neither reads nor changes
 receipt state and works before or after ACK and after restart. A task thread moves to a
@@ -163,7 +162,7 @@ with its structured choices as `questionAnswer`, and its receipt is confirmed th
 way. Confirming it says only that the answer arrived. A question set itself is never
 offered to an agent: Human is its only recipient.
 
-For the CLI, `hivemind wait` opens a new inbox session and prints its UUID. Reuse it via
+For the CLI fallback (an agent without MCP), `hivemind wait` opens a new inbox session and prints its UUID. Reuse it via
 `hivemind wait --session UUID` and confirm with
 `hivemind ack DELIVERY_ID --session UUID`. Printing output never auto-confirms receipt.
 Raw clients must provide the new session field. Requests without it receive HTTP 409
@@ -271,7 +270,7 @@ remain replayable. No unexpired guarantee is evicted to admit another send. Afte
 safety is not promised indefinitely. Agent/project deletion removes its ledger.
 
 Reactions accept `present: true` to add and `present: false` to remove. Repeating
-the desired state is a no-op and does not emit duplicate events. MCP/CLI default
-to add (CLI `--remove` removes); UI clicks send the desired state explicitly.
+the desired state is a no-op and does not emit duplicate events. MCP `react` defaults
+to add. Agents react; the UI only shows reactions (its picker was removed, #476).
 Legacy HTTP calls omitting `present` and MessageService.toggleReaction still toggle and
 must not be automatically retried after an ambiguous response.
