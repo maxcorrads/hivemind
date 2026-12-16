@@ -589,7 +589,7 @@ test("with no host the server holds an empty catalog, and an unsigned catalog pu
   assert.deepEqual(f.hive.hosts.list(), []);
 });
 
-test("a signed catalog put replaces the hosts whole and refuses anything but id, label and online", async t => {
+test("a signed catalog put replaces the hosts whole and refuses anything but id, label, online and a problem", async t => {
   const f = fixture(t);
   const put = (body: unknown) => f.signed("PUT", "/api/launcher/hosts", body);
   const first = [catalogHost(1), catalogHost(2, { online: true })];
@@ -614,13 +614,23 @@ test("a signed catalog put replaces the hosts whole and refuses anything but id,
   await refused({ hosts: [catalogHost(3), catalogHost(3)] });
   await refused({ hosts: Array.from({ length: 17 }, (_, n) => catalogHost(n)) });
   await refused({ hosts: [], extra: true });
+  await refused({ hosts: [catalogHost(3, { problem: { kind: "unreachable", message: "Host is down", since: 1, extra: 1 } })] });
+  await refused({ hosts: [catalogHost(3, { problem: { kind: "unreachable", message: "x".repeat(301), since: 1 } })] });
   assert.deepEqual(f.hive.hosts.list(), [catalogHost(2)], "a refused catalog changes nothing");
+  const troubled = catalogHost(3, { problem: { kind: "listing", message: "list-sessions failed: tmux: server exited", since: 5 } });
+  assert.equal((await put({ hosts: [troubled] })).status, 200);
+  assert.deepEqual(f.hive.hosts.list(), [troubled], "a host's problem is kept for Needs you");
+  assert.deepEqual((await (await f.app.request("/api/ui/hosts")).json() as { hosts: unknown[] }).hosts, [troubled]);
 
   const sixteen = { hosts: Array.from({ length: 16 }, (_, n) => catalogHost(n, { label: "日".repeat(80) })) };
   assert.ok(Buffer.byteLength(JSON.stringify(sixteen)) > 4096, "sixteen long labels pass the 4 KiB launcher limit");
   assert.equal((await put(sixteen)).status, 200);
   assert.equal(f.hive.hosts.list().length, 16);
-  assert.equal((await put({ hosts: [], padding: "x".repeat(16 * 1024) })).status, 413);
+  const problems = { hosts: Array.from({ length: 16 }, (_, n) => catalogHost(n, { label: "日".repeat(80),
+    problem: { kind: "unreachable", message: "日".repeat(300), since: 1 } })) };
+  assert.ok(Buffer.byteLength(JSON.stringify(problems)) > 16 * 1024, "sixteen hosts with long problems pass 16 KiB");
+  assert.equal((await put(problems)).status, 200);
+  assert.equal((await put({ hosts: [], padding: "x".repeat(32 * 1024) })).status, 413);
   assert.equal((await put({ hosts: [] })).status, 200);
   assert.deepEqual(f.hive.hosts.list(), [], "the last host removed clears the catalog");
 });

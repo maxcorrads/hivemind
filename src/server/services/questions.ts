@@ -181,6 +181,21 @@ export class QuestionService {
   }
 
   /**
+   * Every question set that waits for Human, oldest first, in brief: who asked, when, in which project, and its
+   * questions' text. What Needs you notifies of and watches for changes, however many there are; `open` pages the
+   * full messages for display.
+   */
+  openDigest(): { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string[]; body: string }[] {
+    const rows = this.db.prepare(`SELECT q.message_id AS id, m.seq, m.created_at AS createdAt, c.project_id AS projectId,
+        a.name AS authorName, q.questions, m.body FROM question_sets q
+      CROSS JOIN messages m ON m.id = q.message_id JOIN channels c ON c.id = m.channel_id JOIN agents a ON a.id = q.asker_id
+      WHERE q.answered_at IS NULL AND ${REACHABLE} ORDER BY m.seq`).all() as
+      { id: string; seq: number; createdAt: number; projectId: string; authorName: string; questions: string; body: string }[];
+    return rows.map(row => ({ id: row.id, seq: Number(row.seq), createdAt: Number(row.createdAt), projectId: row.projectId,
+      authorName: row.authorName, body: row.body, questions: (JSON.parse(row.questions) as Question[]).map(entry => entry.question) }));
+  }
+
+  /**
    * The question sets that wait for Human, oldest first: unanswered, and asked by an agent that can still receive
    * the answer. With `projectId`, only that project's. A page ends at `limit`; the next one starts after the last
    * set's `seq` (`afterSeq`), so sets answered in between shift nothing.

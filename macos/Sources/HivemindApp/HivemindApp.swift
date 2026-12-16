@@ -26,6 +26,9 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   let downloads = Downloads()
   private(set) var windows: [BrowserWindowController] = []
   private var badge = BadgeAggregator<String>()
+  private var didFinishLaunching = false
+  /// The route of a `hivemind://` URL that arrived before launch finished (it may be what launched the app).
+  private var pendingURLRoute: String?
   private lazy var terminalLauncher = TerminalLauncher(
     directory: TerminalLauncher.defaultDirectory(),
     home: FileManager.default.homeDirectoryForCurrentUser.path,
@@ -50,6 +53,10 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   // MARK: Lifecycle
 
   func applicationWillFinishLaunching(_ notification: Notification) {
+    // Before launch finishes: Hivemind Server's notification can be what launched us (hivemind://needs-you).
+    NSAppleEventManager.shared().setEventHandler(
+      self, andSelector: #selector(handleURLEvent(_:withReply:)),
+      forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
     NSApp.mainMenu = MainMenu.build()
     // Before launch finishes: a click on a notification can be what launched us.
     notifier.onOpen = { [weak self] target, windowID in self?.openNotice(target: target, windowID: windowID) }
@@ -57,13 +64,24 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   }
 
   func applicationDidFinishLaunching(_ notification: Notification) {
+    didFinishLaunching = true
     // Restored windows, if any, exist by now.
-    if windows.isEmpty { openWindow(state: UIWindowState(hash: nil, zoom: pageZoom)) }
+    if windows.isEmpty { openWindow(state: UIWindowState(hash: pendingURLRoute, zoom: pageZoom)) }
+    else if let pendingURLRoute { openNotice(target: pendingURLRoute, windowID: nil) }
+    pendingURLRoute = nil
     NotificationCenter.default.addObserver(
       forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
     ) { _ in
       MainActor.assumeIsolated { HivemindApp.shared.windows.forEach { $0.revalidate() } }
     }
+  }
+
+  /// hivemind://needs-you from a Needs you notification of Hivemind Server. Anything else is ignored (UIAppURLCommand).
+  @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+    guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
+          let command = UIAppURLCommand(string: string) else { return }
+    if didFinishLaunching { openNotice(target: command.route, windowID: nil) }
+    else { pendingURLRoute = command.route }
   }
 
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
@@ -169,6 +187,13 @@ final class HivemindApp: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   func validateMenuItem(_ item: NSMenuItem) -> Bool {
     guard item.action == #selector(hivemindCommand(_:)), let command = UIMenuCommand(tag: item.tag) else { return true }
     return command == .newWindow || command == .help || command.bridgeCommand != nil
+  }
+
+  /// Asks Hivemind Server.app to show its Hosts log (Needs you's host card). Nothing happens when it is not installed.
+  func showServerHostsLog() {
+    guard let url = serverAppURL else { return }
+    NSWorkspace.shared.open([ServerAppURLCommand.hostsLog.url], withApplicationAt: url,
+                            configuration: NSWorkspace.OpenConfiguration()) { _, _ in }
   }
 
   /// Launches Hivemind Server.app, or asks the running one to start its

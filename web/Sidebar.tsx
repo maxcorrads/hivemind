@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
+import { BellRing, ChevronDown, ChevronRight, ChevronsUpDown, Inbox, ListTodo, Plus, Search, SlidersHorizontal, SquareTerminal, Terminal, TextSearch } from "lucide-react";
 import { isLiveSearchQuery } from "../src/shared/search-query.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import type { Agent, Channel, Project } from "../src/shared/types.ts";
@@ -27,7 +27,7 @@ type AgentActions = {
  * connection state. Settings sits at the foot of the project rail, or in the top bar.
  */
 export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearchNow, onLaunch, selectedProject,
-  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, onUnread,
+  onSwitcher, onProjectSwitcher, inboxBox, projectSheets, onNewChannel, dms, agentActions, agentWork, needsYou = 0, onUnread,
   resizable, threadOpen }: {
   snap: Snapshot;
   sel: Sel;
@@ -47,6 +47,8 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
   dms: DmNav;
   agentActions: AgentActions;
   agentWork: Record<string, AgentWork>;
+  /** What waits for Human across every project (Needs you). */
+  needsYou?: number;
   onUnread: (channelId: string) => void;
   resizable?: boolean;
   threadOpen?: boolean;
@@ -112,6 +114,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
               {tools}
             </div>
             {find}
+            <NeedsYouNav sel={sel} go={go} count={needsYou} />
             <div className="group-h">
               <span>No projects.</span>
               <button type="button" className="plus" onClick={() => projectSheets.setCreatingProject(true)} title="New project"
@@ -126,7 +129,7 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
             onProjectSwitcher={onProjectSwitcher}
             onSettings={() => projectSheets.editProject(project)} inboxBox={inboxBox} onNewChannel={onNewChannel}
             dms={dms} agentActions={agentActions} onLaunch={onLaunch} onUnread={onUnread}
-            agentWork={agentWork} />
+            agentWork={agentWork} needsYou={needsYou} />
         )}
       </div>
       {terminals.native && (
@@ -151,6 +154,16 @@ export function Sidebar({ snap, sel, go, live, unified, query, setQuery, onSearc
 }
 
 /** Single-sidebar layout: the current project as a card that opens the project picker, with other projects' alerts or unread. */
+/** The Needs you entry with its live count; it belongs to no project, so it is there with no project too. */
+function NeedsYouNav({ sel, go, count }: { sel: Sel; go: (sel: Sel) => void; count: number }) {
+  return <button type="button" className={`nav ${sel.kind === "needs-you" ? "active" : ""}`}
+    aria-current={sel.kind === "needs-you" ? "page" : undefined} onClick={() => go({ kind: "needs-you", project: null })}>
+    <BellRing className="nav-icon" size={15} aria-hidden="true" />
+    <span>Needs you</span>
+    {count > 0 && <em aria-label={`${count} waiting`}>{count > 99 ? "99+" : count}</em>}
+  </button>;
+}
+
 function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Project; onOpen: () => void }) {
   const online = snap.agents.filter(agent => agent.project === project.slug && agent.online
     && (agent.role === "brain" || agent.role === "worker")).length;
@@ -179,7 +192,7 @@ function ProjectSwitch({ snap, project, onOpen }: { snap: Snapshot; project: Pro
 }
 
 function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjectSwitcher, onSettings, inboxBox, onNewChannel, dms,
-  agentActions, onLaunch, agentWork, onUnread }: {
+  agentActions, onLaunch, agentWork, needsYou, onUnread }: {
   project: Project;
   snap: Snapshot;
   sel: Sel;
@@ -197,6 +210,7 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
   agentActions: AgentActions;
   onLaunch: (project: string) => void;
   agentWork: Record<string, AgentWork>;
+  needsYou: number;
   onUnread: (channelId: string) => void;
 }) {
   const { closedDms, closeDm, reopenDm, dmPicker, setDmPicker, dmPickQ, setDmPickQ, dmMenu, setDmMenu } = dms;
@@ -294,6 +308,8 @@ function ProjectSection({ project, snap, sel, go, unified, tools, find, onProjec
         </>}
       </div>
       {find}
+      {/* Needs you spans every project, so its count is the same in each project's sidebar. */}
+      <NeedsYouNav sel={sel} go={go} count={needsYou} />
       <button
         className={`nav ${inboxActive ? "active" : ""}`}
         aria-current={inboxActive ? "page" : undefined}

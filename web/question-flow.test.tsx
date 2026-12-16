@@ -81,7 +81,7 @@ const submitForm = (card: Element) => act(async () => {
   card.querySelector("form")!.dispatchEvent(new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event);
 });
 
-test("mounted app: a question set arrives live with a notification, Human answers on the card, and the thread shows the answer", async t => {
+test("mounted app: a question set arrives live, Human answers on the card, and the thread shows the answer", async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "question-flow-"));
   const hive = new Hive(path.join(dir, "hive.db")), human = hive.identity.getAgent("human");
   const brain = hive.identity.join({ role: "brain" });
@@ -91,7 +91,8 @@ test("mounted app: a question set arrives live with a notification, Human answer
   const stream = () => host.querySelector("main.desk")!;
   assert.equal(stream().querySelector(".question-card"), null);
 
-  // The brain asks while Human has the channel open: the card appears from the live event, with a macOS notice.
+  // The brain asks while Human has the channel open: the card appears from the live event. The page raises no notice:
+  // Hivemind Server notifies of a question set once, from Needs you (docs/needs-you.md#notifications).
   const asked = hive.questions.ask(brain.agent, { channel: channel.id, questions: [
     { question: "Ship the release today?", header: "Release", options: [
       { label: "Ship", description: "Tag and publish now" }, { label: "Hold", description: "Wait for the fix" }] },
@@ -101,8 +102,7 @@ test("mounted app: a question set arrives live with a notification, Human answer
   const card = () => stream().querySelector("section.question-card")!;
   assert.ok(card(), "the question set is drawn as a card");
   assert.match(card().querySelector(".tone-chip")!.textContent!, /Needs your answer/);
-  assert.deepEqual(posted.filter(message => message.type === "notify"), [{ type: "notify", tag: asked.id,
-    title: `${brain.agent.name} asks in #release`, body: "Ship the release today? (+1 more)", target: `#/c/${channel.id}` }]);
+  assert.deepEqual(posted.filter(message => message.type === "notify"), [], "no page notice for a question set");
 
   // Human picks an option per question and submits.
   const option = (label: string) => {
@@ -123,7 +123,7 @@ test("mounted app: a question set arrives live with a notification, Human answer
   assert.match(card().querySelector(".tone-chip")!.textContent!, /Answered/);
   assert.equal(card().querySelector("button[type=submit]"), null);
   assert.deepEqual(Array.from(card().querySelectorAll(".question-option.chosen strong")).map(item => item.textContent), ["Hold", "Support", "Sales"]);
-  assert.equal(posted.filter(message => message.type === "notify").length, 1, "Human's own answer is not a notice");
+  assert.equal(posted.filter(message => message.type === "notify").length, 0, "Human's own answer is not a notice");
 
   // The answer is a reply in the set's thread: the root counts it, and the thread shows both cards.
   const replies = stream().querySelector<HTMLButtonElement>("button.replies");

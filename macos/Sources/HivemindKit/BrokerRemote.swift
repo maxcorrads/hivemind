@@ -97,8 +97,10 @@ extension TerminalBroker {
     let scripts = RemoteHostScripts(runtimeFolder: folder, tmux: deps.remoteTmux)
     let result = await remoteHosts.run(onHost: host.id, script: scripts.probe, stdin: Data(), timeout: RemoteHostScripts.stepTimeout)
     guard result.succeeded, let probe = RemoteHostScripts.parseProbe(result.stdout, host: host.id) else {
-      deps.log("[broker] \(host.label): list failed: \(result.reason ?? "status \(result.status)")")
+      let reason = result.reason ?? "status \(result.status)"
+      deps.log("[broker] \(host.label): list failed: \(reason)")
       recordUnreachable(host.id)
+      remoteHosts.listed(host: host.id, failure: "cannot list the sessions: \(reason)")
       // Asked again once the interval has passed, not on every poll; its last sessions stay.
       remoteListings[host.id, default: RemoteListing(probe: nil, sessions: [], listedAt: .distantPast)].listedAt = deps.scheduler.now()
       return nil
@@ -110,12 +112,27 @@ extension TerminalBroker {
     case .success(let sessions):
       listing.sessions = sessions
       recordListed(sessions, host: host.id)
+      remoteHosts.listed(host: host.id, failure: nil)
     case .failure(let error):
       deps.log("[broker] \(host.label): list-sessions failed: \(error.message)")
       recordUnreachable(host.id)
+      remoteHosts.listed(host: host.id, failure: "list-sessions failed: \(error.message)")
     }
     remoteListings[host.id] = listing
     return probe
+  }
+
+  /// Needs you's Retry for host `id` (docs/needs-you.md): a ready host, whose only problem can be a failed list, is
+  /// listed again now over the connection it has; any other is reconnected by HostsService, and only when it has a
+  /// problem. False when no such host is configured.
+  func retryHost(_ id: String) -> Bool {
+    guard let remoteHosts = deps.remoteHosts, let host = remoteHosts.brokerHosts.first(where: { $0.id == id }) else { return false }
+    if host.ready {
+      listInBackground(host, again: true)
+    } else {
+      remoteHosts.retryConnection(host: id)
+    }
+    return true
   }
 
   /// The host `session` was last listed on, from the last lists only.

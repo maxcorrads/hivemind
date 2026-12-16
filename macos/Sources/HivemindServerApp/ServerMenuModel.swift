@@ -31,6 +31,15 @@ final class ServerMenuModel: ObservableObject {
       dependencies: .live(paths: paths, server: controller.server),
       log: { log.append($0) })
   }()
+  /// Needs you (docs/needs-you.md): the broker's sessions go to the server, and what waits for Human comes back as
+  /// macOS notifications, one per item.
+  let needsYouNotifier = ServerNeedsYouNotifier()
+  lazy var needsYou = NeedsYouNotices(
+    server: { [weak self] in self?.launcherServer }, presenter: needsYouNotifier,
+    log: { [weak self] in self?.needsYouLogLine($0) })
+  lazy var sessionReport = SessionReportService(
+    server: { [weak self] in self?.launcherServer }, sessions: { [weak self] in self?.terminals.inProcessBroker?.sessions },
+    log: { [weak self] in self?.needsYouLogLine($0) })
   private let loginItem: any LoginItemControlling
   private let installer: CommandLineInstaller
 
@@ -51,9 +60,15 @@ final class ServerMenuModel: ObservableObject {
       self?.launcher.serverChanged()
       self?.usage.serverChanged()
       self?.hosts.serverChanged()
+      self?.needsYou.serverChanged()
+      self?.sessionReport.serverChanged()
     }
     controller.onChange = { [weak self] in self?.objectWillChange.send() }
-    terminals.onChange = { [weak self] in self?.objectWillChange.send() }
+    terminals.onChange = { [weak self] in
+      self?.objectWillChange.send()
+      // The broker's session list may have changed: the server's copy follows.
+      self?.sessionReport.changed()
+    }
     hosts.onChange = { [weak self] in self?.objectWillChange.send() }
     // Launches on a host, and its sessions, go over its connection (docs/remote-hosts.md#launch).
     terminals.remoteHosts = hosts
@@ -66,6 +81,10 @@ final class ServerMenuModel: ObservableObject {
   }
 
   private var paths: HivemindPaths { controller.paths }
+
+  /// What the Needs you services could not send or fetch, retried meanwhile.
+  private lazy var needsYouLog = RotatingLog(file: paths.logsDirectory.appendingPathComponent("needs-you.log"))
+  private func needsYouLogLine(_ line: String) { needsYouLog.append(line) }
 
   /// The launcher channel's server: only the one this app runs, while it is up, with its secret.
   private var launcherServer: LauncherService.Server? {

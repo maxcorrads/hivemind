@@ -6,6 +6,8 @@ public enum BundleID {
   public static let server = "com.maxcorrads.hivemind.server"
   /// The server app's URL scheme (CFBundleURLTypes, written by build.sh).
   public static let serverURLScheme = "hivemind-server"
+  /// Hivemind.app's scheme: only `hivemind://needs-you` (UIAppURLCommand).
+  public static let uiURLScheme = "hivemind"
 }
 
 /// Keys both apps read from their own UserDefaults. The server app owns

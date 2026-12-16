@@ -1,0 +1,30 @@
+/* Needs you (docs/needs-you.md) reuses the Tasks vocabulary: groups per project, hairline cards, chips and buttons. */
+.needs-you-stream { padding: 18px clamp(12px, 3vw, 28px) 28px; }
+.needs-you-group { margin-bottom: 24px; }
+.needs-you-group-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; min-height: 36px;
+  margin: 0 0 9px; border-bottom: 1px solid var(--line); }
+.needs-you-group-head h2 { margin: 0 0 8px; font-size: 15px; letter-spacing: -0.015em; }
+.needs-you-group-head p { margin: 0 0 8px; color: var(--mute); font-size: 12px; }
+.needs-you-checkpoint, .needs-you-more, .needs-you-quiet { margin: 6px 0 10px; color: var(--mute); font-size: 12px; overflow-wrap: anywhere; }
+.needs-you-link { padding: 0; color: var(--accent); text-align: left; text-decoration: underline; text-underline-offset: 2px; }
+.needs-you-card { margin-bottom: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); overflow-wrap: anywhere; }
+.needs-you-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: var(--mute); font-size: 12px; }
+.needs-you-card h3 { margin: 9px 0 3px; color: var(--ink); font-size: 15px; line-height: 1.35; }
+.needs-you-card .question-card { margin: 10px 0 0; }
+.needs-you-needed { margin: 6px 0; font-size: 13px; }
+.needs-you-needed code { font-size: 12px; white-space: pre-wrap; }
+.needs-you-meta { margin: 6px 0; color: var(--mute); font-size: 12px; }
+.needs-you-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+.needs-you-actions:empty { display: none; }
+.needs-you-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; padding: 10px; border-radius: 7px; background: var(--sunk); }
+.needs-you-confirm p { flex: 1 1 100%; margin: 0; font-size: 12px; }
+.needs-you-none { margin: 8px 0 14px; text-align: left; }
+.needs-you-settings { margin-top: 28px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--mute); font-size: 12px; }
+.needs-you-settings select { margin-left: 4px; padding: 2px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; }
+@media (max-width: 960px) {
+  .needs-you-stream { padding: 12px 12px 22px; }
+  .needs-you-card { padding: 12px; }
+  .needs-you-actions .btn { flex: 1 1 auto; }
+}
+.needs-you-stale { color: var(--warn-ink); }
+.needs-you-warn { color: var(--ink); font-weight: 500; }

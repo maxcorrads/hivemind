@@ -76,7 +76,8 @@ bundle_id() {
 UI_BUNDLE_ID="$(bundle_id ui)"
 SERVER_BUNDLE_ID="$(bundle_id server)"
 SERVER_URL_SCHEME="$(bundle_id serverURLScheme)"
-[ -n "$UI_BUNDLE_ID" ] && [ -n "$SERVER_BUNDLE_ID" ] && [ -n "$SERVER_URL_SCHEME" ] \
+UI_URL_SCHEME="$(bundle_id uiURLScheme)"
+[ -n "$UI_BUNDLE_ID" ] && [ -n "$SERVER_BUNDLE_ID" ] && [ -n "$SERVER_URL_SCHEME" ] && [ -n "$UI_URL_SCHEME" ] \
   || die "no BundleID in Identity.swift"
 
 # --- Swift executables ------------------------------------------------------
@@ -272,8 +273,17 @@ rm -rf "$STAGE" && mkdir -p "$STAGE"
 
 if [ "$build_ui" = 1 ]; then
   step "Hivemind.app"
+  # hivemind://needs-you is what Hivemind Server.app opens when one of its Needs
+  # you notifications is clicked (HivemindKit/UIAppURLCommand.swift).
   assemble "Hivemind" "$UI_BUNDLE_ID" Hivemind Hivemind "$UI_MIN_MACOS" \
-    '  <key>NSSupportsAutomaticTermination</key><false/>'
+    "  <key>NSSupportsAutomaticTermination</key><false/>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>$UI_BUNDLE_ID</string>
+      <key>CFBundleURLSchemes</key><array><string>$UI_URL_SCHEME</string></array>
+    </dict>
+  </array>"
   sign "$APP"
   publish "$APP"
 fi

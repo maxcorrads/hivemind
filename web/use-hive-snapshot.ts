@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { currentNeedsYou, type NeedsYouSummary } from "../src/shared/needs-you.ts";
 import type { ReadSnapshot } from "../src/shared/read-state.ts";
 import type { AgentWork } from "../src/shared/tasks.ts";
 import { createReadFence, createReadRefresh, createReceiptQueue, createRequestGate, readFields } from "../src/shared/read-client.ts";
@@ -20,6 +21,8 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   const readFence = useRef(createReadFence());
   const snapshotLoad = useRef(createRequestGate());
   const workEvent = useRef<{ version: number; value: Record<string, AgentWork> | null }>({ version: 0, value: null });
+  // The latest `needs-you` event, kept also before any snapshot: one received while a snapshot was fetched outlives it.
+  const needsYouEvent = useRef<{ version: number; value: NeedsYouSummary | null }>({ version: 0, value: null });
   // Full and archive-only loads share ordering for this projection, not for the
   // roster/read state. A late archive-only response must never replace the whole hive.
   const archivedLoad = useRef(createRequestGate());
@@ -114,14 +117,23 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
     setSnap(previous => previous ? { ...previous, agentWork } : previous);
   }, []);
 
+  /** A `needs-you` event: the sidebar's count now, and a newer one than any snapshot being fetched. */
+  const receiveNeedsYou = useCallback((summary: NeedsYouSummary) => {
+    needsYouEvent.current = { version: needsYouEvent.current.version + 1, value: summary };
+    setSnap(previous => previous ? { ...previous, needsYou: summary } : previous);
+  }, []);
+
   const refreshSnap = useCallback(async () => {
     const load = snapshotLoad.current.begin();
     const workVersion = workEvent.current.version;
+    const needsYouVersion = needsYouEvent.current.version;
     const request = ++archivedRequest.current;
     const ticket = readFence.current.ticket();
     const raw = await api.snapshot(load.signal);
+    const lateNeedsYou = needsYouEvent.current.version > needsYouVersion ? needsYouEvent.current.value : null;
     const next = { ...raw, agentWork: workEvent.current.version > workVersion
-      ? workEvent.current.value ?? {} : raw.agentWork ?? {} };
+      ? workEvent.current.value ?? {} : raw.agentWork ?? {},
+      needsYou: lateNeedsYou ? currentNeedsYou(raw.needsYou, lateNeedsYou) : raw.needsYou };
     if (!load.valid() || !readFence.current.current(ticket)) return next;
     // A pending/failed archive-only request cannot invalidate usable archive metadata.
     // Only a newer successfully accepted result supersedes this response.
@@ -142,7 +154,7 @@ export function useHiveSnapshot(setErr: (error: string) => void) {
   return {
     snap, setSnap, readFence, snapshotLoad, archivedLoad, readRefresh, channelReads, threadReads,
     readTick, reconnectTick, setReconnectTick, acceptRead, refreshSnap, refreshArchivedChannels,
-    setArchivedChannel, receiveAgentWork,
+    setArchivedChannel, receiveAgentWork, receiveNeedsYou,
   };
 }
 

@@ -38,10 +38,14 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.hosts.start()
     model.launcher.serverChanged()
     model.usage.serverChanged()
+    model.needsYouNotifier.install()
+    model.needsYou.start()
+    model.sessionReport.serverChanged()
   }
 
-  /// hivemind-server://start from Hivemind.app's connect screen. Anything
-  /// else is ignored (ServerAppURLCommand).
+  /// hivemind-server://start from Hivemind.app's connect screen, and
+  /// hivemind-server://hosts-log from Needs you's host card. Anything else is
+  /// ignored (ServerAppURLCommand).
   @objc private func handleURLEvent(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
     guard let string = event.paramDescriptor(forKeyword: AEKeyword(keyDirectObject))?.stringValue,
           let command = ServerAppURLCommand(string: string) else { return }
@@ -49,6 +53,8 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     case .start:
       // A launch by this URL starts the server in applicationDidFinishLaunching.
       if launched { model.start() }
+    case .hostsLog:
+      model.showHostsLog()
     }
   }
 
@@ -60,6 +66,8 @@ final class ServerAppDelegate: NSObject, NSApplicationDelegate {
     model.hosts.stop()
     model.launcher.stop()
     model.usage.stop()
+    model.needsYou.stop()
+    model.sessionReport.stop()
     model.terminals.stop()
     let controller = model.controller
     guard controller.hasChild else {

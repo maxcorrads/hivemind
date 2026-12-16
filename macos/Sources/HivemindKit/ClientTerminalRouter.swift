@@ -177,10 +177,10 @@ public final class TerminalBridgeRouter {
     case .terminalAck(let stream, let bytes):
       guard streams.contains(stream), !detaching.contains(stream) else { return }
       applyFlow(flow.acked(bytes, on: stream))
-    case .terminalKill(let id, let session):
+    case .terminalKill(let id, let session, let expect):
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
       begin()
-      kill(id: id, session: session)
+      kill(id: id, session: session, expect: expect)
     case .terminalKillMany(let id, let sessions):
       // Terminate all: one request against the throttle, however many it names.
       guard killThrottle.allow(at: environment.now()) else { return throttled(id: id) }
@@ -227,6 +227,9 @@ public final class TerminalBridgeRouter {
     case .projectCloneCancel(let id):
       guard let tag = clones.first(where: { $0.value == id })?.key else { return }
       client.send(.cloneCancel(tag: tag), reply: nil)
+    case .hostRetry(let id, let host):
+      begin()
+      relay(.hostRetry(host: host), id: id)
     default:
       break
     }
@@ -347,9 +350,9 @@ public final class TerminalBridgeRouter {
     }
   }
 
-  private func kill(id: String?, session: SessionName) {
+  private func kill(id: String?, session: SessionName, expect: BrokerSessionExpectation?) {
     let page = page
-    client.send(.kill(session: session)) { [weak self] event in
+    client.send(.kill(session: session, expect: expect)) { [weak self] event in
       guard let self, self.page == page else { return }
       self.deliver(BridgeTerminalEvent(BrokerEventFrame(event), id: id))
     }
@@ -417,7 +420,7 @@ public final class TerminalBridgeRouter {
     case .cloneProgress(let tag, let text):
       guard let id = clones[tag] else { return }
       return deliver(.cloneProgress(id: id, text: text))
-    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned:
+    case .welcome, .launched, .attached, .killed, .attachCommand, .secrets, .accountPrepared, .conversations, .cloned, .hostRetried:
       return
     }
     deliver(BridgeTerminalEvent(BrokerEventFrame(event)))

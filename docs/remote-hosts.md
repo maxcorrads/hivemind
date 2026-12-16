@@ -82,7 +82,11 @@ would read it as an option; each forward is stored as its flag (`-L`, `-R` or
 those two arguments. At most 16 hosts. A `hosts.json` that cannot be read is
 never overwritten: the menu says to move it away.
 
-The control Mac's server knows hosts by `id`, `label` and `online` only. They come
+The control Mac's server knows hosts by `id`, `label` and `online` only, plus, for a host with a problem, what
+[Needs you](needs-you.md) lists: `problem: {kind, message, since}`, where `kind` is `unreachable` (its connection
+fails), `runtime` (its runtime failed) or `listing` (the broker's last list of it failed), and `message` one of a fixed
+set of explanations chosen by what went wrong: ssh's and tmux's own lines, which can name the destination, a user or a
+path, stay in the Hosts log. They come
 from Server.app over the launcher channel (`PUT /api/launcher/hosts`, signed like
 the usage probe's posts), as the whole catalog, sent again when a host is added
 or removed, when one goes online or offline, and to every new server. The server

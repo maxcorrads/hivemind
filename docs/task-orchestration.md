@@ -75,6 +75,11 @@ worker and brain, native terminal access when available, and the actions allowed
 **Open thread** opens the task conversation. **Message brain** opens its DM and inserts a task link into the draft;
 it does not send a message. Removed brains remain visible in task history but cannot receive new DMs.
 
+A blocked task, with what its worker needs, also waits for Human in [Needs you](needs-you.md), which shows each
+project's active tasks and newest checkpoint next to what waits: the place to look first, with Tasks for the detail.
+The checkpoint is shown with the worker that saved it and the objective it was saved for, and marked as saved before
+the task was revised or reassigned when it was (the same freshness as `get_handoffs`).
+
 Traffic is the worker's API response-byte counter since this server started, including archived workers. It is neither
 per-task usage nor model token consumption and is unavailable after a restart until new traffic is measured. Unknown
 control outcomes retain their request ID; check status before retrying. A failed native closure offers an explicit retry

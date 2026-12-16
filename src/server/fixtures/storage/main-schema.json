@@ -391,6 +391,12 @@
  },
  {
   "type": "table",
+  "name": "needs_you_policy",
+  "tbl": "needs_you_policy",
+  "sql": "CREATE TABLE needs_you_policy ( id INTEGER PRIMARY KEY CHECK (id = 1), disconnected_after_ms INTEGER NOT NULL CHECK (disconnected_after_ms > 0) )"
+ },
+ {
+  "type": "table",
   "name": "projects",
   "tbl": "projects",
   "sql": "CREATE TABLE projects ( id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, name TEXT NOT NULL, worktree TEXT, created_at INTEGER NOT NULL , max_permission_profile TEXT NOT NULL DEFAULT 'read-only' CHECK(max_permission_profile IN ('read-only','development','full')))"

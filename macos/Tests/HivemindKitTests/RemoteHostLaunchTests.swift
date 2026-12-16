@@ -70,6 +70,8 @@ final class ShellHosts: BrokerRemoteHosts {
   let ssh: FakeSSH
   var hosts: [BrokerRemoteHost]
   var scripts: [String] = []
+  /// What the broker said of each list: the host and why it failed (nil when it succeeded).
+  var listings: [ListingReport] = []
 
   init(ssh: FakeSSH, hosts: [BrokerRemoteHost]) {
     self.ssh = ssh
@@ -100,6 +102,29 @@ final class ShellHosts: BrokerRemoteHosts {
     return await SSHProcessRunner().stream(ssh.transport().commandSpec(fakeHost, command: RemoteRuntime.remote(script)),
                                            stdin: stdin, timeout: timeout, line: line)
   }
+
+  func listed(host id: String, failure: String?) { listings.append(ListingReport(host: id, failure: failure)) }
+}
+
+struct ListingReport: Equatable {
+  let host: String
+  let failure: String?
+}
+
+/// One ready host whose every command fails as an ssh that cannot reach it does.
+@MainActor
+private final class UnreachableHosts: BrokerRemoteHosts {
+  var listings: [ListingReport] = []
+  var brokerHosts: [BrokerRemoteHost] {
+    [BrokerRemoteHost(id: fakeHost.id, label: fakeHost.label, ready: true, runtimeFolder: runtimeFolder)]
+  }
+
+  func run(onHost id: String, script: String, stdin: Data, timeout: TimeInterval) async -> SSHResult {
+    SSHResult(status: 255, stderr: "ssh: connect to host mini.local port 22: Operation timed out\n")
+  }
+
+  func terminalSpec(onHost id: String, command: String) -> LaunchSpec? { nil }
+  func listed(host id: String, failure: String?) { listings.append(ListingReport(host: id, failure: failure)) }
 }
 
 /// A broker with one host, Build Mac, whose home is FakeSSH's remote home, and a project folder there.
@@ -667,6 +692,27 @@ struct RemoteHostLaunchTests {
     #expect(transport.take() == [BrokerEventFrame(id: "here", .attachCommand(
       session: SessionName("hm-acme-bea")!, command: TmuxCommand(executable: "/opt/homebrew/bin/tmux", configPath: BrokerHarness.config)
         .attachShellLine(SessionName("hm-acme-bea")!)))])
+  }
+
+  @Test func theBrokerTellsItsHostsWhetherEachListSucceeded() async throws {
+    let r = try RemoteFixture()
+    defer { r.remove() }
+    try r.seed(["hm-acme-bea|1700000000|0|0|acme|Bea"])
+    await r.h.start()
+    let (transport, connection) = await r.h.client()
+    await r.h.send(connection, .sessionsList)
+    #expect(transport.events().first.map { if case .sessions(let list) = $0 { list.map(\.name.rawValue) } else { [] } } == ["hm-acme-bea"])
+    #expect(r.hosts.listings.last == ListingReport(host: fakeHost.id, failure: nil))
+
+    let unreachable = UnreachableHosts()
+    let h = BrokerHarness()
+    h.remoteHosts = unreachable
+    await h.start()
+    let (_, other) = await h.client()
+    await h.send(other, .sessionsList)
+    await h.broker.settle()
+    #expect(unreachable.listings == [ListingReport(host: fakeHost.id,
+      failure: "cannot list the sessions: ssh: connect to host mini.local port 22: Operation timed out")])
   }
 
   @Test func anOfflineHostRefusesItsLaunchAndIsNotListed() async throws {

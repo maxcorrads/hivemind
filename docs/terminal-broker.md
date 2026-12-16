@@ -34,13 +34,18 @@ cookies and agent bearer tokens:
   4 KiB). Both are for Server.app's `UsageProbeService`, which asks a server
   only after its instance proof; see [Usage](accounts.md#usage).
 - `PUT /api/launcher/hosts` replaces the [remote host](remote-hosts.md#hosts)
-  catalog the server holds in memory: up to 16 `{id, label, online}` (a 16 KiB
-  body). Server.app's `HostsService` sends it, after the instance proof, only
+  catalog the server holds in memory: up to 16 `{id, label, online, problem?}` (a 32 KiB
+  body), `problem` being what [Needs you](needs-you.md) lists for the host. Server.app's `HostsService` sends it, after the instance proof, only
   once a host exists. A put wakes `next`: a launch or kill command for a host
   waits, queued, while that host is not online, and the commands behind it go
   first ([Launch](remote-hosts.md#launch)). A launch for a host carries `host`;
   a kill stays `{id, kind, session}`. A launch also waits, the same way, while
   its template has no free slot ([Brain requests](worker-templates.md#brain-requests)).
+- `PUT /api/launcher/sessions` replaces the broker's session list the server
+  holds in memory (up to 512 `{name, host?, project, agent}`, a 256 KiB body),
+  and `GET /api/launcher/needs-you` long-polls what Hivemind Server.app notifies
+  of: both for [Needs you](needs-you.md#what-serverapp-reports), sent by
+  `SessionReportService` and `NeedsYouNotices` after the instance proof.
 
 Each request carries `X-Hivemind-Timestamp` (Unix seconds), a 32-byte lowercase
 hex `X-Hivemind-Nonce`, and `X-Hivemind-Signature`. The signature is the hex
@@ -315,7 +320,7 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `input` | `stream` int ≥1, `data` base64 (1 B–64 KiB decoded) | none |
 | `resize` | `stream`, `cols`, `rows` | none |
 | `detach` | `stream` | `exit` |
-| `kill` | `session` name | `killed` |
+| `kill` | `session` name; `createdAt`? (Unix ms) and `host`? (a host id, only with `createdAt`) | `killed`. With `createdAt`, only that exact session ([Needs you](needs-you.md)'s Stop): the broker lists its host (or this Mac) again first and answers `no-such-session`, killing nothing, when the session of that name has another creation time or is gone. |
 | `attach.command` | `session` name | `attach.command`: the line a Terminal.app window runs to attach to the session wherever it runs. Hivemind.app asks only for a [remote host](remote-hosts.md#sessions-and-terminals)'s session. Refused as `attach` is, with the same codes. |
 | `secrets.list` | `template` id | `secrets` |
 | `secrets.set` | `template` id, `name`, `value` | `secrets` |
@@ -326,6 +331,7 @@ speaks. The broker answers with `min(client, broker)`, or with
 | `recovery.dismiss` | `sessions`: 1–64 session names | `recovery`: what is still offered |
 | `clone` | `host`: a remote host id; `cwd`: the absolute project folder (≤1024 bytes); `tag`: 1–64 characters, no control characters | `cloned` once the folder is there, after `clone.progress` pushes; an `error` when it failed or was stopped ([Clone](remote-hosts.md#launch)) |
 | `clone.cancel` | `tag` | none: the clone's own answer says it stopped |
+| `host.retry` | `host`: a remote host id ([Needs you](needs-you.md)'s Retry) | `host.retried`. A ready host (only its list can have failed) is listed again over its connection; any other is reconnected by Server.app's HostsService when it cannot be reached or its runtime failed. An unknown host is `bad-message`. |
 
 A launch is:
 
@@ -359,6 +365,7 @@ A launch is:
 | `recovery` | `items`: up to 64 `{name, project, agent, host?, account?, driver?, createdAt, lostAt?}`, oldest first: the answer to `recovery.list` and `recovery.dismiss`, and pushed (no `id`) to every subscriber whenever it changes |
 | `cloned` | `host`, `cwd` |
 | `clone.progress` | `tag`, `text`: one line of git's progress (≤300 characters), pushed at most twice a second |
+| `host.retried` | `host` |
 | `error` | `code`, `message`, `stream`? |
 
 Error codes (`BrokerErrorCode`):
@@ -858,7 +865,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `terminal-resize` | `stream`, `cols`, `rows` | |
 | `terminal-detach` | `stream` | |
 | `terminal-ack` | `stream`, `bytes` int ≥1 | The page drew `bytes` (decoded) of the stream's `terminal-output`; see [Flow control to the page](#flow-control-to-the-page) |
-| `terminal-kill` | `id`?, `session` | The page confirms with a modal first. At most 1 per second per window. |
+| `terminal-kill` | `id`?, `session`, `expect`?: `{host, createdAt}` (`host` null for this Mac) | The page confirms with a modal first. At most 1 per second per window. With `expect`, the broker's `kill` with `createdAt` and `host`: only that exact session. |
 | `terminal-kill` (batch) | `id`?, `sessions`: 1–24 names | **Terminate all**, after its confirm modal. Instead of `session`, never with it; every name must be a Hivemind session name or the message is dropped, and repeats are dropped. The app sends the broker one `kill` after another (a failure does not stop the rest) and answers once. The batch counts as one request against the kill throttle; the page sends more than 24 in batches a second apart (`TerminalHub.killAll`). |
 | `sessions-subscribe` / `sessions-unsubscribe` | none | Subscribing also sends `terminal-status` |
 | `template-secrets-list` / `-set` / `-delete` | `id`?, `template`, and `name`, `value` / `name`? as the broker's `secrets.*` | [Template secrets](#template-secrets); answered with `template-secrets`. A page of an unverified server is answered `unauthorized`. |
@@ -868,6 +875,7 @@ Page → app (`window.webkit.messageHandlers.hivemind.postMessage`):
 | `recovery-dismiss` | `id`, `sessions`: 1–64 session names | Repeats are dropped; answered with `recovery`, what is left. |
 | `project-clone` | `id` (required), `host`, `cwd` (absolute) | A clone Human confirmed ([Clone](remote-hosts.md#launch)): answered with `project-cloned` or `terminal-error`, git's progress coming as `clone-progress` with the same `id`. At most 1 per second per window. A reload, navigation or the window closing stops it. |
 | `project-clone-cancel` | `id` | Stops that clone; its own answer follows. |
+| `host-retry` | `id`?, `host` | [Needs you](needs-you.md)'s Retry of one host: the broker's `host.retry`; answered with `host-retried`. A page of an unverified server is answered `unauthorized`. |
 
 App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail}))`
 (`TERMINAL_EVENT`; `parseTerminalEvent` reads the detail):
@@ -887,6 +895,7 @@ App → page: `window.dispatchEvent(new CustomEvent("hivemind:terminal", {detail
 | `recovery` | `id` (null on a push, which reaches a page that subscribed to sessions), `items`: the lost sessions, each `{name, project, agent, createdAt, host?, account?, driver?, lostAt?}` |
 | `project-cloned` | `id`, `host`, `cwd` |
 | `clone-progress` | `id`, `text` |
+| `host-retried` | `id`, `host` |
 | `terminal-error` | `id`, `code`, `message`, `stream` |
 
 `terminal-status` is sent on every `sessions-subscribe`, and then on every
