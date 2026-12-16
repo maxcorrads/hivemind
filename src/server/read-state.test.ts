@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import type { Agent, Message, MessageEventType } from "../shared/types.ts";
+import type { Agent, Channel, Message, MessageEventType } from "../shared/types.ts";
 import type { ActivityItem, ActivityPage, ReadSnapshot, ReadStamp } from "../shared/read-state.ts";
 import { Hive } from "./hive.ts";
 import { ReadState } from "./read-state.ts";
@@ -857,16 +857,44 @@ test("the kept unread summary adds only new rows while the read revision stays a
   assert.equal(check("after a rollback"), "added");
 });
 
-test("Activity's window counts bind the channels once: as many channels as the page itself takes (#479)", (t) => {
+test("Human joining a DM between agents by posting announces the channel with Human in it, empty or not", (t) => {
+  const f = fixture(t);
+  const worker = () => f.hive.identity.join({ role: "worker", seniority: "mid", project: f.first.slug }).agent;
+  const quiet = f.hive.channels.openDm(f.brain, worker().name), busy = f.hive.channels.openDm(f.brain, worker().name);
+  f.post("between agents", null, f.brain, busy.id);
+  const events: string[] = [];
+  const onChannel = (channel: Channel) => events.push(`channel ${channel.id} ${channel.memberIds.includes(f.human.id) ? "with" : "without"} Human`);
+  const onMessage = (message: Message) => events.push(`message ${message.body}`);
+  const onRead = () => events.push("read-state");
+  f.hive.bus.on("channel", onChannel); f.hive.bus.on("message", onMessage); f.hive.bus.on("read-state", onRead);
+  for (const dm of [quiet, busy]) { f.post("Human joins in", null, f.human, dm.id); f.post("Human again", null, f.human, dm.id); }
+  f.hive.bus.off("channel", onChannel); f.hive.bus.off("message", onMessage); f.hive.bus.off("read-state", onRead);
+  // The windows learn the DM is Human's before the message that joined it; only the one with messages changed the read state.
+  assert.deepEqual(events, [`channel ${quiet.id} with Human`, "message Human joins in", "message Human again",
+    `channel ${busy.id} with Human`, "message Human joins in", "read-state", "message Human again"]);
+  // The agents' later messages, neither mentioning nor addressing Human, are direct: as the announced channel says.
+  for (const dm of [quiet, busy]) assert.equal(f.hive.reads.activityItem(f.human, f.post("ordinary", null, f.brain, dm.id))?.reason, "direct");
+});
+
+test("every read-state statement binds the channels once: past SQLite's 32,766 parameters in channels alone (#479)", (t) => {
   const f = fixture(t);
   for (let n = 0; n < 40; n++) f.post(`@Human ${n}`);
-  // Past half of SQLite's 32,766 parameters: counts binding every channel each would make the statement fail.
-  const ids = [f.room.id, ...Array.from({ length: 16_400 }, (_, n) => `missing-${n}`)];
+  // More channels than SQLite takes parameters: a statement binding a `?` per channel fails, and so did the ones that
+  // bind one more value (the incremental walk's `after`, the window's `floor`) a few channels before the others.
+  const ids = [f.room.id, ...Array.from({ length: 32_800 }, (_, n) => `missing-${n}`)];
   const windowed = new ReadState(f.hive.db, { window: 20_000, history: 1 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
   const whole = new ReadState(f.hive.db, { window: 0, history: 0 }).feed(f.human.id, ids, { unreadOnly: false, limit: 10 });
   assert.equal(windowed.rows.length, 10);
   assert.equal(windowed.hasMore, true);
   assert.deepEqual(windowed, whole);
+  const state = new ReadState(f.hive.db);
+  assert.equal(state.unreadSummary(f.human.id, ids).unread[f.room.id], 40);
+  f.post("@Human one more");
+  // The kept summary takes the new message in: the incremental walk.
+  assert.equal(state.unreadSummary(f.human.id, ids).unread[f.room.id], 41);
+  assert.equal(state.counts(f.human.id, ids)[f.room.id], 41);
+  assert.deepEqual(state.openQuestionCounts(f.human.id, ids, "1"), {});
+  assert.equal(state.page(f.human.id, ids, 5).ids.length, 5);
 });
 
 test("the read snapshot keeps only the newest page of an unread backlog of any size (#479)", (t) => {
@@ -882,4 +910,16 @@ test("the read snapshot keeps only the newest page of an unread backlog of any s
   assert.equal(snapshot.mentionsHasMore, true);
   assert.deepEqual(snapshot.mentions.map((m) => m.id),
     [...later.reverse().map((m) => m.id), ...Array.from({ length: 25 }, (_, n) => `backlog-${backlog - n}`)]);
+});
+
+test("the backlog fixture inserts exactly the messages asked, none for 0, and refuses a count that is not a whole number", (t) => {
+  const f = fixture(t);
+  const dm = f.hive.channels.openDm(f.human, f.brain.name);
+  const seed = (count: number) => seedMessageBacklog(f.hive, { channelId: dm.id, authorId: f.brain.id, count, idPrefix: `seed-${count}-` });
+  seed(0);
+  assert.equal(countRows(f.hive, "messages", { channel_id: dm.id }), 0);
+  seed(3);
+  assert.equal(countRows(f.hive, "messages", { channel_id: dm.id }), 3);
+  for (const count of [-1, 1.5, Number.NaN]) assert.throws(() => seed(count), RangeError);
+  assert.equal(countRows(f.hive, "messages", { channel_id: dm.id }), 3);
 });

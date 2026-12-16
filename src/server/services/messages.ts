@@ -123,10 +123,12 @@ export class MessageService implements MessagePoster {
           ? requestPayload(named, this.deps.timeline.prepare(actor, ch, { causeMessageId: input.causeMessageId }, named))
           : undefined);
       if (attachmentIds.length) this.deps.files.validateAttachments(actor, attachmentIds);
-      // Human joins a channel by posting there. Joining a DM between agents makes its earlier messages direct for
-      // Human: only a `read-state` tells the windows, since Human's own message asks none of them for the read state.
+      // Human joins a channel by posting there: `channel` tells the windows (a DM between agents becomes Human's, so its
+      // later messages are direct). Joining one with messages also makes its earlier messages direct for Human: only a
+      // `read-state` tells the windows that, since Human's own message asks none of them for the read state.
+      const joined = actor.role === "human" && !ch.memberIds.includes(actor.id);
       let readChanged = false;
-      if (actor.role === "human" && !ch.memberIds.includes(actor.id)) {
+      if (joined) {
         readChanged = this.deps.channels.addMember(ch.id, actor.id);
         ch.memberIds.push(actor.id);
       }
@@ -142,6 +144,7 @@ export class MessageService implements MessagePoster {
       this.deps.identity.touch(actor.id, true);
       const msg = this.deps.messageQueries.getMessageById(id);
       this.deps.storage.afterCommit(() => {
+        if (joined) this.deps.bus.emit("channel", ch);
         this.deps.bus.emit("message", msg);
         if (readChanged) this.deps.bus.emit("read-state", this.deps.readState.stamp());
         this.deps.delivery.wakeMembers(ch, msg);
