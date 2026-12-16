@@ -31,6 +31,26 @@ import Foundation
     guard case .killed(let killed) = event, killed == session else { throw failure(event) }
   }
 
+  public func killExact(_ session: SessionName, expect: BrokerSessionExpectation) async throws {
+    let event = try await request(.killExact(session: session, expect: expect))
+    guard case .killed(let killed) = event, killed == session else { throw failure(event) }
+  }
+
+  /// From this Mac's tmux, or the host's list made now (never its last one, nor a launch's estimate).
+  public func createdAt(of session: SessionName, host: String?) async -> Int64? {
+    guard let broker = current(), broker.isRunning else { return nil }
+    let listed: [BrokerSession]?
+    if let host {
+      guard let remote = broker.deps.remoteHosts?.brokerHosts.first(where: { $0.id == host }), remote.ready else { return nil }
+      listed = await broker.freshSessions(on: remote)
+    } else if case .success(let sessions) = await broker.listLocalSessions() {
+      listed = sessions
+    } else {
+      listed = nil
+    }
+    return listed?.first { $0.name == session && $0.host == host && !$0.isProvisional }?.createdAt
+  }
+
   private func failure(_ event: BrokerEvent) -> BrokerProtocolError {
     if case .error(let code, let message, _) = event { return .init(code, message) }
     return .init(.internal, "unexpected broker reply")

@@ -289,8 +289,9 @@ A launch on a host does what the broker does locally, over SSH:
   copied command is the host's too, for a terminal on that host. **Find last conversations** reads each online host's
   transcripts too ([Conversations](#conversations)).
 - **On the wire.** A `terminal-launch` item and a broker `launch` item carry `host`, a host id; a template's launcher
-  command carries it as `host` (absent with none, so a journal entry from before hosts keeps its digest). The server
-  records it on the request (`launch_requests.host_id`, migration 45): the template's host when the request is made,
+  command carries it as `host` (absent with none, so a journal entry from before hosts keeps its digest), and a
+  launcher `kill` only with its session's `createdAt` ([Jobs and task control](task-orchestration.md#human-actions)).
+  The server records it on the request (`launch_requests.host_id`, migration 45): the template's host when the request is made,
   and for a resume the host the worker last ran on. A request whose host is
   not online waits, queued (`hostWaiting` on the request), without holding up the commands behind it; a catalog put
   wakes the launcher's long poll. So does the kill of a request on a host (a stop, a cancel, a hard pause): Server.app

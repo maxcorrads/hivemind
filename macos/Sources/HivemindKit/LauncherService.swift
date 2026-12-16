@@ -87,16 +87,21 @@ public struct LauncherCommand: Codable, Equatable, Sendable {
   /// before accounts still matches its command.
   public let account: LaunchAccount?
   /// The remote host the worker runs on (BrokerLaunch.host, docs/remote-hosts.md#launch). Absent when nil, like
-  /// `account`, so a journal entry written before hosts still matches its command.
+  /// `account`, so a journal entry written before hosts still matches its command. On a kill, only with `createdAt`.
   public let host: String?
+  /// A kill's: when tmux created the session its launch started (Unix ms, as LauncherResult.createdAt reported it). With
+  /// it, only that exact session on `host` (nil: this Mac) is killed, never another that took its name since; without it
+  /// (an older launch, or one whose time could not be read), the session of that name. Absent when nil.
+  public let createdAt: Int64?
 
   public init(id: String, kind: Kind, requestId: String? = nil, templateId: String? = nil,
               project: String? = nil, agent: String? = nil, title: String? = nil,
               session: String, cwd: String? = nil, command: String? = nil,
-              environment: [String: String]? = nil, account: LaunchAccount? = nil, host: String? = nil) {
+              environment: [String: String]? = nil, account: LaunchAccount? = nil, host: String? = nil, createdAt: Int64? = nil) {
     self.id = id; self.kind = kind; self.requestId = requestId; self.templateId = templateId
     self.project = project; self.agent = agent; self.title = title; self.session = session
     self.cwd = cwd; self.command = command; self.environment = environment; self.account = account; self.host = host
+    self.createdAt = createdAt
   }
 
   public var digest: String {
@@ -111,8 +116,17 @@ public struct LauncherResult: Codable, Equatable, Sendable {
   public let status: Status
   public let session: String?
   public let error: String?
+  /// A launch's: when tmux created its session (Unix ms), read from a list made right after; absent when it could not
+  /// be read. The server hands it back on the worker's kill, which then ends only that session (LauncherCommand.createdAt).
+  public let createdAt: Int64?
 
-  public static func launched(_ session: SessionName) -> Self { .init(status: .launched, session: session.rawValue, error: nil) }
+  public init(status: Status, session: String?, error: String?, createdAt: Int64? = nil) {
+    self.status = status; self.session = session; self.error = error; self.createdAt = createdAt
+  }
+
+  public static func launched(_ session: SessionName, createdAt: Int64? = nil) -> Self {
+    .init(status: .launched, session: session.rawValue, error: nil, createdAt: createdAt)
+  }
   public static let killed = Self(status: .killed, session: nil, error: nil)
   public static func failed(_ message: String) -> Self { .init(status: .failed, session: nil, error: String(message.prefix(500))) }
 }
@@ -165,6 +179,11 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
   func sessions() async throws -> [BrokerSession]
   func launch(_ launch: BrokerLaunch) async throws -> SessionName
   func kill(_ session: SessionName) async throws
+  /// Kills exactly the session `expect` names (BrokerRequest.killExact); throws no-such-session when it is gone or
+  /// another session holds its name.
+  func killExact(_ session: SessionName, expect: BrokerSessionExpectation) async throws
+  /// When tmux created `session` on `host` (nil: this Mac), from a list made now; nil when it cannot tell.
+  func createdAt(of session: SessionName, host: String?) async -> Int64?
 }
 
 /// Performs exactly one queue command at a time, then acknowledges its saved
@@ -268,8 +287,13 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
       switch command.kind {
       case .launch:
         result = exists && owner?.project == command.project && owner?.agent == command.agent && owner?.host == command.host
-          ? .launched(session) : .failed("launch outcome uncertain after restart")
-      case .kill: result = exists ? .failed("kill outcome uncertain after restart") : .killed
+          ? await launched(session, host: command.host) : .failed("launch outcome uncertain after restart")
+      case .kill:
+        // An exact kill's session is the one with its creation time; another that took the name since is not.
+        let open = command.createdAt.map { createdAt in
+          sessions.contains { $0.name == session && $0.alive && BrokerSessionExpectation(host: command.host, createdAt: createdAt).matches($0) }
+        } ?? exists
+        result = open ? .failed("kill outcome uncertain after restart") : .killed
       }
       try journal.write(.init(digest: digest, session: session.rawValue, kind: command.kind, result: result), id: command.id)
       return result
@@ -286,7 +310,7 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
       }
       if let existing {
         result = existing.alive && existing.project == project && existing.agent == agent && existing.host == command.host
-          ? .launched(session) : .failed("session exists but does not belong to this worker")
+          ? await launched(session, host: command.host) : .failed("session exists but does not belong to this worker")
       } else {
         let launch: BrokerLaunch
         do {
@@ -300,9 +324,20 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
         try Task.checkCancellation()
         do {
           let started = try await broker.launch(launch)
-          result = started == session ? .launched(session) : .failed("broker returned a different session")
+          result = started == session ? await launched(session, host: command.host) : .failed("broker returned a different session")
         } catch { result = .failed("broker launch failed") }
       }
+    } else if let createdAt = command.createdAt {
+      // Only the session its launch started (#481): one that took the name since is another worker's or a later launch's.
+      try Task.checkCancellation()
+      try journal.write(.init(digest: digest, session: session.rawValue, kind: .kill), id: command.id)
+      try Task.checkCancellation()
+      do {
+        try await broker.killExact(session, expect: BrokerSessionExpectation(host: command.host, createdAt: createdAt))
+        result = .killed
+      } catch let error as BrokerProtocolError where error.code == .noSuchSession {
+        result = .killed
+      } catch { result = .failed("broker kill failed") }
     } else if existing == nil {
       result = .killed
     } else {
@@ -314,5 +349,10 @@ public struct LauncherJournalEntry: Codable, Equatable, Sendable {
     }
     try journal.write(.init(digest: digest, session: session.rawValue, kind: command.kind, result: result), id: command.id)
     return result
+  }
+
+  /// A launched result, with when tmux created the session when a list made now says (LauncherResult.createdAt).
+  private func launched(_ session: SessionName, host: String?) async -> LauncherResult {
+    .launched(session, createdAt: await broker.createdAt(of: session, host: host))
   }
 }

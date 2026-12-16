@@ -264,8 +264,10 @@ private actor RedactionHTTPFake: LauncherHTTP {
       try await sut.pollOnce()
 
       let results = try await http.resultBodies().map { try JSONDecoder().decode(LauncherResult.self, from: $0) }
-      #expect(results == [.launched(SessionName(project: "acme", agent: "codex-task")),
-                          .launched(SessionName(project: "acme", agent: "claude-task"))], "both shadows launched")
+      let created = { (agent: String) in Int64(h.tmux.sessions[SessionName(project: "acme", agent: agent).rawValue]!.created) * 1000 }
+      #expect(results == [.launched(SessionName(project: "acme", agent: "codex-task"), createdAt: created("codex-task")),
+                          .launched(SessionName(project: "acme", agent: "claude-task"), createdAt: created("claude-task"))],
+              "both shadows launched")
       // Everything Server.app wrote: the journal, the launch files and the tap's settings.
       let files = mac.texts(under: mac.paths.appSupport)
       #expect(mac.texts(under: journal).count == 2)

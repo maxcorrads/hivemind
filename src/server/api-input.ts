@@ -43,8 +43,10 @@ const accountOrder = z.object({ driver: z.enum(ACCOUNT_DRIVERS), ids: z.array(z.
 const accountPolicy = z.object({ driver: z.enum(ACCOUNT_DRIVERS), policy: z.enum(ACCOUNT_POLICIES) }).strict();
 const accountResolve = z.object({ driver: z.enum(ACCOUNT_DRIVERS), accountId: z.string().min(1).max(64).nullish(),
   record: z.boolean().optional() }).strict();
+// `createdAt`: the tmux creation time (Unix ms) of the session a launch started, when Server.app could read it.
 const launcherResult = z.object({ status: z.enum(["launched", "failed", "killed"]),
-  session: z.string().max(82).optional(), error: z.string().max(500).optional() }).strict();
+  session: z.string().max(82).optional(), createdAt: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+  error: z.string().max(500).optional() }).strict();
 
 function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/identity$/.test(path) && method === 'PATCH') return agentIdentityEditSchema;

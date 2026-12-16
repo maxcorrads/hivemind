@@ -774,3 +774,149 @@ test("a kill of a worker on a host waits while the host is offline, without hold
   const second = f.hive.launcherQueue.next("http://127.0.0.1:7520");
   assert.deepEqual(second, { id: second?.id, kind: "kill", session: launched.session }, "the same kill payload as before hosts");
 });
+
+// A session close names the exact session its launch started (#481): the tmux creation time Server.app reports with
+// the launch goes with the kill, and the host with it, so a later session that took the same name is never stopped.
+const SERVER = "http://127.0.0.1:7520";
+
+/** The next command, read through the signed channel as Server.app reads it. */
+async function poll(f: ReturnType<typeof fixture>) {
+  return (await (await f.signed("GET", "/api/launcher/next?timeoutMs=0")).json() as { command: Record<string, unknown> | null }).command;
+}
+
+/** A brain's task whose worker Server.app launched, reporting `createdAt` unless undefined, and which then joined. */
+async function launchTaskWorker(f: ReturnType<typeof fixture>, template: WorkerTemplate, createdAt?: number) {
+  const requested = f.hive.workerOrchestration.request(f.hive.identity.getAgent(f.brain.id), { requestId: randomUUID(), template: template.slug,
+    contract: { objective: "Build a view", scope: [], nonGoals: [], acceptanceCriteria: ["View works"], dependencies: [], evidenceSeqs: [] } });
+  const claim = (await poll(f))!;
+  assert.equal(claim.kind, "launch");
+  const ticket = /hmc_[0-9a-f]{48}/.exec(String(claim.command))?.[0];
+  assert.ok(ticket);
+  assert.equal((await f.signed("POST", `/api/launcher/${claim.id}/result`,
+    { status: "launched", session: claim.session, ...(createdAt === undefined ? {} : { createdAt }) })).status, 200);
+  const worker = f.hive.identity.join({ role: "worker", claim: ticket }).agent;
+  return { task: requested.task.id, claim, worker, requestId: String(claim.requestId) };
+}
+
+test("a launch's reported creation time is kept, and the close of its removed task-bound worker names exactly that session", async t => {
+  const f = fixture(t);
+  const { claim, worker, requestId } = await launchTaskWorker(f, f.template, 1_765_000_000_123);
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: requestId }), 1_765_000_000_123);
+  f.hive.lifecycle.removeAgent(f.human, worker.name);
+  const kill = await poll(f);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: claim.session, createdAt: 1_765_000_000_123 }, "this Mac: no host");
+  assert.deepEqual(await poll(f), kill, "a dispatched kill is handed out again unchanged");
+  assert.equal((await f.signed("POST", `/api/launcher/${kill!.id}/result`, { status: "killed" })).status, 200);
+  assert.equal(await poll(f), null, "one close for the worker's one session");
+});
+
+test("the close of a launch on a host names the host with the creation time; LauncherQueue.kill reads them as it hands the kill out", async t => {
+  const f = fixture(t), host = catalogHost(1, { online: true });
+  assert.equal((await f.signed("PUT", "/api/launcher/hosts", { hosts: [host] })).status, 200);
+  const remote = f.hive.workerTemplates.create(f.human, f.project.id, { slug: "remote", spec: { ...spec(8), environment: {}, hostId: host.id } });
+  const requestId = queueLaunch(f, remote);
+  const launch = f.hive.launcherQueue.next(SERVER);
+  assert.ok(launch?.kind === "launch" && launch.host === host.id);
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session, createdAt: 1_765_000_000_000 });
+  f.hive.launcherQueue.kill(requestId);
+  const kill = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: launch.session, host: host.id, createdAt: 1_765_000_000_000 });
+  f.hive.launcherQueue.result(kill!.id, { status: "failed" });
+  // A close asked again after one failed names the same session.
+  f.hive.launcherQueue.kill(requestId);
+  const retry = f.hive.launcherQueue.next(SERVER);
+  assert.notEqual(retry?.id, kill?.id);
+  assert.deepEqual(retry, { ...kill, id: retry?.id });
+});
+
+test("a launch whose creation time is unknown, or that failed, is still closed by its session name alone", async t => {
+  const f = fixture(t, 4);
+  const unknown = queueLaunch(f, f.template), launched = takeLaunch(f);
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: unknown }), null);
+  f.hive.launcherQueue.kill(unknown);
+  const byName = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(byName, { id: byName?.id, kind: "kill", session: launched.session }, "exactly the kill of before");
+  f.hive.launcherQueue.result(byName!.id, { status: "killed" });
+
+  queueLaunch(f, f.template);
+  const failing = f.hive.launcherQueue.next(SERVER);
+  assert.ok(failing?.kind === "launch");
+  f.hive.launcherQueue.result(failing.id, { status: "failed" });
+  const cleanup = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(cleanup, { id: cleanup?.id, kind: "kill", session: failing.session }, "a failed launch reports no session to name");
+});
+
+test("a close queued while its launch is still running names the session that launch then reports", async t => {
+  const f = fixture(t), { id } = f.request();
+  const launch = f.hive.launcherQueue.next(SERVER);
+  assert.ok(launch?.kind === "launch");
+  f.hive.launcherQueue.kill(id);
+  // Server.app runs one command at a time: the launch's result comes before it asks for the next command.
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session, createdAt: 42 });
+  assert.equal(f.hive.launcherQueue.get(id).state, "cancelled", "the launch stays called off");
+  assert.equal(readValue(f.hive, "launcher_commands", "state", { id: launch.id }), "cancelled");
+  const kill = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: launch.session, createdAt: 42 });
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session, createdAt: 43 });
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id }), 42, "a repeated report changes nothing");
+  assert.deepEqual(f.hive.launcherQueue.next(SERVER), kill);
+});
+
+test("createdAt is refused on a kill's result, with any status but launched, and unless a non-negative integer", async t => {
+  const f = fixture(t), requestId = queueLaunch(f, f.template);
+  const launch = f.hive.launcherQueue.next(SERVER);
+  assert.ok(launch?.kind === "launch");
+  const post = (id: string, body: unknown) => f.signed("POST", `/api/launcher/${id}/result`, body);
+  for (const createdAt of [-1, 1.5, "1765000000000", null, Number.MAX_SAFE_INTEGER + 1])
+    assert.equal((await post(launch.id, { status: "launched", session: launch.session, createdAt })).status, 400, String(createdAt));
+  assert.equal((await post(launch.id, { status: "failed", createdAt: 1 })).status, 400, "a failed launch has no session");
+  assert.throws(() => f.hive.launcherQueue.result(launch.id, { status: "failed", createdAt: 1 }), /createdAt/);
+  assert.throws(() => f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session, createdAt: -1 }), /createdAt/);
+  assert.equal(f.hive.launcherQueue.get(requestId).state, "launching", "a refused result settles nothing");
+  assert.equal(readValue(f.hive, "launcher_commands", "state", { id: launch.id }), "dispatched");
+  assert.equal((await post(launch.id, { status: "launched", session: launch.session, createdAt: 0 })).status, 200);
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: requestId }), 0);
+
+  f.hive.launcherQueue.kill(requestId);
+  const kill = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: launch.session, createdAt: 0 });
+  assert.equal((await post(kill!.id, { status: "killed", createdAt: 0 })).status, 400);
+  assert.equal((await post(kill!.id, { status: "failed", createdAt: 0 })).status, 400);
+  assert.equal(readValue(f.hive, "launcher_commands", "state", { id: kill!.id }), "dispatched", "the kill is still in Server.app's hands");
+});
+
+test("a resumed worker's close names its new session, never the one its name had before", async t => {
+  const f = fixture(t);
+  const { task, claim, worker, requestId } = await launchTaskWorker(f, f.template, 1_000);
+  const revision = () => f.hive.tasks.get(f.human, task).revision;
+  const pause = f.hive.tasks.control(f.human, task, { requestId: randomUUID(), expectedRevision: revision(), action: { type: "pause", mode: "hard" } });
+  f.hive.tasks.sweepHardPauses(pause.task.pause!.graceUntil!);
+  const pauseKill = await poll(f);
+  assert.deepEqual(pauseKill, { id: pauseKill?.id, kind: "kill", session: claim.session, createdAt: 1_000 });
+  assert.equal((await f.signed("POST", `/api/launcher/${pauseKill!.id}/result`, { status: "killed" })).status, 200);
+
+  f.hive.tasks.control(f.human, task, { requestId: randomUUID(), expectedRevision: revision(), action: { type: "resume" } });
+  const resume = (await poll(f))!;
+  assert.equal(resume.kind, "launch");
+  assert.equal(resume.session, claim.session, "the resume starts a session under the same name");
+  assert.notEqual(resume.requestId, requestId);
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: String(resume.requestId) }), null);
+  assert.equal((await f.signed("POST", `/api/launcher/${resume.id}/result`,
+    { status: "launched", session: resume.session, createdAt: 2_000 })).status, 200);
+  f.hive.lifecycle.removeAgent(f.human, worker.name);
+  const kill = await poll(f);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: claim.session, createdAt: 2_000 });
+});
+
+test("handing a launch out clears any creation time its request held: a stale one never names its session", async t => {
+  const f = fixture(t), requestId = queueLaunch(f, f.template);
+  updateRows(f.hive, "launch_requests", { session_created_at: 99 }, { id: requestId });
+  const launch = f.hive.launcherQueue.next(SERVER);
+  assert.ok(launch?.kind === "launch");
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: requestId }), null);
+  f.hive.launcherQueue.result(launch.id, { status: "launched", session: launch.session });
+  assert.equal(readValue(f.hive, "launch_requests", "session_created_at", { id: requestId }), null, "no time reported, none kept");
+  f.hive.launcherQueue.kill(requestId);
+  const kill = f.hive.launcherQueue.next(SERVER);
+  assert.deepEqual(kill, { id: kill?.id, kind: "kill", session: launch.session });
+});

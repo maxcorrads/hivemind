@@ -34,6 +34,14 @@ The Node process stores intent; only Hivemind Server.app executes a launch or ki
 (the stored ticket hash is empty) and use the existing identity. Signed channel, native journal, private template
 secrets and at-most-once crash handling follow [Terminal broker](terminal-broker.md).
 
+A kill closes exactly the session its launch started, never a later one that took the same name (a relaunch or a
+resume). A launch's `launched` result carries the session's tmux creation time (`createdAt`, Unix ms) when Server.app
+could read it, kept as `launch_requests.session_created_at` and cleared whenever the request is handed out to launch.
+The kill reads it as it is handed out, so a close queued while its launch was still running gets it too, and carries
+it as `createdAt` with the launch's `host` (absent for this Mac): Server.app then stops only the session with that
+host, name and creation time, and reports `killed` when that session is already gone. A kill whose launch reported no
+time (a failed launch, or one from before migration 58) names the session alone and closes whatever holds the name.
+
 ## Activity, presence and terminals
 
 `Agent.activity` has `state`, `since` and an optional hint. `ready` means a current or recent successful wait was

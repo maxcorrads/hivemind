@@ -26,6 +26,9 @@ private func launchCommand(account: LaunchAccount? = nil) -> LauncherCommand {
   var listed: [BrokerSession] = []
   var launches: [BrokerLaunch] = []
   var kills: [SessionName] = []
+  var exactKills: [ExactSession] = []
+  /// Whether a list made now can tell a session's creation time (a host that cannot be listed cannot).
+  var timesKnown = true
   var beforeLaunch: (@MainActor () -> Void)?
   func sessions() async throws -> [BrokerSession] { listed }
   func launch(_ launch: BrokerLaunch) async throws -> SessionName {
@@ -33,12 +36,22 @@ private func launchCommand(account: LaunchAccount? = nil) -> LauncherCommand {
     launches.append(launch)
     let name = SessionName(project: launch.project, agent: launch.agent!)
     listed.append(BrokerSession(name: name, project: launch.project, agent: launch.agent,
-                                alive: true, attached: 0, createdAt: 1))
+                                alive: true, attached: 0, createdAt: 1, host: launch.host))
     return name
   }
   func kill(_ session: SessionName) async throws {
     kills.append(session)
     listed.removeAll { $0.name == session }
+  }
+  func killExact(_ session: SessionName, expect: BrokerSessionExpectation) async throws {
+    exactKills.append(ExactSession(name: session, expect: expect))
+    guard listed.contains(where: { $0.name == session && expect.matches($0) }) else {
+      throw BrokerProtocolError(.noSuchSession, "\(session) is no longer the session you confirmed; nothing was stopped")
+    }
+    listed.removeAll { $0.name == session && expect.matches($0) }
+  }
+  func createdAt(of session: SessionName, host: String?) async -> Int64? {
+    timesKnown ? listed.first { $0.name == session && $0.host == host && !$0.isProvisional }?.createdAt : nil
   }
 }
 
@@ -52,6 +65,8 @@ private func launchCommand(account: LaunchAccount? = nil) -> LauncherCommand {
     return await withCheckedContinuation { releaseLaunch = $0 }
   }
   func kill(_ session: SessionName) async throws { }
+  func killExact(_ session: SessionName, expect: BrokerSessionExpectation) async throws { }
+  func createdAt(of session: SessionName, host: String?) async -> Int64? { nil }
   func release() {
     listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task",
                             alive: true, attached: 0, createdAt: 1)]
@@ -102,7 +117,7 @@ private actor HTTPFake: LauncherHTTP {
     let sut = service(broker, journal)
     let first = try await sut.execute(launchCommand())
     let second = try await sut.execute(launchCommand())
-    #expect(first == .launched(workerSession))
+    #expect(first == .launched(workerSession, createdAt: 1), "with its session's creation time, read after the launch")
     #expect(second == first)
     #expect(broker.launches.count == 1)
     #expect(broker.launches.first?.template?.rawValue == templateID)
@@ -127,7 +142,7 @@ private actor HTTPFake: LauncherHTTP {
 
     let sut = service(broker, journal)
     let first = try await sut.execute(decoded)
-    #expect(first == .launched(workerSession))
+    #expect(first == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.count == 1)
     #expect(broker.launches[0].environment == nil)
     #expect(journal.writes.count == 2)
@@ -143,7 +158,7 @@ private actor HTTPFake: LauncherHTTP {
     let command = launchCommand(account: codexWork)
     let wire = try JSONEncoder().encode(command)
     #expect(try JSONDecoder().decode(LauncherCommand.self, from: wire) == command)
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.map(\.account) == [codexWork])
     #expect(command.digest != launchCommand().digest)
 
@@ -178,7 +193,7 @@ private actor HTTPFake: LauncherHTTP {
     #expect(command.digest != plain.digest)
     #expect(try JSONDecoder().decode(LauncherCommand.self, from: JSONEncoder().encode(command)) == command)
     let broker = BrokerFake(), journal = JournalFake()
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.map(\.account?.command) == ["codex-work"])
     // As the server sends it.
     let wire = #"{"account":{"command":"codex-work","driver":"codex","homePath":"\#(codexWork.homePath)","id":"\#(codexWork.id)","label":"\#(codexWork.label)","#
@@ -205,7 +220,7 @@ private actor HTTPFake: LauncherHTTP {
     #expect(command.digest != base.digest)
     #expect(!String(decoding: try JSONEncoder().encode(base), as: UTF8.self).contains("host"), "no host, no key: the digest is as before")
     let broker = BrokerFake(), journal = JournalFake()
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.map(\.host) == [host])
     // The worker's session running on this Mac is not the host's launch.
     let local = BrokerFake()
@@ -227,7 +242,7 @@ private actor HTTPFake: LauncherHTTP {
     journal.values[command.id] = .init(digest: command.digest, session: command.session, kind: .launch)
     broker.listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task",
                                    alive: true, attached: 0, createdAt: 1)]
-    #expect(try await service(broker, journal).execute(command) == .launched(workerSession))
+    #expect(try await service(broker, journal).execute(command) == .launched(workerSession, createdAt: 1))
     #expect(broker.launches.isEmpty)
   }
 
@@ -257,6 +272,55 @@ private actor HTTPFake: LauncherHTTP {
     journal.values[command.id] = .init(digest: command.digest, session: command.session, kind: .kill)
     #expect(try await sut.execute(command) == .killed)
     #expect(broker.kills == [workerSession])
+  }
+
+  @Test func aLaunchReportsItsSessionsCreationTimeOnlyWhenAListMadeNowHasIt() async throws {
+    let broker = BrokerFake(), journal = JournalFake()
+    let result = try await service(broker, journal).execute(launchCommand())
+    #expect(String(decoding: try JSONEncoder().encode(result), as: UTF8.self).contains(#""createdAt":1"#))
+    let unknown = BrokerFake()
+    unknown.timesKnown = false
+    let other = LauncherCommand(id: "22222222-2222-4222-8222-222222222223", kind: .launch, requestId: requestID, templateId: templateID,
+                                project: "acme", agent: "forge-task", title: "Forge task", session: workerSession.rawValue,
+                                cwd: "/tmp/acme", command: "codex task\n")
+    let untimed = try await service(unknown, JournalFake()).execute(other)
+    #expect(untimed == .launched(workerSession))
+    #expect(!String(decoding: try JSONEncoder().encode(untimed), as: UTF8.self).contains("createdAt"), "absent, not a made-up time")
+  }
+
+  @Test func aKillWithItsLaunchsCreationTimeEndsOnlyThatSessionAndCountsAReplacementAsClosed() async throws {
+    let exact = LauncherCommand(id: commandID, kind: .kill, session: workerSession.rawValue, createdAt: 5_000)
+    let replacement = BrokerSession(name: workerSession, project: "acme", agent: "forge-task", alive: true, attached: 0, createdAt: 9_000)
+    // The launch's own session ended and a relaunch took the name: the relaunch keeps running.
+    let broker = BrokerFake(), journal = JournalFake()
+    broker.listed = [replacement]
+    #expect(try await service(broker, journal).execute(exact) == .killed)
+    #expect(broker.kills.isEmpty && broker.exactKills == [ExactSession(name: workerSession, expect: .init(host: nil, createdAt: 5_000))])
+    #expect(broker.listed == [replacement])
+    // Still running, it is the one killed; on a host, there.
+    let host = "20000000-0000-4000-8000-000000000001"
+    let remote = LauncherCommand(id: "22222222-2222-4222-8222-222222222224", kind: .kill, session: workerSession.rawValue, host: host,
+                                 createdAt: 5_000)
+    let running = BrokerFake()
+    running.listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task", alive: true, attached: 0, createdAt: 5_000,
+                                    host: host)]
+    #expect(try await service(running, JournalFake()).execute(remote) == .killed)
+    #expect(running.listed.isEmpty && running.kills.isEmpty)
+    // A kill without a creation time names no field more than before, so its digest is unchanged.
+    let legacy = String(decoding: try JSONEncoder().encode(LauncherCommand(id: commandID, kind: .kill, session: workerSession.rawValue)),
+                        as: UTF8.self)
+    #expect(!legacy.contains("createdAt") && !legacy.contains("host"))
+  }
+
+  @Test func anExactKillInterruptedByARestartIsUncertainOnlyWhileItsOwnSessionRuns() async throws {
+    let command = LauncherCommand(id: commandID, kind: .kill, session: workerSession.rawValue, createdAt: 5_000)
+    for (created, expected) in [(Int64(5_000), LauncherResult.Status.failed), (9_000, .killed)] {
+      let broker = BrokerFake(), journal = JournalFake()
+      journal.values[command.id] = .init(digest: command.digest, session: command.session, kind: .kill)
+      broker.listed = [BrokerSession(name: workerSession, project: "acme", agent: "forge-task", alive: true, attached: 0, createdAt: created)]
+      #expect(try await service(broker, journal).execute(command).status == expected, "listed with \(created)")
+      #expect(broker.exactKills.isEmpty && broker.kills.isEmpty, "never killed again after a restart")
+    }
   }
 
   @Test func verifiesServerAndSignsPollAndResultWithoutCookies() async throws {
@@ -321,6 +385,17 @@ private actor HTTPFake: LauncherHTTP {
     #expect(try await adapter.sessions().isEmpty)
     #expect(harness.tmux.calls("new-session").count == 1)
     #expect(harness.tmux.calls("kill-session").count == 1)
+    // An exact kill: the creation time read from this Mac's tmux, and only that session ended.
+    #expect(try await adapter.launch(launch) == workerSession)
+    let created = Int64(harness.tmux.sessions[workerSession.rawValue]!.created) * 1000
+    #expect(await adapter.createdAt(of: workerSession, host: nil) == created)
+    #expect(await adapter.createdAt(of: workerSession, host: "20000000-0000-4000-8000-000000000001") == nil, "no such host")
+    await #expect(throws: BrokerProtocolError.self) {
+      try await adapter.killExact(workerSession, expect: .init(host: nil, createdAt: created - 1000))
+    }
+    #expect(try await adapter.sessions().map(\.name) == [workerSession], "another session of the name is not killed")
+    try await adapter.killExact(workerSession, expect: .init(host: nil, createdAt: created))
+    #expect(try await adapter.sessions().isEmpty)
   }
 
   @Test func serverChangeDrainsOldEffectBeforeReplayingQueue() async throws {
