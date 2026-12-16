@@ -182,6 +182,11 @@ export function createApps(hive: Hive, hooks: AppHooks = {}) {
     const body = await requestJson(c.req.raw);
     return c.json({ job: hive.jobs.close(hive.identity.getAgent('human'), c.req.param('id'), body.expectedRevision) });
   });
+  // Human saw a finished job: its finish leaves Needs you (docs/needs-you.md#finished-jobs).
+  ui.post('/jobs/:id/seen', async c => {
+    const body = await requestJson(c.req.raw);
+    return c.json({ job: hive.jobs.seen(hive.identity.getAgent('human'), c.req.param('id'), body.finishedRevision) });
+  });
   ui.post('/tasks/:id/control', async c => c.json(hive.tasks.control(hive.identity.getAgent('human'),
     c.req.param('id'), await requestJson(c.req.raw))));
   ui.delete("/projects/:slug", c => {

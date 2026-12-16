@@ -26,7 +26,10 @@ export const DEFAULT_STALLED_AFTER_MS = 10 * MINUTE_MS;
 export const STALLED_AFTER_MINUTES = [2, 5, 10, 30, 60] as const;
 /** A host problem is listed once it has lasted this long, so a reconnect after a short drop raises nothing. */
 export const HOST_PROBLEM_GRACE_MS = 2 * 60_000;
-/** The most notices (with their text) one answer to Hivemind Server.app carries, oldest dropped first. */
+/**
+ * The most notices (with their text) one answer to Hivemind Server.app carries of what waits, oldest dropped first; it
+ * carries as many finished jobs at most, apart.
+ */
 export const NEEDS_YOU_NOTICE_LIMIT = 100;
 /**
  * The most ids one answer lists as still waiting, newest kept. Server.app withdraws a notification only when its item
@@ -178,6 +181,44 @@ export const promptCheckResultsSchema = z.object({
 export type PromptCheckResult = z.infer<typeof promptCheckResultsSchema>["results"][number];
 
 /**
+ * A finished job (docs/needs-you.md#finished-jobs): done or cancelled, not closed by Human, and its finish not seen yet.
+ * It waits for nothing, so it is not counted; it is listed apart, under Finished, and notified once like every item.
+ * Its id names the finish (`done:<job id>:<the job's revision when it finished>`): a job that is reopened and finishes
+ * again is a new item. `job.revision` is the job's current revision, which Close job is fenced by.
+ */
+export type NeedsYouDone = {
+  kind: "done"; id: string; since: number;
+  project: { id: string; slug: string; name: string };
+  job: { id: string; title: string; state: "done" | "cancelled"; revision: number; finishedRevision: number };
+  brain: { id: string; name: string };
+  /** Its accepted tasks, oldest assigned first, each with its result's summary: the card links to each one's thread. */
+  accepted: Array<{ id: string; channelId: string; objective: string; summary: string }>;
+  /** How many of its tasks were cancelled (or rejected by their worker), and how many it has. */
+  cancelled: number;
+  total: number;
+  /**
+   * The job's thread, where Open thread goes: the thread of the Human request the job was opened for, else the thread of
+   * its task updated last; null when neither is left. Opening it in the app, by any route, is seeing the finish.
+   */
+  thread: { channelId: string; threadId: string } | null;
+};
+
+/**
+ * A finished job's thread, as the summary names it (docs/needs-you.md#finished-jobs): once the app shows that thread,
+ * however Human opened it, it marks this finish seen (`POST /api/ui/jobs/:id/seen` with `finishedRevision`).
+ */
+export type NeedsYouFinishedThread = { jobId: string; finishedRevision: number; channelId: string; threadId: string };
+
+/** A finished job's outcome in one line of text, for its notification: what was accepted and what was cancelled. */
+export function doneOutcome(item: Pick<NeedsYouDone, "accepted" | "cancelled" | "total">): string {
+  const tasks = (n: number) => `${n} task${n === 1 ? "" : "s"}`;
+  if (item.accepted.length === 0)
+    return item.total === 1 ? "Cancelled: its task was not accepted." : `Cancelled: none of its ${item.total} tasks was accepted.`;
+  return `${item.accepted.length} of ${tasks(item.total)} accepted: ${item.accepted.map(task => task.objective).join("; ")}.` +
+    (item.cancelled ? ` ${item.cancelled} cancelled.` : "");
+}
+
+/**
  * The one line Wake up types into a stalled agent's terminal, followed by Return (docs/needs-you.md): what waits and
  * what to do, in fixed words. It names nothing but the count.
  */
@@ -225,12 +266,14 @@ export type NeedsYouProject = {
 };
 
 export type NeedsYouView = {
-  /** Everything that waits for Human: every project's items, their unlisted questions and the hosts. */
+  /** Everything that waits for Human: every project's items, their unlisted questions and the hosts (not `finished`). */
   count: number;
   /** Changes whenever what the view lists changes; a new server starts a new series. */
   revision: string;
   projects: NeedsYouProject[];
   hosts: NeedsYouHost[];
+  /** Finished jobs not yet seen, every project's, oldest first. Not part of `count`. */
+  finished: NeedsYouDone[];
   settings: NeedsYouSettings;
   /** False until Hivemind Server.app reported the broker's sessions: disconnected sessions cannot be known yet. */
   sessionsKnown: boolean;
@@ -238,7 +281,11 @@ export type NeedsYouView = {
 };
 
 /** The sidebar's count, in the snapshot and in each `needs-you` event. */
-export type NeedsYouSummary = { count: number; revision: string };
+export type NeedsYouSummary = {
+  count: number; revision: string;
+  /** The thread of every finished job listed that has one (`finished`, not counted), for the app to mark seen when it shows it. */
+  finishedThreads?: NeedsYouFinishedThread[];
+};
 
 /**
  * Of a snapshot's summary and a `needs-you` event received while that snapshot was being fetched, the current one: in
@@ -257,7 +304,10 @@ export function currentNeedsYou(snapshot: NeedsYouSummary | undefined, event: Ne
 export type NeedsYouNotice = { id: string; title: string; body: string };
 export type NeedsYouNotices = {
   revision: string;
-  /** The newest items, with their text, at most NEEDS_YOU_NOTICE_LIMIT. */
+  /**
+   * The newest items, with their text, oldest first: at most NEEDS_YOU_NOTICE_LIMIT of what waits and, apart, at most
+   * as many finished jobs, so a backlog of finished jobs never pushes out an item that waits.
+   */
   notices: NeedsYouNotice[];
   /** Every item that waits now, by id, newest kept up to NEEDS_YOU_ACTIVE_LIMIT; `truncated` when some were cut. */
   active: string[];

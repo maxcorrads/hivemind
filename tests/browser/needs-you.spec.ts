@@ -7,7 +7,7 @@ import type { Agent, Channel, Message, Project } from "../../src/shared/types.ts
 import type { ChannelPayload, Snapshot } from "../../web/api.ts";
 
 // Needs you (#423): what waits for Human, per project, in a real browser: the sidebar's live count, each item's
-// action, and the accessibility of the view.
+// action, and the accessibility of the view. Finished jobs (#464) are listed apart and not counted.
 const agent = (id: string, name: string, role: Agent["role"], extra: Partial<Agent> = {}): Agent => ({ id, name, role,
   seniority: role === "worker" ? "mid" : null, focus: null, online: true, lastSeenAt: 1, createdAt: 1, projectId: "project-alpha",
   project: "alpha", ...extra });
@@ -41,8 +41,16 @@ const said = (seq: number, body: string): Message => ({ id: `dm-${seq}`, seq, ch
   authorName: atlas.name, authorRole: atlas.role, body, kind: "chat", control: null, mentions: [], recipientIds: ["human"],
   createdAt: now - (100 - seq) * 60_000 });
 
-const view = (revision: string, withQuestion = true): NeedsYouView => ({
-  count: withQuestion ? 5 : 4, revision, at: now, sessionsKnown: true,
+const finished: NeedsYouView["finished"][number] = { kind: "done", id: "done:j1:7", since: now - 120_000,
+  project: { id: hive.id, slug: hive.slug, name: hive.name },
+  job: { id: "j1", title: "Release 2.0", state: "done", revision: 8, finishedRevision: 7 }, brain: { id: atlas.id, name: atlas.name },
+  accepted: [{ id: "t2", channelId: room.id, objective: "Write the changelog", summary: "Changelog merged" }], cancelled: 1, total: 2,
+  thread: { channelId: room.id, threadId: "q1" } };
+/** The summary names the finished job's thread: once the app shows it, the finish is marked seen. */
+const finishedThreads = [{ jobId: "j1", finishedRevision: 7, channelId: room.id, threadId: "q1" }];
+
+const view = (revision: string, withQuestion = true, withFinished = true): NeedsYouView => ({
+  count: withQuestion ? 5 : 4, revision, at: now, sessionsKnown: true, finished: withFinished ? [finished] : [],
   settings: { disconnectedAfterMs: 6 * 3_600_000, stalledAfterMs: 10 * 60_000 },
   hosts: [{ kind: "host", id: "host:h:unreachable:1", since: now - 600_000, host: { id: "h", label: "Build Mac" },
     problem: { kind: "unreachable", message: "The SSH connection timed out." } }],
@@ -67,13 +75,14 @@ async function install(page: Page, dmMessages: Message[] = []) {
   const reads = { readInstance: "needs-you-fixture", readRevision: 0, readSeq: 2, unread: {}, mentions: [],
     mentionsHasMore: false, mentionCounts: {} };
   const snap: Snapshot = { ...reads, you: human, projects: [hive], agents: [human, atlas, forge, idle], channels: [room, dm], queued: {},
-    needsYou: { count: 5, revision: "r.1" } };
-  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[]; seen: unknown[] } =
-    { current: view("r.1"), sockets: [], settings: [], seen: [] };
+    needsYou: { count: 5, revision: "r.1", finishedThreads } };
+  const state: { current: NeedsYouView; sockets: WebSocketRoute[]; settings: unknown[]; seen: unknown[]; jobs: Array<[string, unknown]> } =
+    { current: view("r.1"), sockets: [], settings: [], seen: [], jobs: [] };
   await page.route("**/api/**", route => json(route, { error: "Unmocked browser fixture request" }, 501));
   await page.route("**/api/ui/session", route => json(route, { ok: true }));
   await page.route("**/api/ui/snapshot", route => json(route, snap));
   await page.route("**/api/ui/read-state", route => json(route, reads));
+  await page.route("**/api/ui/read", route => json(route, reads));
   await page.route("**/api/ui/nav-status", route => json(route, { agentWork: {} }));
   await page.route("**/api/ui/needs-you", route => json(route, state.current));
   await page.route("**/api/ui/needs-you/settings", route => {
@@ -93,6 +102,16 @@ async function install(page: Page, dmMessages: Message[] = []) {
   await page.route("**/api/ui/questions/*/answer", route => json(route, { message: { ...question,
     questionSet: { ...question.questionSet!, status: "answered", answers: [{ selected: ["Hold"] }], answeredAt: Date.now(), answerMessageId: "a1" } },
   answer: { ...question, id: "a1", seq: 3 } }));
+  await page.route("**/api/ui/channels/*/tasks", route => json(route, { items: [], hasMore: false }));
+  await page.route("**/api/ui/channels/*/messages*", route => {
+    const threadId = new URL(route.request().url()).searchParams.get("threadId");
+    return json(route, { channel: room, threadId, messages: threadId === "q1" ? [question] : [], hasOlder: false, hasNewer: false,
+      threads: [], replyCounts: {}, snapshotSeq: 2, firstUnreadSeq: null, cursors: {} } satisfies ChannelPayload);
+  });
+  await page.route("**/api/ui/jobs/*/*", route => {
+    state.jobs.push([new URL(route.request().url()).pathname, route.request().postDataJSON()]);
+    return json(route, { job: { id: "j1" } });
+  });
   await page.routeWebSocket("**/ws", socket => {
     state.sockets.push(socket);
     socket.send(JSON.stringify({ type: "hello", payload: null, streamId: "needs-you", sequence: 1 }));
@@ -135,6 +154,10 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await expect(release.locator("li.job-status-task").first()).toContainText("Last: Listed the merged changes");
   await expect(release.locator("li.job-status-task.changed")).toContainText("waiting for launch");
   await expect.poll(() => state.seen).toEqual([{ jobs: [{ id: "job-1", seq: 40 }] }]);
+  // A finished job is listed apart, under Finished, and the count (5) leaves it out.
+  const done = page.getByRole("region", { name: "Finished" }).getByRole("article", { name: "Finished job: Release 2.0" });
+  await expect(done).toContainText("Job Release 2.0 finished · Alpha");
+  await expect(done).toContainText("1 of 2 tasks accepted: Write the changelog · 1 cancelled");
   await expectNoAxeViolations(page, "needs you");
 
   // The question is answered on its card; the stream's new revision reloads the view without it.
@@ -142,7 +165,7 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   await card.getByRole("radio", { name: /Hold/ }).check();
   await card.getByRole("button", { name: "Submit" }).click();
   state.current = view("r.2", false);
-  for (const socket of state.sockets) socket.send(JSON.stringify({ type: "needs-you", payload: { count: 4, revision: "r.2" },
+  for (const socket of state.sockets) socket.send(JSON.stringify({ type: "needs-you", payload: { count: 4, revision: "r.2", finishedThreads },
     streamId: "needs-you", sequence: 2 }));
   await expect(page.getByRole("region", { name: "Question from Atlas" })).toHaveCount(0);
   await expect(entry).toContainText("4");
@@ -152,6 +175,15 @@ test("Needs you lists what waits for Human with its actions, follows the live co
   // Each threshold is saved alone.
   await page.getByRole("combobox", { name: /not listening/ }).selectOption("30");
   await expect.poll(() => state.settings).toEqual([{ disconnectedAfterMs: 12 * 3_600_000 }, { stalledAfterMs: 30 * 60_000 }]);
+
+  // Close job closes it at the revision the card shows; Open thread opens the request's thread, and once it is shown the
+  // finish is marked seen, at the revision it finished at.
+  await done.getByRole("button", { name: "Close job" }).click();
+  await expect.poll(() => state.jobs).toEqual([["/api/ui/jobs/j1/close", { expectedRevision: 8 }]]);
+  await done.getByRole("button", { name: "Open thread" }).click();
+  await expect(page).toHaveURL(/#\/c\/room\/t\/q1$/);
+  await expect(page.getByRole("log", { name: "Thread replies" })).toBeVisible();
+  await expect.poll(() => state.jobs.at(-1)).toEqual(["/api/ui/jobs/j1/seen", { finishedRevision: 7 }]);
 });
 
 test("Needs you is reachable with no project, for a host problem", async ({ page }) => {

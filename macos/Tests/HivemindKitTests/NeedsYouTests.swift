@@ -273,6 +273,32 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     #expect(presenter.withdrawn == [["prompt:a:100"]], "answered: its notification goes")
   }
 
+  @Test func aFinishedJobIsNotifiedOncePerFinishAndWithdrawnWhenSeenOrClosed() async throws {
+    let http = NeedsYouHTTPFake(secret: secret)
+    let current = Box<LauncherService.Server?>(server())
+    let presenter = Presenter()
+    let sut = NeedsYouNotices(server: { current.value }, http: http, presenter: presenter)
+    // The server knows finished jobs from its own state: one that finished before the app started is learned at once.
+    await http.answer(200, notices("s1.1", [("done:j1:4", "Job Release 2.0 finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(NeedsYouNotice.kind(of: "done:j1:4") == .done)
+    #expect(presenter.presented.isEmpty)
+    await http.answer(200, notices("s1.2", [("done:j1:4", "Job Release 2.0 finished · Alpha"),
+                                            ("done:j2:7", "Job Refresh the docs finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["done:j2:7"], "a new finish is notified, though the session list is unknown")
+    // Seen or closed, it leaves and its notification goes; finished again after more work, it is a new item.
+    await http.answer(200, notices("s1.3", [("done:j2:7", "Job Refresh the docs finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.withdrawn == [["done:j1:4"]])
+    await http.answer(200, notices("s1.4", [("done:j2:7", "Job Refresh the docs finished · Alpha"),
+                                            ("done:j1:9", "Job Release 2.0 finished · Alpha")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    await http.answer(200, notices("s1.5", [("done:j2:7", "Job"), ("done:j1:9", "Job")], sessionsKnown: false, hostsKnown: false))
+    try await sut.pollOnce(timeoutMs: 0)
+    #expect(presenter.presented.map(\.id) == ["done:j2:7", "done:j1:9"], "each finish once")
+  }
+
   @Test func whatWaitedBeforeTheSessionListAndHostCatalogArrivedIsLearnedNotNotifiedAndNotWithdrawnMeanwhile() async throws {
     let http = NeedsYouHTTPFake(secret: secret)
     let current = Box<LauncherService.Server?>(server())
@@ -368,6 +394,29 @@ private func notices(_ revision: String, _ items: [(String, String)], active: [S
     hidden.present(NeedsYouNotice(id: "question:x", title: "x", body: "x"))
     await hidden.settle()
     #expect(center.asked == 3, "nothing is asked or posted while Hivemind.app is in front")
+  }
+
+  @Test func aFinishedJobIsPostedAlsoWhileHivemindIsInFrontWhereTheCountLeavesItOut() async throws {
+    let center = FakeCenter()
+    let poster = NeedsYouNotificationPoster(center: center, suppressed: { true })
+    let http = NeedsYouHTTPFake(secret: secret)
+    let sut = NeedsYouNotices(server: { self.server() }, http: http, presenter: poster)
+    await http.answer(200, notices("r1", []))
+    try await sut.pollOnce(timeoutMs: 0)
+    // Hivemind.app is in front: what waits is in the sidebar's count, so it is not posted; a finished job is not counted.
+    await http.answer(200, notices("r2", [("blocked:t:4", "Forge is blocked · Alpha"), ("stalled:a:1", "Atlas is not listening · Alpha"),
+                                          ("done:j1:7", "Job Release 2.0 finished · Alpha"), ("question:q", "Atlas asks · Alpha")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await until { center.waitingForAnswer }
+    center.grant()
+    await poster.settle()
+    #expect(center.asked == 1, "only the finished job asks for permission")
+    #expect(center.added == ["hivemind.needs-you.done:j1:7"])
+    // Each item is still presented once: a later answer posts nothing again.
+    await http.answer(200, notices("r3", [("blocked:t:4", "Forge"), ("done:j1:7", "Job"), ("question:q", "Atlas")]))
+    try await sut.pollOnce(timeoutMs: 0)
+    await poster.settle()
+    #expect(center.added == ["hivemind.needs-you.done:j1:7"])
   }
 
   @Test func malformedNoticesAreDroppedAndAnUnverifiedServerIsNeverAsked() async throws {

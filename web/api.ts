@@ -17,6 +17,7 @@ import { humanSession, connectHumanWs } from "./human-session.ts";
 import type { AgentWork, ChannelTaskPage, TaskSnapshot } from '../src/shared/tasks.ts';
 import type { TaskControlInput } from '../src/shared/task-control.ts';
 import type { TaskOverview, TaskViewsPage } from '../src/shared/task-views.ts';
+import type { JobView } from '../src/shared/jobs.ts';
 import type { TimelineExport, TimelineView } from '../src/shared/timeline.ts';
 import type { AgentOverview, AgentRemoveImpact, AgentLifecycleEvent } from '../src/shared/agent-management.ts';
 
@@ -287,6 +288,12 @@ export const api = {
   /** Human was shown these jobs, each up to `seq`: their seen markers move there. */
   markJobsSeen: (jobs: JobSeenInput["jobs"]) =>
     req<{ ok: true }>("/api/ui/jobs/seen", { method: "POST", body: JSON.stringify({ jobs }) }),
+  /** Closes a settled job at its current revision: its brain can add no task to it any more (docs/task-orchestration.md). */
+  closeJob: (id: string, expectedRevision: number) =>
+    req<{ job: JobView }>(`/api/ui/jobs/${encodeURIComponent(id)}/close`, { method: "POST", body: JSON.stringify({ expectedRevision }) }),
+  /** Human saw a finished job's finish: it leaves Needs you (docs/needs-you.md#finished-jobs). */
+  seeJob: (id: string, finishedRevision: number) =>
+    req<{ job: JobView }>(`/api/ui/jobs/${encodeURIComponent(id)}/seen`, { method: "POST", body: JSON.stringify({ finishedRevision }) }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
   /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
   fileText: async (id: string, maxBytes: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {

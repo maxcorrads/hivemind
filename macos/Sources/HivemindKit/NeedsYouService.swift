@@ -167,9 +167,9 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
   }
 
   /// What an item is, from its id's prefix: the server knows blocked tasks, question sets, agents that are not
-  /// listening (`stalled`) and agents waiting at a prompt in their terminal (`prompt`) from its own state, but
-  /// disconnected sessions and host problems only from what this app reports.
-  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, disconnected, host }
+  /// listening (`stalled`), agents waiting at a prompt in their terminal (`prompt`) and finished jobs (`done`) from its
+  /// own state, but disconnected sessions and host problems only from what this app reports.
+  public enum Kind: String, Sendable { case blocked, question, stalled, prompt, done, disconnected, host }
 
   static func kind(of id: String) -> Kind? {
     id.split(separator: ":", maxSplits: 1).first.flatMap { Kind(rawValue: String($0)) }
@@ -186,7 +186,7 @@ public struct NeedsYouNotice: Decodable, Equatable, Sendable {
 
 /// Long-polls the server's Needs you notices and presents each item once. What already waits when the app starts is
 /// only learned (Human saw it before, or will in the view), so a restart raises no old notice: blocked tasks, question
-/// sets, agents that are not listening and agents waiting at a prompt from the first answer, disconnected sessions and host problems from the first answer in which the
+/// sets, agents that are not listening, agents waiting at a prompt and finished jobs from the first answer, disconnected sessions and host problems from the first answer in which the
 /// server holds this app's session list or host catalog (until then their absence is no evidence). Every item that
 /// appears after that is presented once, also across server restarts. An item that leaves the server's list of all
 /// that waits is withdrawn; one of a kind the server cannot know yet is kept.
@@ -270,7 +270,7 @@ public final class NeedsYouNotices {
   }
 
   private func receive(_ answer: Answer) {
-    var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled, .prompt]
+    var known: Set<NeedsYouNotice.Kind> = [.blocked, .question, .stalled, .prompt, .done]
     if answer.sessionsKnown { known.insert(.disconnected) }
     if answer.hostsKnown { known.insert(.host) }
     let learning = known.subtracting(baselined)
@@ -326,7 +326,8 @@ public final class NeedsYouNotices {
 
 /// Presents Needs you's notices as notifications (NeedsYouPresenting). A notice waits for the permission answer before
 /// it is posted; one withdrawn meanwhile is never posted, and one withdrawn while it was being added is removed again
-/// once it is in. Nothing is posted while `suppressed` (Hivemind.app in front: the sidebar's count says it).
+/// once it is in. Nothing that waits is posted while `suppressed` (Hivemind.app in front: the sidebar's count says it);
+/// a finished job is, since that count leaves it out and nothing else in the app would say it.
 @MainActor
 public final class NeedsYouNotificationPoster: NeedsYouPresenting {
   /// Prefixes every notification's identifier, so a withdrawal never touches another notification of the app.
@@ -346,7 +347,7 @@ public final class NeedsYouNotificationPoster: NeedsYouPresenting {
   }
 
   public func present(_ notice: NeedsYouNotice) {
-    guard !suppressed() else { return }
+    guard NeedsYouNotice.kind(of: notice.id) == .done || !suppressed() else { return }
     nextToken += 1
     let token = nextToken
     outstanding[notice.id] = token

@@ -10,6 +10,11 @@ export const jobEventSchema = z.object({
   originMessageId: z.string().uuid().optional(),
 }).strict();
 export const closeJobSchema = z.object({ expectedRevision: z.number().int().positive().safe() }).strict();
+/**
+ * Human saw a finished job (`POST /api/ui/jobs/:id/seen`, docs/needs-you.md#finished-jobs): the finish at this revision,
+ * as its Needs you item names it, leaves Needs you.
+ */
+export const jobFinishSeenSchema = z.object({ finishedRevision: z.number().int().positive().safe() }).strict();
 export type JobView = {
   id: string; projectId: string; brainId: string; originMessageId: string | null;
   title: string; state: 'active' | 'paused' | 'done' | 'cancelled'; revision: number;

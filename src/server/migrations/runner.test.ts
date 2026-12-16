@@ -677,6 +677,39 @@ test("job_status follows each job task's status from its finished ones, adds Hum
   assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
 });
 
+test("job_finishes records when settled jobs finished, and lists those not closed: nothing says Human saw them", t => {
+  const file = temp(t);
+  const version = MIGRATIONS.find(m => m.name === "job_finishes")!.version;
+  assert.equal(version, 59);
+  inspect(file, db => {
+    applyMigrations(db, { target: version - 1 });
+    db.exec(`INSERT INTO projects(id,slug,name,worktree,created_at) VALUES('p','p','P',NULL,1);
+      INSERT INTO agents(id,name,role,token_hash,last_seen_at,created_at,project_id) VALUES('b','Brain','brain','hb',1,1,'p');
+      INSERT INTO jobs(id,project_id,brain_id,title,state,revision,created_at,updated_at,closed_at) VALUES
+        ('done','p','b','Done','done',4,1,40,NULL), ('cancelled','p','b','Cancelled','cancelled',3,1,30,NULL),
+        ('closed','p','b','Closed','done',5,1,50,55), ('active','p','b','Active','active',2,1,20,NULL),
+        ('paused','p','b','Paused','paused',6,1,60,NULL);`);
+    const before = rowsOf(db);
+    assert.deepEqual(applyMigrations(db, { target: version }).map(m => m.name), ["job_finishes"]);
+    type JobRow = { state: string; revision: number; updated_at: number };
+    assert.deepEqual(rowsOf(db), { ...before, jobs: (before.jobs as JobRow[]).map(row => ({ ...row,
+      ...(row.state === "done" || row.state === "cancelled"
+        ? { finished_revision: row.revision, finished_at: row.updated_at, seen_revision: null }
+        : { finished_revision: null, finished_at: null, seen_revision: null }) })) },
+    "a settled job finished at its revision and last update, and is not taken as seen; no other table changes");
+    rerunMigration(db, "job_finishes");
+    db.exec("UPDATE jobs SET seen_revision = finished_revision WHERE id = 'cancelled'");
+    const after = rowsOf(db);
+    rerunMigration(db, "job_finishes");
+    assert.deepEqual(rowsOf(db), after, "running it again changes nothing");
+  });
+  const hive = open(t, file);
+  assert.equal(schemaVersion(hive.db), LATEST_VERSION);
+  assert.deepEqual(schemaOf(hive.db), JSON.parse(fixture("main-schema.json")));
+  assert.deepEqual(hive.needsYou.view(hive.identity.getAgent("human")).finished.map(item => item.id), ["done:done:4"],
+    "a finish not seen and not closed is listed; one seen, or a closed job, is not");
+});
+
 test("a newer user_version refuses to start and leaves the file untouched", t => {
   const file = temp(t);
   open(t, file).db.close();
