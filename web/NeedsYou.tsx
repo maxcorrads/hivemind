@@ -8,6 +8,7 @@ import {
 } from "../src/shared/needs-you.ts";
 import { DEFAULT_PROJECT_MAXIMUM, PERMISSION_PROFILE_LABELS } from "../src/shared/permission-profiles.ts";
 import type { QuestionChoice, QuestionTask } from "../src/shared/questions.ts";
+import type { WakeUpOutcome } from "../src/shared/supervision.ts";
 import { BLOCK_REASON_LABELS } from "../src/shared/tasks.ts";
 import type { Agent, Message, Project, QueueEstimate } from "../src/shared/types.ts";
 import { useNow } from "./AccountUsage.tsx";
@@ -52,6 +53,8 @@ type Props = {
   onRules: (project: RuleProject, prefill?: RulePrefill) => void;
   /** Opens the project's settings, where its permission maximum is. */
   onProjectSettings: (project: Project) => void;
+  /** Opens the supervision statistics (docs/supervision.md). */
+  onSupervision: () => void;
 };
 
 /** What Needs you's keyboard queue does to a card: `a` and `d` decide an authorization request, `o` opens the thread. */
@@ -237,7 +240,7 @@ export function NeedsYou(props: Props) {
 }
 
 function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onOpenTasks, onRules,
-  onProjectSettings }: Props) {
+  onProjectSettings, onSupervision }: Props) {
   const [view, setView] = useState<NeedsYouView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -313,6 +316,8 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           <h1>Needs you</h1>
           <p>{needsYouHeadline(view, now)}</p>
         </div>
+        <button type="button" className="btn" title="Supervision statistics: is supervision getting lighter?" onClick={onSupervision}>
+          Statistics</button>
       </div>
       {view && view.count > 0 && <div className="inbox-bar">
         <div className="seg inbox-tabs" role="group" aria-label="Order">
@@ -871,7 +876,14 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
   const [waking, setWaking] = useStickyState(`${sessionKey(agent, item.session)}:waking`, false);
   const paused = useUntil(pausedUntil);
   const line = wakeUpLine(item.queued);
+  /**
+   * Supervision statistics count each click, when it was made and what it came to (docs/supervision.md); best effort, the
+   * wake stands.
+   */
+  const record = (outcome: WakeUpOutcome, at: number) => { api.recordWakeUp(item.id, outcome, at).catch(() => undefined); };
   const wake = async () => {
+    // The click's own time: the broker may take a while to answer, and the agent may listen again meanwhile.
+    const clickedAt = Date.now();
     actions.setMessage(null);
     const hub = actions.current();
     const session = actions.expected;
@@ -883,6 +895,7 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
     try {
       const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
         { project: agent.project, agent: agent.name }, line);
+      record(outcome, clickedAt);
       setPausedUntil(Date.now() + WAKE_PAUSE_MS);
       actions.setMessage(outcome === "sent"
         ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
@@ -894,6 +907,8 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
             "was typed or sent. Open its terminal to check.");
     } catch (failure) {
       const error = failure as TerminalRequestError;
+      // No answer in time: the line may have been typed. Any other failure typed nothing.
+      record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
       if (error.code === "no-answer") {
         setPausedUntil(Date.now() + WAKE_PAUSE_MS);
         actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +

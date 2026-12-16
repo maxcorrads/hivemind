@@ -47,6 +47,14 @@ The schema has a single source: the ordered, versioned migrations in `src/server
 - Migration 58 (`attachment_positions`, #457) adds the nullable `attachments.position` column: a file's place among its message's files, from 0, in the order the send or Human's answer to a question set listed them. Files already sent get their upload order, the order they were sent in; an upload never sent has none. Every read of a message's files orders by it.
 - Migration 59 (`meaningful_badges`, #461) adds the `channel_mutes` table (the channels Human muted; empty after the upgrade) and indexes for [unread badges](unread-navigation.md#badges): it drops and rebuilds `idx_messages_unread_cover` with `event_type`, and adds `idx_task_records_settled` on each task's id, state and job. Rebuilding the index reads every message once: on a hive of about 180,000 messages the whole migration took 5 to 10 seconds, during which the server does not start. It also adds triggers that move the read revision when a channel is muted, archived or unarchived, when a task ends or reopens, when a job ends or reopens, and when a task joins or leaves a job. It changes no rows. An older build refuses the upgraded database: to go back, stop Hivemind and restore the home backed up before the upgrade (see [Backing up and restoring local storage](#backing-up-and-restoring-local-storage)); mutes and everything else written since are lost.
 - Migration 60 (`authorization_request_context`, #452) adds the nullable `question_sets.rule_state` column, the project's rule for the action an [authorization request](authorization-rules.md#why-a-request-came) names when it arrived, and the `authorization_rule_reads` table, one row per agent with the revision of the authorization rules in the standing orders it was last given (deleted with its agent). It writes no value: existing requests record no rule state, and no agent has a read until it is next given its orders.
+- Migration 61 (`supervision_statistics`, #470) adds two tables for [supervision statistics](supervision.md#what-is-recorded):
+  `needs_you_episodes` (each not-listening, disconnected or host item Needs you listed, with when it was listed, when it
+  left and how; deleted with its project) and `needs_you_wake_ups` (each click of Wake up, when it was made and its
+  outcome, deleted with its episode). It also adds the indexes the statistics read: `idx_question_sets_created` on
+  `question_sets(created_at)`, `idx_needs_you_wake_ups_at` on the wake-ups by time, and three partial ones, `idx_messages_human_chat` on Human's chat messages by time, `idx_task_events_review` on review
+  events (with each decision) and `idx_task_events_block` on block events. It writes no row and changes no existing
+  one. Building the index on messages reads the whole `messages` table once, so the upgrade of a large hive takes a few
+  seconds more.
 - Versions 0 (unversioned) and 2 (the project-storage marker of earlier releases) are legacy: such a database runs the whole baseline (versions 3–26). Every baseline step is idempotent and detects what already exists, so databases from any earlier release upgrade without data loss; version 2 must first pass the core-table checks.
 - To change the schema, append a migration with the next version; never edit or reorder a shipped one. A unit test rejects `CREATE`/`ALTER`/`DROP` statements outside `src/server/migrations/`.
 
@@ -73,7 +81,8 @@ The server no longer reads `bot-definitions.json`, `project-bots.json` or the `p
 2. **Collects abandoned uploads**, as `hivemind gc` does. It removes uploads never attached to a message after 24 hours, then blobs no attachment references.
 3. **Runs `PRAGMA optimize`** so SQLite refreshes the planner statistics it considers stale.
 
-**Retention never deletes messages, threads, tasks or their events, nor question sets and their answers.** Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
+**Retention never deletes messages, threads, tasks or their events, nor question sets and their answers, nor the
+Needs you episodes and wake-ups that supervision statistics read** (they are small, and go with their project). Other logs keep their own bounds: the coordination timeline (30 days, unfinished task traces kept).
 
 The window is **30 days** by default. Configure it with `HIVEMIND_RETENTION_DAYS` in the environment of `hivemind serve`:
 

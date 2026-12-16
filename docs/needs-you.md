@@ -14,6 +14,9 @@ sidebar, and there before the first project too: the view spans all projects (`#
 need you in a hive with no project yet. The count updates live, and so does the view: it has no Refresh. When nothing
 waits, the header says so once: *Nothing needs you.*
 
+**Statistics**, at the top, opens the [supervision statistics](supervision.md): how long these items took to be resolved
+over the last 7, 30 and 90 days.
+
 The count is where you already look, too:
 
 - **The window title and the Dock badge.** The page title (Hivemind.app's window title) counts everything that asks
@@ -373,7 +376,8 @@ Launcher channel (Hivemind Server.app only, signed):
 - `GET /api/launcher/needs-you?after=<revision>&timeoutMs=25000` answers `{revision, notices: [{id, title, body}],
   active, truncated, sessionsKnown, hostsKnown}`: `notices` are the newest 100 items with their text, oldest first;
   `active` every item that waits, by id (the newest 4096; `truncated` when some were cut, and then Server.app withdraws
-  nothing); `sessionsKnown` and `hostsKnown` whether the server holds Server.app's session list and host catalog yet.
+  nothing); `sessionsKnown` and `hostsKnown` whether the server holds Server.app's session list and host catalog yet (a
+  server with no agent listener knows it has no host: Server.app runs one while it has a host).
   With `after` the revision the caller holds, the answer waits (up to `timeoutMs`, at most 30 000) until the view
   changes; with any other revision, or none, it is answered at once.
 - `PUT /api/launcher/sessions`: see above.
@@ -385,9 +389,14 @@ and on its 15-second sweep, which first sweeps the agents' activity and catches 
 ## Storage
 
 The thresholds are the one row of `needs_you_policy` (migration 55; `stalled_after_ms` from migration 57, null until
-set); without a row, or with a null, the default applies. Everything else is computed: items are not stored, the
-sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity.
-See [Storage, backup and restore](storage-and-backup.md).
+set); without a row, or with a null, the default applies. Everything else is computed: the view is not stored, the
+sessions and host problems Server.app reports live in the server's memory, and so does each agent's activity. For the
+[supervision statistics](supervision.md#what-is-recorded), the items that have no other history (not listening,
+disconnected, host) are recorded as episodes when they are listed and when and how they leave (`needs_you_episodes`,
+migration 61: their problem over, their agent or host gone, a threshold raised, or a restart), only when the episodes
+change and never waiting for a busy database; and each click of Wake up with its time and outcome
+(`needs_you_wake_ups`): Hivemind.app sends it once the broker answered (`POST /api/ui/needs-you/wake-ups`). See
+[Storage, backup and restore](storage-and-backup.md).
 
 ## Verification
 
@@ -403,6 +412,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   and their grace period, notices (every open set, the active ids, the known catalogs) and their order and bound, the
   revision and its events (also on a change of what is shown alone), the HTTP routes, the launcher endpoints and their
   long poll, and the running server's recomputation.
+- `src/server/supervision.test.ts`: the episodes Needs you records (listed, left, interrupted by a restart, waiting for
+  Server.app's evidence) and the wake-ups (docs/supervision.md).
 - `src/server/services/agent-activity.test.ts`: the stall Needs you reads, and since when the agent was quiet, without
   moving the projection.
 - `web/terminal.unit.test.tsx`: a wake's token and time per request, its outcome, and no answer in time.
@@ -413,7 +424,8 @@ See [Storage, backup and restore](storage-and-backup.md).
   broker, a confirmation that goes stale, the broker's refusal, a session launched as a new agent, Resume on the
   session's host; a stalled agent's one-click Wake up with its line, token and time, a prompt's refusal, the broker's
   refusal, sent and typed-but-not-sent, the pause, a replaced or ambiguous session, its Resume with the conversation
-  looked up in Launch agent, Open terminal, and why each is off without a session), each card's tone, time and one primary action, the empty state
+  looked up in Launch agent, Open terminal, and why each is off without a session, each click recorded with its outcome),
+  Statistics, each card's tone, time and one primary action, the empty state
   said once, both thresholds and their saved confirmation (beside the value saved when the view cannot reload, and
   put back after a failed save), an empty hive with a host problem, an event during
   a snapshot fetch, and live updates; the keyboard queue (j, k, a, d, o, the focus handed on when a card is resolved or

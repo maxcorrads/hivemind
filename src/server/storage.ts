@@ -25,10 +25,15 @@ import type { Diagnostics } from "./diagnostics.ts";
  *   the failure never reaches the caller whose transaction committed.
  * - `work` must be synchronous. A returned promise is rejected (and the
  *   transaction rolled back) because the transaction would end before it does.
+ * - `{ wait: false }` makes the outermost call a best-effort write: it takes the
+ *   write lock without waiting out the busy timeout, so a database another
+ *   connection holds (`hivemind gc`, a backup) fails at once with SQLITE_BUSY
+ *   for the caller to retry later, instead of blocking the event loop. The
+ *   busy timeout is restored before the effects run. Nested calls ignore it.
  * - Never consults DatabaseSync.isTransaction (absent on Node 22.13.0); the
  *   depth counter is the source of truth.
  */
-export type TransactionOptions = { immediate?: boolean };
+export type TransactionOptions = { immediate?: boolean; wait?: boolean };
 
 export class Storage {
   private static readonly handles = new WeakMap<DatabaseSync, Storage>();
@@ -74,26 +79,33 @@ export class Storage {
     const savepoint = `storage_${depth}`;
     if (depth > 0 && this.aborted) throw new Error("The enclosing transaction was rolled back by SQLite");
     const effectCount = this.effects.length;
-    // BEGIN stays outside the try: a rejected BEGIN must not roll back anyone else's transaction.
-    this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}` : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
-    this.depth = depth + 1;
+    const busyTimeout = depth === 0 && options.wait === false
+      ? Number((this.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout) : null;
+    if (busyTimeout !== null) this.db.exec("PRAGMA busy_timeout = 0");
     let result: T;
     try {
-      result = work();
-      if (isThenable(result)) throw new Error("Storage.transaction work must be synchronous");
-      this.db.exec(depth > 0 ? `RELEASE ${savepoint}` : "COMMIT");
-    } catch (error) {
-      this.effects.length = effectCount;
+      // BEGIN stays outside the inner try: a rejected BEGIN must not roll back anyone else's transaction.
+      this.db.exec(depth > 0 ? `SAVEPOINT ${savepoint}` : options.immediate === false ? "BEGIN DEFERRED" : "BEGIN IMMEDIATE");
+      this.depth = depth + 1;
       try {
-        this.db.exec(depth > 0 ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : "ROLLBACK");
-      } catch {
-        // SQLite may already have rolled back; preserve the original failure (including a failed COMMIT).
-        if (depth > 0) this.aborted = true;
+        result = work();
+        if (isThenable(result)) throw new Error("Storage.transaction work must be synchronous");
+        this.db.exec(depth > 0 ? `RELEASE ${savepoint}` : "COMMIT");
+      } catch (error) {
+        this.effects.length = effectCount;
+        try {
+          this.db.exec(depth > 0 ? `ROLLBACK TO ${savepoint}; RELEASE ${savepoint}` : "ROLLBACK");
+        } catch {
+          // SQLite may already have rolled back; preserve the original failure (including a failed COMMIT).
+          if (depth > 0) this.aborted = true;
+        }
+        throw error;
+      } finally {
+        this.depth = depth;
+        if (depth === 0) this.aborted = false;
       }
-      throw error;
     } finally {
-      this.depth = depth;
-      if (depth === 0) this.aborted = false;
+      if (busyTimeout !== null) this.db.exec(`PRAGMA busy_timeout = ${busyTimeout}`);
     }
     if (depth === 0) this.flush();
     return result;

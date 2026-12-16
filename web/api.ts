@@ -8,6 +8,7 @@ import type { Agent, AgentTrafficView, AttachmentMeta, Channel, Message, Project
 import type { ActivityPage, ActivityReason, MentionPage, ReadSnapshot } from "../src/shared/read-state.ts";
 import type { OpenQuestionsPage, QuestionChoice } from "../src/shared/questions.ts";
 import type { NeedsYouSettings, NeedsYouSettingsInput, NeedsYouSummary, NeedsYouView } from "../src/shared/needs-you.ts";
+import type { SupervisionView, WakeUpOutcome } from "../src/shared/supervision.ts";
 import { resolveUploadMime } from "../src/shared/mime.ts";
 import type { LaunchContext } from "../src/shared/launch-prompt.ts";
 import type { HostCatalogEntry } from "../src/shared/hosts.ts";
@@ -300,6 +301,11 @@ export const api = {
   needsYou: (signal?: AbortSignal) => req<NeedsYouView>("/api/ui/needs-you", { signal }),
   setNeedsYouSettings: (settings: NeedsYouSettingsInput) =>
     req<{ settings: NeedsYouSettings }>("/api/ui/needs-you/settings", { method: "PUT", body: JSON.stringify(settings) }),
+  /** Records what one click of Wake up, made `at`, came to, for supervision statistics (docs/supervision.md). */
+  recordWakeUp: (itemId: string, outcome: WakeUpOutcome, at: number) =>
+    req<{ ok: true }>("/api/ui/needs-you/wake-ups", { method: "POST", body: JSON.stringify({ itemId, outcome, at }) }),
+  /** Whether supervision is getting lighter, per project and overall, for 7, 30 and 90 days (docs/supervision.md). */
+  supervision: (signal?: AbortSignal) => req<SupervisionView>("/api/ui/supervision", { signal }),
   fileUrl: (id: string) => `/api/ui/files/${encodeURIComponent(id)}`,
   /** The first `maxBytes` of a text attachment, read with a byte range; `truncated` when the file is longer. */
   fileText: async (id: string, maxBytes: number, signal?: AbortSignal): Promise<{ text: string; truncated: boolean }> => {

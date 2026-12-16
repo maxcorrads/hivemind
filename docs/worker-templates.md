@@ -137,7 +137,8 @@ The template list shows each template's figures and, with two or more templates,
 results. A **Statistics** select picks the window: the last 7, 30 (the default) or 90 days, or all
 time (in the editor it sits beside the section's own **Statistics** heading). Statistics that fail to load say so
 with a **Retry**; the list and the editor work without them. The server computes them on each request from the task history and the launch records; nothing is stored or
-sampled, and no model is asked.
+sampled, and no model is asked. [Supervision statistics](supervision.md#tasks) count rework and blocks over all of a
+project's tasks, templated or not (blocks by when they were raised), and open these for the breakdown per template.
 
 A template's **task** is one task given to workers started from it: by a brain with `request_worker`, or by Human with
 **From a template…** and then given a task with `assign_task`. It counts once, however many of the template's workers

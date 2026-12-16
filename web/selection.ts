@@ -8,6 +8,8 @@ export type Sel =
   | { kind: "tasks"; project: string | null; channel?: string }
   /** Needs you (docs/needs-you.md): what waits for Human in every project; it belongs to no project. */
   | { kind: "needs-you"; project: null }
+  /** Supervision statistics (docs/supervision.md): over all projects, or one chosen in the view; no project's own view. */
+  | { kind: "supervision"; project: null }
   /** Mobile list screens (#223): a project's channels (`#/home/<project>`) and its direct messages (`#/dms/<project>`). */
   | { kind: "home"; project: string }
   | { kind: "dms"; project: string }
@@ -28,6 +30,7 @@ export function parseHash(hash: string = location.hash): Sel {
     return project && parts[2] === "c" && parts[3] ? { kind: "tasks", project, channel: decodeURIComponent(parts[3]) } : { kind: "tasks", project };
   }
   if (parts[0] === "needs-you") return { kind: "needs-you", project: null };
+  if (parts[0] === "supervision") return { kind: "supervision", project: null };
   // The Decisions view and the Routing log were removed: their old links open the project's For you.
   if (parts[0] === "decisions" || parts[0] === "routing-log" || parts[0] === "jev")
     return { kind: "inbox", project: parts[1] ? decodeURIComponent(parts[1]) : "", box: "unread" };
@@ -51,6 +54,7 @@ export function hashFor(sel: Sel): string {
       ? `/c/${encodeURIComponent(sel.channel)}/tasks`
       : `/tasks${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}${sel.channel ? `/c/${encodeURIComponent(sel.channel)}` : ""}`)
     : sel.kind === "needs-you" ? "/needs-you"
+    : sel.kind === "supervision" ? "/supervision"
     : sel.kind !== "channel"
       ? `/${sel.kind}${sel.project ? `/${encodeURIComponent(sel.project)}` : ""}`
       : `/c/${encodeURIComponent(sel.id)}${sel.thread ? `/t/${encodeURIComponent(sel.thread)}` : ""}`;
@@ -73,7 +77,7 @@ export function repairSel(sel: Sel, snap: Pick<Snapshot, "projects" | "channels"
       return channel.project === sel.project ? null : { kind: "tasks", project: channel.project, channel: channel.id };
     return repairSel({ kind: "tasks", project: sel.project }, snap, preferred) ?? { kind: "tasks", project: sel.project };
   }
-  if ((sel.kind === "tasks" && sel.project === null) || sel.kind === "needs-you") return null;
+  if ((sel.kind === "tasks" && sel.project === null) || sel.kind === "needs-you" || sel.kind === "supervision") return null;
   if (sel.kind !== "channel") {
     if (!sel.project) return fallback ? { ...sel, project: fallback.slug } : null;
     if (snap.projects.some((p) => p.slug === sel.project)) return null;
