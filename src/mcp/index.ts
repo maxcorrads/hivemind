@@ -6,6 +6,7 @@ import { sendOperation } from "../client/send-operation.ts";
 import { requestIdSchema } from "../shared/mutation.ts";
 import { McpServer, type RegisteredTool } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { EmptyResultSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
@@ -26,7 +27,7 @@ import { subscriptionSchema } from '../shared/notifications.ts';
 import { packageVersion } from "../shared/package-root.ts";
 import { attachablePath } from "./attach-guard.ts";
 import { leanToolList } from "./lean-schema.ts";
-import { MCP_EXIT_GRACE_MS, watchClient, type ClientGoneReason } from "./client-watch.ts";
+import { MCP_CLIENT_PING_MS, MCP_EXIT_GRACE_MS, pingAnswered, watchClient, type ClientGoneReason } from "./client-watch.ts";
 import { MESSAGE_EVENT_TYPES } from "../shared/types.ts";
 import { terminalSessionFields } from "../shared/terminal-session.ts";
 import { JOIN_SESSION, PARAM_DESCRIPTIONS, SEARCH_NEXT, TOOL_DESCRIPTIONS, joinNext, type ToolName } from "./tool-text.ts";
@@ -84,10 +85,16 @@ export async function startMcp() {
   const server = new McpServer({ name: "hivemind", version: packageVersion() });
   const brainTools: RegisteredTool[] = [];
   const workerTools: RegisteredTool[] = [];
-  // Serialize joins to prevent two concurrent first calls creating two identities.
+  // Serialize joins to prevent two concurrent first calls creating two identities. A join queued behind another does
+  // not start once its call was cancelled or the client is gone: it could replace a live session or spend a claim.
   let joins: Promise<unknown> = Promise.resolve();
-  const joinSerial = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = joins.catch(() => undefined).then(work); joins = next; return next;
+  const joinSerial = <T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> => {
+    const next = joins.catch(() => undefined).then(() => {
+      if (closing) throw new Error("This MCP process is closing");
+      signal.throwIfAborted();
+      return work();
+    });
+    joins = next; return next;
   };
   let joinedName: string | undefined;
   const joinedNames = new Set<string>();
@@ -152,7 +159,7 @@ export async function startMcp() {
       project: z.string().optional(),
       claim: z.string().optional().describe(PARAM_DESCRIPTIONS.claim),
     } },
-    async ({ role, seniority, focus, resume, project, claim }) => joinSerial(async () => {
+    async ({ role, seniority, focus, resume, project, claim }, extra) => joinSerial(extra.signal, async () => {
       if (toolRole && role !== toolRole)
         throw new Error(`This MCP process is configured for ${toolRole}; join with role=${toolRole} or start another MCP process`);
       if (joinedName && claim)
@@ -161,7 +168,7 @@ export async function startMcp() {
         // Human may have renamed this identity while its MCP process kept running.
         // Verify the current token before accepting a new name: a stale token must
         // not turn this process into another identity through name-based resume.
-        const me = await agentRequest<{ you: { name: string } }>("GET", "/api/agent/me", undefined, token());
+        const me = await agentRequest<{ you: { name: string } }>("GET", "/api/agent/me", undefined, token(), undefined, extra.signal);
         if (me.you.name.toLowerCase() !== resume.toLowerCase())
           throw new Error("This process already has an identity; start a new MCP process to replace it");
         joinedName = me.you.name;
@@ -190,6 +197,8 @@ export async function startMcp() {
           ...terminalSessionFields(process.env),
         },
         claim ? null : auth ?? null,
+        undefined,
+        extra.signal,
       );
       if (sessionToken !== result.token) { inboxId = randomUUID(); inboxReady = undefined; waitView = createWaitView(); hookView = createWaitView(); }
       sessionToken = result.token;
@@ -596,7 +605,8 @@ export async function startMcp() {
     server.close().catch(() => undefined);
     setTimeout(() => process.exit(0), MCP_EXIT_GRACE_MS).unref();
   };
-  watchClient(close);
+  watchClient(close, { clientAnswers: () => pingAnswered(() =>
+    server.server.request({ method: "ping" }, EmptyResultSchema, { timeout: MCP_CLIENT_PING_MS })) });
   const previousClose = server.server.onclose;
   server.server.onclose = () => { previousClose?.(); close(); };
   const transport = new StdioServerTransport();

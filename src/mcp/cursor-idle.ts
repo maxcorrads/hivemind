@@ -87,10 +87,23 @@ export type CursorIdleReply = { mail: string } | { idle: true } | { error: strin
  * Serves the stop hook's waits on `socketPath` until closed. One waiter at a time: a new hook connection cancels the
  * previous wait, and a hook that goes away (Cursor killed or interrupted it) cancels its own.
  */
-export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait): { close(): void } {
+export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait): { close(): void; listening: Promise<void> } {
   privateDirectory(path.dirname(socketPath));
   rmSync(socketPath, { force: true });
   let active: AbortController | undefined;
+  // A replacement process for the same session removes this socket file and binds its own at the same path. Closing a
+  // listener unlinks its path whatever file is there now (libuv does), so this server closes its listener only while
+  // the path still holds the socket it created; otherwise the listener, unreachable and unref'd, ends with the process.
+  let own: { dev: number; ino: number } | undefined;
+  let closed = false;
+  const stillOwn = () => {
+    try {
+      const file = lstatSync(socketPath);
+      return own !== undefined && file.dev === own.dev && file.ino === own.ino;
+    } catch { return false; }
+  };
+  let listened!: () => void;
+  const listening = new Promise<void>(resolve => { listened = resolve; });
   const connections = new Set<net.Socket>();
   const server = net.createServer(connection => {
     const controller = new AbortController();
@@ -127,14 +140,20 @@ export function startCursorIdleServer(socketPath: string, wait: CursorIdleWait):
     });
   });
   server.on("error", () => undefined);
-  server.listen(socketPath, () => { try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ } });
+  server.listen(socketPath, () => {
+    try { chmodSync(socketPath, 0o600); } catch { /* the directory is private anyway */ }
+    try { const { dev, ino } = lstatSync(socketPath); own = { dev, ino }; } catch { /* already replaced */ }
+    listened();
+    if (closed && stillOwn()) server.close();
+  });
   server.unref();
   return {
+    listening,
     close() {
+      closed = true;
       active?.abort();
       for (const connection of connections) connection.destroy();
-      server.close();
-      rmSync(socketPath, { force: true });
+      if (stillOwn()) server.close();
     },
   };
 }
