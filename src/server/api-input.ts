@@ -1,4 +1,4 @@
-import { closeJobSchema } from '../shared/jobs.ts';
+import { closeJobSchema, jobFinishSeenSchema } from '../shared/jobs.ts';
 import { taskControlSchema } from '../shared/task-control.ts';
 import { agentIdentityEditSchema, agentRemoveSchema, agentRuntimeEventSchema } from '../shared/agent-management.ts';
 import { z } from "zod";
@@ -54,6 +54,7 @@ function schemaFor(path: string, method: string): z.ZodType | undefined {
   if (/^\/api\/ui\/agents\/[^/]+\/runtime-event$/.test(path) && method === 'POST') return agentRuntimeEventSchema;
   if (/^\/api\/ui\/jobs\/[^/]+\/close$/.test(path) && method === "POST") return closeJobSchema;
   if (path === "/api/ui/jobs/seen" && method === "POST") return jobSeenSchema;
+  if (/^\/api\/ui\/jobs\/[^/]+\/seen$/.test(path) && method === "POST") return jobFinishSeenSchema;
   if (/^\/api\/ui\/tasks\/[^/]+\/control$/.test(path) && method === "POST") return taskControlSchema;
   if (path === "/api/agent/workers/request" && method === "POST") return requestWorkerSchema;
   if (path === "/api/agent/workers/release" && method === "POST") return releaseWorkerSchema;

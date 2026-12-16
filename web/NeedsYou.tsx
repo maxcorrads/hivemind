@@ -1,9 +1,9 @@
 import { X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { APPROVE_LABEL, AUTHORIZATION_ACTION_NOUNS, isCatalogAction, type AuthorizationAction } from "../src/shared/authorization.ts";
 import {
-  DISCONNECTED_AFTER_HOURS, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked, type NeedsYouDisconnected,
-  type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouQuestion, type NeedsYouSettings,
+  DISCONNECTED_AFTER_HOURS, doneOutcome, noticeText, STALLED_AFTER_MINUTES, wakeUpLine, type NeedsYouAgentTask, type NeedsYouBlocked,
+  type NeedsYouDisconnected, type NeedsYouDone, type NeedsYouHost, type NeedsYouItem, type NeedsYouProject, type NeedsYouPrompt, type NeedsYouQuestion, type NeedsYouSettings,
   type NeedsYouStalled,
   type NeedsYouView,
 } from "../src/shared/needs-you.ts";
@@ -237,7 +237,8 @@ export function needsYouHeadline(view: NeedsYouView | null, now: number): string
  * mounts the cards again, loses none of it.
  *
  * It is a keyboard queue too: `j` and `k` move between cards, `a` and `d` approve or deny the focused authorization
- * request, `o` opens its thread. When a card is resolved the focus moves on to the next one.
+ * request, `o` opens its thread. When a card is resolved the focus moves on to the next one. Jobs that finished since
+ * Human last looked follow, under Finished: they wait for nothing.
  */
 export function NeedsYou(props: Props) {
   return <StickyScope><NeedsYouPage {...props} /></StickyScope>;
@@ -399,6 +400,13 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
           </div>)}
         </section>}
       </>}
+      {view && filter === "all" && view.finished.length > 0 && <section className="needs-you-group" aria-label="Finished">
+        <header className="needs-you-group-head">
+          <h2>Finished</h2>
+          <p>{plural(view.finished.length, "job")} done or cancelled · not counted in what waits</p>
+        </header>
+        {view.finished.map(item => <DoneCard key={item.id} item={item} onOpenThread={onOpenThread} onClosed={() => void load()} />)}
+      </section>}
       {view && <Settings view={view} onSaved={() => void load()} />}
     </div>
   </>;
@@ -1009,6 +1017,49 @@ function PromptCard({ item, agents, projects, project, onResume, onOpenAgent }: 
     {actions.message && <p role="status" className="needs-you-meta">{actions.message}</p>}
     {terminal && <SessionsSheet agents={agents} projects={projects} project={agent.project ?? null} initialSession={terminal}
       onClose={() => setTerminal(null)} />}
+  </article>;
+}
+
+/**
+ * A job that finished (done or cancelled) and is not closed, until Human sees it: what was accepted, each with a link to
+ * its task's thread, where its result is, and what was cancelled. Open thread opens the job's thread (the Human
+ * request's, else its last task's); once the app shows it, the finish is marked seen (useFinishedJobsSeen) and leaves
+ * the view, however the thread was opened. Close job closes it at the revision the card shows, and it leaves too.
+ */
+function DoneCard({ item, onOpenThread, onClosed }: { item: NeedsYouDone; onClosed: () => void } & Pick<Props, "onOpenThread">) {
+  const [closing, setClosing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const close = async () => {
+    setClosing(true); setError(null);
+    try {
+      await api.closeJob(item.job.id, item.job.revision);
+      onClosed();
+    } catch (failure) {
+      setError(`Could not close the job: ${reasonOf(failure)}.`);
+      setClosing(false);
+    }
+  };
+  const cancelled = item.job.state === "cancelled";
+  const tone = cancelled ? "muted" : "ok";
+  // Open thread is the card's one primary action: showing the thread marks the finish seen.
+  const actions: AgentAction[] = [
+    { id: "thread", label: "Open thread", primary: true, blocked: item.thread ? null : "Its thread is no longer there",
+      onClick: () => { if (item.thread) onOpenThread(item.thread.channelId, item.thread.threadId); } },
+    { id: "close", label: closing ? "Closing…" : "Close job", busy: closing, hint: "Its brain can add no task to a closed job",
+      onClick: () => void close() },
+  ];
+  return <article className={`needs-you-card tone-${tone}`} aria-label={`Finished job: ${item.job.title}`}>
+    <CardTop tone={tone} kind={cancelled ? "Cancelled" : "Done"} project={item.project.name}>finished <RelativeTime at={item.since} /></CardTop>
+    <h3>Job {item.job.title} finished</h3>
+    {item.accepted.length === 0 ? <p className="needs-you-needed">{doneOutcome(item)}</p>
+      : <p className="needs-you-needed">{item.accepted.length} of {plural(item.total, "task")} accepted:{" "}
+        {item.accepted.map((task, index) => <Fragment key={task.id}>{index > 0 && " · "}
+          <button type="button" className="needs-you-link" title={task.summary ? `Result: ${task.summary}` : "Open its thread"}
+            onClick={() => onOpenThread(task.channelId, task.id)}>{noticeText(task.objective, 80)}</button></Fragment>)}
+        {item.cancelled > 0 && ` · ${item.cancelled} cancelled`}</p>}
+    <p className="needs-you-meta">Opened by {item.brain.name}</p>
+    <AgentActionBar actions={actions} className="needs-you-actions" />
+    {error && <p className="inline-err" role="alert">{error}</p>}
   </article>;
 }
 

@@ -29,7 +29,7 @@ const FORWARDED_EVENTS = [
 type ForwardedEvent = (typeof FORWARDED_EVENTS)[number];
 /**
  * Events after which Needs you is computed again (coalesced): what it lists comes from tasks, jobs (one opened before
- * its first task), agents and question sets.
+ * its first task, and finished ones), agents and question sets.
  */
 const NEEDS_YOU_INPUTS = new Set<ForwardedEvent>(["question", "agent", "channel", "project", "task", "job", "channel-archive"]);
 /** How long a burst of those events is gathered before one recomputation. */
