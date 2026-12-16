@@ -711,12 +711,20 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
   const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
   await ui.until(() => Boolean(card()), "the view loads");
   await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
-  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 }] });
+  const own = { name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0, createdAt: 0 };
+  await ui.fromApp({ type: "sessions", items: [own] });
 
   await ui.click("Open terminal", card());
   const sheet = () => ui.host.querySelector('[role="dialog"][aria-label="Terminals"]');
   await ui.until(() => Boolean(sheet()), "the Terminals sheet opens");
   assert.match(sheet()!.querySelector(".sheet-head h2")!.textContent!, new RegExp(f.atlas.name), "on the agent's own session");
+  // A live session of the same name on a host: the sheet attaches by name, so it closes rather than reach either.
+  await ui.fromApp({ type: "sessions", items: [own, { ...own, host: HOST, createdAt: 5_000 }] });
+  await ui.until(() => !sheet(), "the sheet closes with a namesake");
+  assert.equal(ui.button("Open terminal", card())!.disabled, true, "and Open terminal is off");
+  await ui.fromApp({ type: "sessions", items: [own] });
+  await ui.click("Open terminal", card());
+  await ui.until(() => Boolean(sheet()), "the sheet opens again once the session is the only one of its name");
   await act(async () => (sheet()!.querySelector('button[aria-label="Close dialog"]') as HTMLButtonElement | null)?.click());
   await ui.settle();
 
@@ -741,6 +749,73 @@ test("mounted app: Resume stops a stalled agent's session before Launch agent, a
   await ui.until(() => ui.requests.some(request => request === "GET /api/ui/agents/conversations"), "the conversation is looked up");
   await ui.until(() => /Found the last conversation of 0 of 1 agents/.test(
     ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]')!.textContent!), "and the sheet says what it found");
+});
+
+test("mounted app: Wake up withdraws an open Stop confirmation, and nothing stops the session while the line goes", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0,
+    createdAt: 0 }] });
+  await ui.click("Stop session…", card());
+  const confirm = ui.button("Confirm stop", card())!;
+  assert.equal(confirm.disabled, false);
+  await ui.click("Wake up", card());
+  await ui.until(() => wakesOf(ui.posted).length === 1, "the wake is sent");
+  assert.equal(card().querySelector('[aria-label="Confirm session stop"]'), null, "the confirmation is withdrawn");
+  await act(async () => confirm.click());
+  await ui.settle();
+  for (const label of ["Resume…", "Stop session…"]) assert.equal(ui.button(label, card())!.disabled, true, `${label} waits for the wake`);
+  assert.deepEqual(killOf(ui.posted), [], "nothing was stopped");
+  await ui.fromApp({ type: "terminal-error", id: wakesOf(ui.posted)[0]!.id, code: "not-ready", stream: null,
+    message: `${f.atlas.name} is showing a prompt in its terminal: open it to answer` });
+  await ui.until(() => ui.button("Wake up", card())?.disabled === false, "the wake is done");
+  assert.equal(ui.button("Stop session…", card())!.disabled, false, "Stop session is back");
+});
+
+test("mounted app: Resume waits for the broker's list, and never opens Launch agent beside a stalled agent's session it cannot stop", async t => {
+  const f = stalledSeed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector(`main.desk article[aria-label="Not listening: ${f.atlas.name}"]`)!;
+  const launch = () => ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]');
+  const resume = () => ui.button("Resume…", card())!;
+  await ui.until(() => Boolean(card()), "the view loads");
+  // Connected, but the broker has not listed its sessions yet: whether the session runs is unknown.
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  assert.equal(resume().disabled, true);
+  assert.match(resume().title, /Hivemind Server has not reported its terminal sessions yet/);
+  // The list leaves the session out: the agent still runs somewhere, so Launch agent beside it would start it twice.
+  await ui.fromApp({ type: "sessions", items: [] });
+  assert.equal(resume().disabled, true);
+  assert.match(resume().title, /the broker does not list hm-acme-atlas running/);
+  await act(async () => resume().click());
+  await ui.settle();
+  assert.equal(launch(), null, "nothing opens");
+  // Listed as its own, Resume asks to stop it first.
+  await ui.fromApp({ type: "sessions", items: [{ name: "hm-acme-atlas", project: "acme", agent: f.atlas.name, alive: true, attached: 0,
+    createdAt: 0 }] });
+  await ui.click("Resume…", card());
+  assert.ok(card().querySelector('[aria-label="Confirm resume"]'), "it asks first");
+  assert.equal(launch(), null);
+});
+
+test("mounted app: a disconnected agent's Resume waits for the broker's list, and opens Launch agent at once once its session ended", async t => {
+  const f = seed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Disconnected"]')!;
+  const launch = () => ui.host.querySelector('[role="dialog"][aria-label="Launch agent"]');
+  await ui.until(() => Boolean(card()), "the view loads");
+  await ui.fromApp({ type: "terminal-status", tmux: "available", broker: "connected" });
+  assert.equal(ui.button("Resume…", card())!.disabled, true, "the list is not known yet");
+  await act(async () => ui.button("Resume…", card())!.click());
+  await ui.settle();
+  assert.equal(launch(), null);
+  await ui.fromApp({ type: "sessions", items: [] });
+  await ui.click("Resume…", card());
+  await ui.until(() => Boolean(launch()), "the session ended: Launch agent opens without a stop");
+  assert.deepEqual(killOf(ui.posted), []);
 });
 
 test("mounted app: with no session known, a stalled agent's actions say why they are off, and its threshold is set in the view", async t => {
@@ -1084,6 +1159,32 @@ test("mounted app: a block without a word says so, and Approve and always allow 
   assert.equal(desk().querySelector(".needs-you-notice"), null);
 });
 
+test("mounted app: Approve and always allow whose card leaves while the rule saves leaves its notice, and Undo works", async t => {
+  const f = queueSeed();
+  let release = () => {}, holding = false;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => holding && url.endsWith("/authorization-rules") ? held : null);
+  const desk = () => ui.host.querySelector("main.desk")!;
+  const card = (id: string) => desk().querySelector(`[data-card="question:${id}"]`);
+  await ui.until(() => Boolean(card(f.first.id)), "the view loads");
+  const project = f.hive.projects.listProjects()[0]!;
+  holding = true;
+  await ui.click("Approve and always allow in acme", card(f.first.id)!);
+  await ui.until(() => f.hive.messageQueries.getMessageById(f.first.id).questionSet!.status === "answered", "the approval goes through");
+  // The next revision takes the decided card away while the rule is still being saved.
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => !card(f.first.id), "the card leaves");
+  assert.equal(desk().querySelector(".needs-you-notice"), null, "no notice before the save answers");
+  holding = false;
+  release();
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "").startsWith("Rule added in acme: merges allowed"),
+    "the notice comes once the save answers, at the top of the view");
+  assert.equal(f.hive.authorization.get(project.id).rules.length, 1);
+  await ui.click("Undo", desk().querySelector(".needs-you-notice")!);
+  await ui.until(() => f.hive.authorization.get(project.id).rules.length === 0, "Undo puts the rules back");
+});
+
 /** The keyboard and the cards of a mounted Needs you. */
 function queueKeys(ui: Awaited<ReturnType<typeof mount>>) {
   const desk = () => ui.host.querySelector("main.desk")!;
@@ -1116,6 +1217,41 @@ test("mounted app: a key held down decides one request, never the next card's; o
   assert.equal(location.hash, "#/needs-you", "nor opens anything");
   await key("j", true);
   assert.equal(document.activeElement, cards()[cards().indexOf(merges[1]!) + 1], "j repeats");
+});
+
+test("mounted app: a request decided out of its group hands the focus to the card that was next to it, not to another action", async t => {
+  const f = queueSeed();
+  for (const { id } of [f.first, f.second]) f.hive.questions.answer(f.human, id, { answers: [{ selected: ["Approve"] }] });
+  const pause = () => new Promise(resolve => setTimeout(resolve, 5));
+  const ask = async (action: "merge_pull_request" | "push_branch", request: string) => {
+    await pause();
+    return f.hive.questions.ask(f.forge, { authorization: { action, request }, channel: f.importer.channelId, threadId: f.importer.id });
+  };
+  // Asked in this order: a merge, a push, another merge. Shown grouped: both merges under one bar, then the push.
+  const merge1 = await ask("merge_pull_request", "Merge pull request 21 into main");
+  const push = await ask("push_branch", "Push the importer branch");
+  const merge2 = await ask("merge_pull_request", "Merge pull request 22 into main");
+  let release = () => {}, holding = true;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url => holding && url.endsWith("/answer") ? held : null);
+  const { desk, cards, key } = queueKeys(ui);
+  const card = (id: string) => desk().querySelector<HTMLElement>(`[data-card="question:${id}"]`)!;
+  await ui.until(() => Boolean(desk().querySelector(".needs-you-batch")), "the view loads");
+  const order = () => cards().map(entry => entry.dataset.card);
+  const shown = order();
+  assert.equal(shown.indexOf(`question:${merge2.id}`), shown.indexOf(`question:${merge1.id}`) + 1, "the merges are together");
+  await act(async () => card(merge1.id).focus());
+  await key("a");
+  // Decided on its card, the first merge leaves the group: the list is back in the order asked while the answer is on its way.
+  assert.equal(order().indexOf(`question:${push.id}`), order().indexOf(`question:${merge1.id}`) + 1);
+  holding = false;
+  release();
+  const answers = (id: string) => f.hive.messageQueries.getMessageById(id).questionSet!.answers;
+  await ui.until(() => card(merge1.id).querySelector(".question-decision strong")?.textContent === "Approved", "the approval lands");
+  assert.equal(document.activeElement, card(merge2.id), "the focus goes to the merge that was next, not to the push");
+  await key("a");
+  await ui.until(() => answers(merge2.id) !== undefined, "a approves that merge");
+  assert.equal(answers(push.id), undefined, "the push is not approved");
 });
 
 test("mounted app: a decision that lands while Human types elsewhere leaves the focus there, and a field that leaves the view takes no key with it", async t => {
@@ -1212,6 +1348,60 @@ test("mounted app: Approve all and a card never decide one request twice", async
     assert.deepEqual(f.hive.messageQueries.getMessageById(id).questionSet!.answers, [{ selected: ["Approve"] }], id);
 });
 
+test("mounted app: an answer sent from Needs you carries Human's files, in order, to the agent that asked", async t => {
+  const f = seed();
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const card = () => ui.host.querySelector('main.desk article[aria-label^="Question"]')!;
+  await ui.until(() => Boolean(card()?.querySelector("section.question-card")), "the view loads");
+  const picker = card().querySelector(".card-actions input[type=file]") as unknown as HTMLInputElement;
+  await act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: ["plan.txt", "screen.png"].map(name =>
+      new File([`bytes of ${name}`], name, { type: name.endsWith(".png") ? "image/png" : "text/plain" })) });
+    picker.dispatchEvent(new window.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  const option = Array.from(card().querySelectorAll("label")).find(item => item.querySelector("strong")?.textContent === "Hold")!
+    .querySelector("input") as unknown as HTMLInputElement;
+  await act(async () => option.click());
+  await act(async () => card().querySelector("form")!.dispatchEvent(
+    new window.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event));
+  await ui.until(() => f.hive.messageQueries.getMessageById(f.asked.id).questionSet?.status === "answered", "the answer is sent");
+  const uploads = ui.requests.filter(request => request === "POST /api/ui/files").length;
+  assert.equal(uploads, 2, "each file uploaded once");
+  const set = f.hive.messageQueries.getMessageById(f.asked.id).questionSet!;
+  assert.deepEqual(set.answerAttachments!.map(file => file.name), ["plan.txt", "screen.png"]);
+  // The reply the brain receives carries them, in the order Human attached them.
+  const answer = f.hive.messageQueries.loadMessagesByIds([set.answerMessageId!], f.brain.id)[0]!;
+  assert.deepEqual(answer.attachments!.map(file => file.name), ["plan.txt", "screen.png"]);
+  assert.deepEqual(answer.attachments!.map(file => file.id), set.answerAttachments!.map(file => file.id));
+});
+
+test("mounted app: a card or Approve all loaded before its thread moved decides nothing in the new conversation", async t => {
+  const f = queueSeed();
+  // The brain that assigned the task asks in its thread: it stays a member wherever the thread goes, so its requests stay open.
+  const push = (request: string) => f.hive.questions.ask(f.brain, { authorization: { action: "push_branch", request },
+    channel: f.importer.channelId, threadId: f.importer.id });
+  const pushes = [push("Push the importer branch"), push("Push the importer fixes")];
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir);
+  const { desk } = queueKeys(ui);
+  const bar = () => Array.from(desk().querySelectorAll(".needs-you-batch")).find(item => /push requests/.test(item.textContent!))!;
+  const card = (id: string) => desk().querySelector<HTMLElement>(`[data-card="question:${id}"]`)!;
+  await ui.until(() => Boolean(bar()) && Boolean(card(pushes[0]!.id)), "the view loads");
+  // The thread moves to a replacement worker's private channel; the view has not heard of it yet.
+  const replacement = f.hive.identity.join({ role: "worker", seniority: "mid" }).agent;
+  const moved = f.hive.channels.createChannel(f.brain, { name: "replacement", type: "private", memberNames: [replacement.name] });
+  f.hive.messages.moveTaskThread(f.importer.id, f.importer.channelId, moved.id);
+  assert.equal(f.hive.messageQueries.loadMessagesByIds([pushes[0]!.id], f.human.id)[0]!.questionSet!.status, "open");
+  const decisions = () => listRows(f.hive, "messages", { where: { event_type: "decision" } }).length;
+
+  await ui.click("Approve", card(pushes[0]!.id));
+  await ui.until(() => /moved to another conversation/.test(card(pushes[0]!.id).textContent!), "the card's decision is refused");
+  await ui.click("Approve all", bar());
+  await ui.until(() => (desk().querySelector(".needs-you-notice")?.textContent ?? "")
+    .startsWith("Approved 0 push requests in acme; 2 could not be approved."), "Approve all's are refused");
+  for (const { id } of pushes) assert.equal(f.hive.messageQueries.getMessageById(id).questionSet!.answers, undefined, id);
+  assert.equal(decisions(), 0, "no decision in the new conversation");
+});
+
 test("mounted app: requests loaded with Show more join the inline ones, under one bar and the keys, also while the list moves", async t => {
   const f = queueSeed();
   // 22 open push requests, more than the 20 listed inline: the merges go first, so the pushes are the newest sets.
@@ -1242,6 +1432,52 @@ test("mounted app: requests loaded with Show more join the inline ones, under on
   await key("a");
   await ui.until(() => f.hive.messageQueries.getMessageById(pushes[20]!.id).questionSet!.answers !== undefined, "a approves the moved card");
   assert.deepEqual(f.hive.messageQueries.getMessageById(pushes[20]!.id).questionSet!.answers, [{ selected: ["Approve"] }]);
+});
+
+test("mounted app: a failed reload of the sets loaded with Show more says so, keeps what is new findable, and loads them again", async t => {
+  const f = queueSeed();
+  f.hive.questions.answer(f.human, f.first.id, { answers: [{ selected: ["Approve"] }] });
+  f.hive.questions.answer(f.human, f.second.id, { answers: [{ selected: ["Approve"] }] });
+  // 21 open push requests: 20 inline, one loaded with Show more, which is then the last.
+  const push = (agent: typeof f.forge, n: number) => f.hive.questions.ask(agent, { authorization: { action: "push_branch", request: `Push branch ${n}` },
+    ...(agent === f.forge ? { channel: f.importer.channelId, threadId: f.importer.id } : {}) });
+  for (let n = 0; n < 21; n++) push(n < 11 ? f.forge : f.brain, n + 1);
+  let failing = false;
+  const ui = await mount(t, f.hive, "#/needs-you", f.dir, url =>
+    failing && url.startsWith("/api/ui/questions?") ? Promise.reject(new TypeError("Load failed")) : null);
+  const { desk } = queueKeys(ui);
+  const requests = () => desk().querySelectorAll('article[aria-label^="Authorization from"]').length;
+  const questions = () => desk().querySelectorAll('article[aria-label^="Question from"]').length;
+  const more = () => desk().querySelector(".needs-you-more")?.textContent ?? null;
+  const alert = () => desk().querySelector('.needs-you-group [role="alert"]')?.textContent ?? null;
+  await ui.until(() => requests() === 20, "the view lists 20 inline");
+  await ui.click("Show more");
+  await ui.until(() => requests() === 21 && more() === null, "Show more loads the last one");
+
+  // A new question set comes, and the reload of the loaded page fails: the view says so, and the new set stays findable.
+  failing = true;
+  f.hive.questions.ask(f.quill, { questions: [{ question: "Which docs site?", header: "Docs", options: [
+    { label: "Astro", description: "Static" }, { label: "Docusaurus", description: "React" }] }], channel: f.docs.channelId, threadId: f.docs.id });
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => /Could not load more question sets: Load failed/.test(alert() ?? ""), "the failed reload is shown");
+  assert.match(more() ?? "", /^1 more question set waiting\. Show more$/, "what is left is offered again");
+  assert.ok(Array.from(desk().querySelectorAll('[aria-label="Item type"] button')).some(item => item.textContent === "Questions"),
+    "the new kind has its chip");
+  failing = false;
+  await ui.click("Show more");
+  await ui.until(() => questions() === 1 && requests() === 21 && more() === null && alert() === null, "loaded again from the inline ones");
+
+  // The loaded request is answered elsewhere and the reload fails again: nothing counts as left, yet Retry loads them again.
+  const last = Array.from(desk().querySelectorAll<HTMLElement>('article[aria-label^="Authorization from"]')).at(-1)!.dataset.card!;
+  f.hive.questions.answer(f.human, last.slice("question:".length), { answers: [{ selected: ["Deny"] }] });
+  failing = true;
+  f.hive.needsYou.refresh();
+  await ui.deliver();
+  await ui.until(() => /Could not load more question sets/.test(alert() ?? ""), "the failed reload is shown");
+  failing = false;
+  await ui.click("Retry", desk().querySelector(".needs-you-group")!);
+  await ui.until(() => requests() === 20 && alert() === null, "the answered request leaves");
 });
 
 test("mounted app: a rule drafted for a project that is then deleted never shows in another project's rules", async t => {

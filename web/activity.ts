@@ -52,9 +52,12 @@ export function receiveActivity(items: ActivityItem[], view: ActivityView, item:
 
 /**
  * A fresher state of a message (a question set answered in another window, a reaction) in every loaded page that
- * holds it; the same list when none does. It never adds an entry: what For you lists is the server's to decide.
+ * holds it; the same list when none does. It never adds an entry: what For you lists is the server's to decide. An
+ * answered set is read too: the server marks it read for Human with the answer, and a page older than the newest one,
+ * which is all a read change reloads, would otherwise keep it unread.
  */
 export function updateActivity(items: ActivityItem[], message: Message): ActivityItem[] {
   if (!items.some(item => item.message.id === message.id)) return items;
-  return items.map(item => item.message.id === message.id ? { ...item, message } : item);
+  const answered = message.questionSet?.status === "answered";
+  return items.map(item => item.message.id === message.id ? { ...item, message, ...(answered ? { read: true } : {}) } : item);
 }

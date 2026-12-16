@@ -125,7 +125,8 @@ part of the set for a retry: the same `requestId` with other files is refused (4
 On the set's message, each question and option carries its files as `attachments` in place of the ids, in the order
 they were named, with what `fetch_file` needs: `[{ "id": "…", "name": "cards.png", "mime": "image/png", "bytes": 48213 }]`.
 A question or an option without files has no `attachments`. The set's message itself lists the agent's uploads it
-took, in the card's order.
+took, in the card's order. Search finds a set by the name of any file its card shows,
+whether it was uploaded for the set or posted earlier, and its hit lists those names once each.
 
 **Human's files.** The answer takes `attachmentIds` beside `answers`: Human's own uploads (`POST /api/ui/files`, the
 composer's upload), at most 10, checked as a composer send checks them. Files never replace a choice: every question

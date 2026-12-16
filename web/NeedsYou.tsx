@@ -19,7 +19,7 @@ import { api } from "./api.ts";
 import { reasonOf } from "./error-text.ts";
 import { JobList, retryJobMarks, useJobsSeen } from "./JobStatus.tsx";
 import { showHostsLog } from "./native-bridge.ts";
-import { QuestionCard, focusFollows, type DecisionKeys } from "./QuestionCard.tsx";
+import { QuestionCard, focusFollows, type AnswerOptions, type DecisionKeys } from "./QuestionCard.tsx";
 import { Elapsed, RelativeTime } from "./RelativeTime.tsx";
 import { RuleChangeLine, type RuleNotice, type RulePrefill, type RuleProject } from "./RuleShortcuts.tsx";
 import {
@@ -123,9 +123,10 @@ const questionKind = (message: Message): NeedsYouKind => message.questionSet?.au
 
 /**
  * The question sets of a project the view has loaded beyond those listed inline (Show more), with the task each was
- * asked in, by message id.
+ * asked in, by message id. `stale`: loaded for an earlier revision, whose reload failed; what is left is not known, so
+ * Show more loads them again from the inline ones.
  */
-export type LoadedQuestions = { messages: Message[]; tasks?: Readonly<Record<string, QuestionTask>>; hasMore: boolean };
+export type LoadedQuestions = { messages: Message[]; tasks?: Readonly<Record<string, QuestionTask>>; hasMore: boolean; stale?: boolean };
 
 /**
  * A project as the view shows it: its inline items and the question sets loaded on demand, in one list oldest first, and
@@ -148,7 +149,7 @@ export function withLoaded(view: NeedsYouView, loaded: Readonly<Record<string, L
     return { ...group, items, left: {
       authorization: Math.max(0, moreAuthorizations - authorizations),
       question: Math.max(0, group.moreQuestions - moreAuthorizations - (more.length - authorizations)),
-    }, canLoad: !extra || extra.hasMore };
+    }, canLoad: !extra || extra.hasMore || extra.stale === true };
   });
 }
 
@@ -299,7 +300,8 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
   const apart = (item: NeedsYouQuestion) => { const state = decisions.state.get(item.message.id); return state === "card" || state === "done"; };
   const groups = needsYouGroups({ projects: all }, current);
   const cards: Shared = { agents, projects, onOpenThread, onMessageBrain, onResume, onOpenAgent, onRules, onProjectSettings,
-    register: queue.register, onResolved: queue.resolved, onRuleChange: notice => setNotices(list => [notice, ...list]), decisions };
+    register: queue.register, onDeciding: queue.deciding, onResolved: queue.resolved,
+    onRuleChange: notice => setNotices(list => [notice, ...list]), decisions };
   /** The cards of `rows`, in their order, with an Approve all bar over two or more requests of one project about one action. */
   const entries = (rows: ReadonlyArray<{ item: NeedsYouItem; group: ShownProject }>, label: boolean) => {
     const groupOf = new Map(rows.map(row => [row.item.id, row.group]));
@@ -315,9 +317,12 @@ function NeedsYouPage({ revision, current, agents, projects, onOpenThread, onMes
     });
   };
   const hosts = view && view.hosts.length > 0 && shows(filter, "host") ? <HostsCard hosts={view.hosts} /> : null;
-  const moreLine = (group: ShownProject, project?: string) => leftFor(group, filter) > 0 &&
-    <MoreLine key={`more-${group.project.id}`} group={group} filter={filter} project={project} busy={more.busy[group.project.id] ?? false}
-      error={more.errors[group.project.id] ?? null} onMore={() => more.fetch(group)} />;
+  const moreLine = (group: ShownProject, project?: string) => {
+    // A failed load says so, with a way to try again, under every filter that shows question sets.
+    const error = filter === "all" || filter === "authorization" || filter === "question" ? more.errors[group.project.id] ?? null : null;
+    return (leftFor(group, filter) > 0 || error !== null) && <MoreLine key={`more-${group.project.id}`} group={group} filter={filter}
+      project={project} busy={more.busy[group.project.id] ?? false} error={error} onMore={() => more.fetch(group)} />;
+  };
   // Every open job is listed while no filter narrows the view (each project that has one shows it), and opening it there
   // marks it seen: its changes since Human last looked stay marked while the view shows.
   const shownJobs = view && filter === "all" ? view.projects.flatMap(group => group.jobs) : [];
@@ -429,6 +434,7 @@ function useLoadedQuestions(view: NeedsYouView | null) {
   const tickets = useRef<Record<string, number>>({});
   const after = (group: NeedsYouProject) =>
     Math.max(0, ...group.items.flatMap(item => item.kind === "question" ? [item.message.seq] : []));
+  /** Loads the page after `from`, following `keep`; with nothing kept, it is the first page, loaded again. */
   const fetchPage = useCallback(async (group: NeedsYouProject, from: number, keep: Message[]) => {
     const id = group.project.id;
     const mine = tickets.current[id] = (tickets.current[id] ?? 0) + 1;
@@ -441,8 +447,10 @@ function useLoadedQuestions(view: NeedsYouView | null) {
           tasks: { ...(keep.length ? current[id]?.tasks : {}), ...tasks }, hasMore: page.hasMore } }));
       }
     } catch (failure) {
-      if (mine === tickets.current[id]) setErrors(current => ({ ...current, [id]: `Could not load more question sets: ${reasonOf(failure)}. ` +
-        "Try Show more again." }));
+      if (mine !== tickets.current[id]) return;
+      setErrors(current => ({ ...current, [id]: `Could not load more question sets: ${reasonOf(failure)}. Try again.` }));
+      // A reload for a new revision failed: what was loaded is an earlier revision's, and its end says nothing of now.
+      if (!keep.length) setLoaded(current => current[id] ? { ...current, [id]: { ...current[id], stale: true } } : current);
     } finally { if (mine === tickets.current[id]) setBusy(current => ({ ...current, [id]: false })); }
   }, []);
   const latest = useRef(loaded);
@@ -458,9 +466,15 @@ function useLoadedQuestions(view: NeedsYouView | null) {
     // Only a new revision reloads; the view it belongs to comes with it.
   }, [revision, fetchPage]);
   useEffect(() => () => { for (const id of Object.keys(tickets.current)) tickets.current[id]!++; }, []);
+  /**
+   * Show more: the next page after those loaded, or the first again, after the sets listed inline, when they are stale
+   * (`group` may hold the loaded ones too: the inline ones are the view's).
+   */
   const fetch = (group: NeedsYouProject) => {
     const shown = latest.current[group.project.id];
-    void fetchPage(group, shown?.messages.at(-1)?.seq ?? after(group), shown?.messages ?? []);
+    const inline = view?.projects.find(entry => entry.project.id === group.project.id) ?? group;
+    if (!shown || shown.stale) void fetchPage(inline, after(inline), []);
+    else void fetchPage(inline, shown.messages.at(-1)?.seq ?? after(inline), shown.messages);
   };
   return { loaded, busy, errors, fetch };
 }
@@ -471,11 +485,13 @@ function MoreLine({ group, filter, project, busy, error, onMore }: { group: Show
   const left = leftFor(group, filter);
   const what = filter === "authorization" ? plural(left, "more authorization request") : plural(left, "more question set");
   return <>
-    <p className="needs-you-more">
+    {left > 0 && <p className="needs-you-more">
       {what} waiting{project ? ` in ${project}` : ""}.{" "}
       <button type="button" className="btn" disabled={busy} onClick={onMore}>{busy ? "Loading…" : "Show more"}</button>
-    </p>
-    {error && <p className="err" role="alert">{error}</p>}
+    </p>}
+    {/* With nothing counted as left to load (the sets loaded before may have been answered), Retry loads them again. */}
+    {error && <p className="err with-actions" role="alert"><span>{error}</span>
+      {left === 0 && <button type="button" className="text-btn" disabled={busy} onClick={onMore}>Retry</button>}</p>}
   </>;
 }
 
@@ -504,15 +520,29 @@ function useQueue() {
     card.focus();
     card.scrollIntoView?.({ block: "nearest" });
   };
+  /** For each card being decided, the card shown after it (before it, when it was the last) when the decision began. */
+  const upcoming = useRef(new Map<string, string>());
   const register: Register = useCallback((id, entry) => {
     keys.current.set(id, entry);
     return () => { if (keys.current.get(id) === entry) keys.current.delete(id); };
   }, []);
-  /** The card `id` was resolved: the next card takes the focus (the one before it when it was the last), if it had it. */
+  /**
+   * A decision on card `id` begins: the card shown next to it now is the one the focus goes to once it is resolved, as
+   * Human saw the list when deciding. Deciding a request on its card takes it out of its Approve all group, which can
+   * put another kind of request after it by the time the answer comes.
+   */
+  const deciding = useCallback((id: string) => {
+    const list = cards(), index = list.findIndex(card => card.dataset.card === id);
+    const next = index < 0 ? undefined : (list[index + 1] ?? list[index - 1])?.dataset.card;
+    if (next) upcoming.current.set(id, next); else upcoming.current.delete(id);
+  }, []);
+  /** The card `id` was resolved: the card next to it when its decision began takes the focus, if it had it. */
   const resolved = useCallback((id: string) => {
     const list = cards(), index = list.findIndex(card => card.dataset.card === id);
+    const planned = upcoming.current.get(id);
+    upcoming.current.delete(id);
     if (index < 0 || !focusFollows(list[index]!)) return;
-    focus(list[index + 1] ?? list[index - 1]);
+    focus((planned ? list.find(card => card.dataset.card === planned) : undefined) ?? list[index + 1] ?? list[index - 1]);
   }, []);
   const focused = (event: { target: EventTarget }) => {
     const target = event.target as Element;
@@ -551,7 +581,7 @@ function useQueue() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return { stream, register, resolved, focused, settle };
+  return { stream, register, deciding, resolved, focused, settle };
 }
 
 /** What every card of the queue takes: its id for the keys, and focus by script only (Tab still goes through its buttons). */
@@ -586,13 +616,16 @@ function useDecisions(onBatchDone: (notice: BatchNotice) => void) {
     if (value) next.set(key, value); else next.delete(key);
     return next;
   });
-  /** A card's decision: refused while Approve all decides the request, or once it was decided here. */
-  const submit = useCallback(async (id: string, answers: QuestionChoice[]) => {
+  /**
+   * A card's decision, with Human's files and the channel the card showed the set in (a set whose thread moved since is
+   * refused): refused while Approve all decides the request, or once it was decided here.
+   */
+  const submit = useCallback(async (id: string, answers: QuestionChoice[], options?: AnswerOptions) => {
     const now = current.current.get(id);
     if (now) throw new Error(now === "batch" ? "Approve all is deciding this request" : "This request is already being decided");
     mark([id], "card");
     try {
-      const result = await api.answerQuestions(id, answers);
+      const result = await api.answerQuestions(id, answers, options);
       mark([id], "done");
       return result;
     } catch (failure) { mark([id], null); throw failure; }
@@ -613,7 +646,8 @@ function useDecisions(onBatchDone: (notice: BatchNotice) => void) {
     for (const [index, item] of chosen.entries()) {
       progress(key, { at: index + 1, of: chosen.length });
       try {
-        await api.answerQuestions(item.message.id, APPROVE);
+        // In the channel the bar showed it in: a request whose thread moved since is refused, never approved elsewhere.
+        await api.answerQuestions(item.message.id, APPROVE, { channelId: item.message.channelId });
         done++;
         mark([item.message.id], "done");
       } catch (failure) {
@@ -695,6 +729,7 @@ function RunningOnly({ groups, onOpenTasks }: { groups: NeedsYouProject[] } & Pi
 /** What the cards share: the app's callbacks, the queue's, and the decisions this view sends. */
 type Shared = Pick<Props, "agents" | "projects" | "onOpenThread" | "onMessageBrain" | "onResume" | "onOpenAgent" | "onRules" | "onProjectSettings"> & {
   register: Register;
+  onDeciding: (id: string) => void;
   onResolved: (id: string) => void;
   onRuleChange: (notice: RuleNotice) => void;
   decisions: Decisions;
@@ -727,11 +762,15 @@ function useCardKeys(id: string, register: Register, keys: CardKeys) {
     open: () => latest.current.open?.() }), [id, register]);
 }
 
-function QuestionItem({ id, message: m, since, task, group, project, onOpenThread, register, onResolved, onRuleChange, decisions }:
-  { id: string; message: Message; since: number; task?: QuestionTask } & CardProps) {
+function QuestionItem({ id, message: m, since, task, group, project, onOpenThread, register, onDeciding, onResolved, onRuleChange,
+  decisions }: { id: string; message: Message; since: number; task?: QuestionTask } & CardProps) {
   const kind = m.questionSet?.authorization ? "Authorization" : "Question";
   const decide: MutableRefObject<DecisionKeys | null> = useRef(null);
   const open = () => onOpenThread(m.channelId, m.threadId ?? m.id);
+  const submit = (messageId: string, answers: QuestionChoice[], options?: AnswerOptions) => {
+    onDeciding(id);
+    return decisions.submit(messageId, answers, options);
+  };
   useCardKeys(id, register, { approve: () => decide.current?.approve(), deny: () => decide.current?.deny(), open });
   // The card is embedded (no frame or chip of its own): Submit, or Approve, is this card's one primary action, and Open
   // thread sits beside it.
@@ -739,7 +778,7 @@ function QuestionItem({ id, message: m, since, task, group, project, onOpenThrea
     <CardTop tone="accent" kind={kind} project={project}>{m.authorName} asked <RelativeTime at={since} /></CardTop>
     {task && <TaskLine task={task} onOpenThread={onOpenThread} />}
     <QuestionCard m={m} embedded actions={<button type="button" className="btn" onClick={open}>Open thread</button>}
-      project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={decisions.submit}
+      project={{ id: group.project.id, name: group.project.name }} decide={decide} submit={submit}
       locked={decisions.state.get(m.id) === "batch"} onResolved={() => onResolved(id)} onRuleChange={onRuleChange} />
   </article>;
 }
@@ -906,7 +945,7 @@ const capitalized = (text: string) => text.charAt(0).toUpperCase() + text.slice(
  */
 function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }: { item: NeedsYouStalled } & CardProps) {
   const agent = agents.find(entry => entry.id === item.agent.id) ?? item.agent;
-  const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume);
+  const actions = useSessionActions(agent, agents, item.session, stalledPresence, onResume, { running: true });
   const { busy, where } = actions;
   const [terminal, setTerminal] = useTerminalFor(actions);
   // One line per click, and a pause after any that may have typed: the agent needs a moment to take the turn and call
@@ -925,36 +964,39 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
     const clickedAt = Date.now();
     actions.setMessage(null);
     const hub = actions.current();
-    const session = actions.expected;
-    if (!hub || !session || !agent.project) {
+    const session = actions.expected, project = agent.project;
+    if (!hub || !session || !project) {
       actions.setMessage(`The broker no longer lists ${item.session?.name ?? "the session"} as ${agent.name}'s: nothing was typed.`);
       return;
     }
-    setWaking(true);
-    try {
-      const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
-        { project: agent.project, agent: agent.name }, line);
-      record(outcome, clickedAt);
-      setPausedUntil(Date.now() + WAKE_PAUSE_MS);
-      actions.setMessage(outcome === "sent"
-        ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
-          "if it does not, open its terminal."
-        : outcome === "not-sent"
-          ? `Typed the line into ${session.name}${where} but did not press Return: the composer did not show exactly the line, or ` +
-            "a prompt appeared. Open its terminal to check, then press Return there or clear the line."
-          : `${item.session?.host?.label ?? "Hivemind Server"} stopped answering while the line went: Hivemind cannot tell whether it ` +
-            "was typed or sent. Open its terminal to check.");
-    } catch (failure) {
-      const error = failure as TerminalRequestError;
-      // No answer in time: the line may have been typed. Any other failure typed nothing.
-      record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
-      if (error.code === "no-answer") {
+    // Stop and Resume wait for it: a confirmation open meanwhile is withdrawn, and none runs while the line goes.
+    await actions.exclusive(async () => {
+      setWaking(true);
+      try {
+        const outcome = await hub.wake(session.name, { host: session.host, createdAt: session.createdAt },
+          { project, agent: agent.name }, line);
+        record(outcome, clickedAt);
         setPausedUntil(Date.now() + WAKE_PAUSE_MS);
-        actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
-          "Open its terminal to check before waking it again.");
-      } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
-      else actions.setMessage(`Could not wake ${agent.name}: ${reasonOf(failure)}. Open its terminal to see what it is doing.`);
-    } finally { setWaking(false); }
+        actions.setMessage(outcome === "sent"
+          ? `Typed the wake-up line into ${session.name}${where} and pressed Return. ${agent.name} should call wait in a moment; ` +
+            "if it does not, open its terminal."
+          : outcome === "not-sent"
+            ? `Typed the line into ${session.name}${where} but did not press Return: the composer did not show exactly the line, or ` +
+              "a prompt appeared. Open its terminal to check, then press Return there or clear the line."
+            : `${item.session?.host?.label ?? "Hivemind Server"} stopped answering while the line went: Hivemind cannot tell whether it ` +
+              "was typed or sent. Open its terminal to check.");
+      } catch (failure) {
+        const error = failure as TerminalRequestError;
+        // No answer in time: the line may have been typed. Any other failure typed nothing.
+        record(error.code === "no-answer" ? "unknown" : "refused", clickedAt);
+        if (error.code === "no-answer") {
+          setPausedUntil(Date.now() + WAKE_PAUSE_MS);
+          actions.setMessage("No answer from Hivemind Server in time: Hivemind cannot tell whether the line was typed. " +
+            "Open its terminal to check before waking it again.");
+        } else if (error.code === "not-ready") actions.setMessage(`${capitalized(error.message)}.`);
+        else actions.setMessage(`Could not wake ${agent.name}: ${reasonOf(failure)}. Open its terminal to see what it is doing.`);
+      } finally { setWaking(false); }
+    });
   };
   const bar: AgentAction[] = [
     { id: "wake", label: waking ? "Waking…" : paused ? "Woken" : "Wake up", primary: true, busy: busy || waking || paused,
@@ -962,9 +1004,8 @@ function StalledCard({ item, agents, projects, project, onResume, onOpenAgent }:
       hint: paused ? `Give ${agent.name} a moment to call wait`
         : `Types “${line}” into ${agent.name}'s terminal and presses Return, only while it waits at its prompt`,
       onClick: () => void wake() },
-    // Nothing else acts on the session while a wake runs.
-    ...sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
-      .map(action => waking && (action.id === "resume" || action.id === "stop") ? { ...action, busy: true } : action),
+    // Nothing else acts on the session while a wake runs: it holds the session's actions (actions.exclusive).
+    ...sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent }),
   ];
   const mail = `${item.queued} message${item.queued === 1 ? "" : "s"}`;
   return <article className="needs-you-card tone-warn" aria-label={`Not listening: ${agent.name}`} {...queued(item.id)}>
@@ -1000,7 +1041,8 @@ function PromptCard({ item, agents, projects, project, onResume, onOpenAgent }: 
       listed.session.createdAt === item.session.createdAt;
     return same ? null : `${agent.name} is no longer waiting at that prompt`;
   };
-  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume, undefined, stillWaiting);
+  // The agent still runs in that session, at its prompt: Resume stops it first, never launching beside it.
+  const actions = useSessionActions(agent, agents, item.session, promptPresence, onResume, { running: true, stillWaiting });
   const [terminal, setTerminal] = useTerminalFor(actions);
   const bar = sessionActionBar(actions, agent, { onTerminal: setTerminal, onOpenAgent })
     .map(action => action.id === "terminal" ? { ...action, primary: true, hint: "Answer the prompt there" } : action);

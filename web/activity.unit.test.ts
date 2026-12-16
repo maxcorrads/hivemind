@@ -57,7 +57,11 @@ test("a fresher state of a message reaches every loaded page that holds it, and 
   const updated = updateActivity(loaded, answered);
   assert.deepEqual(ids(updated), ["c", "b", "q"]);
   assert.equal(updated[2]!.message.questionSet!.status, "answered");
-  assert.equal(updated[2]!.read, false, "the entry keeps its read state and reason");
+  // The server marked the set read for Human with its answer; only the newest page is loaded again on a read change.
+  assert.deepEqual([updated[2]!.read, updated[2]!.reason], [true, loaded[2]!.reason], "answered, the entry is read, with its reason");
   assert.equal(updated[0], loaded[0], "other entries are untouched");
+  // Any other fresher state (a reaction) keeps the entry's read state.
+  const reacted = updateActivity(loaded, { ...loaded[1]!.message, reactions: [] });
+  assert.equal(reacted[1]!.read, loaded[1]!.read);
   assert.equal(updateActivity(loaded, { ...answered, id: "elsewhere" }), loaded, "a message no page holds adds nothing");
 });

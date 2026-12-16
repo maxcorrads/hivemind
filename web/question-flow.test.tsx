@@ -169,12 +169,18 @@ test("mounted app: a set answered in another window turns read-only on an older 
   await until(() => Boolean(row()), "the set's line is on the older page");
   assert.equal(card(), null);
   assert.match(row()!.textContent!, new RegExp(`^${brain.agent.name} asks you a question · Answer in Needs you · Mark read`));
+  assert.ok(row()!.classList.contains("unread"));
 
   // Another window answers it; this one receives the live events as serve.ts forwards them.
   hive.questions.answer(human, asked.id, { answers: [{ selected: ["Hold"] }] });
   await deliver();
   await until(() => Boolean(card()), "answered, the set shows its card with the answer");
   assert.equal(row(), null);
+  // The answer marked it read: its entry on the older page says so, though only the newest page is loaded again.
+  const entry = card()!.closest("article.inbox-item")!;
+  assert.ok(entry.classList.contains("read"), "the entry is read");
+  assert.equal(entry.querySelector(".inbox-unread"), null);
+  assert.equal(Array.from(entry.querySelectorAll("button")).some(button => button.textContent === "Mark read"), false);
   assert.match(card()!.querySelector(".tone-chip")!.textContent!, /Answered/, "the loaded older page takes the answered set");
   assert.equal(card()!.querySelector("button[type=submit]"), null);
   assert.deepEqual(Array.from(card()!.querySelectorAll(".answer-grid > div")).map(item => item.textContent), ["ReleaseHold"]);

@@ -68,8 +68,20 @@ export const sessionKey = (agent: Pick<Agent, "id">, session: ActionSession | nu
  * card is about still holds (a reason when not): then nothing is stopped.
  */
 export function useSessionActions(agent: Agent, agents: Agent[], session: ActionSession | null, presence: Presence,
-  onResume: (agent: Agent, host: string | null | undefined) => void, onStopped?: (message: string) => void,
-  stillWaiting?: () => Promise<string | null>) {
+  onResume: (agent: Agent, host: string | null | undefined) => void,
+  { onStopped, running = false, stillWaiting }: {
+    onStopped?: (message: string) => void;
+    /**
+     * The agent still runs in `session` (it is online, not listening): Resume always stops that exact session first,
+     * so it needs the broker to list it as the agent's, as Stop session does; it never opens Launch agent beside it.
+     */
+    running?: boolean;
+    /**
+     * Asks the server right before a stop whether what the card is about still holds (a reason when not): then nothing
+     * is stopped (#465).
+     */
+    stillWaiting?: () => Promise<string | null>;
+  } = {}) {
   const terminals = useTerminalState();
   const expected: ExpectedSession | null = session && session.createdAt !== null
     ? { name: session.name, host: session.host?.id ?? null, createdAt: session.createdAt } : null;
@@ -111,13 +123,15 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
   /** Why it cannot be stopped from here: a task-bound worker's session ends with the worker, never alone; else `blocker`. */
   const stopBlocker = ended ?? (isTaskBound(agent) ? SESSION_REASONS.taskBound : blocker);
   /**
-   * Why Resume cannot run. It needs the app's broker; a running session must be stopped first (Resume does, after its
-   * confirmation, as Stop session would). An agent online with no session Hivemind knows runs elsewhere: resuming it
-   * would start it twice. Otherwise Launch agent opens at once.
+   * Why Resume cannot run. It needs the app's broker, and its list of sessions to tell whether the session still runs;
+   * a running session must be stopped first (Resume does, after its confirmation, as Stop session would). An agent that
+   * still runs (`running`) is resumed only by stopping its session; one online with no session Hivemind knows runs
+   * elsewhere: resuming it would start it twice. Otherwise (the session ended) Launch agent opens at once.
    */
   const resumeBlocker = ended ?? brokerReason(terminals)
-    ?? (listedExact ? stopBlocker : listedRunning ? SESSION_REASONS.running(agent.name)
-      : !session && agent.online ? SESSION_REASONS.noSession(agent.name) : null);
+    ?? (session && terminals.sessions === null ? SESSION_REASONS.unlisted
+      : listedExact ? stopBlocker : listedRunning ? SESSION_REASONS.running(agent.name)
+        : running ? stopBlocker : !session && agent.online ? SESSION_REASONS.noSession(agent.name) : null);
   /** Resume stops the session first. */
   const resumeStops = listedExact;
 
@@ -139,8 +153,9 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     await hub.kill(expected);
     try { await api.agentRuntimeEvent(agent.id, "stop_observed", session.name); } catch { /* recorded best effort */ }
   };
-  /** Runs the confirmed action. Resolves true when it was done. */
+  /** Runs the confirmed action. Resolves true when it was done; never while another action on the session runs. */
   const run = async (action: SessionAction) => {
+    if (busy) return false;
     const confirmed = confirm?.identity;
     setConfirm(null); setMessage(null);
     if (!confirmed || confirmed !== identity) { setMessage(SESSION_CHANGED); return false; }
@@ -170,14 +185,23 @@ export function useSessionActions(agent: Agent, agents: Agent[], session: Action
     return hub && expected && stopIdentity(now.agent, stopTarget(now.agent, now.agents, hub.state, expected), presence) === identity
       ? hub : null;
   };
-  const ask = (action: SessionAction) => { if (identity) { setMessage(null); setConfirm({ action, identity }); } };
+  const ask = (action: SessionAction) => { if (identity && !busy) { setMessage(null); setConfirm({ action, identity }); } };
+  /**
+   * Runs `task` (a stalled agent's wake) as the session's one action: a confirmation that was open is withdrawn, and
+   * Stop and Resume, their confirmation included, wait until it is done.
+   */
+  const exclusive = async (task: () => Promise<void>) => {
+    if (busy) return;
+    setConfirm(null); setBusy(true);
+    try { await task(); } finally { setBusy(false); }
+  };
   /** Resume…: asks first when it stops the session, else opens Launch agent at once. */
   const resume = () => {
     if (resumeStops) ask("resume");
     else onResume(agent, session ? session.host?.id ?? null : undefined);
   };
   return { terminals, session, expected, target, identity, confirm, setConfirm, busy, message, setMessage, listedRunning, listedExact,
-    run, ask, resume, current, where, blocker, stopBlocker, resumeBlocker, terminalBlocker, unnamed: target?.authority === "unnamed",
+    run, ask, exclusive, resume, current, where, blocker, stopBlocker, resumeBlocker, terminalBlocker, unnamed: target?.authority === "unnamed",
     started: target ? new Date(target.session.createdAt).toLocaleString() : "" };
 }
 
@@ -200,14 +224,21 @@ export function sessionActionBar(actions: SessionActions, agent: Agent, { onTerm
 }
 
 /**
- * Open terminal's sheet, while the exact session it was opened for is the one the broker lists: a session that ended, or
- * was replaced under the same name, closes it, so nothing typed there reaches another session.
+ * Open terminal's sheet, while the exact session it was opened for (its host, name and creation time, as they were when
+ * it opened) is the only live session of its name the broker lists: the sheet attaches by name, so a session that ended,
+ * was replaced under the same name, or got a namesake closes it, and nothing typed there reaches another session.
  */
 export function useTerminalFor(actions: SessionActions): [string | null, (session: string | null) => void] {
-  const [open, setOpen] = useState<string | null>(null);
-  const known = actions.terminals.broker === "connected" && actions.terminals.sessions !== null;
-  useEffect(() => { if (open && known && !actions.listedExact) setOpen(null); }, [open, known, actions.listedExact]);
-  return [open, setOpen];
+  const [open, setOpen] = useState<ExpectedSession | null>(null);
+  const { sessions, broker } = actions.terminals;
+  const known = broker === "connected" && sessions !== null;
+  const live = open ? (sessions ?? []).filter(entry => entry.name === open.name && entry.alive) : [];
+  const holds = live.length === 1 && (live[0]!.host ?? null) === open?.host && live[0]!.createdAt === open?.createdAt;
+  useEffect(() => { if (open && known && !holds) setOpen(null); }, [open, known, holds]);
+  // Only the session the actions name now, exactly: Open terminal is on only while the broker lists it so.
+  const show = (name: string | null) => setOpen(name !== null && actions.expected?.name === name && actions.listedExact
+    ? actions.expected : null);
+  return [open?.name ?? null, show];
 }
 
 /** The confirmation of Stop session or Resume, the same on a card and in the agent panel. */

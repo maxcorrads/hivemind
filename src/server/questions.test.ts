@@ -244,6 +244,31 @@ test("a set shows files on its questions and options: the asking agent's uploads
   assert.deepEqual(ids(f.hive.messageQueries.getVisibleMessage(worker, fullSet.seq).attachments), cardOrder);
 });
 
+test("search finds a set by the files it names, posted earlier or uploaded for it, as its card shows them", async t => {
+  const f = fixture(t);
+  const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.room.id, body: "Pick a database" });
+  // As the MCP flow does: files sent first (at the top level, and in the thread), then named by id in ask_human.
+  const outside = await upload(f, f.worker.agent, "outside-schema.png"), inside = await upload(f, f.worker.agent, "inside-schema.png");
+  f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, body: "", attachmentIds: [outside.id] });
+  f.hive.messages.postMessage(f.worker.agent, { channel: f.room.id, threadId: root.id, body: "", attachmentIds: [inside.id] });
+  const own = await upload(f, f.brain.agent, "own-schema.png");
+  const asked = f.hive.questions.ask(f.brain.agent, { channel: f.room.id, threadId: root.id, questions: [{ ...database,
+    attachmentIds: [outside.id, own.id], options: [{ ...database.options[0]!, attachmentIds: [inside.id] }, database.options[1]!] }] });
+  const hits = (q: string) => f.hive.messageQueries.searchMessages(f.brain.agent, { q }).hits;
+  const set = (q: string) => hits(q).find(hit => hit.seq === asked.seq);
+  // The question's words and a file's name together find the set, whichever way the file came.
+  for (const name of ["outside-schema", "inside-schema", "own-schema"]) assert.ok(set(`database ${name}`), name);
+  assert.deepEqual(set("database schema")!.attachments, ["own-schema.png", "outside-schema.png", "inside-schema.png"],
+    "its own upload, then the files its card names, once each");
+
+  // The thread moves: the file posted outside it stays behind, so the set no longer shows it, nor is found by it.
+  const moved = f.hive.channels.createChannel(f.brain.agent, { name: "replacement", type: "private" });
+  f.hive.messages.moveTaskThread(root.id, f.room.id, moved.id);
+  assert.equal(set("database outside-schema"), undefined);
+  assert.ok(set("database inside-schema"));
+  assert.deepEqual(set("database schema")!.attachments, ["own-schema.png", "inside-schema.png"]);
+});
+
 test("a task thread moved to another channel takes only the files posted in it, and a card loaded before the move cannot answer", async t => {
   const f = fixture(t);
   const root = f.hive.messages.postMessage(f.brain.agent, { channel: f.room.id, body: "Pick a layout" });

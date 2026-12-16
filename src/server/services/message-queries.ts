@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { cursorSchema, limitSchema, validated } from "../../shared/api-contract.ts";
+import type { QuestionSetView } from "../../shared/questions.ts";
 import { clampSearchLimit, parseSearchQuery, snippetAround } from "../../shared/search-query.ts";
 import type { StoredTaskEnvelope } from "../../shared/tasks.ts";
 import {
@@ -291,7 +292,9 @@ export class MessageQueries implements MessageReader {
           body: snippetAround(msg.body, tokens),
           createdAt: msg.createdAt,
           kind: msg.kind,
-          attachments: (msg.attachments ?? []).map((a) => a.name),
+          // Its own files, then those its question set names (on the set's card, posted earlier or uploaded for it), once each.
+          attachments: [...new Map([...msg.attachments ?? [], ...msg.questionSet ? namedFiles(msg.questionSet) : []]
+            .map((file) => [file.id, file.name])).values()],
           reactions: [...new Set((msg.reactions ?? []).map((r) => r.emoji))],
         };
       }),
@@ -378,4 +381,10 @@ export class MessageQueries implements MessageReader {
     ) as { n: number };
     return row.n;
   }
+}
+
+/** The files a question set names on its questions and options, in the card's order. */
+function namedFiles(set: QuestionSetView): AttachmentMeta[] {
+  return set.questions.flatMap((question) => [...question.attachments ?? [],
+    ...question.options.flatMap((option) => option.attachments ?? [])]);
 }
