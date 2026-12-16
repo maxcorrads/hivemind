@@ -18,7 +18,7 @@ Brains and workers have no stored credentials: their session keys live only in m
 
 ## Backing up and restoring local storage
 
-Hivemind Server.app also backs up the database and the small config files once a day while its server runs:
+Hivemind Server.app also backs up the database once a day while its server runs:
 see [Automatic backups](#automatic-backups) and [Restoring an automatic backup](#restoring-an-automatic-backup).
 That backup leaves out the attachment files; the procedure below copies everything.
 
@@ -34,42 +34,42 @@ While its server runs, Hivemind Server.app makes a backup of the data folder onc
 its bundled Node.js; anyone can also run that command by hand (see [By hand](#by-hand)).
 
 **Where.** Into a private folder next to the data folder: `~/.hivemind-backups/` for `~/.hivemind`, `<folder>-backups/`
-for a data folder chosen in the menu (mode `0700`). Each backup is a folder named by the UTC time of its snapshot, such
-as `2026-12-16T03-12-45Z/`, holding:
+for a data folder chosen in the menu (mode `0700`). A `.hivemind-backups` file in it marks it as Hivemind's backups
+folder. Each backup is a folder named by the UTC time of its snapshot, such as `2026-12-16T03-12-45Z/`, holding:
 
 - `hive.db` (mode `0600`): the whole database as it was at that moment, one self-contained file in rollback-journal
   mode, with no `-wal` or `-shm` file beside it.
-- The data folder's small config files, copied as they were (`0600`).
-- `backup.json`: when the snapshot was taken (`createdAt`) and when the backup was complete (`finishedAt`), the Hivemind
-  version and database schema version that made it, the database's size, the config files it holds, the JSON files it
-  left out and why, and the data folder it came from.
+- `backup.json` (`0600`): when the snapshot was taken (`createdAt`) and when the backup was complete (`finishedAt`), the
+  Hivemind version and database schema version that made it, the database's size, and the data folder it came from.
 
-The **last 7** backups are kept: once a new one is complete, older ones are removed. Nothing else in the folder is
-touched, not even a folder named like a backup without a `backup.json`. A backup being written is a
-`<name>.<pid>.partial` folder; it becomes `<name>` only once complete and checked, and a run removes the partial folders
-that a run which no longer exists left behind.
+A backup counts only when it is complete: a `backup.json` that says so (format 1, naming `hive.db` and its size) and a
+`hive.db` of exactly that size, a regular file. A damaged one (a manifest that is empty or not one, a database missing,
+cut short or a link) is neither the newest backup nor one of those kept, and is never removed. The **last 7** complete
+backups are kept: once a new one is complete, older ones are removed. One that cannot be removed is reported (a
+`[backup]` line in the log, and **Could not remove 1 old backup** in the menu) and tried again by the next backup.
+Nothing else in the folder is touched. A backup being written is a `<name>.<pid>.partial` folder; it becomes `<name>`
+only once complete, checked and flushed to disk, and a run removes the partial folders that a run which no longer exists
+left behind.
 
-**What is in it.**
+**What is in it.** The database: messages, threads, tasks and their events, agents, channels, projects, worker
+templates, accounts, authorization rules, question sets, settings. Hivemind keeps all of its configuration there, so
+the database is the whole backup.
 
-- The database: messages, threads, tasks and their events, agents, channels, projects, worker templates, accounts,
-  question sets, settings: everything Hivemind keeps in `hive.db`.
-- Every JSON file at the top of the data folder up to 256 KiB, except one whose name or keys look like a secret:
-  `secret`, `token`, `passw…`, `credential`, `api key`, `private`, `cookie`, a key named `key` or ending in `Key`/`_key`.
-  A file that is a symlink or is not valid JSON is left out too. `backup.json` lists each one left out, with the reason.
+Never in it: any other file or folder of the data folder. Not `launcher-queue.key` (the launcher queue's encryption
+key) or `server.lock`; not the files that older releases or other tools left at the top of the data folder (such as
+`adaptive-routing.json`, `telegram.json` or `last-join.json`), which can hold a key or a token, whatever their names; not
+the attachment files (`files/`), `clients/` (written again when missing) or `pending-sends/`. Hivemind Server.app's own
+files under `~/Library/Application Support/Hivemind` (remote hosts, launch secrets, accounts) and its Keychain items are
+not in it either. For a complete copy, use the stopped-home procedure [above](#backing-up-and-restoring-local-storage).
 
-Never in it: `launcher-queue.key` (the launcher queue's encryption key), `server.lock`, the files of removed features
-that held a key or token (`adaptive-routing.json`, `telegram.json`, `last-join.json`), and any other file or folder of
-the data folder: attachment files (`files/`), `clients/` (written again when missing), `pending-sends/`. Hivemind
-Server.app's own files under `~/Library/Application Support/Hivemind` (remote hosts, launch secrets, accounts) and its
-Keychain items are not in it either. For a complete copy, use the stopped-home procedure
-[above](#backing-up-and-restoring-local-storage).
-
-**When.** A backup is due 24 hours after the newest one in the folder (at once when there is none). Hivemind Server.app
-looks every 10 minutes, the first time 2 minutes after its server is ready. It prefers a **quiet hive**: no message
-(task events included) for 10 minutes. A run that finds the hive busy copies nothing; the app tries again 10 minutes
-later, and after 6 hours of waiting it makes the backup anyway. A failed run is tried again an hour later. A backup runs
-only while the app's server runs: stopping or restarting the server, changing the data folder or quitting the app
-cancels one in progress, which removes what it wrote, and it runs again later.
+**When.** The first backup runs 2 minutes after Hivemind Server.app's server is ready. After that, a backup is due 24
+hours after the newest one in the folder; the app looks every 10 minutes. It prefers a **quiet hive**: no message (task
+events included) for 10 minutes. A run that finds the hive busy copies nothing; the app tries again 10 minutes later,
+and 6 hours after the backup fell due it makes the backup anyway. That time comes from the newest backup, so quitting
+and reopening the app does not start the wait over, and a backup days overdue runs at once. A failed run is tried again
+an hour later. A backup runs only while the app's server runs: stopping or restarting the server, changing the data
+folder or quitting the app cancels one in progress, which removes what it wrote, and it runs again later. Quitting
+waits for the cancelled backup to exit, and kills it after 5 seconds.
 
 **How it stays consistent without stalling agents.** The backup opens `hive.db` read-only and holds one read snapshot
 for the whole copy. The server's database is in WAL mode, where a reader never blocks a writer: the server keeps
@@ -88,14 +88,16 @@ it ran.
 
 **Disk space.** Each backup is about as large as `hive.db`, so seven of them take about seven times its size.
 
-**Log and menu.** Each result is a `[backup]` line in the server log (**Show Logs**): `saved <folder> (size, config
-files, seconds)`, `due; waiting for a quiet hive`, `failed: <reason>; next try in 60 minutes`, or `cancelled`. The
-Hivemind Server menu shows **Last backup: Today at 03:12** (or **Backing up…**, or **none yet**), and **Backup failed:
-<reason>** until the next backup succeeds. **Data Folder → Show Backups in Finder** opens the backups folder.
+**Log and menu.** Each result is a `[backup]` line in the server log (**Show Logs**): `saved <folder> (size, seconds)`,
+`due; waiting for a quiet hive`, `failed: <reason>; next try in 60 minutes`, or `cancelled`. The Hivemind Server menu
+shows **Last backup: Today at 03:12** (or **Backing up…**, or **none yet**), **Backup failed: <reason>** until the next
+backup succeeds, and **Could not remove N old backups** while older backups beyond the last 7 could not be removed.
+**Data Folder → Show Backups in Finder** opens the backups folder.
 
 **Protect the backups** as you protect the data folder: they hold private messages and agent token hashes. An agent's
-`attach` refuses every file under the backups folder, and the Read-only and Development
-[permission profiles](worker-templates.md#permissions) keep Claude's file tools out of `~/.hivemind-backups`.
+`attach` refuses every file under the backups folder of its server's data folder and of `~/.hivemind`, and the
+Read-only and Development [permission profiles](worker-templates.md#permissions) keep Claude's file tools out of
+`~/.hivemind-backups`.
 
 ### By hand
 
@@ -105,56 +107,54 @@ hivemind backup [--to FOLDER] [--keep 7] [--quiet MINUTES] [--json]
 
 It backs up `HIVEMIND_HOME` (default `~/.hivemind`) whether or not a server is running. It never changes the database or
 takes the server's lock; with no server running, SQLite leaves an empty `hive.db-wal` and a `hive.db-shm` beside the
-database, which the next start uses as usual. `--to` chooses another backups folder (never one inside the data folder);
-`--keep` how many backups that folder keeps (1–366, default 7); `--quiet` makes it copy nothing and exit with status 75
-when the hive had a message in the last that-many minutes; `--json` prints the result as one JSON line, as Hivemind
-Server.app reads it.
+database, which the next start uses as usual. `--to` chooses another backups folder: a new folder, an empty one, or one
+an earlier run marked as a backups folder. It refuses a symlink, a folder inside the data folder or holding it (symlinks
+resolved), another user's folder, and a folder of other files, and changes nothing in a folder it refuses. `--keep` sets
+how many backups that folder keeps (1–366, default 7); `--quiet` makes it copy nothing, create nothing, and exit with
+status 75 when the hive had a message in the last that-many minutes; `--json` prints the result as one JSON line, as
+Hivemind Server.app reads it.
 It needs a Node.js whose `node:sqlite` has `backup()`: Node.js 24 has it, and Hivemind Server.app bundles it; on an
-older Node.js the command stops with an error. SIGTERM or Ctrl+C cancels a backup and removes what it wrote.
+older Node.js the command stops with an error. SIGTERM or Ctrl+C cancels a backup and removes what it wrote, up to the
+moment the backup is complete.
 
 ### Restoring an automatic backup
 
+`hivemind restore` puts a backup's database in place of the data folder's. Install the `hivemind` command from the
+Hivemind Server menu if it is not on your `PATH`. For a data folder chosen in the menu, run it with
+`HIVEMIND_HOME=<data folder>`.
+
 1. **Choose the backup.** In the Hivemind Server menu, **Data Folder → Show Backups in Finder** (or open
    `~/.hivemind-backups`). Folder names are UTC times. `backup.json` shows the `schemaVersion`: a backup made by a newer
-   Hivemind than the one installed is refused at start, as any newer database is. The steps below use `~/.hivemind`;
-   use your data folder and its `-backups` folder if you chose another.
+   Hivemind than the one installed is refused, and nothing is changed.
 2. **Stop Hivemind.** Quit Hivemind Server from its menu (that also cancels a backup in progress), and stop every other
-   `hivemind serve` and CLI command that uses the data folder. Wait until `server.lock` is gone from the data folder.
-   Agents in tmux keep running; they reconnect once the server is back.
-3. **Set the current database aside**, all three files together, so that no `-wal` or `-shm` file of another database
-   stays beside the restored one (SQLite would apply it to the restored file and damage it):
+   `hivemind serve` and CLI command that uses the data folder. Agents in tmux keep running; they reconnect once the server
+   is back.
+3. **Restore:**
 
    ```bash
-   mkdir -m 700 ~/.hivemind-backups/before-restore
-   cd ~/.hivemind && mv hive.db hive.db-wal hive.db-shm ~/.hivemind-backups/before-restore/ 2>/dev/null
-   ls ~/.hivemind-backups/before-restore
+   hivemind restore ~/.hivemind-backups/2026-12-16T03-12-45Z
    ```
 
-   `hive.db` must be among the files moved. Keep that folder until the restored hive works as you expect; inside the
-   backups folder it stays private, and no backup run removes it.
-4. **Copy the backup's database in** and keep it private:
-
-   ```bash
-   cp ~/.hivemind-backups/2026-12-16T03-12-45Z/hive.db ~/.hivemind/hive.db
-   chmod 600 ~/.hivemind/hive.db
-   ```
-
-   Copy back the backup's config files too (the `.json` files other than `backup.json`), if you want them as they were.
-5. **Leave the rest of the data folder as it is**, `launcher-queue.key` and `files/` above all: the attachments of
+   It holds the data folder's server lock throughout, so it refuses to run while a server does and no server starts
+   during it. It checks the backup first (complete, a schema this Hivemind can open). It then moves the current
+   database, with its `-wal`, `-shm` and `-journal` files, into a new private folder of its own,
+   `~/.hivemind-backups/before-restore-<UTC time>/`, so that no file of another database stays beside the restored one
+   (SQLite would apply it to the restored file and damage it) and no earlier restore's folder is touched. If a move or
+   the copy fails, it puts back what it moved and nothing is restored. Then it copies the backup's `hive.db` in, private
+   (`0600`), and opens it once as the server will. It prints where the replaced database went: keep that folder until the
+   restored hive works as you expect; no backup run removes it.
+4. **Leave the rest of the data folder as it is**, `launcher-queue.key` and `files/` above all: the attachments of
    restored messages are still in `files/`. Messages posted after the backup are not in it, and their attachment files
    are removed by the first maintenance pass, about a minute after the start: if you may want to go back to the
-   set-aside database, set aside a copy of `files/` as well.
+   set-aside database, set aside a copy of `files/` first.
 
-   Restoring into an **empty data folder** (another Mac, a lost disk; create it with `mkdir -m 700 ~/.hivemind`):
-   attachment files are not in the backup, so restored messages keep their attachments' names but not their content.
-   Launches that were waiting to start when the backup was taken were encrypted with the old folder's
-   `launcher-queue.key`, which no backup holds: with any of them in the database the server refuses to start ("Launcher
-   queue key is missing while commands are pending"). Cancel them first; the server then makes a new key:
-
-   ```bash
-   sqlite3 ~/.hivemind/hive.db "UPDATE launcher_commands SET state = 'cancelled', payload = '' WHERE state IN ('queued', 'dispatched')"
-   ```
-6. **Start Hivemind Server.** The server applies any pending [migration](#schema-migrations) and checks the schema, as at
+   Restoring into an **empty data folder** (another Mac, a lost disk) works the same way: `hivemind restore` creates it.
+   Attachment files are not in the backup, so restored messages keep their attachments' names but not their content.
+   Launches and session closes that were waiting when the backup was taken were encrypted with the old folder's
+   `launcher-queue.key`, which no backup holds. The restore settles them as Hivemind Server.app's failure report would,
+   and says how many: a waiting launch fails, with its request, its task (a hard-paused task can be resumed again) and
+   its reserved worker; a session close is queued again under the new key. The server then makes a new key at its start.
+5. **Start Hivemind Server.** The server applies any pending [migration](#schema-migrations) and checks the schema, as at
    every start. Agents rejoin with `resume=Name`; nothing agent-specific has to be restored.
 
 ## Schema migrations

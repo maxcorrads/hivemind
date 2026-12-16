@@ -52,7 +52,9 @@ Once a day, while its server runs, the app backs up the data folder into a
 private folder next to it (`~/.hivemind-backups`), preferring a moment when the
 hive is quiet, and keeps the last 7. A status line shows **Last backup: Today
 at 03:12** (or **Backing up…**), with **Backup failed: …** under it until the
-next one succeeds; each result is also a `[backup]` line in the server log. See
+next one succeeds, and **Could not remove N old backups** while older ones
+could not be removed; each result is also a `[backup]` line in the server log.
+Quitting the app cancels a backup in progress and waits for it to exit. See
 [Automatic backups](storage-and-backup.md#automatic-backups) and, to go back
 to one, [Restoring an automatic backup](storage-and-backup.md#restoring-an-automatic-backup).
 
@@ -446,8 +448,8 @@ preferences. Nothing reads them any more; you can delete them.
 
 Backup and restore of the data folder work the same as for any other server:
 see [Storage, backup and restore](storage-and-backup.md). Stop the server from
-the menu before copying the folder. The daily backups hold the database and the
-data folder's small config files, not the attachment files.
+the menu before copying the folder. The daily backups hold the database, not
+the attachment files.
 
 ### Discovery file
 

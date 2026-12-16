@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 import { test, type TestContext } from "node:test";
-import { attachablePath } from "./attach-guard.ts";
+import { attachRoots, attachablePath } from "./attach-guard.ts";
+import { launchContext } from "../server/launch-context.ts";
 
 function fixture(t: TestContext) {
   const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), "attach-guard-")));
@@ -58,6 +59,33 @@ test("attach refuses deploy and daily backups of the data directory", t => {
   }
   const other = f.file(path.join(f.work, "hive-backups.txt"));
   assert.equal(attachablePath(other, { home: f.home, hiveHome: path.join(f.work, "hive") }), other);
+});
+
+test("a launched agent's MCP refuses its server's custom data folder and the backups beside it", t => {
+  const f = fixture(t);
+  // Hivemind Server.app with a data folder chosen in the menu, reached through a symlink, its backups on another disk.
+  const data = path.join(f.work, "Data", "Hive");
+  mkdirSync(data, { recursive: true });
+  const linked = path.join(f.work, "Hive");
+  symlinkSync(data, linked);
+  const elsewhere = path.join(f.work, "Disk", "hive-backups");
+  mkdirSync(path.join(elsewhere, "2026-12-16T03-12-45Z"), { recursive: true });
+  symlinkSync(elsewhere, `${data}-backups`);
+  const env = launchContext(linked, "http://127.0.0.1:7480").hivemindMcp.env;
+  assert.equal(env.HIVEMIND_HOME, path.join(linked, "clients"), "the MCP's own home is the clients folder");
+  const roots = { ...attachRoots(env), home: f.home };
+  const blocked = [
+    f.file(path.join(data, "hive.db")),
+    f.file(path.join(elsewhere, "2026-12-16T03-12-45Z", "hive.db")),
+  ];
+  mkdirSync(`${linked}-backups`, { recursive: true });
+  blocked.push(f.file(path.join(`${linked}-backups`, "backup.json")));
+  for (const target of blocked) assert.throws(() => attachablePath(target, roots), /attach refused/, target);
+  assert.throws(() => attachablePath(path.join(`${data}-backups`, "2026-12-16T03-12-45Z", "hive.db"), roots), /backup directory/);
+  const report = f.file(path.join(f.work, "report.md"));
+  assert.equal(attachablePath(report, roots), report);
+  // Without the server's folder (an MCP configured by hand), its own HIVEMIND_HOME is what it protects.
+  assert.deepEqual(attachRoots({ HIVEMIND_HOME: "/x/clients", HIVEMIND_SERVER_HOME: "relative" }).serverHome, undefined);
 });
 
 test("symlinks cannot bypass the denylist in either direction", t => {

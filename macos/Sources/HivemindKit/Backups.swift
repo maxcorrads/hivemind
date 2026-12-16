@@ -2,12 +2,12 @@ import Foundation
 
 // Daily backups (docs/storage-and-backup.md#automatic-backups). While its server runs, Hivemind Server.app runs
 // `hivemind backup` with its bundled Node.js once a day: a consistent copy of hive.db taken with SQLite's backup API,
-// plus the data folder's small config files, into `<data folder>-backups`, keeping the last 7. It prefers a quiet hive
-// (no message for 10 minutes) and waits up to 6 hours for one; the copy is throttled either way. The result goes to
-// the server log, and the menu shows when the last backup was made.
+// into `<data folder>-backups`, keeping the last 7. It prefers a quiet hive (no message for 10 minutes) and waits up to
+// 6 hours past the due time for one; the copy is throttled either way. The result goes to the server log, and the menu
+// shows when the last backup was made.
 
 public enum BackupPolicy {
-  /// A backup is due this long after the newest one.
+  /// A backup is due this long after the newest one; the first one at once.
   public static let interval: TimeInterval = 24 * 60 * 60
   /// How often the app looks whether one is due (a folder listing).
   public static let checkInterval: TimeInterval = 10 * 60
@@ -15,8 +15,11 @@ public enum BackupPolicy {
   public static let firstCheckDelay: TimeInterval = 2 * 60
   /// Quiet: no message for this many minutes (`hivemind backup --quiet`).
   public static let quietMinutes = 10
-  /// After waiting this long for a quiet hive, the backup runs anyway.
+  /// This long after a backup fell due, it runs on a busy hive too. The time is the newest backup's plus `interval`,
+  /// which the backups folder records: quitting and reopening the app does not start the wait over.
   public static let maxWaitForQuiet: TimeInterval = 6 * 60 * 60
+  /// Quitting waits this long for a cancelled backup to exit, then kills it, and waits as long again for that.
+  public static let stopTimeout: TimeInterval = 5
   /// After a failed run, the next one waits this long.
   public static let retryAfterFailure: TimeInterval = 60 * 60
   public static let keep = 7
@@ -24,9 +27,11 @@ public enum BackupPolicy {
   public static let busyExitStatus: Int32 = 75
 }
 
-/// Where backups go and which of them are complete (backupsFolder and listBackups in src/server/backup.ts).
+/// Where backups go and which of them are complete (backupsFolder and readBackup in src/server/backup.ts).
 public enum BackupFolder {
   public static let manifest = "backup.json"
+  public static let database = "hive.db"
+  static let maxManifestBytes = 64 * 1024
 
   /// `<data folder>-backups`, next to the data folder: `~/.hivemind` → `~/.hivemind-backups`.
   public static func url(dataHome: URL) -> URL {
@@ -44,16 +49,45 @@ public enum BackupFolder {
     return date
   }
 
-  /// When the newest complete backup in `folder` was taken: a folder named by its time that holds `backup.json`.
+  /// When the newest complete backup in `folder` was taken: a folder named by its time that `isComplete`.
   public static func latest(in folder: URL, fileManager: FileManager = .default) -> Date? {
     guard let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return nil }
     return names.compactMap { name -> Date? in
-      guard let date = date(fromName: name) else { return nil }
-      var isFolder: ObjCBool = false
-      let manifest = folder.appendingPathComponent(name, isDirectory: true).appendingPathComponent(Self.manifest)
-      guard fileManager.fileExists(atPath: manifest.path, isDirectory: &isFolder), !isFolder.boolValue else { return nil }
+      guard let date = date(fromName: name), isComplete(folder.appendingPathComponent(name), fileManager: fileManager) else { return nil }
       return date
     }.max()
+  }
+
+  /// What `backup.json` has to say for a backup to count.
+  private struct Manifest: Decodable {
+    struct Database: Decodable {
+      let file: String
+      let bytes: Int
+    }
+    let format: Int
+    let createdAt: String
+    let schemaVersion: Int
+    let database: Database
+  }
+
+  /// Whether `folder` holds a complete backup: a real folder with a valid `backup.json` (format 1, naming `hive.db` and
+  /// its size) and a regular `hive.db` of exactly that size. The same test as readBackup in src/server/backup.ts.
+  public static func isComplete(_ folder: URL, fileManager: FileManager = .default) -> Bool {
+    // attributesOfItem does not follow a symlink: a link is neither a folder nor a regular file.
+    func attributes(_ url: URL) -> (type: FileAttributeType?, size: Int?) {
+      let found = try? fileManager.attributesOfItem(atPath: url.path)
+      return (found?[.type] as? FileAttributeType, (found?[.size] as? NSNumber)?.intValue)
+    }
+    let manifestFile = folder.appendingPathComponent(manifest)
+    let databaseFile = folder.appendingPathComponent(database)
+    guard attributes(folder).type == .typeDirectory else { return false }
+    let manifestAttributes = attributes(manifestFile)
+    guard manifestAttributes.type == .typeRegular, let size = manifestAttributes.size, size <= maxManifestBytes,
+          let data = try? Data(contentsOf: manifestFile),
+          let decoded = try? JSONDecoder().decode(Manifest.self, from: data),
+          decoded.format == 1, decoded.database.file == database, decoded.database.bytes > 0 else { return false }
+    let databaseAttributes = attributes(databaseFile)
+    return databaseAttributes.type == .typeRegular && databaseAttributes.size == decoded.database.bytes
   }
 
   private static func formatter() -> DateFormatter {
@@ -72,8 +106,9 @@ struct BackupRunOutput: Decodable {
   let folder: String?
   let bytes: Int?
   let ms: Int?
-  let files: [String]?
   let removed: [String]?
+  /// Older backups the run could not remove; the next run tries again.
+  let notRemoved: [String]?
 }
 
 /// Runs the daily backup of the server's data folder, one at a time, only while the server runs.
@@ -93,6 +128,8 @@ public final class BackupService {
   public private(set) var lastBackup: Date?
   /// Why the last run failed; cleared by the next backup that succeeds.
   public private(set) var lastFailure: String?
+  /// Older backups the last backup could not remove (retention); the next one tries again.
+  public private(set) var notRemoved: [String] = []
   public var isRunning: Bool { child != nil }
 
   private var child: (any SupervisedProcess)?
@@ -102,11 +139,12 @@ public final class BackupService {
   private var stderr: [String] = []
   private var timer: (any Cancellable)?
   private var started = false
-  /// Since when a backup has been due without one being made: the wait for a quiet hive is measured from here.
-  private var dueSince: Date?
   /// After a failure, no run before this.
   private var notBefore: Date?
   private var reportedWaiting = false
+  /// Quit is waiting for the running backup to exit; `pendingKill` bounds the wait.
+  private var stopWaiters: [@MainActor () -> Void] = []
+  private var pendingKill: (any Cancellable)?
 
   public init(
     launcher: any ProcessLaunching, scheduler: any Scheduling, server: @escaping @MainActor () -> BundledServer?,
@@ -133,11 +171,27 @@ public final class BackupService {
     schedule(after: BackupPolicy.firstCheckDelay)
   }
 
-  /// Quit: no more runs, and a running one is cancelled (it removes what it wrote).
-  public func stop() {
+  /// Quit: no more runs, and a running one is cancelled (it removes what it wrote). `completion` runs once no backup
+  /// runs: at once, or when the cancelled one has exited. One still running after BackupPolicy.stopTimeout is killed,
+  /// and `completion` runs at the latest as long again after that.
+  public func stop(completion: @escaping @MainActor () -> Void = {}) {
     started = false
     timer?.cancel()
     timer = nil
+    guard child != nil else {
+      completion()
+      return
+    }
+    stopWaiters.append(completion)
+    // Armed before terminate(): a child may exit inside it.
+    if pendingKill == nil {
+      pendingKill = scheduler.schedule(after: BackupPolicy.stopTimeout) { [weak self] in
+        guard let self, let child = self.child else { return }
+        self.log("still running \(Int(BackupPolicy.stopTimeout)) s after it was cancelled; killed")
+        self.pendingKill = self.scheduler.schedule(after: BackupPolicy.stopTimeout) { [weak self] in self?.releaseStopWaiters() }
+        child.kill()
+      }
+    }
     cancel(because: "the app quit")
   }
 
@@ -160,19 +214,24 @@ public final class BackupService {
     let now = scheduler.now()
     refreshLastBackup()
     if let notBefore, now < notBefore { return }
-    if let lastBackup, now.timeIntervalSince(lastBackup) < BackupPolicy.interval {
-      dueSince = nil
+    // The first backup runs at once, on a busy hive too: there is none to fall back on.
+    guard let lastBackup else { return launch(server, waitForQuiet: false) }
+    let due = lastBackup.addingTimeInterval(BackupPolicy.interval)
+    guard now >= due else {
+      reportedWaiting = false
       return
     }
-    let since = dueSince ?? now
-    dueSince = since
-    launch(server, waitForQuiet: now.timeIntervalSince(since) < BackupPolicy.maxWaitForQuiet)
+    launch(server, waitForQuiet: now < due.addingTimeInterval(BackupPolicy.maxWaitForQuiet))
   }
 
-  /// The menu's lines: when the last backup was made (or that one runs now), and why the last run failed.
+  /// The menu's lines: when the last backup was made (or that one runs now), why the last run failed, and older
+  /// backups it could not remove.
   public func menuLines(format: (Date) -> String) -> [String] {
     var lines = [isRunning ? "Backing up…" : "Last backup: \(lastBackup.map(format) ?? "none yet")"]
     if let lastFailure { lines.append("Backup failed: \(lastFailure)") }
+    if !notRemoved.isEmpty {
+      lines.append("Could not remove \(notRemoved.count) old backup\(notRemoved.count == 1 ? "" : "s"); see Show Logs")
+    }
     return lines
   }
 
@@ -223,9 +282,20 @@ public final class BackupService {
     child.terminate()
   }
 
+  private func releaseStopWaiters() {
+    pendingKill?.cancel()
+    pendingKill = nil
+    let waiters = stopWaiters
+    stopWaiters = []
+    for waiter in waiters { waiter() }
+  }
+
   private func finished(_ exit: ProcessExit) {
     child = nil
-    defer { onChange?() }
+    defer {
+      onChange?()
+      releaseStopWaiters()
+    }
     if let reason = cancelling {
       cancelling = nil
       log("cancelled: \(reason); it runs again later")
@@ -246,10 +316,10 @@ public final class BackupService {
       return
     }
     let output = stdout.last.flatMap { try? JSONDecoder().decode(BackupRunOutput.self, from: Data($0.utf8)) }
-    dueSince = nil
     notBefore = nil
     reportedWaiting = false
     lastFailure = nil
+    notRemoved = output?.notRemoved ?? []
     lastBackup = output?.name.flatMap(BackupFolder.date(fromName:)) ?? BackupFolder.latest(in: folder) ?? scheduler.now()
     log(Self.summary(output))
   }
@@ -264,10 +334,12 @@ public final class BackupService {
     guard let output, let folder = output.folder else { return "saved" }
     var parts: [String] = []
     if let bytes = output.bytes { parts.append(String(format: "%.1f MiB", Double(bytes) / 1_048_576)) }
-    if let files = output.files { parts.append("\(files.count) config file\(files.count == 1 ? "" : "s")") }
     if let ms = output.ms { parts.append(String(format: "%.1f s", Double(ms) / 1000)) }
     var line = "saved \(folder)" + (parts.isEmpty ? "" : " (\(parts.joined(separator: ", ")))")
     if let removed = output.removed, !removed.isEmpty { line += "; removed \(removed.count) older" }
+    if let kept = output.notRemoved, !kept.isEmpty {
+      line += "; could not remove \(kept.joined(separator: ", ")) (the next backup tries again)"
+    }
     return line
   }
 }

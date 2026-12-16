@@ -38,6 +38,7 @@ function help() {
   hivemind react --seq N --emoji 👍 [--remove]
   hivemind gc
   hivemind backup [--to FOLDER] [--keep 7] [--quiet MINUTES] [--json]
+  hivemind restore BACKUP_FOLDER [--json]
   hivemind history --channel NAME [--thread ID] [--since N | --before N]
   hivemind expand --channel ID --ids MESSAGE_ID,MESSAGE_ID [--after SEQ]
   hivemind task assign --input FILE.json
@@ -248,11 +249,20 @@ export async function runCli(argv: string[]): Promise<void> {
   }
 
   if (cmd === "backup") {
-    // A consistent copy of HIVEMIND_HOME's database and small config files (docs/storage-and-backup.md#automatic-backups);
-    // Hivemind Server.app runs it once a day. It opens the database read-only and never takes the server's lock.
+    // A consistent copy of HIVEMIND_HOME's database (docs/storage-and-backup.md#automatic-backups); Hivemind
+    // Server.app runs it once a day. It opens the database read-only and never takes the server's lock.
     const { backupCommand } = await import("./server/backup.ts");
     const { hiveHome } = await import("./server/paths.ts");
     process.exitCode = await backupCommand(argv.slice(1), { home: hiveHome(), out: line => console.log(line) });
+    return;
+  }
+
+  if (cmd === "restore") {
+    // Puts a backup's database in place of HIVEMIND_HOME's, with no server running
+    // (docs/storage-and-backup.md#restoring-an-automatic-backup).
+    const { restoreCommand } = await import("./server/restore.ts");
+    const { hiveHome } = await import("./server/paths.ts");
+    process.exitCode = restoreCommand(argv.slice(1), { home: hiveHome(), out: line => console.log(line) });
     return;
   }
 

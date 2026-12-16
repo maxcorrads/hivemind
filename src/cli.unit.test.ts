@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -466,9 +466,14 @@ test("backup needs no token and copies the local hive next to it", { skip: canBa
   await runCli(["backup", "--to", to, "--json"]);
   const result = JSON.parse(out.at(-1)!) as { status: string; folder: string };
   assert.equal(result.status, "ok");
-  assert.equal(path.dirname(result.folder), to);
+  assert.equal(path.dirname(result.folder), realpathSync(to));
   assert.equal(process.exitCode, 0);
   await assert.rejects(runCli(["backup", "--keep"]), /--keep takes a whole number/);
+  // And back: the database it replaces goes beside the data folder, into its backups folder.
+  t.after(() => rmSync(`${home}-backups`, { recursive: true, force: true }));
+  await runCli(["restore", result.folder]);
+  assert.match(out.join("\n"), /Restored .* into /);
+  await assert.rejects(runCli(["restore"]), /Usage: hivemind restore/);
 });
 
 test("gc does not upgrade the schema under a running older server", async (t) => {

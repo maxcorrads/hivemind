@@ -126,7 +126,7 @@ The production server binds to `127.0.0.1`. There are no user accounts or remote
 
 All runtime state lives under `~/.hivemind/` (or `HIVEMIND_HOME`); none of it belongs in version control. To back up, **stop every Hivemind server and CLI** and copy the whole directory. Restore into an empty home while everything is stopped. Details, attachment limits and file GC are in [Storage, backup and restore](storage-and-backup.md).
 
-Hivemind Server.app also backs up the database and the small config files once a day, into `~/.hivemind-backups/`, and keeps the last 7; `hivemind backup` makes one by hand. See [Automatic backups](storage-and-backup.md#automatic-backups) and [Restoring an automatic backup](storage-and-backup.md#restoring-an-automatic-backup).
+Hivemind Server.app also backs up the database once a day, into `~/.hivemind-backups/`, and keeps the last 7; `hivemind backup` makes one by hand and `hivemind restore` puts one back. See [Automatic backups](storage-and-backup.md#automatic-backups) and [Restoring an automatic backup](storage-and-backup.md#restoring-an-automatic-backup).
 
 `hivemind serve` runs a maintenance pass shortly after startup and every 6 hours. It prunes append-only operational logs (acknowledged or superseded inbox delivery batches and agent lifecycle events) older than the retention window, collects abandoned uploads and refreshes SQLite's query statistics. The window is **30 days** by default; set `HIVEMIND_RETENTION_DAYS` to a whole number of days, or `0` to turn retention off. Retention never deletes messages or tasks. See [Retention and maintenance](storage-and-backup.md#retention-and-maintenance).
 

@@ -161,6 +161,8 @@ export class Hive {
   /** Which mail wakes an agent: the default delivery routing. */
   readonly notifications = new NotificationRouter();
   readonly timeline!: TimelineStore;
+  /** How many launcher commands `settleLostLaunches` settled. */
+  readonly settledLaunches: number = 0;
 
   /**
    * `standalone` is for a command that opens the hive outside the server (`hivemind gc`). It applies
@@ -168,7 +170,9 @@ export class Hive {
    * migration dropped or changed. While such a server holds the home it throws InstanceLockError instead, with the
    * database unmodified. With nothing pending it never takes the lock, so it still runs beside a current server.
    */
-  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits>; standalone?: boolean } = {}) {
+  constructor(dbPath = path.join(hiveHome(), "hive.db"), options: { routineBatchMs?: number; uploadLimits?: Partial<UploadLimits>; standalone?: boolean;
+    /** `hivemind restore`: settle the launcher commands sealed with a key this data folder lacks (LauncherQueue.settleLost). */
+    settleLostLaunches?: boolean } = {}) {
     this.home = path.dirname(dbPath);
     mkdirSync(path.dirname(dbPath), { recursive: true, mode: 0o700 });
     preparePrivateDatabase(dbPath);
@@ -200,7 +204,7 @@ export class Hive {
       // The policy reads the same stored usage snapshots as the Accounts sheet (docs/accounts.md, "Usage").
       this.accounts = services.accounts = new AccountStore(services, () => this.accountUsage.map());
       this.lifecycleLog = services.lifecycleLog = new AgentLifecycleLog(services);
-      this.launcherQueue = services.launcherQueue = new LauncherQueue(services);
+      this.launcherQueue = services.launcherQueue = new LauncherQueue(services, { settleLost: options.settleLostLaunches });
       this.projects = services.projects = new ProjectService(services);
       this.authorization = services.authorization = new AuthorizationRuleService(services);
       this.identity = services.identity = new IdentityService(services);
@@ -227,6 +231,7 @@ export class Hive {
       services.inboxReader = new InboxReader(this.db, this.inbox, this.notifications, options.routineBatchMs ?? ROUTINE_BATCH_MS);
       this.management = services.management = new AgentManagement(services);
       this.needsYou = services.needsYou = new NeedsYouService(services);
+      if (options.settleLostLaunches) this.settledLaunches = this.launcherQueue.settleLost();
     } catch (error) {
       try { this.db.close(); } catch { /* preserve the initialization failure */ }
       throw error;
